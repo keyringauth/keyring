@@ -5,12 +5,16 @@
 use crate::support;
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::Application;
 use laravel::db;
 use laravel::testing::prelude::*;
 use laravel_keyring::config::KeyProfile;
 use laravel_keyring::testing::{AttestationFormat, VirtualAuthenticator, VirtualManufacturer};
+use serde_cbor_2::Value as Cbor;
 use serde_json::Value;
 
 use self::support::{Browser, PASSWORD, user};
@@ -161,6 +165,180 @@ async fn an_rsa_key_registers_and_signs_in_where_rs256_is_listed(
 
     let mut passkey = sign_in_with(&app, |options| key.assert(options)).await;
     assert!(passkey.signed_in().await);
+
+    Ok(())
+}
+
+/// The three ML-DSA sets listed ahead of ES256, preferred in that order.
+fn taking_ml_dsa() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec![
+            "ML-DSA-65".into(),
+            "ML-DSA-44".into(),
+            "ML-DSA-87".into(),
+            "ES256".into(),
+        ];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// ML-DSA-65 alone.
+fn taking_ml_dsa_65() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec!["ML-DSA-65".into()];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// The COSE numbers the options offer, in order.
+fn offered(options: &Value) -> Vec<i64> {
+    options["pubKeyCredParams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| param["alg"].as_i64().unwrap())
+        .collect()
+}
+
+// Off by default: ML-DSA is offered only once the application lists it.
+#[laravel::test(app = app)]
+async fn an_ml_dsa_key_is_refused_unless_its_algorithm_is_listed(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    assert_eq!(offered(&options(&mut browser, "passkey").await), [-7]);
+
+    for mut key in [
+        VirtualAuthenticator::ml_dsa(44),
+        VirtualAuthenticator::ml_dsa(65),
+        VirtualAuthenticator::ml_dsa(87),
+    ] {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        assert_eq!(register(&mut browser, "passkey", &mut key).await, 422);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_ml_dsa)]
+async fn ml_dsa_keys_are_offered_in_the_order_listed(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    assert_eq!(
+        offered(&options(&mut browser, "passkey").await),
+        [-49, -48, -50, -7]
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_ml_dsa)]
+async fn an_ml_dsa_key_of_each_set_registers_and_signs_in(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    for mut key in [
+        VirtualAuthenticator::ml_dsa(44),
+        VirtualAuthenticator::ml_dsa(65),
+        VirtualAuthenticator::ml_dsa(87),
+    ] {
+        app.travel(Duration::from_secs(61));
+        assert_eq!(register(&mut browser, "passkey", &mut key).await, 200);
+
+        // Twice, the count going up each time.
+        for _ in 0..2 {
+            let mut passkey = sign_in_with(&app, |options| key.assert(options)).await;
+            passkey.last().assert_ok();
+            assert!(passkey.signed_in().await);
+        }
+    }
+
+    assert_eq!(
+        db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'passkey'")
+            .scalar::<i64>()
+            .await?,
+        Some(3)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_ml_dsa_65)]
+async fn an_ml_dsa_key_of_a_set_not_listed_is_refused(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    assert_eq!(offered(&options(&mut browser, "passkey").await), [-49]);
+
+    for mut key in [
+        VirtualAuthenticator::ml_dsa(44),
+        VirtualAuthenticator::ml_dsa(87),
+        VirtualAuthenticator::new(),
+    ] {
+        app.travel(Duration::from_secs(61));
+        assert_eq!(register(&mut browser, "passkey", &mut key).await, 422);
+    }
+
+    let mut key = VirtualAuthenticator::ml_dsa(65);
+    assert_eq!(register(&mut browser, "passkey", &mut key).await, 200);
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_ml_dsa_65)]
+async fn an_ml_dsa_answer_is_checked_as_any_other(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut key = VirtualAuthenticator::ml_dsa(65);
+    let mut browser = signed_in(&app).await;
+    assert_eq!(register(&mut browser, "passkey", &mut key).await, 200);
+
+    // From another origin.
+    let mut elsewhere = sign_in_with(&app, |options| {
+        key.assert_from(options, "https://evil.test")
+    })
+    .await;
+    elsewhere.last().assert_status(422);
+    assert!(!elsewhere.signed_in().await);
+
+    // Signed over something else.
+    let mut forged = sign_in_with(&app, |options| {
+        let mut answer = key.assert(options);
+        let mut data = URL_SAFE_NO_PAD
+            .decode(answer["response"]["authenticatorData"].as_str().unwrap())
+            .unwrap();
+        data[36] ^= 1;
+        answer["response"]["authenticatorData"] = json!(URL_SAFE_NO_PAD.encode(data));
+        answer
+    })
+    .await;
+    forged.last().assert_status(422);
+    assert!(!forged.signed_in().await);
+
+    assert!(
+        sign_in_with(&app, |options| key.assert(options))
+            .await
+            .signed_in()
+            .await
+    );
+
+    // A count that didn't go up.
+    key.rewind_counter();
+    let mut cloned = sign_in_with(&app, |options| key.assert(options)).await;
+    cloned.last().assert_status(422);
+    assert!(!cloned.signed_in().await);
+
+    // A key that claims another origin from the start fails to register.
+    let mut wrong = VirtualAuthenticator::ml_dsa(65).origin("https://evil.test");
+    assert_eq!(register(&mut browser, "passkey", &mut wrong).await, 422);
 
     Ok(())
 }
@@ -345,4 +523,165 @@ async fn keys_nobody_trusted_are_turned_away(app: Application) -> laravel::Resul
     );
 
     Ok(())
+}
+
+/// Attested security keys, with every ML-DSA set listed too.
+fn attesting_with_ml_dsa() -> Application {
+    let root = MAKER.root.clone();
+    let app = support::configure(move |keyring| {
+        keyring.webauthn.security_keys = Some(KeyProfile {
+            require_attestation: true,
+            ..KeyProfile::security_keys()
+        });
+        keyring.webauthn.attestation_roots = vec![root];
+        keyring.webauthn.algorithms = vec![
+            "ES256".into(),
+            "ML-DSA-44".into(),
+            "ML-DSA-65".into(),
+            "ML-DSA-87".into(),
+        ];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+// This crate checks an ML-DSA key's registration itself, with `none`
+// attestation only (see the README's differences): where a factor has to
+// see attestation, ML-DSA isn't offered, and a trusted maker's ML-DSA key
+// that ignores the options is still turned away.
+#[laravel::test(app = attesting_with_ml_dsa)]
+async fn an_ml_dsa_key_isnt_taken_where_attestation_is_required(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let model = *uuid::Uuid::parse_str(MODEL).unwrap().as_bytes();
+
+    assert_eq!(offered(&options(&mut browser, "security-key").await), [-7]);
+    assert_eq!(
+        offered(&options(&mut browser, "passkey").await),
+        [-7, -48, -49, -50]
+    );
+    app.travel(Duration::from_secs(61));
+
+    let mut key = VirtualAuthenticator::ml_dsa(65)
+        .aaguid(model)
+        .attested_by(&MAKER, AttestationFormat::Packed);
+    assert_eq!(register(&mut browser, "security-key", &mut key).await, 422);
+
+    let mut es256 = MAKER.key(MODEL, AttestationFormat::Packed, None);
+    assert_eq!(
+        register(&mut browser, "security-key", &mut es256).await,
+        200
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_ml_dsa_65)]
+async fn an_ml_dsa_registration_without_an_attestation_statement_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let mut key = VirtualAuthenticator::ml_dsa(65);
+    let options = options(&mut browser, "passkey").await;
+
+    let mut answer = key.register(&options);
+    let object = URL_SAFE_NO_PAD
+        .decode(answer["response"]["attestationObject"].as_str().unwrap())
+        .unwrap();
+    let Cbor::Map(mut object) = serde_cbor_2::from_slice::<Cbor>(&object).unwrap() else {
+        panic!("an attestation object is a map");
+    };
+    assert!(object.remove(&Cbor::Text("attStmt".into())).is_some());
+    answer["response"]["attestationObject"] =
+        json!(URL_SAFE_NO_PAD.encode(serde_cbor_2::to_vec(&Cbor::Map(object)).unwrap()));
+
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": answer }),
+        )
+        .await
+        .assert_status(422);
+
+    Ok(())
+}
+
+/// An ML-DSA-65 key stored as the user's passkey, as though it was added
+/// while the application listed ML-DSA-65, whatever it lists now.
+async fn stored_ml_dsa_65(app: &Application, user: i64) -> laravel::Result<VirtualAuthenticator> {
+    let mut key = VirtualAuthenticator::ml_dsa(65);
+    let mut stored = support::passkey::VirtualPasskey::new();
+    let handle = stored.record_for(user).await?.user_handle;
+    let rp_id = Browser::new(app, "Options")
+        .get("/login/passkey/options")
+        .await
+        .json()["options"]["rpId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // What the key sends as it registers: its credential ID and public key.
+    let answer = key.register(&json!({
+        "rp": { "id": rp_id },
+        "user": { "id": URL_SAFE_NO_PAD.encode(&handle) },
+        "challenge": URL_SAFE_NO_PAD.encode([0; 32]),
+    }));
+    let object = URL_SAFE_NO_PAD
+        .decode(answer["response"]["attestationObject"].as_str().unwrap())
+        .unwrap();
+    let Cbor::Map(object) = serde_cbor_2::from_slice::<Cbor>(&object).unwrap() else {
+        panic!("an attestation object is a map");
+    };
+    let Some(Cbor::Bytes(data)) = object.get(&Cbor::Text("authData".into())) else {
+        panic!("an attestation object has authenticator data");
+    };
+    let length = usize::from(u16::from_be_bytes([data[53], data[54]]));
+    stored.credential_id = data[55..55 + length].to_vec();
+    let public_key = data[55 + length..].to_vec();
+
+    stored
+        .add_with(user, |record| record.public_key = public_key)
+        .await?;
+
+    Ok(key)
+}
+
+#[laravel::test(app = taking_ml_dsa_65)]
+async fn a_stored_ml_dsa_key_signs_in_while_its_algorithm_is_listed(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = stored_ml_dsa_65(&app, id).await?;
+
+    let mut passkey = sign_in_with(&app, |options| key.assert(options)).await;
+    passkey.last().assert_ok();
+    assert!(passkey.signed_in().await);
+
+    Ok(())
+}
+
+// As the PHP and Go packages: taking an algorithm out of
+// `webauthn.algorithms` turns away the keys already added with it.
+#[laravel::test(app = app)]
+async fn a_stored_ml_dsa_key_cant_sign_in_once_its_algorithm_is_removed(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = stored_ml_dsa_65(&app, id).await?;
+
+    let mut passkey = sign_in_with(&app, |options| key.assert(options)).await;
+    passkey.last().assert_status(422);
+    assert!(!passkey.signed_in().await);
+
+    Ok(())
+}
+
+#[test]
+#[should_panic(expected = "ML-DSA comes at level 44, 65 or 87, not 128")]
+fn ml_dsa_comes_at_three_levels() {
+    VirtualAuthenticator::ml_dsa(128);
 }

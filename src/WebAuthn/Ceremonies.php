@@ -21,6 +21,11 @@ use Illuminate\Database\Eloquent\Model;
 use Keyring\KeyringManager;
 use Keyring\Support\Duration;
 use Keyring\Support\KeyedHash;
+use Keyring\WebAuthn\Cose\AkpKey;
+use Keyring\WebAuthn\Cose\MLDSA;
+use Keyring\WebAuthn\Cose\MLDSA44;
+use Keyring\WebAuthn\Cose\MLDSA65;
+use Keyring\WebAuthn\Cose\MLDSA87;
 use LogicException;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use stdClass;
@@ -349,6 +354,10 @@ class Ceremonies
      * RS256 is off unless the app lists it: OWASP ASVS doesn't approve its
      * padding (PKCS #1 v1.5), and the keys that need it are 2048 bit RSA,
      * short of the 128 bits of strength ASVS asks for.
+     *
+     * ML-DSA (post-quantum) is off unless the app lists it too, as few
+     * authenticators make such keys yet. One this server can't check, like
+     * EdDSA without sodium, is left out.
      */
     public function algorithms(): Manager
     {
@@ -356,12 +365,25 @@ class Ceremonies
             'ES256' => ES256::create(),
             'EdDSA' => Ed25519::isSupported() ? Ed25519::create() : null,
             'RS256' => RS256::create($this->rsaKeys()),
-            default => throw new LogicException('Keyring only knows the WebAuthn algorithms ES256, EdDSA and RS256. Check keyring.webauthn.algorithms.'),
+            'ML-DSA-44' => $this->mlDsa(MLDSA44::class),
+            'ML-DSA-65' => $this->mlDsa(MLDSA65::class),
+            'ML-DSA-87' => $this->mlDsa(MLDSA87::class),
+            default => throw new LogicException('Keyring only knows the WebAuthn algorithms ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87. Check keyring.webauthn.algorithms.'),
         }, $this->algorithmNames()));
 
-        throw_if($algorithms === [], LogicException::class, 'Keyring has no algorithm to check WebAuthn signatures with. List at least one this server supports in keyring.webauthn.algorithms: EdDSA on its own needs PHP\'s sodium extension.');
+        throw_if($algorithms === [], LogicException::class, 'Keyring has no algorithm to check WebAuthn signatures with. List at least one this server supports in keyring.webauthn.algorithms: EdDSA on its own needs PHP\'s sodium extension, and ML-DSA needs OpenSSL 3.5 or newer.');
 
         return Manager::create()->add(...$algorithms);
+    }
+
+    /**
+     * An ML-DSA algorithm, or null when this server's OpenSSL can't check it.
+     *
+     * @param  class-string<MLDSA>  $algorithm
+     */
+    protected function mlDsa(string $algorithm): ?MLDSA
+    {
+        return $algorithm::isSupported() ? $algorithm::create() : null;
     }
 
     /**
@@ -388,6 +410,9 @@ class Ceremonies
             ES256::ID => 'ES256',
             Ed25519::ID => 'EdDSA',
             RS256::ID => 'RS256',
+            MLDSA44::ID => 'ML-DSA-44',
+            MLDSA65::ID => 'ML-DSA-65',
+            MLDSA87::ID => 'ML-DSA-87',
             default => 'COSE algorithm '.$algorithm,
         };
     }
@@ -423,7 +448,8 @@ class Ceremonies
 
     /**
      * A key's public half as the COSE key it's stored as, or null when it
-     * can't be read as one that names its algorithm.
+     * can't be read as one that names its algorithm. An ML-DSA key whose
+     * public key isn't the length its algorithm's are can't be.
      */
     protected function coseKey(CredentialRecord $record): ?Key
     {
@@ -432,9 +458,14 @@ class Ceremonies
             $data = $decoded instanceof Normalizable ? $decoded->normalize() : null;
             $key = is_array($data) ? Key::create($data) : null;
 
-            // The algorithm is asked for here, and an RSA key read as one,
-            // so a key that can't answer is unreadable now and not later.
-            return $key?->alg() === RS256::ID ? RsaKey::create($key->getData()) : $key;
+            // The algorithm is asked for here, and an RSA or ML-DSA key read
+            // as one, so a key that can't answer is unreadable now and not
+            // later.
+            return match ($key?->alg()) {
+                RS256::ID => RsaKey::create($key->getData()),
+                MLDSA44::ID, MLDSA65::ID, MLDSA87::ID => AkpKey::create($key->getData()),
+                default => $key,
+            };
         } catch (Throwable $e) {
             report_if(! $this->isRejection($e), $e);
 

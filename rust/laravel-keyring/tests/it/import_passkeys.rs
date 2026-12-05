@@ -493,6 +493,63 @@ async fn a_passkey_whose_algorithm_isnt_taken_comes_across_and_is_said_to_be_ref
     Ok(())
 }
 
+#[laravel::test(app = app)]
+async fn an_ml_dsa_passkey_comes_across_and_is_said_to_be_refused_until_its_algorithm_is_listed(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    made_by_laravel_passkeys(1, id, |record| {
+        record.public_key = passkey::ml_dsa_key(-49, 1952);
+    })
+    .await?;
+    // One whose public key isn't ML-DSA-65's length can't be read at all.
+    made_by_laravel_passkeys(2, id, |record| {
+        record.public_key = passkey::ml_dsa_key(-49, 1312);
+    })
+    .await?;
+
+    app.command("keyring:import fortify")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&format!(
+            "1 imported passkey signing with ML-DSA-65 will be refused at sign in: ML-DSA-65 isn't in webauthn.algorithms. Add \"ML-DSA-65\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey. User {id}."
+        ))
+        .assert_error_output_contains(&format!(
+            "1 imported passkey signing with a key that can't be read will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User {id}."
+        ));
+    assert_eq!(imported(id).await?.len(), 2);
+
+    Ok(())
+}
+
+/// ML-DSA-65 offered.
+fn with_ml_dsa() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec!["ES256".to_owned(), "ML-DSA-65".to_owned()];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_ml_dsa)]
+async fn an_ml_dsa_passkey_isnt_said_to_be_refused_once_its_algorithm_is_listed(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    made_by_laravel_passkeys(1, id, |record| {
+        record.public_key = passkey::ml_dsa_key(-49, 1952);
+    })
+    .await?;
+
+    app.command("keyring:import fortify")
+        .await
+        .assert_successful()
+        .assert_error_output_missing("refused at sign in:");
+
+    Ok(())
+}
+
 #[laravel::test(app = with_rsa)]
 async fn nothing_is_said_of_refusals_when_the_app_takes_every_algorithm(
     app: Application,

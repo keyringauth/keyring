@@ -356,6 +356,23 @@ pub fn rs256_key(bits: usize) -> Vec<u8> {
     serde_cbor_2::to_vec(&Cbor::Map(key)).unwrap()
 }
 
+/// An ML-DSA public key as COSE: the key type (AKP), the algorithm (-48,
+/// -49 or -50), and `pub`, `length` bytes long. Not a key anything can
+/// sign for, nor one of the right length unless `length` is that
+/// algorithm's.
+pub fn ml_dsa_key(algorithm: i128, length: usize) -> Vec<u8> {
+    use std::collections::BTreeMap;
+
+    use serde_cbor_2::Value as Cbor;
+
+    let mut key = BTreeMap::new();
+    key.insert(Cbor::Integer(1), Cbor::Integer(7));
+    key.insert(Cbor::Integer(3), Cbor::Integer(algorithm));
+    key.insert(Cbor::Integer(-1), Cbor::Bytes(vec![0x5a; length]));
+
+    serde_cbor_2::to_vec(&Cbor::Map(key)).unwrap()
+}
+
 /// Who made a key, as its attestation shows: the attestation certificate
 /// and its key, and the model's AAGUID.
 pub struct Maker {

@@ -943,6 +943,19 @@ describe('keyring:import fortify', function () {
         $this->assertAuthenticatedAs($this->user);
     })->with(['for real' => false, 'on a dry run' => true]);
 
+    it('imports an ml-dsa passkey the app does not take, and says which algorithm to list', function () {
+        passkeysTable();
+        config(['keyring.webauthn.algorithms' => ['ML-DSA-65']]);
+        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, VirtualAuthenticator::mldsa(65))]);
+        config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA']]);
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain("1 imported passkey signing with ML-DSA-65 will be refused at sign in: ML-DSA-65 isn't in webauthn.algorithms. Add 'ML-DSA-65' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey. User {$this->user->id}.")
+            ->assertSuccessful();
+
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+    });
+
     it('says nothing about refused passkeys when the app takes every algorithm imported', function () {
         passkeysTable();
         config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256']]);

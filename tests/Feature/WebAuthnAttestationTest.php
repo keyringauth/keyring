@@ -247,7 +247,7 @@ it('refuses a key that attests for itself', function (string $aaguid) {
 ]);
 
 it('refuses a key that attests for itself even with a genuine statement, whatever it signs with', function (Closure $key) {
-    config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256']]);
+    config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']]);
     $ceremonies = app(Ceremonies::class);
 
     $credential = $key()->selfAttested()->register(attestationOptions());
@@ -265,6 +265,9 @@ it('refuses a key that attests for itself even with a genuine statement, whateve
     'ES256' => [fn () => new VirtualAuthenticator],
     'EdDSA' => [fn () => VirtualAuthenticator::eddsa()],
     'RS256' => [fn () => VirtualAuthenticator::rsa()],
+    'ML-DSA-44' => [fn () => VirtualAuthenticator::mldsa(44)],
+    'ML-DSA-65' => [fn () => VirtualAuthenticator::mldsa(65)],
+    'ML-DSA-87' => [fn () => VirtualAuthenticator::mldsa(87)],
 ]);
 
 it('only makes fido-u2f keys that sign with p-256, as u2f keys all do', function (Closure $key) {

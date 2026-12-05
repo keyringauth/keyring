@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+use CBOR\ByteStringObject;
+use CBOR\MapItem;
+use CBOR\MapObject;
+use CBOR\NegativeIntegerObject;
+use CBOR\UnsignedIntegerObject;
 use Illuminate\Testing\TestResponse;
 use Keyring\Enums\Assurance;
 use Keyring\Facades\Keyring;
@@ -11,6 +16,8 @@ use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\WebAuthn\Ceremonies;
+use Keyring\WebAuthn\Cose\MLDSA;
+use ParagonIE\ConstantTime\Base64UrlSafe;
 use Webauthn\CredentialRecord;
 
 beforeEach(function () {
@@ -82,6 +89,9 @@ it('will not add a key that signs with an algorithm the app has not listed', fun
     'RS256 by default' => [fn () => VirtualAuthenticator::rsa(), null],
     'Ed25519 when only ES256 is listed' => [fn () => VirtualAuthenticator::eddsa(), ['ES256']],
     'ES256 when only Ed25519 is listed' => [fn () => new VirtualAuthenticator, ['EdDSA']],
+    'ML-DSA-65 by default' => [fn () => VirtualAuthenticator::mldsa(65), null],
+    'ML-DSA-44 when only ML-DSA-65 is listed' => [fn () => VirtualAuthenticator::mldsa(44), ['ML-DSA-65', 'ES256']],
+    'ML-DSA-87 when only ML-DSA-44 is listed' => [fn () => VirtualAuthenticator::mldsa(87), ['ML-DSA-44']],
 ]);
 
 it('will not add a key whose algorithm was turned off after it was offered', function () {
@@ -100,7 +110,7 @@ it('will not add a key whose algorithm was turned off after it was offered', fun
 });
 
 it('stops signing in with a key once its algorithm is turned off', function (VirtualAuthenticator $key, array $without) {
-    config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256']]);
+    config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256', 'ML-DSA-65']]);
 
     addPasskey($key)->assertOk();
 
@@ -110,8 +120,9 @@ it('stops signing in with a key once its algorithm is turned off', function (Vir
 
     $this->assertGuest();
 })->with([
-    'RS256' => [fn () => VirtualAuthenticator::rsa(), ['ES256', 'EdDSA']],
-    'Ed25519' => [fn () => VirtualAuthenticator::eddsa(), ['ES256', 'RS256']],
+    'RS256' => [fn () => VirtualAuthenticator::rsa(), ['ES256', 'EdDSA', 'ML-DSA-65']],
+    'Ed25519' => [fn () => VirtualAuthenticator::eddsa(), ['ES256', 'RS256', 'ML-DSA-65']],
+    'ML-DSA-65' => [fn () => VirtualAuthenticator::mldsa(65), ['ES256', 'EdDSA']],
 ]);
 
 it('will not add an rsa key shorter than 2048 bits, however low the app sets the floor', function (mixed $floor) {
@@ -172,4 +183,136 @@ it('refuses to guess at algorithms when the list is empty or names one it does n
 })->with([
     'empty' => [[]],
     'unknown' => [['ES256', 'PS256']],
+    'misspelled ML-DSA' => [['ML-DSA-66']],
 ])->throws(LogicException::class);
+
+it('offers ml-dsa only once the app lists it, in the order it lists it', function () {
+    expect(offeredAlgorithms())->not->toContain(-48, -49, -50);
+
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-65', 'ML-DSA-87', 'ML-DSA-44', 'ES256', 'EdDSA']]);
+
+    expect(offeredAlgorithms())->toBe([-49, -50, -48, -7, -8]);
+});
+
+it('takes an ml-dsa key once the app lists its algorithm, and signs in with it', function (int $level) {
+    config(['keyring.webauthn.algorithms' => ["ML-DSA-{$level}", 'ES256', 'EdDSA']]);
+
+    $key = VirtualAuthenticator::mldsa($level);
+
+    addPasskey($key)->assertOk();
+
+    $record = app(Ceremonies::class)->record(Authenticator::query()->sole()->public_key);
+
+    expect(app(Ceremonies::class)->algorithmOf($record))->toBe("ML-DSA-{$level}");
+
+    signInWithPasskey($key)->assertOk();
+
+    $this->assertAuthenticatedAs($this->user);
+})->with([44, 65, 87]);
+
+it('will not make an ml-dsa key of a level that does not exist', function () {
+    VirtualAuthenticator::mldsa(50);
+})->throws(InvalidArgumentException::class, 'ML-DSA has levels 44, 65 and 87, not 50.');
+
+it('will not sign in with a signature an ml-dsa key did not make', function () {
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-65']]);
+
+    $key = VirtualAuthenticator::mldsa(65);
+    addPasskey($key)->assertOk();
+
+    $options = $this->getJson(route('keyring.login.options', 'passkey'))->json('options');
+    $assertion = $key->assert($options);
+    $signature = Base64UrlSafe::decodeNoPadding($assertion['response']['signature']);
+    $assertion['response']['signature'] = Base64UrlSafe::encodeUnpadded(substr_replace($signature, chr(ord($signature[100]) ^ 1), 100, 1));
+
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $assertion])->assertUnprocessable();
+
+    $this->assertGuest();
+});
+
+it('will not add an ml-dsa key whose public key is not the length its algorithm\'s are', function (int $alg, int $length) {
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']]);
+
+    $key = new class(algorithm: 'ML-DSA-44') extends VirtualAuthenticator
+    {
+        public int $alg = -48;
+
+        public int $length = 1312;
+
+        protected function publicKey(): string
+        {
+            return (string) MapObject::create([
+                MapItem::create(UnsignedIntegerObject::create(1), UnsignedIntegerObject::create(7)),
+                MapItem::create(UnsignedIntegerObject::create(3), NegativeIntegerObject::create($this->alg)),
+                MapItem::create(NegativeIntegerObject::create(-1), ByteStringObject::create(str_pad(substr($this->mlDsaPublicKey(), 0, $this->length), $this->length, "\0"))),
+            ]);
+        }
+    };
+    $key->alg = $alg;
+    $key->length = $length;
+
+    addPasskey($key)->assertUnprocessable();
+
+    expect(Authenticator::count())->toBe(0);
+})->with([
+    'ML-DSA-44 one byte short' => [-48, 1311],
+    'ML-DSA-44 one byte long' => [-48, 1313],
+    'ML-DSA-65 sized, marked ML-DSA-44' => [-48, 1952],
+    'ML-DSA-44 sized, marked ML-DSA-65' => [-49, 1312],
+    'ML-DSA-44 sized, marked ML-DSA-87' => [-50, 1312],
+]);
+
+it('will not add an ml-dsa key that is not an akp key', function () {
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-44']]);
+
+    $key = new class(algorithm: 'ML-DSA-44') extends VirtualAuthenticator
+    {
+        protected function publicKey(): string
+        {
+            return (string) MapObject::create([
+                MapItem::create(UnsignedIntegerObject::create(1), UnsignedIntegerObject::create(1)),  // kty: OKP
+                MapItem::create(UnsignedIntegerObject::create(3), NegativeIntegerObject::create(-48)),
+                MapItem::create(NegativeIntegerObject::create(-1), ByteStringObject::create($this->mlDsaPublicKey())),
+            ]);
+        }
+    };
+
+    addPasskey($key)->assertUnprocessable();
+
+    expect(Authenticator::count())->toBe(0);
+});
+
+it('names the algorithm each key signs with', function (Closure $key, string $name) {
+    config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']]);
+
+    addPasskey($key())->assertOk();
+
+    $ceremonies = app(Ceremonies::class);
+
+    expect($ceremonies->algorithmOf($ceremonies->record(Authenticator::query()->sole()->public_key)))->toBe($name);
+})->with([
+    'ES256' => [fn () => new VirtualAuthenticator, 'ES256'],
+    'EdDSA' => [fn () => VirtualAuthenticator::eddsa(), 'EdDSA'],
+    'RS256' => [fn () => VirtualAuthenticator::rsa(), 'RS256'],
+    'ML-DSA-44' => [fn () => VirtualAuthenticator::mldsa(44), 'ML-DSA-44'],
+    'ML-DSA-65' => [fn () => VirtualAuthenticator::mldsa(65), 'ML-DSA-65'],
+    'ML-DSA-87' => [fn () => VirtualAuthenticator::mldsa(87), 'ML-DSA-87'],
+]);
+
+it('leaves ml-dsa out on a server whose openssl cannot check it', function () {
+    app()->instance(Ceremonies::class, new class(app(KeyringManager::class)) extends Ceremonies
+    {
+        protected function mlDsa(string $algorithm): ?MLDSA
+        {
+            return null;
+        }
+    });
+
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-65', 'ES256']]);
+
+    expect(offeredAlgorithms())->toBe([-7]);
+
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-65']]);
+
+    expect(fn () => app(Ceremonies::class)->algorithms())->toThrow(LogicException::class, 'ML-DSA needs OpenSSL 3.5 or newer');
+});

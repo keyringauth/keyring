@@ -22,6 +22,16 @@ func TestAShortRSAKeyIsSentToTheMinimum(t *testing.T) {
 	}
 }
 
+func TestAnMLDSALevelThatIsntListedIsSentToTheList(t *testing.T) {
+	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
+
+	for _, name := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+		if got, want := passkeyRefusal(cfg, name, []int64{7}), "1 imported passkey signing with "+name+" will be refused at sign in: "+name+` isn't in WebAuthn.Algorithms. Add "`+name+`" to that list to keep them working, or their users will need to add a new passkey. User 7.`; got != want {
+			t.Errorf("the refusal says %q, want %q", got, want)
+		}
+	}
+}
+
 func TestAnUnreadableKeyCannotBeChecked(t *testing.T) {
 	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
 

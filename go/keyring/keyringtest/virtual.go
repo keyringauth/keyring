@@ -7,11 +7,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"slices"
 	"strings"
@@ -46,7 +48,8 @@ type VirtualAuthenticator struct {
 	Origin string
 	// UserVerification is whether it says it verified the user.
 	UserVerification bool
-	// Algorithm is what it signs with: ES256, EdDSA or RS256.
+	// Algorithm is what it signs with: ES256, EdDSA, RS256, ML-DSA-44,
+	// ML-DSA-65 or ML-DSA-87.
 	Algorithm string
 	// Synced makes it a passkey that syncs between devices: backup
 	// eligible, and backed up unless NotBackedUp.
@@ -88,6 +91,18 @@ func NewRSAVirtualAuthenticator(bits int) *VirtualAuthenticator {
 	return newVirtual("RS256", bits)
 }
 
+// NewMLDSAVirtualAuthenticator is a post-quantum key that signs with
+// ML-DSA (FIPS 204) at level 44, 65 or 87: ML-DSA-44, ML-DSA-65 or
+// ML-DSA-87. Keyring only takes one where [keyring.Config].WebAuthn.Algorithms
+// lists that level.
+func NewMLDSAVirtualAuthenticator(level int) *VirtualAuthenticator {
+	if level != 44 && level != 65 && level != 87 {
+		panic(fmt.Sprintf("keyringtest: ML-DSA has levels 44, 65 and 87, not %d", level))
+	}
+
+	return newVirtual(fmt.Sprintf("ML-DSA-%d", level), 0)
+}
+
 func newVirtual(algorithm string, bits int) *VirtualAuthenticator {
 	id := make([]byte, 32)
 	_, _ = rand.Read(id)
@@ -102,6 +117,12 @@ func newVirtual(algorithm string, bits int) *VirtualAuthenticator {
 			bits = 2048
 		}
 		key, err = rsa.GenerateKey(rand.Reader, bits)
+	case "ML-DSA-44":
+		key, err = mldsa.GenerateKey(mldsa.MLDSA44())
+	case "ML-DSA-65":
+		key, err = mldsa.GenerateKey(mldsa.MLDSA65())
+	case "ML-DSA-87":
+		key, err = mldsa.GenerateKey(mldsa.MLDSA87())
 	default:
 		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
@@ -199,6 +220,11 @@ func (v *VirtualAuthenticator) PublicKey() []byte {
 		point, _ := public.Bytes()
 
 		return webauthn.ES256Key(point[1:33], point[33:65])
+	case *mldsa.PublicKey:
+		// kty AKP, alg ML-DSA-44, -65 or -87, pub.
+		algorithm, _ := webauthn.AlgorithmNamed(public.Parameters().String())
+
+		return cborMap(cborInt(1), cborInt(7), cborInt(3), cborInt(algorithm), cborInt(-1), cborBytes(public.Bytes()))
 	}
 
 	return nil
@@ -307,7 +333,8 @@ func (v *VirtualAuthenticator) authenticatorData(rpID string, attested bool) []b
 	return data
 }
 
-// sign signs data with its key: ES256 in ASN.1, as WebAuthn has it.
+// sign signs data with its key: ES256 in ASN.1, as WebAuthn has it, and
+// ML-DSA pure, over the data itself, with an empty context.
 func (v *VirtualAuthenticator) sign(t testing.TB, data []byte) []byte {
 	var signature []byte
 	var err error
@@ -320,6 +347,8 @@ func (v *VirtualAuthenticator) sign(t testing.TB, data []byte) []byte {
 	case *ecdsa.PrivateKey:
 		sum := sha256.Sum256(data)
 		signature, err = ecdsa.SignASN1(rand.Reader, key, sum[:])
+	case *mldsa.PrivateKey:
+		signature, err = key.Sign(rand.Reader, data, nil)
 	}
 	if err != nil {
 		t.Fatal(err)

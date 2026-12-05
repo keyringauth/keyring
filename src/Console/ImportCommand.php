@@ -394,7 +394,7 @@ class ImportCommand extends Command
 
         $why = match (true) {
             $listed && $algorithm === 'RS256' => 'the RSA key is shorter than webauthn.minimum_rsa_bits in config/keyring.php allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey',
-            ! $listed && in_array($algorithm, ['ES256', 'EdDSA', 'RS256'], true) => "{$algorithm} isn't in webauthn.algorithms. Add '{$algorithm}' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey",
+            ! $listed && in_array($algorithm, ['ES256', 'EdDSA', 'RS256', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'], true) => "{$algorithm} isn't in webauthn.algorithms. Add '{$algorithm}' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey",
             default => 'this server can\'t check those signatures, so their users will need to add a new passkey',
         };
 

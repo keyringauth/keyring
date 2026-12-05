@@ -356,10 +356,12 @@ type WebAuthn struct {
 	// another. Signing in with a passkey alone always asks for it.
 	RequireUserVerification bool
 	// Algorithms are the signatures keys may use, in order of preference,
-	// as the PHP package names them: ES256, EdDSA and RS256. A key that
-	// signs with any other is refused. RS256 is off unless listed: OWASP
-	// ASVS doesn't approve its padding, and its keys fall short of 128 bits
-	// of strength.
+	// as the PHP package names them: ES256, EdDSA, RS256, ML-DSA-44,
+	// ML-DSA-65 and ML-DSA-87. A key that signs with any other is refused.
+	// RS256 is off unless listed: OWASP ASVS doesn't approve its padding,
+	// and its keys fall short of 128 bits of strength. ML-DSA (FIPS 204),
+	// post-quantum, is off unless listed too, as few authenticators make
+	// such keys yet: list it first to prefer it.
 	Algorithms []string
 	// MinimumRSABits is the shortest RSA key RS256 takes, in bits: never
 	// under 2048, whatever it says.
@@ -1133,7 +1135,7 @@ func (c Config) check() error {
 		}
 		for _, name := range c.WebAuthn.Algorithms {
 			if _, ok := webauthn.AlgorithmNamed(name); !ok {
-				refuse("WebAuthn.Algorithms has %q, but Keyring only knows the WebAuthn algorithms ES256, EdDSA and RS256", name)
+				refuse("WebAuthn.Algorithms has %q, but Keyring only knows the WebAuthn algorithms ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87", name)
 			}
 		}
 		if c.WebAuthn.Timeout < 0 || c.WebAuthn.LoginOptionsFor < 0 {

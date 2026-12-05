@@ -106,7 +106,7 @@ As in the [PHP docs](../frontend.md#handling-step-up-in-javascript): a JSON requ
 
 ## WebAuthn Helpers
 
-As in the [PHP docs](../frontend.md#webauthn-helpers). Keyring for Go checks ES256 and EdDSA keys, and RS256 when you list it in `WebAuthn.Algorithms`.
+As in the [PHP docs](../frontend.md#webauthn-helpers). Keyring for Go checks ES256 and EdDSA keys, and RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87 when you list them in `WebAuthn.Algorithms`.
 
 ## Changing Routes
 

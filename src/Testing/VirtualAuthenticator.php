@@ -11,6 +11,7 @@ use CBOR\MapObject;
 use CBOR\NegativeIntegerObject;
 use CBOR\TextStringObject;
 use CBOR\UnsignedIntegerObject;
+use InvalidArgumentException;
 use Keyring\WebAuthn\Ceremonies;
 use OpenSSLAsymmetricKey;
 use ParagonIE\ConstantTime\Base64UrlSafe;
@@ -69,6 +70,7 @@ class VirtualAuthenticator
             'EdDSA' => sodium_crypto_sign_keypair(),
             'RS256' => openssl_pkey_new(['private_key_bits' => $bits, 'private_key_type' => OPENSSL_KEYTYPE_RSA])
                 ?: throw new RuntimeException('OpenSSL could not make an RSA key pair.'),
+            'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87' => $this->mlDsaKeyPair(),
             default => openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC])
                 ?: throw new RuntimeException('OpenSSL could not make a P-256 key pair.'),
         };
@@ -89,6 +91,20 @@ class VirtualAuthenticator
     public static function rsa(int $bits = 2048): self
     {
         return new self(algorithm: 'RS256', bits: $bits);
+    }
+
+    /**
+     * A key that signs with ML-DSA (post-quantum): ML-DSA-44, ML-DSA-65 or
+     * ML-DSA-87. Keyring only takes one when the app lists its algorithm,
+     * and PHP's OpenSSL has to be 3.5 or newer to make it.
+     */
+    public static function mldsa(int $level = 65): self
+    {
+        if (! in_array($level, [44, 65, 87], true)) {
+            throw new InvalidArgumentException("ML-DSA has levels 44, 65 and 87, not {$level}.");
+        }
+
+        return new self(algorithm: "ML-DSA-{$level}");
     }
 
     /**
@@ -251,7 +267,8 @@ class VirtualAuthenticator
             return sodium_crypto_sign_detached($data, sodium_crypto_sign_secretkey($key));
         }
 
-        openssl_sign($data, $signature, $key, OPENSSL_ALGO_SHA256);
+        // ML-DSA takes no digest: it hashes the message itself.
+        openssl_sign($data, $signature, $key, $key === $this->key && $this->isMlDsa() ? 0 : OPENSSL_ALGO_SHA256);
 
         return $signature;
     }
@@ -264,12 +281,23 @@ class VirtualAuthenticator
         return match ($this->algorithm) {
             'EdDSA' => -8,
             'RS256' => -257,
+            'ML-DSA-44' => -48,
+            'ML-DSA-65' => -49,
+            'ML-DSA-87' => -50,
             default => -7,
         };
     }
 
     protected function publicKey(): string
     {
+        if ($this->isMlDsa()) {
+            return (string) MapObject::create([
+                MapItem::create(UnsignedIntegerObject::create(1), UnsignedIntegerObject::create(7)),                  // kty: AKP
+                MapItem::create(UnsignedIntegerObject::create(3), NegativeIntegerObject::create($this->identifier())), // alg: ML-DSA
+                MapItem::create(NegativeIntegerObject::create(-1), ByteStringObject::create($this->mlDsaPublicKey())),  // pub
+            ]);
+        }
+
         if ($this->algorithm === 'RS256' && ! is_string($this->key)) {
             $rsa = (openssl_pkey_get_details($this->key) ?: throw new RuntimeException('OpenSSL could not read the key pair.'))['rsa'];
 
@@ -308,12 +336,50 @@ class VirtualAuthenticator
      */
     protected function point(): array
     {
-        if (is_string($this->key) || $this->algorithm === 'RS256') {
+        if (is_string($this->key) || $this->algorithm === 'RS256' || $this->isMlDsa()) {
             throw new RuntimeException('Only a P-256 key has a point on the curve.');
         }
 
         $ec = (openssl_pkey_get_details($this->key) ?: throw new RuntimeException('OpenSSL could not read the key pair.'))['ec'];
 
         return [str_pad($ec['x'], 32, "\0", STR_PAD_LEFT), str_pad($ec['y'], 32, "\0", STR_PAD_LEFT)];
+    }
+
+    protected function isMlDsa(): bool
+    {
+        return in_array($this->algorithm, ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'], true);
+    }
+
+    /**
+     * The ML-DSA public key, raw, as FIPS 204 encodes it: what follows the
+     * SubjectPublicKeyInfo's header, which is 22 bytes for each of them.
+     */
+    protected function mlDsaPublicKey(): string
+    {
+        assert($this->key instanceof OpenSSLAsymmetricKey);
+
+        $pem = (openssl_pkey_get_details($this->key) ?: throw new RuntimeException('OpenSSL could not read the key pair.'))['key'];
+
+        return substr(base64_decode(preg_replace('/-----[^-]+-----|\s/', '', $pem) ?? ''), 22);
+    }
+
+    /**
+     * A new ML-DSA key pair. PHP can't ask OpenSSL to make one, but OpenSSL
+     * 3.5 reads a private key given as nothing but its 32 byte seed (PKCS
+     * #8, with the seed as [0] IMPLICIT OCTET STRING), and works out the
+     * rest from that.
+     */
+    protected function mlDsaKeyPair(): OpenSSLAsymmetricKey
+    {
+        $oid = "\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03".match ($this->algorithm) {
+            'ML-DSA-44' => "\x11",
+            'ML-DSA-65' => "\x12",
+            default => "\x13",
+        };
+
+        $der = "\x30\x34\x02\x01\x00\x30\x0b{$oid}\x04\x22\x80\x20".random_bytes(32);
+
+        return openssl_pkey_get_private("-----BEGIN PRIVATE KEY-----\n".chunk_split(base64_encode($der), 64, "\n")."-----END PRIVATE KEY-----\n")
+            ?: throw new RuntimeException("OpenSSL could not make an {$this->algorithm} key pair. It needs to be 3.5 or newer.");
     }
 }

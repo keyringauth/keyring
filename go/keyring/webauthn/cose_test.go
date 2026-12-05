@@ -1,6 +1,7 @@
 package webauthn
 
 import (
+	"crypto/mldsa"
 	"errors"
 	"math"
 	"slices"
@@ -198,7 +199,7 @@ func TestAKeyOfAnotherAlgorithmIsReadButChecksNothing(t *testing.T) {
 }
 
 func TestAlgorithmsAreNamedAsThePHPPackageNamesThem(t *testing.T) {
-	for _, name := range []string{"ES256", "EdDSA", "RS256"} {
+	for _, name := range []string{"ES256", "EdDSA", "RS256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
 		number, ok := AlgorithmNamed(name)
 		if !ok || AlgorithmName(number) != name {
 			t.Errorf("%s is %d, named %s", name, number, AlgorithmName(number))
@@ -206,6 +207,126 @@ func TestAlgorithmsAreNamedAsThePHPPackageNamesThem(t *testing.T) {
 	}
 	if _, ok := AlgorithmNamed("ES384"); ok {
 		t.Error("ES384 is named")
+	}
+	for name, number := range map[string]int64{"ML-DSA-44": -48, "ML-DSA-65": -49, "ML-DSA-87": -50} {
+		if got, _ := AlgorithmNamed(name); got != number {
+			t.Errorf("%s is %d, not %d", name, got, number)
+		}
+	}
+}
+
+func TestAnMLDSAKeyIsReadAtEachLevel(t *testing.T) {
+	for _, level := range []struct {
+		algorithm int64
+		pub, sig  int
+	}{{MLDSA44, 1312, 2420}, {MLDSA65, 1952, 3309}, {MLDSA87, 2592, 4627}} {
+		key := newKey(t, level.algorithm)
+		cose := key.cose(t)
+
+		parsed, err := ParsePublicKey(cose)
+		if err != nil || parsed.Algorithm != level.algorithm {
+			t.Fatalf("%s: %#v, %v", AlgorithmName(level.algorithm), parsed, err)
+		}
+		fields, _ := decodeAllCBOR(cose)
+		if kty, _ := fields.(cborMap).get(1); kty != int64(7) {
+			t.Errorf("%s: the key type is %#v", AlgorithmName(level.algorithm), kty)
+		}
+		if pub, _ := fields.(cborMap).get(-1); len(pub.([]byte)) != level.pub {
+			t.Errorf("%s: pub is %d bytes", AlgorithmName(level.algorithm), len(pub.([]byte)))
+		}
+		if signature := key.sign(t, []byte("data")); len(signature) != level.sig || !parsed.verify([]byte("data"), signature) {
+			t.Errorf("%s: a %d byte signature doesn't check", AlgorithmName(level.algorithm), len(signature))
+		}
+	}
+}
+
+func TestAnMLDSAKeyWhosePubIsntItsLevelsLengthIsRefused(t *testing.T) {
+	pub44 := newKey(t, MLDSA44).signer.Public().(*mldsa.PublicKey).Bytes()
+	pub65 := newKey(t, MLDSA65).signer.Public().(*mldsa.PublicKey).Bytes()
+
+	for name, cose := range map[string][]byte{
+		"an ML-DSA-65 key with a 44 pub": mldsaKey(mldsa.MLDSA65(), pub44),
+		"an ML-DSA-44 key with a 65 pub": mldsaKey(mldsa.MLDSA44(), pub65),
+		"an ML-DSA-87 key with a 65 pub": mldsaKey(mldsa.MLDSA87(), pub65),
+		"a short pub":                    mldsaKey(mldsa.MLDSA44(), pub44[:1311]),
+		"a long pub":                     mldsaKey(mldsa.MLDSA44(), append(slices.Clone(pub44), 0)),
+		"no pub":                         {0xa2, 0x01, 0x07, 0x03, 0x38, 0x2f},
+		"an OKP ML-DSA-44 key":           slices.Concat([]byte{0xa3, 0x01, 0x01, 0x03, 0x38, 0x2f, 0x20, 0x59, 0x05, 0x20}, pub44),
+	} {
+		if parsed, err := ParsePublicKey(cose); !errors.Is(err, errKey) {
+			t.Errorf("%s: %#v, %v", name, parsed, err)
+		}
+	}
+}
+
+func TestAnMLDSAKeyWhoseTypeOrAlgorithmIsTextIsRefused(t *testing.T) {
+	pub := newKey(t, MLDSA44).signer.Public().(*mldsa.PublicKey).Bytes()
+	header := []byte{0x59, byte(len(pub) >> 8), byte(len(pub))}
+
+	for name, cose := range map[string][]byte{
+		// kty "AKP", alg -48.
+		"kty as text": slices.Concat([]byte{0xa3, 0x01, 0x63, 'A', 'K', 'P', 0x03, 0x38, 0x2f, 0x20}, header, pub),
+		// kty 7, alg "-48".
+		"alg as text": slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, 0x63, '-', '4', '8', 0x20}, header, pub),
+	} {
+		if parsed, err := ParsePublicKey(cose); !errors.Is(err, errKey) {
+			t.Errorf("%s: %#v, %v", name, parsed, err)
+		}
+	}
+}
+
+func TestAnAKPKeyOfAnotherAlgorithmIsReadButChecksNothing(t *testing.T) {
+	// kty 7 with ES384's algorithm.
+	parsed, err := ParsePublicKey([]byte{0xa2, 0x01, 0x07, 0x03, 0x38, 0x22})
+	if err != nil || parsed.Algorithm != -35 {
+		t.Fatalf("%#v, %v", parsed, err)
+	}
+	if parsed.verify([]byte("data"), []byte("signature")) {
+		t.Fatal("it checks something")
+	}
+}
+
+func TestAnMLDSASignatureThatIsntPureWithAnEmptyContextIsRefused(t *testing.T) {
+	key := newKey(t, MLDSA65)
+	parsed, err := ParsePublicKey(key.cose(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := key.signer.(*mldsa.PrivateKey)
+
+	withContext, err := signer.Sign(nil, []byte("data"), &mldsa.Options{Context: "webauthn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.verify([]byte("data"), withContext) {
+		t.Error("a signature with a context checks")
+	}
+	// An ML-DSA-44 signature, by another key, isn't one of this level's.
+	if parsed.verify([]byte("data"), newKey(t, MLDSA44).sign(t, []byte("data"))) {
+		t.Error("another level's signature checks")
+	}
+	if parsed.verify([]byte("other data"), key.sign(t, []byte("data"))) {
+		t.Error("a signature over other data checks")
+	}
+}
+
+func TestAnMLDSAKeyIsntTakenUnlessListed(t *testing.T) {
+	parsed, err := ParsePublicKey(newKey(t, MLDSA44).cose(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rp := testParty()
+	if rp.Takes(parsed) {
+		t.Error("ES256 and EdDSA take ML-DSA-44")
+	}
+	rp.Algorithms = append(rp.Algorithms, MLDSA65)
+	if rp.Takes(parsed) {
+		t.Error("ML-DSA-65 takes ML-DSA-44")
+	}
+	rp.Algorithms = append(rp.Algorithms, MLDSA44)
+	if !rp.Takes(parsed) {
+		t.Error("ML-DSA-44 isn't taken where it's listed")
 	}
 }
 

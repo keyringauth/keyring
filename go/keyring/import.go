@@ -735,12 +735,13 @@ func passkeyRefusal(cfg Config, algorithm string, users []int64) string {
 	}
 	passkeys := fmt.Sprintf("%d imported %s signing with %s will be refused at sign in", len(users), noun, algorithm)
 	listed := slices.Contains(cfg.WebAuthn.Algorithms, algorithm)
+	_, known := webauthn.AlgorithmNamed(algorithm)
 
 	var why string
 	switch {
 	case listed && algorithm == "RS256":
 		why = "the RSA key is shorter than WebAuthn.MinimumRSABits allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey"
-	case !listed && slices.Contains([]string{"ES256", "EdDSA", "RS256"}, algorithm):
+	case !listed && known:
 		why = fmt.Sprintf("%s isn't in WebAuthn.Algorithms. Add %q to that list to keep them working, or their users will need to add a new passkey", algorithm, algorithm)
 	default:
 		why = "this server can't check those signatures, so their users will need to add a new passkey"

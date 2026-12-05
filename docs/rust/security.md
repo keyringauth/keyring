@@ -25,6 +25,7 @@
     - [Keys](#keys)
     - [Algorithms](#algorithms)
     - [Random Values](#random-values)
+    - [Post-Quantum](#post-quantum)
     - [Changing an Algorithm](#changing-an-algorithm)
     - [Peppering Passwords](#peppering-passwords)
 - [What a Request Costs](#what-a-request-costs)
@@ -193,12 +194,17 @@ Use the PHP side's `APP_KEY` when the two share a database.
 | SHA-256 | Device tokens, `sso` credential IDs. |
 | bcrypt, through Laravel for Rust | Passwords, reset tokens. |
 | ES256, RS256 (webauthn-rs-core) | Passkeys and security keys. |
+| ML-DSA-44, ML-DSA-65, ML-DSA-87 (`ml-dsa`, off by default) | Passkeys and security keys, when [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum) lists them. |
 | RS256, PS256, ES256, EdDSA (`rsa`, `p256`, `ed25519-dalek`) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
 
 ### Random Values
 
 Every random value comes from the operating system's generator, through the `getrandom` crate or Laravel for Rust's `str::random()`.
+
+### Post-Quantum
+
+As the [PHP docs](../security.md#post-quantum) say: turn on a hybrid key exchange (`X25519MLKEM768`) in your web server, load balancer or CDN, as Keyring never sees the connection; passkeys can use ML-DSA once [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum) lists it; the keyed hashes, tokens and codes already hold up; and single sign-on stays classical, as identity providers don't sign with ML-DSA yet.
 
 ### Changing an Algorithm
 
