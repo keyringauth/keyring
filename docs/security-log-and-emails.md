@@ -236,7 +236,6 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `email_change_reverted` | warning | An email change was undone. | |
 | `password_changed` | notice | The password was changed. | |
 | `password_reset` | notice | A reset completed. It cleared the account's [sign-in lockouts](security.md#rate-limiting). | `sign_in_locks_cleared` |
-| `password_outcome_unknown` | notice | Written only by the Rust crate and the Go module: a reset or change whose action they stopped at its deadline, so the password may have changed. This package has no deadline. | `via`: `reset` or `change` |
 | `protection_bypassed` | warning | [`Keyring::withoutProtection`](protected-changes.md#bypassing-protection) was used, by the signed-in user. | `reason` |
 | `clone_suspected` | critical | A passkey or security key's counter went backwards. | `name` |
 | `risk_step_up`, `risk_reauthenticate`, `risk_notified`, `risk_password_change` | notice | A risk action did something. `risk_password_change` holds the user until [they choose a new password](protected-changes.md#requiring-a-password-change). | `checkpoint`, `score`, `reasons` |
@@ -250,6 +249,8 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `impersonation_started` | notice | Someone signed in as another user. Logged on both accounts. See [Impersonation](impersonation.md#security-log-and-events). | `impersonator` and `user` (the two IDs), `role` (`impersonator` or `impersonated`) |
 | `impersonation_ended` | info | An impersonation ended. Logged on both accounts, or on the other alone once one is deleted. | `impersonator`, `user`, `role`, `reason` (`stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost`, `signed_out` or `failed`), `returned` |
 | `impersonation_refused` | warning | A start of an [impersonation](impersonation.md#security-log-and-events) was refused. Logged on the impersonator's account. | `reason` (an [`ImpersonationRefusal`](impersonation.md#from-your-own-code) value, such as `not_allowed`, or `not_found` for an ID nobody has), `user` (the ID asked for, cut to 64 characters) |
+
+The [Rust crate](rust/security-log-and-emails.md#entry-types) and the [Go module](go/security-log-and-emails.md#entry-types) also write `password_outcome_unknown` (notice, `meta.via`), for a reset or change whose action they stopped at its deadline. This package runs your action to the end, so it never writes one.
 
 A wrong password for an unknown account is logged as `factor_failed`, with no user. Form validation errors aren't logged.
 
