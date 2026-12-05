@@ -11,11 +11,13 @@ use Keyring\Changes\ReservedAddresses;
 use Keyring\Changes\ResetTokens;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\SingleSignOn;
 use Keyring\Models\Authenticator;
 use Keyring\Models\Device;
 use Keyring\Models\PasswordHold;
 use Keyring\Models\SignInChange;
 use Keyring\Sessions\Sessions;
+use Keyring\Sso\TokenRevocations;
 use Keyring\UserKeyring;
 
 /**
@@ -65,6 +67,10 @@ trait HasKeyring
             }
 
             $sessions->because(SessionEndReason::AccountDeleted, fn () => $sessions->registry()->revokeAll($user));
+            // Deleted in one query, so without each one's deleted event: a
+            // link's refresh token is revoked here instead.
+            $user->authenticators()->where('factor', SingleSignOn::KEY)->whereNotNull('secret')->get()
+                ->each(fn (Authenticator $link) => app(TokenRevocations::class)->revoke($link));
             $user->authenticators()->delete();
             $user->devices()->delete();
             Keyring::pendingChangeModel()::query()->ownedBy($user)->delete();

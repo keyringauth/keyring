@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Http\Request;
@@ -15,7 +14,6 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
-use Illuminate\Testing\TestResponse;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\SsoFailure;
 use Keyring\Enums\SsoFreshness;
@@ -25,7 +23,6 @@ use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Models\Authenticator;
 use Keyring\Sso\CallbackBindings;
-use Keyring\Sso\Identity;
 use Keyring\Sso\Providers\AppleProvider;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\User;
@@ -42,109 +39,6 @@ beforeEach(function () {
     reloadRoutes();
     $this->user = taylor();
 });
-
-/**
- * The binding cookies a response gave the browser, by name, as the browser
- * holds them.
- *
- * @return array<string, string>
- */
-function bindingCookies(TestResponse $response): array
-{
-    return collect($response->headers->getCookies())
-        ->filter(fn (SymfonyCookie $cookie) => str_contains($cookie->getName(), CallbackBindings::COOKIE.'_') && ! $cookie->isCleared())
-        ->mapWithKeys(fn (SymfonyCookie $cookie) => [$cookie->getName() => $response->getCookie($cookie->getName())->getValue()])
-        ->all();
-}
-
-/**
- * Cookies as the browser sends them back: encrypted, as the app gave them.
- *
- * @param  array<string, string>  $cookies
- * @return array<string, string>
- */
-function sentCookies(array $cookies): array
-{
-    return collect($cookies)->mapWithKeys(fn (string $value, string $name) => [
-        $name => encrypt(CookieValuePrefix::create($name, app('encrypter')->getKey()).$value, false),
-    ])->all();
-}
-
-/**
- * Click "Sign in with Apple": Apple's authorization URL, and the binding
- * cookie the browser was given.
- *
- * @return array{string, array<string, string>}
- */
-function startAtApple(): array
-{
-    Cookie::flushQueuedCookies();
-    $response = test()->get(route('keyring.sso.redirect', 'apple'))->assertRedirect();
-
-    return [$response->headers->get('Location'), bindingCookies($response)];
-}
-
-/**
- * Apple posting back what approve() or deny() gave, from a browser holding
- * these binding cookies and no others.
- *
- * @param  array<string, string>  $cookies
- */
-function postFromApple(string $callback, array $cookies): TestResponse
-{
-    parse_str((string) parse_url($callback, PHP_URL_QUERY), $fields);
-    Cookie::flushQueuedCookies();
-
-    return test()->call('POST', Str::before($callback, '?'), $fields, sentCookies($cookies));
-}
-
-/**
- * Follow the POST's 303 back to the callback, from a browser holding these
- * binding cookies and no others.
- *
- * @param  array<string, string>  $cookies
- */
-function continueFromApple(TestResponse $post, array $cookies, bool $json = false): TestResponse
-{
-    return resumeAt($post->assertStatus(303)->headers->get('Location'), $cookies, $json);
-}
-
-/**
- * @param  array<string, string>  $cookies
- */
-function resumeAt(string $url, array $cookies = [], bool $json = false): TestResponse
-{
-    Cookie::flushQueuedCookies();
-
-    return test()->call('GET', $url, [], sentCookies($cookies), [], $json ? ['HTTP_ACCEPT' => 'application/json'] : []);
-}
-
-/**
- * Sign in at Apple and come back through the POST, with the cookie the
- * browser was given: what the continuation answers.
- */
-function signInAtApple(FakeIdentityProvider $apple): TestResponse
-{
-    [$url, $cookie] = startAtApple();
-
-    return continueFromApple(postFromApple($apple->approve($url), $cookie), $cookie);
-}
-
-/**
- * Sign in with Apple through Keyring::sso() alone: who comes back.
- */
-function appleIdentity(FakeIdentityProvider $apple): Identity
-{
-    $url = Keyring::sso()->start('apple', 'login', SSO_CALLBACK);
-    $state = authorizationQuery($url)['state'];
-    $name = app(CallbackBindings::class)->cookieName($state);
-    $cookie = Cookie::queued($name)->getValue();
-    parse_str((string) parse_url($apple->approve($url), PHP_URL_QUERY), $fields);
-
-    $resume = Keyring::sso()->hold(Request::create(SSO_CALLBACK, 'POST', $fields, [$name => $cookie]), 'apple');
-
-    return Keyring::sso()->complete(Request::create($resume, 'GET', [], [$name => $cookie]), 'apple');
-}
 
 function linkApple(User $user): Authenticator
 {

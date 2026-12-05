@@ -103,6 +103,23 @@ class FakeIdentityProvider
     protected ?string $postedUser = null;
 
     /**
+     * The refresh tokens the fake Apple handed out, and those it was asked
+     * to revoke, in order.
+     *
+     * @var list<string>
+     */
+    public protected(set) array $refreshTokens = [];
+
+    /** @var list<string> */
+    public protected(set) array $revoked = [];
+
+    /**
+     * The status the fake Apple's revocation endpoint answers with, from
+     * failRevocation().
+     */
+    protected ?int $revocationFailure = null;
+
+    /**
      * How often Keyring has read its discovery document and its keys.
      */
     public protected(set) int $discoveryFetches = 0;
@@ -590,6 +607,17 @@ class FakeIdentityProvider
     }
 
     /**
+     * Have the fake Apple's revocation endpoint answer with this status,
+     * or, given null, revoke again.
+     */
+    public function failRevocation(?int $status = 503): static
+    {
+        $this->revocationFailure = $status;
+
+        return $this;
+    }
+
+    /**
      * Answer every request for metadata, keys or the user API with a 503.
      */
     public function down(): static
@@ -702,7 +730,7 @@ class FakeIdentityProvider
     }
 
     /**
-     * @return array{authorization_endpoint: string, token_endpoint: string, jwks_uri: string}
+     * @return array{authorization_endpoint: string, token_endpoint: string, jwks_uri: string, revocation_endpoint?: string}
      */
     protected function endpoints(): array
     {
@@ -719,6 +747,7 @@ class FakeIdentityProvider
                 'authorization_endpoint' => AppleProvider::ISSUER.'/auth/authorize',
                 'token_endpoint' => AppleProvider::ISSUER.'/auth/token',
                 'jwks_uri' => AppleProvider::ISSUER.'/auth/keys',
+                'revocation_endpoint' => AppleProvider::ISSUER.'/auth/revoke',
             ];
         }
 
@@ -741,6 +770,7 @@ class FakeIdentityProvider
 
         return match (true) {
             $url === $endpoints['token_endpoint'] => $this->token($request),
+            $url === ($endpoints['revocation_endpoint'] ?? null) => $this->revoke($request),
             $this->driver === 'github' && str_starts_with($url, GitHubProvider::API.'/') => $this->api($request, Str::after($url, GitHubProvider::API)),
             $this->driver !== 'github' && $url === rtrim($this->issuer, '/').'/.well-known/openid-configuration' => $this->discover(),
             $this->driver !== 'github' && $url === $endpoints['jwks_uri'] => $this->keySet(),
@@ -819,10 +849,15 @@ class FakeIdentityProvider
 
         $now = now()->getTimestamp();
 
+        if ($this->driver === 'apple') {
+            $this->refreshTokens[] = $refreshToken = 'fake-refresh-'.Str::random(32);
+        }
+
         return Http::response([
             'access_token' => $accessToken,
             'token_type' => 'Bearer',
             'expires_in' => 3600,
+            ...(isset($refreshToken) ? ['refresh_token' => $refreshToken] : []),
             'id_token' => $this->idToken([
                 'iss' => $this->tokenIssuer(),
                 'aud' => $grant['client_id'],
@@ -834,6 +869,28 @@ class FakeIdentityProvider
                 ...$this->user,
             ]),
         ]);
+    }
+
+    /**
+     * The fake Apple's revocation endpoint: it takes a token it handed out,
+     * for a client secret the team signed, and answers 200 even for one it
+     * doesn't know, as Apple does.
+     */
+    protected function revoke(Request $request): mixed
+    {
+        $data = $request->data();
+
+        if ($this->revocationFailure !== null) {
+            return Http::response(['error' => 'server_error'], $this->revocationFailure);
+        }
+
+        if (! is_string($data['client_secret'] ?? null) || ($data['client_id'] ?? null) !== self::CLIENT_ID || ! $this->signedByTeam($data['client_secret'], self::CLIENT_ID)) {
+            return Http::response(['error' => 'invalid_client'], 400);
+        }
+
+        $this->revoked[] = (string) ($data['token'] ?? '');
+
+        return Http::response();
     }
 
     /**

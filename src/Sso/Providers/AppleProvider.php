@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Keyring\Sso\Providers;
 
 use InvalidArgumentException;
+use Keyring\Contracts\RevokesTokens;
 use Keyring\Enums\SsoFailure;
 use Keyring\Enums\SsoFreshness;
 use Keyring\Exceptions\SsoFailed;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\Identity;
+use Keyring\Sso\Metadata;
 use OpenSSLAsymmetricKey;
 use ParagonIE\ConstantTime\Base64UrlSafe;
+use Throwable;
 
 /**
  * Sign in with Apple: OpenID Connect at appleid.apple.com, with what Apple
@@ -38,7 +41,7 @@ use ParagonIE\ConstantTime\Base64UrlSafe;
  * - The subject is the user's ID for the app's team, the same for every
  *   Services ID and app the team has.
  */
-class AppleProvider extends OidcProvider
+class AppleProvider extends OidcProvider implements RevokesTokens
 {
     public const string ISSUER = 'https://appleid.apple.com';
 
@@ -183,6 +186,7 @@ class AppleProvider extends OidcProvider
             authTime: $identity->authTime,
             amr: $identity->amr,
             acr: $identity->acr,
+            refreshToken: $identity->refreshToken,
             claims: [
                 ...$identity->claims,
                 'email_verified' => $this->emailVerified($identity->claims),
@@ -191,6 +195,31 @@ class AppleProvider extends OidcProvider
                 ...($user === null ? [] : ['user' => $user]),
             ],
         );
+    }
+
+    /**
+     * Revoke a refresh token at Apple's revocation endpoint, with a client
+     * secret signed for it, which ends what the user authorized: Apple asks
+     * for this when a user deletes their account.
+     */
+    public function revoke(#[\SensitiveParameter] string $refreshToken): void
+    {
+        $endpoint = $this->endpoint('revocation_endpoint');
+
+        try {
+            $response = Metadata::http()->asForm()->post($endpoint, [
+                'client_id' => $this->clientId(),
+                'client_secret' => $this->clientSecret(),
+                'token' => $refreshToken,
+                'token_type_hint' => 'refresh_token',
+            ]);
+        } catch (Throwable) {
+            throw SsoFailed::because(SsoFailure::Unavailable, "[{$this->name}]'s revocation endpoint could not be reached.");
+        }
+
+        if ($response->failed()) {
+            throw SsoFailed::because(SsoFailure::ProviderError, "[{$this->name}] refused to revoke the token ({$response->status()}).");
+        }
     }
 
     /**

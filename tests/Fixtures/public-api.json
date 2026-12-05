@@ -511,6 +511,15 @@
         "Keyring\\Contracts\\Responses\\VerifiedResponse": [
             "toResponse($request)"
         ],
+        "Keyring\\Contracts\\RevokesTokens": [
+            "authorizationUrl(Keyring\\Sso\\AuthorizationRequest $request): string",
+            "freshness(): Keyring\\Enums\\SsoFreshness",
+            "identify(Keyring\\Sso\\AuthorizationRequest $request, Illuminate\\Http\\Request $callback): Keyring\\Sso\\Identity",
+            "label(): string",
+            "name(): string",
+            "revoke(string $refreshToken): void",
+            "supportsReauthentication(): bool"
+        ],
         "Keyring\\Contracts\\SendsCodes": [
             "attested(Keyring\\Models\\Authenticator $authenticator): bool",
             "authenticators(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Illuminate\\Support\\Collection $stored): Illuminate\\Support\\Collection",

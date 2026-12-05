@@ -43,7 +43,7 @@ class OidcProvider extends OAuth2Provider
      * out of the server's own network (see mayFetch()). The authorization
      * endpoint is only where the user's browser goes.
      */
-    protected const array FETCHED_ENDPOINTS = ['token_endpoint', 'jwks_uri', 'userinfo_endpoint'];
+    protected const array FETCHED_ENDPOINTS = ['token_endpoint', 'jwks_uri', 'userinfo_endpoint', 'revocation_endpoint'];
 
     /**
      * Read once for each provider built, which is once per request.
@@ -356,6 +356,7 @@ class OidcProvider extends OAuth2Provider
             amr: is_array($claims['amr'] ?? null) ? array_values(array_filter($claims['amr'], is_string(...))) : [],
             acr: is_string($claims['acr'] ?? null) ? $claims['acr'] : null,
             claims: $claims,
+            refreshToken: is_string($tokens['refresh_token'] ?? null) && $tokens['refresh_token'] !== '' ? $tokens['refresh_token'] : null,
         );
     }
 
