@@ -63,7 +63,6 @@ These have nothing in the way, and aren't done yet:
 - **Tidying up after a deleted user**, as the `HasKeyring` trait's `deleted` listener does: signing them out with `account_deleted`, ending their reset links, and deleting their sign-in methods, devices and log entries. See [Protected Attributes and Users](#protected-attributes-and-users).
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
 - **MySQL.** The schema is checked against PHP's on SQLite and PostgreSQL only. On MySQL, Laravel for Go's timestamp columns are `datetime`, where PHP's are `timestamp`.
-- **The `Location` line in security emails.** See [Emails](#emails).
 
 And these have no counterpart, because there are no Eloquent models:
 
@@ -277,7 +276,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Emails
 
-- **Keyring's own emails** have the PHP package's lines without Laravel's notification layout, which Laravel for Go hasn't got, apart from the `Location` line, which isn't there yet: `Devices.Locator` places devices and feeds the risk signals, but a `SecurityNotice` has no location.
+- **Keyring's own emails** have the PHP package's lines without Laravel's notification layout, which Laravel for Go hasn't got. The `Location` line names a country in English only, as every line is: the PHP package names it in the email's language with `intl`. The table is the PHP package's English one, so the names match.
 - **Replacing one** is a function in `Notifications.Mail` or `Notifications.AccountMail` returning a `mail.Mailable`.
 - **Security emails are queued** after commit. **Account emails** (the reset link, the verification link and `already_registered`) are sent with the mailer in the background, never queued, as the PHP package sends them in the request: a reset token never sits in the jobs table.
 - **Subjects** are those of the Laravel the PHP package runs on: "Reset your password" and "Verify your email address". The Rust crate uses Laravel's older wording.
