@@ -308,6 +308,9 @@ type impersonatedNote struct {
 	owner     *account
 	settled   bool
 	announced bool
+	// left is whether another request ended the impersonation first, and
+	// hands the browser the session it goes on with.
+	left bool
 }
 
 // noteImpersonated notes that the request is the impersonator's, signed in
@@ -339,6 +342,32 @@ func noteImpersonationAnnounced(ctx context.Context) {
 		note.announced = true
 		note.mu.Unlock()
 	}
+}
+
+// noteImpersonationLeft notes that another request ended the
+// impersonation first, and hands the browser the session it goes on with,
+// as the PHP package's ReplacedSessions::LEFT: this request's session is
+// neither saved nor sent back (shouldSave), and its signed-out answer
+// doesn't clear the cache (signedOutHeaders).
+func noteImpersonationLeft(ctx context.Context) {
+	if note, ok := ctx.Value(impersonatedKey{}).(*impersonatedNote); ok {
+		note.mu.Lock()
+		note.left = true
+		note.mu.Unlock()
+	}
+}
+
+// impersonationLeft reports whether another request ended the
+// impersonation first (noteImpersonationLeft).
+func impersonationLeft(ctx context.Context) bool {
+	note, ok := ctx.Value(impersonatedKey{}).(*impersonatedNote)
+	if !ok {
+		return false
+	}
+	note.mu.Lock()
+	defer note.mu.Unlock()
+
+	return note.left
 }
 
 // impersonationNoted reports what Keyring noted of the impersonation the

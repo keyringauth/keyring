@@ -966,7 +966,8 @@ fn session_ended(request: &Request, reason: &str) -> laravel::Result<Response> {
     };
 
     // As on sign out: nothing the session cached stays in the browser.
-    Ok(respond::clear_site_data(
+    Ok(respond::clear_site_data_on_sign_out(
+        request,
         response.with("status", "signed-out"),
     ))
 }

@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
@@ -62,6 +63,7 @@ use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Sessions\Sessions;
 use Keyring\Sessions\Sweep;
+use Keyring\Support\KeyedHash;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\PlainFormRequest;
 use Keyring\Tests\Fixtures\User;
@@ -290,6 +292,26 @@ function cookiesOf(TestResponse $response): array
     $id = $response->getCookie(config('session.cookie'))->getValue();
 
     return [config('session.cookie') => $id, $id => $response->getCookie($id)->getValue()];
+}
+
+/**
+ * The browser's cookies from while impersonating, with another request
+ * of its having claimed the end of the impersonation $ago seconds ago, or
+ * the claim holding $claim.
+ *
+ * @return array<string, string>
+ */
+function endClaimedElsewhere(int $ago = 0, mixed $claim = null): array
+{
+    $during = cookiesOf(test()->get('/whoami')->assertOk());
+    $key = 'keyring:impersonation-ended:'.KeyedHash::make(KeyedHash::IMPERSONATION_ENDS, session(Impersonation::KEY)['handle']);
+
+    test()->travel(61)->minutes();
+    cache()->store(config('cache.limiter'))->add($key, $claim ?? now()->getTimestamp() - $ago, 86400);
+    test()->flushSession();
+    Auth::forgetGuards();
+
+    return $during;
 }
 
 describe('who may impersonate', function () {
@@ -625,7 +647,7 @@ describe('starting', function () {
             'status' => 'impersonation-started',
             'message' => Keyring::statusMessage('impersonation-started'),
             'redirect' => url('/dashboard'),
-        ])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+        ])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('goes to impersonation.redirect_url', function () {
@@ -935,7 +957,7 @@ describe('stopping', function () {
         stopImpersonating(json: true)->assertOk()->assertJson([
             'status' => 'impersonation-ended',
             'redirect' => url('/admin/users'),
-        ])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+        ])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('is a POST too, for a plain form', function () {
@@ -972,7 +994,7 @@ describe('stopping', function () {
         $own = impersonating();
         $meanwhile->call($this, $own);
 
-        stopImpersonating(json: true)->assertUnauthorized()->assertJson(['status' => 'signed-out']);
+        stopImpersonating(json: true)->assertUnauthorized()->assertJson(['status' => 'signed-out'])->assertHeader('Clear-Site-Data', '"cache", "storage"');
 
         expect(Auth::guard('web')->check())->toBeFalse()
             ->and(record($own)?->isActive(now()->getTimestamp()) ?? false)->toBeFalse();
@@ -1358,7 +1380,7 @@ describe('stopping', function () {
         $this->inertia()->post(route('keyring.impersonation.store', $this->user->getKey()))
             ->assertConflict()
             ->assertHeader('X-Inertia-Location', url('/dashboard'))
-            ->assertHeader('Clear-Site-Data', '"cache", "storage"')
+            ->assertHeader('Clear-Site-Data', '"storage"')
             ->assertSessionHas('status', 'impersonation-started');
 
         expect(Keyring::impersonating())->toBeTrue();
@@ -1366,7 +1388,7 @@ describe('stopping', function () {
         $this->inertia()->delete(route('keyring.impersonation.destroy'))
             ->assertConflict()
             ->assertHeader('X-Inertia-Location', url('/admin/users'))
-            ->assertHeader('Clear-Site-Data', '"cache", "storage"')
+            ->assertHeader('Clear-Site-Data', '"storage"')
             ->assertSessionHas('status', 'impersonation-ended');
 
         expect(Keyring::impersonating())->toBeFalse()
@@ -1403,7 +1425,7 @@ describe('ending by itself', function () {
 
         $this->travel(61)->minutes();
 
-        $this->get('/whoami')->assertRedirect('/dashboard')->assertSessionHas('status', 'impersonation-ended')->assertHeader('Clear-Site-Data');
+        $this->get('/whoami')->assertRedirect('/dashboard')->assertSessionHas('status', 'impersonation-ended')->assertHeader('Clear-Site-Data', '"storage"');
 
         expect(session(Sessions::KEY))->toBe(record($own)->replacedBy)
             ->and(record($impersonated)->revokedAt)->not->toBeNull()
@@ -1450,7 +1472,7 @@ describe('ending by itself', function () {
         impersonating();
         $this->travel(61)->minutes();
 
-        $this->getJson('/whoami')->assertConflict()->assertJson(['status' => 'impersonation-ended', 'redirect' => url('/dashboard')]);
+        $this->getJson('/whoami')->assertConflict()->assertJson(['status' => 'impersonation-ended', 'redirect' => url('/dashboard')])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('has an inertia visit load the page in full', function () {
@@ -1692,7 +1714,7 @@ describe('ending by itself', function () {
 
         app(Sessions::class)->signOutEverywhere($this->admin);
 
-        $this->get('/welcome?tab=news')->assertRedirect('/welcome?tab=news')->assertSessionHas('status', 'signed-out')->assertHeader('Clear-Site-Data');
+        $this->get('/welcome?tab=news')->assertRedirect('/welcome?tab=news')->assertSessionHas('status', 'signed-out')->assertHeader('Clear-Site-Data', '"cache", "storage"');
 
         expect(Auth::guard('web')->check())->toBeFalse()
             ->and(session()->has(Impersonation::KEY))->toBeFalse()
@@ -1815,6 +1837,102 @@ describe('two requests ending it', function () {
         expect($ended)->toHaveCount(1)
             ->and(SecurityEvent::query()->where('type', 'impersonation_ended')->count())->toBe(2);
     })->with(['database', 'cache']);
+
+    // Another of the browser's requests claimed the end just now, and is
+    // still on its way to giving the browser its session back. This one's
+    // answer may reach the browser after that one's, so it gives it no
+    // cookies of its own, and doesn't clear the cache, which Chromium waits
+    // on.
+    it('leaves the browser\'s session to the request that claimed the end just now', function (bool $json) {
+        onTheCookieDriver();
+        $own = impersonating();
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 2));
+        $lost = $json ? $lost->getJson('/whoami')->assertUnauthorized()->assertJson(['status' => 'signed-out']) : $lost->get('/whoami')->assertRedirect(route('login'));
+
+        $lost->assertHeader('Clear-Site-Data', '"storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->toBeNull()
+            ->and($lost->getCookie('XSRF-TOKEN'))->toBeNull()
+            ->and(record($own)->revokedAt)->toBeNull();
+    })->with(['json' => [true], 'a page visit' => [false]]);
+
+    // A browser that never got the other answer isn't left on a session
+    // that keeps ending.
+    it('signs out a copy sent long after the end was claimed, on a new session', function () {
+        onTheCookieDriver();
+        impersonating();
+
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 30))->getJson('/whoami')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->not->toBeNull()
+            ->and($lost->getCookie('XSRF-TOKEN'))->not->toBeNull();
+    });
+
+    // Laravel's StartSession sends its cookies whatever Keyring says, so
+    // the answer clears the cache too, as before.
+    it('signs out a request that lost the end just now as before with overlapping_requests off', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+        onTheCookieDriver();
+        impersonating();
+
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 2))->getJson('/whoami')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->not->toBeNull();
+    });
+
+    // Not a time a request could have claimed it at.
+    it('signs out a request that lost the end on a new session when the claim isn\'t a time', function (mixed $claim) {
+        onTheCookieDriver();
+        impersonating();
+
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(claim: $claim))->getJson('/whoami')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->not->toBeNull();
+    })->with([
+        'the claim of an older version' => [true],
+        'a word' => ['soon'],
+        'a minute ahead of the clock' => [fn () => now()->addMinutes(62)->getTimestamp()],
+    ]);
+
+    // Redis hands the time back as a string.
+    it('leaves the browser\'s session to the request that claimed the end just now on redis', function () {
+        if (! extension_loaded('redis')) {
+            getenv('KEYRING_REQUIRE_REDIS') ? $this->fail('The redis extension isn\'t loaded.') : $this->markTestSkipped('The redis extension isn\'t loaded.');
+        }
+
+        $prefix = 'keyring-test-'.bin2hex(random_bytes(6)).':';
+        config([
+            'database.redis.client' => 'phpredis',
+            'database.redis.options' => [],
+            'database.redis.limiter' => ['host' => env('REDIS_HOST', '127.0.0.1'), 'port' => (int) env('REDIS_PORT', 6379), 'database' => 0],
+            'cache.limiter' => 'limiter',
+            'cache.stores.limiter' => ['driver' => 'redis', 'connection' => 'limiter', 'prefix' => $prefix],
+        ]);
+
+        try {
+            Redis::connection('limiter')->ping();
+        } catch (Throwable) {
+            getenv('KEYRING_REQUIRE_REDIS') ? $this->fail('No Redis server.') : $this->markTestSkipped('No Redis server.');
+        }
+
+        try {
+            onTheCookieDriver();
+            impersonating();
+            $during = endClaimedElsewhere(ago: 2);
+
+            $lost = $this->withCredentials()->withCookies($during)->getJson('/whoami')->assertUnauthorized()
+                ->assertHeader('Clear-Site-Data', '"storage"');
+
+            expect($lost->getCookie(config('session.cookie')))->toBeNull();
+        } finally {
+            if (($keys = Redis::connection('limiter')->keys($prefix.'*')) !== []) {
+                Redis::connection('limiter')->del(...$keys);
+            }
+        }
+    });
 
     it('ends it once when two requests find it over together, and only one revokes it', function () {
         $ended = impersonationsEnded();
@@ -2089,6 +2207,94 @@ describe('signing out while impersonating', function () {
             ->and($this->user->fresh()->remember_token)->toBe('the users own')
             ->and(SecurityEvent::query()->where('type', 'impersonation_ended')->get()->pluck('meta.reason')->unique()->all())->toBe(['signed_out']);
     });
+
+    // A sign out signs out, whatever ended the impersonation on its way.
+    it('signs out rather than going back when the impersonation is over by the time the sign out arrives', function () {
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $this->postJson('/logout')->assertUnauthorized()->assertJson(['status' => 'signed-out'])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect(Auth::guard('web')->check())->toBeFalse()
+            ->and(record($own)->revokedAt)->not->toBeNull()
+            ->and(SecurityEvent::query()->where('type', 'impersonation_ended')->get()->pluck('meta.reason')->unique()->all())->toBe(['signed_out']);
+    });
+
+    // Another request of the browser's ended it just before, and went back
+    // to the admin: the browser may keep that one's session cookie, so the
+    // session it went back to ends too.
+    it('signs out the session another request went back to when the sign out loses the end to it', function () {
+        onTheCookieDriver();
+        impersonating();
+        $during = cookiesOf($this->get('/whoami')->assertOk());
+
+        $this->travel(61)->minutes();
+        $back = cookiesOf($this->get('/whoami')->assertRedirect('/dashboard'));
+        $returned = session(Sessions::KEY);
+
+        $this->flushSession();
+        Auth::forgetGuards();
+        $this->withCredentials()->withCookies($during)->postJson('/logout')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect(record($returned)->revokedAt)->not->toBeNull();
+
+        $this->flushSession();
+        Auth::forgetGuards();
+        $this->withCredentials()->withCookies($back)->getJson('/whoami')->assertUnauthorized();
+    });
+
+    // A stop claimed the end first, and is still going back: the sign out
+    // ends the admin's parked session wherever it has got to.
+    it('signs out when a stop claimed the end first', function () {
+        $own = impersonating();
+        cache()->store(config('cache.limiter'))->add('keyring:impersonation-ended:'.KeyedHash::make(KeyedHash::IMPERSONATION_ENDS, session(Impersonation::KEY)['handle']), now()->getTimestamp(), 86400);
+
+        $this->post('/logout')->assertRedirect('/');
+
+        expect(Auth::guard('web')->check())->toBeFalse()
+            ->and(record($own)->revokedAt)->not->toBeNull();
+    });
+
+    // Whatever is left of it: an impersonator who's gone, or a parked
+    // session the registry no longer has.
+    it('signs out a sign out that lost the end, whatever is left of the session it went back to', function (Closure $meanwhile) {
+        onTheCookieDriver();
+        $own = impersonating();
+        $during = endClaimedElsewhere(ago: 2);
+        $meanwhile->call($this, $own);
+
+        $this->withCredentials()->withCookies($during)->postJson('/logout')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect(Auth::guard('web')->check())->toBeFalse();
+    })->with([
+        'the admin was deleted' => [fn () => $this->admin->delete()],
+        'the parked session is gone' => [fn (string $own) => DB::table('keyring_sessions')->where('id', $own)->delete()],
+    ]);
+
+    it('signs out rather than going back on a route of the app\'s own in impersonation.sign_out_routes', function (mixed $routes, bool $signsOut) {
+        config(['keyring.impersonation.sign_out_routes' => $routes]);
+        Route::middleware(['web', 'auth'])->post('/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('my-logout');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->postJson('/my-logout');
+
+        $signsOut ? $answer->assertUnauthorized()->assertJson(['status' => 'signed-out']) : $answer->assertConflict()->assertJson(['status' => 'impersonation-ended']);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'listed' => [['my-logout'], true],
+        'listed by a pattern' => [['my-*'], true],
+        'not listed' => [[], false],
+        'not a list, from an old config' => ['my-logout', false],
+    ]);
 
     it('does the same for the app\'s own Auth::logout()', function () {
         Route::middleware(['web', 'auth'])->post('/my-logout', function () {

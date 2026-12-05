@@ -701,13 +701,13 @@ func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Respo
 	if k.continuesAsGuest(r) {
 		r.Session().Flash("status", "signed-out")
 
-		return signedOutHeaders(loadInFullOrRedirect(r, r.FullURL()))
+		return signedOutHeaders(r, loadInFullOrRedirect(r, r.FullURL()))
 	}
 
 	r.Session().Put("url.intended", intended)
 	login := k.loginURL(r)
 	if wantsJSON(r) {
-		return signedOutHeaders(web.JSON(struct {
+		return signedOutHeaders(r, web.JSON(struct {
 			Status   string `json:"status"`
 			Message  string `json:"message"`
 			Page     string `json:"page"`
@@ -715,15 +715,25 @@ func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Respo
 		}{"signed-out", signedOutMessage, "login", login}).WithStatus(http.StatusUnauthorized))
 	}
 
-	return signedOutHeaders(web.Redirect(login).With("status", "signed-out"))
+	return signedOutHeaders(r, web.Redirect(login).With("status", "signed-out"))
 }
 
 // signedOutHeaders are a signed-out answer's: nothing the session cached
 // left in the browser, and the answer itself kept by no cache, as
 // Keyring's own routes' answers aren't (SecurityHeaders). It answers any
 // route, the application's own too, and comes from no page of Keyring's.
-func signedOutHeaders(res *web.Response) *web.Response {
-	return clearSiteData(res).WithHeader("Cache-Control", "no-store, private")
+// One whose impersonation another request ended first clears only what the
+// browser stored, as the PHP package's clearSiteDataOnSignOut(): it signs
+// nothing out, as that request hands the browser its session, so it
+// mustn't be held back as an answer with "cache" is.
+func signedOutHeaders(r *web.Request, res *web.Response) *web.Response {
+	if impersonationLeft(r) {
+		res = clearSiteStorage(res)
+	} else {
+		res = clearSiteData(res)
+	}
+
+	return res.WithHeader("Cache-Control", "no-store, private")
 }
 
 // continuesAsGuest reports whether a signed-out request carries on as a
