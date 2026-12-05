@@ -245,6 +245,11 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 	owner := accountOf(k.config, user)
 	named := emailOf(user)
 
+	// One stopped early before this may have landed since.
+	if _, err := k.settleUnsettled(ctx, user); err != nil {
+		return nil, err
+	}
+
 	var accepted, transactional, stopped bool
 	var before, held, address string
 	var unreadable error
@@ -325,11 +330,16 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 		// An action stopped early may still save, so its link is used up
 		// while the lock is still held, whatever the request's context
 		// says by now.
+		// It's marked, so the next time Keyring loads the user it looks
+		// again (settleUnsettled).
 		if stopped {
 			settle, cancel := detached(ctx)
 			defer cancel()
 			if forgot := forgetResetToken(settle, address); forgot != nil {
 				laravel.Report(settle, forgot)
+			}
+			if err := markUnsettled(settle, owner, before, viaReset); err != nil {
+				laravel.Report(settle, err)
 			}
 		}
 

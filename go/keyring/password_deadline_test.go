@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +24,9 @@ import (
 // wherever it ran, and fails.
 
 // lateAction waits until its context ends and fails, and the write it
-// began lands only once land is closed, after Keyring has answered. With
+// began lands only once land is closed, after Keyring has answered, as a
+// statement the driver gave up on, or one made outside the transaction
+// holding the user's row, can. With
 // hangUp, it ends the request's context itself first, as a client going
 // away does. With armed, Keyring's next read of the user fails.
 type lateAction struct {
@@ -39,7 +42,9 @@ func (a lateAction) save(ctx context.Context, u *user) error {
 	}
 	go func() {
 		<-a.land
-		ctx := context.WithoutCancel(ctx)
+		// Outside the transaction holding the user's row, where there is
+		// one, which has rolled back by now.
+		ctx := db.Outside(context.WithoutCancel(ctx))
 		_, _ = db.Table("users").Where("id", "=", u.ID).Update(ctx, db.Values{"password": hashed, "updated_at": date.Now(ctx).UTC()})
 	}()
 	if a.hangUp != nil {
@@ -216,8 +221,11 @@ func TestAChangeStoppedAtItsDeadlineEndsWhatTheOldPasswordStarted(t *testing.T) 
 	if signedIn(t, elsewhere) {
 		t.Error("the other browser is still signed in")
 	}
-	if ended := endedFor(t, client, "password_changed"); ended != 1 {
-		t.Errorf("%d sessions ended for password_changed, want 1", ended)
+	// Both: once the write has landed, the next request looks again, and
+	// ends this one too, which it can't tell from one signed in with the
+	// old password (settleUnsettled).
+	if ended := endedFor(t, client, "password_changed"); ended != 2 {
+		t.Errorf("%d sessions ended for password_changed, want 2", ended)
 	}
 	if rows := resetRows(t, client); len(rows) != 0 {
 		t.Error("the reset link outlived a change that may have saved")
@@ -247,4 +255,53 @@ func TestAResetStoppedAtItsDeadlineUnderTheUsersRowLockStillSignsOut(t *testing.
 		t.Error("the write didn't roll back with the user's row lock")
 	}
 	assertSignedOutAfterReset(t, client, earlier)
+}
+
+// Signed out at the deadline, whoever knew the old password can sign in
+// with it again until the late write lands. What they start meanwhile goes
+// on the first request once it has, theirs included.
+func TestWhatTheOldPasswordStartsAfterAResetStoppedEarlyGoesOnceTheWriteLands(t *testing.T) {
+	land := make(chan struct{})
+	action := lateAction{land: land}
+	client, _ := changingEmails(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.ResetPasswords = true
+		cfg.Features.EmailChanges = true
+		cfg.Features.ManageAuthenticators = true
+	}).ResetPasswordsWith(action).ValidateEmailChangesWith(emailAction{}))
+	deadlineForTest(t)
+	id := createUser(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+
+	late := signedInBrowser(t, client, "Browser 2")
+	askFor(t, late, "intruder@example.test")
+	linkIdentityProvider(t, client, id)
+	now := client.Now().UTC().Truncate(time.Second)
+	if err := db.Table("keyring_devices").Insert(client.Context(), db.Values{
+		"id": "01kbz0000000000000000000aa", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"token_hash": strings.Repeat("a", 64), "first_seen_at": now, "last_seen_at": now,
+		"trusted_until": now.Add(24 * time.Hour), "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	landLate(t, client, land)
+	if signedIn(t, late) {
+		t.Error("the session signed in with the old password is still signed in")
+	}
+
+	if linked, _ := db.Table("keyring_authenticators").Where("factor", "=", "sso").Count(client.Context()); linked != 0 {
+		t.Error("the identity provider linked meanwhile is still linked")
+	}
+	for _, change := range changeRows(t, client) {
+		if change.CancelledAt == nil {
+			t.Error("the email change started meanwhile is still waiting")
+		}
+	}
+	if trusted, _ := db.Table("keyring_devices").WhereNotNull("trusted_until").Exists(client.Context()); trusted {
+		t.Error("the device trusted meanwhile is still trusted")
+	}
+	if open, _ := db.Table("keyring_sessions").WhereNull("revoked_at").Count(client.Context()); open != 0 {
+		t.Errorf("%d sessions are still open", open)
+	}
 }

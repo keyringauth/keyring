@@ -305,6 +305,13 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			wrote = failed == nil
 			ctx, cancelSettle := detached(ctx)
 			defer cancelSettle()
+			// Stopped early, it may still save: the next time Keyring loads
+			// the user, it looks again (settleUnsettled).
+			if stopped {
+				if err := markUnsettled(ctx, owner, checked, viaChange); err != nil {
+					laravel.Report(ctx, err)
+				}
+			}
 
 			// Read back last of all, under the hold, so what follows a save
 			// doesn't rest on a read once it's gone. One that fails doesn't
@@ -369,7 +376,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			// on.
 			ctx, cancel := detached(r)
 			defer cancel()
-			if also := k.takeFromOldPassword(ctx, recordOf(r), stored, signOutOthers); also != nil {
+			if also := k.takeFromOldPassword(ctx, recordOf(r), stored, signOutOthers, reasonPasswordChanged); also != nil {
 				laravel.Report(ctx, also)
 			}
 		}
@@ -430,7 +437,7 @@ func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOu
 	defer cancel()
 	var failures firstFailure
 
-	failures.note(ctx, k.takeFromOldPassword(ctx, recordOf(r), saved, signOutOthers))
+	failures.note(ctx, k.takeFromOldPassword(ctx, recordOf(r), saved, signOutOthers, reasonPasswordChanged))
 	failures.note(ctx, liftHold(ctx, owner, before))
 	failures.note(ctx, k.ClearAccount(ctx, saved))
 	failures.note(ctx, k.carryOnAs(r, saved))
@@ -442,7 +449,7 @@ func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOu
 // it: an email change waiting for confirmation, the reset links it could
 // have asked for, the devices it trusted, and the other sessions it signed
 // in, all but current, each tried whatever happened to the one before.
-func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, user *U, signOutOthers bool) error {
+func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, user *U, signOutOthers bool, reason endReason) error {
 	owner := accountOf(k.config, user)
 	var failures firstFailure
 
@@ -451,10 +458,10 @@ func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, us
 	failures.note(ctx, k.distrustDevices(ctx, owner, nil))
 
 	if signOutOthers {
-		_, err := k.signOutEverywhere(ctx, user, current, reasonPasswordChanged)
+		_, err := k.signOutEverywhere(ctx, user, current, reason)
 		failures.note(ctx, err)
 	} else {
-		_, err := revokeOthers(ctx, owner, current, reasonPasswordChanged, unixNow(ctx))
+		_, err := revokeOthers(ctx, owner, current, reason, unixNow(ctx))
 		failures.note(ctx, err)
 	}
 
