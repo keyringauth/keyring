@@ -15,6 +15,7 @@
     - [Devices](#devices)
     - [Sessions and the Registry](#sessions-and-the-registry)
     - [Impersonation](#impersonation)
+    - [Last Login Method](#last-login-method)
     - [Single Sign-On](#single-sign-on)
     - [Signing In From Your Own Routes](#signing-in-from-your-own-routes)
     - [Pages and Responses](#pages-and-responses)
@@ -208,6 +209,13 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Your own `auth.Logout` while impersonating** ends the impersonation and the parked session, as in the PHP package, and gives the user a new remember token, as `Auth::logout()` does. There's no `logoutCurrentDevice()`, so use Keyring's `POST /logout`.
 - **The claim that only one request ends an impersonation** is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
 - **`Impersonation.ShowInActivity`** is read by nothing yet, as there's no activity feed.
+
+### Last Login Method
+
+- **The cookie is left unencrypted by your application**, which adds `Keyring.UnencryptedCookies()` to the web group's `EncryptCookies` `Except`. The PHP package adds it to Laravel's `EncryptCookies::except()` itself, which Laravel for Go doesn't let a package do. Without it, the cookie is encrypted, the prop still works, and only the page's scripts can't read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted).
+- **`Keyring.RememberLastLoginMethodWhen`** takes the request, and one that panics is reported and counts as a no, where the PHP package's closure throws.
+- **`LastLoginMethod.Cookie` empty** is the default name, so there's no empty name to refuse. One that isn't a valid cookie name is reported at the first sign in, which goes ahead without the cookie.
+- **`Keyring.LastLoginMethod`** gives `""` for none, where the PHP package gives `null`. The login page's prop is still `null`.
 
 ### Single Sign-On
 

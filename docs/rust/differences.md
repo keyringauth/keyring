@@ -15,6 +15,7 @@
     - [Devices](#devices)
     - [Sessions and the Registry](#sessions-and-the-registry)
     - [Impersonation](#impersonation)
+    - [Last Login Method](#last-login-method)
     - [Single Sign-On](#single-sign-on)
     - [Signing In From Your Own Routes](#signing-in-from-your-own-routes)
     - [Pages and Responses](#pages-and-responses)
@@ -177,6 +178,13 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 - The claim that only one request ends an impersonation is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
 - The migration always runs, so there's no `MissingMigration`. A start whose session can't be saved has its record ended (`EndUnsavedSignIns`) rather than left for the sweep.
 - There's one user type, so an account outside Keyring's guard is never asked about.
+
+### Last Login Method
+
+- **The cookie is left unencrypted by your application**, which lists `last_login_method::unencrypted_cookies()` in `EncryptCookies::except`. The PHP package adds it to Laravel's `EncryptCookies::except()` itself, which Laravel for Rust doesn't let a package do. Without it, the cookie is encrypted, the prop still works, and only the page's scripts can't read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted).
+- **Whether to remember a sign in** is given to the provider (`remember_last_login_method_when()`), and one that fails returns an error, which is reported and counts as a no, where the PHP package's closure throws.
+- **Every primary factor of your own counts as one the login page offers**, as the crate's primary factors only ever start a sign in. The PHP package asks the factor's `startsLogin()`.
+- **An empty `last_login_method.cookie`** is reported at the first sign in, which goes ahead without the cookie, as the PHP package's cookie throws there.
 
 ### Single Sign-On
 

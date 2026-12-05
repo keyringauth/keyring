@@ -10,6 +10,7 @@
 - `Keyring::rememberLastLoginMethodWhen()` decides whether to set the cookie for a sign in, such as only with the user's consent. Given the request, the user and the method, anything but `true` sets nothing and takes back the cookie the browser has. A callback that throws is reported and counts as `false`.
 - The browser package has `lastLoginMethod()` and `isLastLoginMethod()`, from every entry point. They read the cookie in the browser. `LoginProps` has `lastLoginMethod`.
 - `keyring:install --feature` takes `last-login-method`.
+- The Rust crate and the Go module have it too, with the same cookie, prop and checks: `features.last_login_method` and the `last_login_method` section (`Features.LastLoginMethod` and `Config.LastLoginMethod` in Go), the provider's `remember_last_login_method_when()` (`Keyring.RememberLastLoginMethodWhen`, whose callback counts a panic as `false`), and `last_login_method::of()` and `forget()` (`Keyring.LastLoginMethod` and `ForgetLastLoginMethod`). Neither framework lets a package leave a cookie out of `EncryptCookies`, so an application lists the cookie there itself, with `last_login_method::unencrypted_cookies()` (`Keyring.UnencryptedCookies()`), as both starter kits now do; without it the cookie is encrypted and only the page's scripts can't read it. The contract suite turns the feature on in every contract app and checks the cookie and the prop. See [Rust's](docs/rust/last-login-method.md) and [Go's](docs/go/last-login-method.md) Last Login Method.
 
 ### Signing In
 
