@@ -15,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
+	"go.laravel.com/session"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
@@ -340,6 +343,31 @@ func TestApplesPostRoutes(t *testing.T) {
 			t.Errorf("set %v", set)
 		}
 	})
+	t.Run("leaving out a StartSession the application gave a config of its own", func(t *testing.T) {
+		apple := keyringtest.AppleIdentityProvider()
+		client := newApp(t, quick(apple.Register("apple")), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+				if !m.Web.Replace(&middleware.StartSession{Store: session.NewMemoryStore(2 * time.Hour)}) {
+					t.Fatal("no StartSession to replace")
+				}
+			}
+		}))
+		apple.Serve(t, client)
+		b := browser(client, "Apple")
+		b.GetJSON("/login").AssertOK()
+		if b.GetJSON("/login").Cookie(sessionCookie(client)) == nil {
+			t.Fatal("the application's own StartSession started no session")
+		}
+
+		for _, res := range []*webtest.Response{
+			client.NewBrowser().WithoutRedirects().Post("/auth/apple/callback", url.Values{"state": {"x"}}).AssertStatus(http.StatusSeeOther),
+			client.NewBrowser().WithHeader("Accept", "application/json").PostJSON("/auth/apple/notifications", apple.Notification(keyring.NotificationEmailEnabled, nil, nil)).AssertOK(),
+		} {
+			if set := res.Header.Values("Set-Cookie"); len(set) != 0 {
+				t.Errorf("set %v", set)
+			}
+		}
+	})
 	t.Run("answering 404 for a provider that gets back with a GET, and 405 for one that isn't configured", func(t *testing.T) {
 		client, _, _ := appleApp(t, keyringtest.NewFakeIdentityProvider("", "").Register("fake"))
 
@@ -466,6 +494,53 @@ func TestAppleComesBackToTheSameURLAfterADetour(t *testing.T) {
 
 		resumeAt(t, b, held(t, postFromApple(t, client, apple.Approve(authorize), cookie)), cookie).AssertOK().AssertJSONPath("status", "authenticated")
 	})
+	t.Run("keeping a redeemed key in the session only until request_for runs out", func(t *testing.T) {
+		client, apple, _ := appleApp(t, func(cfg *keyring.Config) {
+			cfg.ChangesMiddleware = []web.Middleware{keyring.RequireFreshVerification[user]{Within: 5 * time.Minute}}
+		})
+		createUser(t, client, "taylor@example.test")
+		b := browser(client, "Apple")
+		signIn(b, "taylor@example.test", password).AssertOK()
+		begun := b.PostJSON("/user/authenticators/sso", map[string]any{"provider": "apple", "password": password}).AssertOK()
+		authorize := begun.JSON[map[string]any]()["enrollment"].(map[string]any)["url"].(string)
+		cookie := bindingOf(t, begun)
+		client.Travel(6 * time.Minute)
+		defer client.TravelBack()
+		location := held(t, postFromApple(t, client, apple.Approve(authorize), cookie))
+		assertConfirmRequired(t, resumeAt(t, b, location, cookie))
+
+		// Ten minutes after it was redeemed, the key holds nothing, so the
+		// callback names no sign in at all, not one that expired.
+		client.Travel(16*time.Minute + time.Second)
+		resumeAt(t, b, location).AssertUnprocessable().
+			AssertJSONPath("errors.provider.0", "We couldn't sign you in with Apple. Please try again.")
+		if len(ssoRows(t, client)) != 0 {
+			t.Errorf("rows %v", ssoRows(t, client))
+		}
+	})
+	t.Run("forgetting a redeemed key when the user signs out and in again before coming back", func(t *testing.T) {
+		client, apple, _ := appleApp(t, func(cfg *keyring.Config) {
+			cfg.ChangesMiddleware = []web.Middleware{keyring.RequireFreshVerification[user]{Within: 5 * time.Minute}}
+		})
+		createUser(t, client, "taylor@example.test")
+		b := browser(client, "Apple")
+		signIn(b, "taylor@example.test", password).AssertOK()
+		begun := b.PostJSON("/user/authenticators/sso", map[string]any{"provider": "apple", "password": password}).AssertOK()
+		authorize := begun.JSON[map[string]any]()["enrollment"].(map[string]any)["url"].(string)
+		cookie := bindingOf(t, begun)
+		client.Travel(6 * time.Minute)
+		defer client.TravelBack()
+		location := held(t, postFromApple(t, client, apple.Approve(authorize), cookie))
+		assertConfirmRequired(t, resumeAt(t, b, location, cookie))
+
+		b.PostJSON("/logout", nil).AssertNoContent()
+		signIn(b, "taylor@example.test", password).AssertOK()
+
+		resumeAt(t, b, location).AssertUnprocessable()
+		if len(ssoRows(t, client)) != 0 {
+			t.Errorf("rows %v", ssoRows(t, client))
+		}
+	})
 	t.Run("signing in after a 429, at the same url", func(t *testing.T) {
 		client, apple, _ := appleApp(t, func(cfg *keyring.Config) { cfg.Limits.LoginOptions = 2 })
 		appleLink(t, client, createUser(t, client, "taylor@example.test"))
@@ -531,6 +606,17 @@ func appleIdentityOf(t testing.TB, apple *keyringtest.FakeIdentityProvider, conf
 }
 
 func TestWhoAppleSaysSignedIn(t *testing.T) {
+	t.Run("a sign in without an address, linked by the subject alone", func(t *testing.T) {
+		identity, _ := appleIdentityOf(t, keyringtest.AppleIdentityProvider().SignIn(map[string]any{"email": nil}))
+		if identity["subject"] != appleSubject || identity["email"] != nil || identity["emailVerified"] != false || identity["private"] != false {
+			t.Errorf("identity %v", identity)
+		}
+
+		client, apple, _ := appleApp(t)
+		apple.SignIn(map[string]any{"email": nil})
+		appleLink(t, client, createUser(t, client, "taylor@example.test"))
+		signInAtApple(t, client, apple, browser(client, "Apple")).AssertOK().AssertJSONPath("status", "authenticated")
+	})
 	t.Run("the subject, the address and, the first time only, the name", func(t *testing.T) {
 		apple := keyringtest.AppleIdentityProvider()
 		var first, second map[string]any
