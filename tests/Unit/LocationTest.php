@@ -8,11 +8,36 @@ use Keyring\Devices\HeaderLocator;
 use Keyring\Devices\Location;
 use Keyring\Testing\FakeLocator;
 
+/**
+ * Trust the proxy at 127.0.0.1, where Request::create() sends from, for
+ * the rest of the test.
+ */
+function trustingTheProxy(): void
+{
+    Request::setTrustedProxies(['127.0.0.1'], Request::HEADER_X_FORWARDED_FOR);
+}
+
+afterEach(function () {
+    Request::setTrustedProxies([], Request::HEADER_X_FORWARDED_FOR);
+});
+
 it('reads the headers it is told to, skipping unknowns', function () {
+    trustingTheProxy();
     $request = Request::create('/', server: ['HTTP_X_COUNTRY' => 'GB', 'HTTP_X_LAT' => '51.5', 'HTTP_CF_IPCOUNTRY' => 'XX']);
 
     expect(new HeaderLocator(['country' => 'X-Country', 'latitude' => 'X-Lat'])->locate($request))->toBe(['country' => 'GB', 'latitude' => 51.5])
         ->and(new HeaderLocator()->locate($request))->toBeNull();
+});
+
+it('places nothing from a request that didn\'t come through a trusted proxy', function () {
+    $request = Request::create('/', server: ['HTTP_CF_IPCOUNTRY' => 'GB', 'HTTP_CF_IPCITY' => 'Leeds']);
+
+    expect(new HeaderLocator()->locate($request))->toBeNull();
+
+    trustingTheProxy();
+
+    expect(new HeaderLocator()->locate($request))->toBe(['country' => 'GB', 'city' => 'Leeds'])
+        ->and(new HeaderLocator()->locate(Request::create('/', server: ['REMOTE_ADDR' => '203.0.113.9', 'HTTP_CF_IPCOUNTRY' => 'GB'])))->toBeNull();
 });
 
 it('locates each request once, however many times it is asked', function () {

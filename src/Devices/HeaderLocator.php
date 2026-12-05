@@ -8,9 +8,13 @@ use Illuminate\Http\Request;
 use Keyring\Contracts\LocatesIps;
 
 /**
- * Reads the location headers a proxy adds (Cloudflare's by default). Only
- * trust these when requests can't reach your app without going through
- * the proxy. Without such headers, locations are simply unknown.
+ * Reads the location headers a proxy adds (Cloudflare's by default), and
+ * only from a request that came through one of the app's trusted proxies
+ * (Laravel's TrustProxies): anyone can send these headers, so a request
+ * from anywhere else is placed nowhere. Even then, only trust them when
+ * requests can't reach your app without going through the proxy, and when
+ * the proxy sets them itself rather than passing on what a client sent.
+ * Without such headers, locations are simply unknown.
  *
  * Set "devices.locator" to this class, and for another proxy's headers
  * bind it with your own map:
@@ -34,6 +38,10 @@ class HeaderLocator implements LocatesIps
 
     public function locate(Request $request): ?array
     {
+        if (! $request->isFromTrustedProxy()) {
+            return null;
+        }
+
         $location = [];
 
         foreach ($this->headers as $field => $header) {
