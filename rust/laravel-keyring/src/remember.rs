@@ -144,6 +144,7 @@ pub(crate) async fn sync(
         &name,
         current,
         std::time::Duration::from_secs(minutes * 60),
+        true,
     );
 
     Ok(())

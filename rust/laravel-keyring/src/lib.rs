@@ -62,6 +62,7 @@ pub mod events;
 mod faked;
 pub mod http;
 pub mod impersonation;
+pub mod last_login_method;
 pub mod location;
 mod login;
 pub mod notifications;
@@ -93,7 +94,8 @@ mod verification;
 
 pub use self::actions::{
     AuthorizesEnrollment, AuthorizesImpersonation, AuthorizesSignIn, ChangesEmails,
-    CreatesNewUsers, Input, ResetsUserPasswords, SignsInAfterRegistering, UpdatesUserPasswords,
+    CreatesNewUsers, Input, RemembersLastLoginMethod, ResetsUserPasswords, SignsInAfterRegistering,
+    UpdatesUserPasswords,
 };
 pub use self::api::{
     Assurance, KeyringAuthenticator, RegisteredSession, SessionAssurance, Sessions, StepUp,

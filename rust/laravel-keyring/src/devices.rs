@@ -339,6 +339,7 @@ fn queue_cookie(
         &cookie_name(config),
         token,
         config.devices.cookie_lifetime,
+        true,
     );
 }
 
@@ -375,6 +376,7 @@ fn remember_browser(
         &cookies::name(None, BROWSER_COOKIE),
         laravel::crypt::encrypt_string(&proof)?,
         config.devices.cookie_lifetime,
+        true,
     );
 
     Ok(())
@@ -446,6 +448,7 @@ fn make(
         &name_for(config, app),
         token,
         config.devices.cookie_lifetime,
+        true,
         app,
     )
 }
