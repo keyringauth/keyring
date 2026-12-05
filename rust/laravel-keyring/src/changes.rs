@@ -1232,10 +1232,13 @@ where
             return Ok(Vec::new());
         };
 
-        // Ignoring the freeze, it only says whether this starts it over.
-        let destructive = ensure_may_lose(&account, &all, &[authenticator], true, config)
-            .await?
-            .unwrap_or(true);
+        // Ignoring the freeze, it only says whether this starts it over. One
+        // of a factor the application doesn't have can't say whether it was
+        // counted on, so it's taken to be, as the freeze fails closed.
+        let destructive = matches!(authenticator.factor, Factor::Other(_))
+            || ensure_may_lose(&account, &all, &[authenticator], true, config)
+                .await?
+                .unwrap_or(true);
         let (_, cascade) = left_after(&all, authenticator);
         let mut gone = vec![authenticator];
         gone.extend(cascade);

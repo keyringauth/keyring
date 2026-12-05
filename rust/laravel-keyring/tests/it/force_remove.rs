@@ -161,3 +161,39 @@ async fn every_one_of_a_factor_goes_or_every_one_the_user_has(
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn one_of_a_factor_the_application_doesnt_have_goes_as_one_it_counts_on(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (id, user) = taylor().await?;
+    let _notifications = notification::fake();
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'made-up', 'Unknown', 'unknown', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    totp(id, MORPH_CLASS).await?;
+
+    let removed = force_remove_authenticator(&user, &row).await?;
+
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].factor, "made-up");
+    assert_eq!(left(id).await?, ["totp"]);
+    assert_eq!(logged().await?, ["authenticator_removed"]);
+    assert!(
+        db::query!("SELECT changed_at FROM keyring_sign_in_changes")
+            .scalar::<laravel::time::Timestamp>()
+            .await?
+            .is_some()
+    );
+
+    Ok(())
+}
