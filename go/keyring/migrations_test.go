@@ -135,30 +135,29 @@ func TestNullableColumnsAreNullableAndTheRestArent(t *testing.T) {
 	}
 }
 
-// goOnly are the Go port's own migrations, which the PHP package has no
-// twin of.
-var goOnly = []string{"2026_12_03_000001_create_password_reset_tokens_table_if_missing"}
-
-func TestEveryPHPMigrationHasAGoTwin(t *testing.T) {
-	files, err := filepath.Glob("../../database/migrations/*.php")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("found no PHP migrations: %v", err)
+// Every migration in migrations/ is registered, under its file's name, and
+// nothing else is. The PHP package's suite checks that each of its
+// migrations has a twin there.
+func TestEveryMigrationIsRegisteredUnderItsFilesName(t *testing.T) {
+	files, err := filepath.Glob("migrations/*.go")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	var want, got []string
 	for _, file := range files {
-		want = append(want, strings.TrimSuffix(filepath.Base(file), ".php"))
+		if name := strings.TrimSuffix(filepath.Base(file), ".go"); name != "migrations" && !strings.HasSuffix(name, "_test") {
+			want = append(want, name)
+		}
 	}
 	for _, migration := range migrations.All {
-		if !slices.Contains(goOnly, migration.Name) {
-			got = append(got, migration.Name)
-		}
+		got = append(got, migration.Name)
 	}
 	slices.Sort(want)
 	slices.Sort(got)
 
-	if !slices.Equal(got, want) {
-		t.Errorf("the Go migrations are %v, want the PHP package's %v", got, want)
+	if len(want) == 0 || !slices.Equal(got, want) {
+		t.Errorf("migrations.All registers %v, want the files' %v", got, want)
 	}
 }
 
