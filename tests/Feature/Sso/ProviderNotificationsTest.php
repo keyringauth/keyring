@@ -234,6 +234,22 @@ it('answers 503 when Apple\'s keys can\'t be read, so Apple sends it again', fun
     Event::assertNotDispatched(ProviderNotified::class);
 });
 
+it('asks Apple once while it can\'t be read, however many notifications come', function () {
+    $this->apple->down();
+    $asked = fn () => $this->apple->discoveryFetches + $this->apple->keyFetches;
+
+    foreach (range(1, 3) as $stranger) {
+        notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED))->assertStatus(503);
+    }
+
+    expect($asked())->toBe(1);
+
+    $this->travel(Metadata::FAILURE_FOR + 1)->seconds();
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED))->assertStatus(503);
+
+    expect($asked())->toBe(2);
+});
+
 it('answers 503 to one naming a key Apple\'s keys were read for in the last minute, so Apple sends it again', function () {
     Event::fake([ProviderNotified::class]);
     $this->apple->signedWithUnpublishedKey();

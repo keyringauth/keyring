@@ -185,7 +185,7 @@ These are the defaults:
 
 - **`providers`** lists the providers by name. Names may only hold letters, digits, `-`, and `_`, or building the provider throws an `InvalidArgumentException`. The login page lists them in this order.
 - **`request_for`** is how long a user sent to a provider has to come back, as a [duration](configuration.md#durations). Each browser keeps up to five at once, and a newer one pushes out the oldest.
-- **`cache_for`** is how long discovery documents and signing keys are cached. A token signed with an unknown key makes Keyring fetch the keys again, at most once a minute per provider. Within that minute such a token can't be checked, so it fails as `unavailable`, and the user can try again shortly.
+- **`cache_for`** is how long discovery documents and signing keys are cached. A token signed with an unknown key makes Keyring fetch the keys again, at most once a minute per provider. Within that minute such a token can't be checked, so it fails as `unavailable`, and the user can try again shortly. A discovery document or key set that couldn't be read isn't asked for again for 30 seconds (`Metadata::FAILURE_FOR`), so while a provider is down each sign-in or notification fails at once rather than making a request of its own.
 - **`store`** is the cache store for them. `null` uses your default store.
 - **`cookie`** names the [binding cookie](sso-providers.md#how-the-callback-comes-back) of a provider that posts back, such as Apple. `null` is `sso_binding`, followed by part of the sign-in's state.
 

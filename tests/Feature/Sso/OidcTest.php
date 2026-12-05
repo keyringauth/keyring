@@ -431,6 +431,7 @@ it('refuses a name without a dot that doesn\'t resolve, and takes one that resol
     $idp->withDiscovery(['token_endpoint' => 'https://ip6-localhost/token']);
     expect(ssoFailure(fn () => ssoStart())[1])->toContain('names token_endpoint on a private or local address');
 
+    $this->travel(Metadata::FAILURE_FOR + 1)->seconds();
     $idp->withDiscovery(['token_endpoint' => 'https://sso/token']);
     expect(ssoStart())->toStartWith('https://idp.test/authorize?');
 });
@@ -498,28 +499,53 @@ it('lets an issuer on this machine name endpoints there', function () {
     expect(ssoComplete($idp->approve(ssoStart()))->issuer)->toBe('http://localhost:8080/realms/app');
 });
 
-it('keeps no discovery document it refuses, and asks again next time', function () {
+it('keeps no discovery document it refuses, and asks again once a failure has been remembered for a while', function () {
     $idp = new FakeIdentityProvider()->register();
     $idp->withDiscovery(['issuer' => 'https://evil.test']);
 
     expect(ssoFailure(fn () => ssoStart())[0])->toBe(SsoFailure::Unavailable)
-        ->and(ssoFailure(fn () => ssoStart())[0])->toBe(SsoFailure::Unavailable)
-        ->and($idp->discoveryFetches)->toBe(2);
+        ->and(ssoFailure(fn () => ssoStart()))->toBe([SsoFailure::Unavailable, 'Single sign-on failed (unavailable): [https://idp.test/.well-known/openid-configuration] could not be read in the last 30 seconds, so it isn\'t asked for again yet.'])
+        ->and($idp->discoveryFetches)->toBe(1);
 
+    $this->travel(Metadata::FAILURE_FOR + 1)->seconds();
     $idp->withDiscovery(['issuer' => 'https://idp.test']);
     ssoStart();
     ssoStart();
 
-    expect($idp->discoveryFetches)->toBe(3);
+    expect($idp->discoveryFetches)->toBe(2);
 });
 
-it('keeps no key set without a key in it, and asks again next time', function () {
+it('keeps no key set without a key in it, and asks again once a failure has been remembered for a while', function () {
     $idp = new FakeIdentityProvider()->register();
     Http::fake(['https://idp.test/other-keys' => Http::sequence()->push(['keys' => [1, 2]])->push(['keys' => $idp->jwks()])]);
     $idp->withDiscovery(['jwks_uri' => 'https://idp.test/other-keys']);
 
     expect(ssoFailure(fn () => ssoComplete($idp->approve(ssoStart())))[1])->toContain('did not list any keys')
-        ->and(ssoComplete($idp->approve(ssoStart()))->subject)->toBe('248289761001');
+        ->and(ssoFailure(fn () => ssoComplete($idp->approve(ssoStart())))[1])->toContain('could not be read in the last 30 seconds');
+
+    $this->travel(Metadata::FAILURE_FOR + 1)->seconds();
+
+    expect(ssoComplete($idp->approve(ssoStart()))->subject)->toBe('248289761001');
+});
+
+it('asks a provider that is down for its keys once every little while, not with every sign in', function () {
+    $idp = new FakeIdentityProvider()->register();
+    $urls = [ssoStart(), ssoStart(), ssoStart(), ssoStart()];
+    $idp->down();
+
+    expect(ssoFailure(fn () => ssoComplete($idp->approve($urls[0])))[0])->toBe(SsoFailure::Unavailable)
+        ->and(ssoFailure(fn () => ssoComplete($idp->approve($urls[1])))[0])->toBe(SsoFailure::Unavailable)
+        ->and($idp->keyFetches)->toBe(1);
+
+    $this->travel(Metadata::FAILURE_FOR - 1)->seconds();
+
+    expect(ssoFailure(fn () => ssoComplete($idp->approve($urls[2])))[0])->toBe(SsoFailure::Unavailable)
+        ->and($idp->keyFetches)->toBe(1);
+
+    $this->travel(2)->seconds();
+
+    expect(ssoFailure(fn () => ssoComplete($idp->approve($urls[3])))[0])->toBe(SsoFailure::Unavailable)
+        ->and($idp->keyFetches)->toBe(2);
 });
 
 it('refuses a sign in when the provider\'s keys can\'t be read', function (Closure $break, string $why) {
