@@ -306,10 +306,18 @@ where
         if wrote
             .as_ref()
             .is_err_and(|error| error.is::<sessions::OutOfTime>())
-            && let Err(also) =
-                unsettled::mark(&account, &checked, unsettled::Via::Change, None).await
         {
-            laravel::report(also);
+            if let Err(also) =
+                unsettled::mark(&account, &checked, unsettled::Via::Change, None).await
+            {
+                laravel::report(also);
+            }
+            // A first password it may still set is dated as one that was.
+            if checked.is_empty()
+                && let Err(also) = crate::changes::date_password(&account, true).await
+            {
+                laravel::report(also);
+            }
         }
         wrote?;
 
@@ -318,7 +326,8 @@ where
         if unsettled::marked(&account).await.unwrap_or(false)
             && let Ok(Some(saved)) = users.find(&user.auth_id()).await
             && hash_of(&saved) != checked
-            && let Err(also) = unsettled::settled_by(&account, &hash_of(&saved)).await
+            && let Err(also) =
+                unsettled::settled_by(&account, &hash_of(&saved), unsettled::Via::Change).await
         {
             laravel::report(also);
         }
@@ -627,7 +636,8 @@ where
         if saved
             && wrote.is_ok()
             && let Some(after) = &after
-            && let Err(also) = unsettled::settled_by(&account, &hash_of(after)).await
+            && let Err(also) =
+                unsettled::settled_by(&account, &hash_of(after), unsettled::Via::Reset).await
         {
             laravel::report(also);
         }

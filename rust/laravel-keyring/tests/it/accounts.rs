@@ -592,8 +592,9 @@ fn saving_late() -> Application {
 pub(crate) async fn land(lands: &Notify, id: i64) -> laravel::Result<()> {
     let password = || async {
         db::query!("SELECT password FROM users WHERE id = {id}")
-            .scalar::<String>()
+            .scalar::<Option<String>>()
             .await
+            .map(Option::flatten)
     };
     let before = password().await?;
     lands.notify_one();
@@ -1243,13 +1244,10 @@ async fn logged_times(kind: &str) -> laravel::Result<usize> {
         .count())
 }
 
-// A second change stopped later adds to the account's mark without making
-// it last any longer: once it has run out, a late write doesn't run a
-// second pass.
+// A second change stopped on the same password renews the account's mark:
+// nothing has landed since, so it lasts from the later stop.
 #[laravel::test(app = changing_late_twice)]
-async fn a_mark_keeps_its_first_expiry_when_another_stop_adds_to_it(
-    app: Application,
-) -> laravel::Result<()> {
+async fn a_stop_on_the_same_password_renews_the_mark(app: Application) -> laravel::Result<()> {
     let day = Duration::from_secs(24 * 60 * 60);
     let id = user(EMAIL).await?;
     let mut first = Browser::new(&app, "Browser 1");
@@ -1267,7 +1265,7 @@ async fn a_mark_keeps_its_first_expiry_when_another_stop_adds_to_it(
         .await
         .assert_server_error();
 
-    // Past the first stop's 30 days, `sessions.absolute`.
+    // Past the first stop's 30 days, `sessions.absolute`, not the second's.
     app.travel(day * 15);
     TWICE_LANDS.notify_waiters();
     land(&TWICE_LANDS, id).await?;
@@ -1276,7 +1274,7 @@ async fn a_mark_keeps_its_first_expiry_when_another_stop_adds_to_it(
         .await
         .assert_ok();
 
-    assert_eq!(logged_times("password_changed").await?, 0);
+    assert_eq!(logged_times("password_changed").await?, 1);
 
     Ok(())
 }
@@ -1394,6 +1392,182 @@ async fn a_password_hashed_again_as_it_signs_in_doesnt_settle_a_mark(
     assert_ne!(stored.as_deref(), Some(PASSWORD_TO_REHASH));
     assert!(browser.signed_in().await);
     assert_eq!(logged_times("password_reset").await?, 0);
+
+    Ok(())
+}
+
+static EXPIRY_LANDS: Notify = Notify::const_new();
+static EXPIRY_RETRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A change action whose first write lands late, and whose retry goes
+/// through at once.
+struct ChangeLateThenAtOnce;
+
+impl UpdatesUserPasswords<User> for ChangeLateThenAtOnce {
+    async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
+        if EXPIRY_RETRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Accounts.update(user, input).await;
+        }
+
+        SavesLate(&EXPIRY_LANDS).save(user).await
+    }
+}
+
+fn retrying_much_later() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.update_passwords = true,
+        |provider| provider.update_user_passwords_using(ChangeLateThenAtOnce),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// A change that goes through after one was stopped moves the mark on
+// without making it last any longer: once it has run out, a late write
+// doesn't run a second pass.
+#[laravel::test(app = retrying_much_later)]
+async fn a_retry_that_goes_through_keeps_the_marks_first_expiry(
+    app: Application,
+) -> laravel::Result<()> {
+    let day = Duration::from_secs(24 * 60 * 60);
+    let id = user(EMAIL).await?;
+    let mut first = Browser::new(&app, "Browser 1");
+    first.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    first
+        .put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    app.travel(day * 20);
+    let mut second = Browser::new(&app, "Browser 2");
+    second.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    second
+        .put(
+            "/user/password",
+            change_form(PASSWORD, "a second choice of password"),
+        )
+        .await
+        .assert_ok();
+
+    // Past the first stop's 30 days, `sessions.absolute`.
+    app.travel(day * 15);
+    land(&EXPIRY_LANDS, id).await?;
+    Browser::new(&app, "Browser 3")
+        .sign_in(EMAIL, NEW_PASSWORD)
+        .await
+        .assert_ok();
+
+    assert_eq!(logged_times("password_changed").await?, 1);
+
+    Ok(())
+}
+
+static THROUGH_LANDS: Notify = Notify::const_new();
+
+fn resetting_late_then_changing() -> Application {
+    let app = support::configure_with(
+        |keyring| {
+            keyring.features.reset_passwords = true;
+            keyring.features.update_passwords = true;
+        },
+        |provider| {
+            provider
+                .reset_user_passwords_using(SavesLate(&THROUGH_LANDS))
+                .update_user_passwords_using(Accounts)
+        },
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// A change that goes through doesn't take a stopped reset's place: once the
+// reset's late write lands, the identity providers linked since go.
+#[laravel::test(app = resetting_late_then_changing)]
+async fn a_change_that_goes_through_keeps_a_stopped_resets_second_pass(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    let mut here = Browser::new(&app, "Browser 2");
+    here.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    here.put(
+        "/user/password",
+        change_form(PASSWORD, "a second choice of password"),
+    )
+    .await
+    .assert_ok();
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ('linked', {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    land(&THROUGH_LANDS, id).await?;
+    assert!(!here.signed_in().await);
+
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(0));
+
+    Ok(())
+}
+
+static FIRST_LANDS: Notify = Notify::const_new();
+
+fn setting_a_first_password_late() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.update_passwords = true,
+        |provider| provider.update_user_passwords_using(SavesLate(&FIRST_LANDS)),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// A first password a change stopped early may still set is dated as one set
+// from a session: it isn't established until it's had a while.
+#[laravel::test(app = setting_a_first_password_late)]
+async fn a_first_password_a_change_stopped_early_may_still_set_is_dated(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = support::user_without_password(EMAIL).await?;
+    let mut key = support::passkey::VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+    browser
+        .post(
+            "/login/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    browser
+        .put(
+            "/user/password",
+            json!({ "password": NEW_PASSWORD, "password_confirmation": NEW_PASSWORD }),
+        )
+        .await
+        .assert_server_error();
+    land(&FIRST_LANDS, id).await?;
+
+    let set_at = db::query!("SELECT password_set_at FROM keyring_sign_in_changes")
+        .scalar::<Option<laravel::time::Timestamp>>()
+        .await?
+        .flatten();
+    assert!(set_at.is_some());
 
     Ok(())
 }
