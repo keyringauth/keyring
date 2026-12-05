@@ -11,6 +11,12 @@
  * the account to sign in as, and gets back the callback the browser would
  * be sent to. Asked with response_mode=form_post, that's what it would post
  * there, in the query string, for the test to post.
+ *
+ * Under /apple it's a stand-in for Sign in with Apple, which each app
+ * configures with its "apple" driver as "contract-apple", at that issuer:
+ * no PKCE, a client secret the app signs with the key in
+ * KEYRING_CONTRACT_APPLE_KEY, which it checks, Apple's scopes and form
+ * post, and server-to-server notifications signed with its key.
  */
 
 export const CLIENT_ID = 'keyring-contract'
@@ -22,6 +28,20 @@ export const PROVIDER = 'contract'
  * (response_mode=form_post), as Apple does.
  */
 export const POSTING_PROVIDER = 'contract-post'
+
+/** The stand-in for Sign in with Apple, at appleIssuer(). */
+export const APPLE_PROVIDER = 'contract-apple'
+/** Its Services ID, the app's client ID. */
+export const APPLE_CLIENT_ID = 'com.keyring.contract.web'
+/** The primary App ID's bundle ID, in the app's notification_audiences. */
+export const APPLE_APP_ID = 'com.keyring.contract'
+export const APPLE_TEAM_ID = 'CONTRACT01'
+export const APPLE_KEY_ID = 'CONTRACTK1'
+
+/** The stand-in for Apple's issuer, such as http://127.0.0.1:43210/apple. */
+export function appleIssuer(): string {
+  return `${issuer()}/apple`
+}
 
 /** The provider's issuer, such as http://127.0.0.1:43210. */
 export function issuer(): string {
@@ -63,6 +83,9 @@ interface Grant {
 const grants = new Map<string, Grant>()
 let keys: { signing: CryptoKey, jwk: JsonWebKey } | null = null
 
+/** The stand-in for Apple: whether its keys answer a 503, and the refresh tokens it gave and was asked to revoke. */
+export const apple = { keysDown: false, refreshTokens: [] as string[], revoked: [] as string[] }
+
 async function signingKey() {
   if (keys === null) {
     const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
@@ -78,9 +101,9 @@ function base64url(bytes: Uint8Array | string): string {
   return Buffer.from(bytes).toString('base64url')
 }
 
-async function sign(claims: Record<string, unknown>): Promise<string> {
-  const { signing } = await signingKey()
-  const header = base64url(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: 'contract-1' }))
+async function sign(claims: Record<string, unknown>, kid = 'contract-1', key?: CryptoKey): Promise<string> {
+  const signing = key ?? (await signingKey()).signing
+  const header = base64url(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid }))
   const payload = base64url(JSON.stringify(claims))
   const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signing, new TextEncoder().encode(`${header}.${payload}`))
 
@@ -121,6 +144,65 @@ async function token(request: Request): Promise<Response> {
   return json({ access_token: crypto.randomUUID(), token_type: 'Bearer', expires_in: 300, id_token: await sign(grant.claims) })
 }
 
+/**
+ * Whether the app signed this client secret as Apple asks: an ES256 JWT
+ * with the team's key ID, from the team, for the Services ID, for Apple,
+ * current, and signed with the key in KEYRING_CONTRACT_APPLE_KEY.
+ */
+async function appleSecret(secret: string | null): Promise<boolean> {
+  const [header, payload, signature] = (secret ?? '').split('.')
+  const path = process.env.KEYRING_CONTRACT_APPLE_KEY
+
+  if (header === undefined || payload === undefined || signature === undefined || !path) {
+    return false
+  }
+
+  const { createPrivateKey, createPublicKey, verify } = await import('node:crypto')
+  const key = createPublicKey(createPrivateKey(await Bun.file(path).text()))
+  const signed = verify('sha256', Buffer.from(`${header}.${payload}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url'))
+  const head = JSON.parse(Buffer.from(header, 'base64url').toString())
+  const claims = JSON.parse(Buffer.from(payload, 'base64url').toString())
+  const now = Math.floor(Date.now() / 1000)
+
+  return signed && head.alg === 'ES256' && head.kid === APPLE_KEY_ID && claims.iss === APPLE_TEAM_ID
+    && claims.sub === APPLE_CLIENT_ID && claims.aud === appleIssuer() && claims.exp > now - 3600 && claims.iat <= now + 3600
+}
+
+/** Apple's token endpoint: the secret in the form, and no PKCE verifier. */
+async function appleToken(request: Request): Promise<Response> {
+  const form = new URLSearchParams(await request.text())
+
+  if (form.get('client_id') !== APPLE_CLIENT_ID || !(await appleSecret(form.get('client_secret')))) {
+    return json({ error: 'invalid_client' }, 400)
+  }
+
+  const grant = grants.get(form.get('code') ?? '')
+
+  if (form.get('grant_type') !== 'authorization_code' || grant === undefined || grant.used
+    || grant.redirectUri !== form.get('redirect_uri') || grant.challenge !== '' || form.has('code_verifier')) {
+    return json({ error: 'invalid_grant' }, 400)
+  }
+
+  grant.used = true
+  const refresh = `contract-refresh-${crypto.randomUUID()}`
+  apple.refreshTokens.push(refresh)
+
+  return json({ access_token: crypto.randomUUID(), token_type: 'Bearer', expires_in: 3600, refresh_token: refresh, id_token: await sign(grant.claims) })
+}
+
+/** Apple's revocation endpoint. */
+async function appleRevoke(request: Request): Promise<Response> {
+  const form = new URLSearchParams(await request.text())
+
+  if (form.get('client_id') !== APPLE_CLIENT_ID || !(await appleSecret(form.get('client_secret')))) {
+    return json({ error: 'invalid_client' }, 400)
+  }
+
+  apple.revoked.push(form.get('token') ?? '')
+
+  return new Response(null, { status: 200 })
+}
+
 /** Start the provider on its port. */
 export function serve(): void {
   const url = new URL(issuer())
@@ -153,6 +235,36 @@ export function serve(): void {
 
       if (request.method === 'POST' && path === '/token') {
         return token(request)
+      }
+
+      if (request.method === 'GET' && path === '/apple/.well-known/openid-configuration') {
+        return json({
+          issuer: appleIssuer(),
+          authorization_endpoint: `${appleIssuer()}/auth/authorize`,
+          token_endpoint: `${appleIssuer()}/auth/token`,
+          revocation_endpoint: `${appleIssuer()}/auth/revoke`,
+          jwks_uri: `${appleIssuer()}/auth/keys`,
+          response_types_supported: ['code'],
+          response_modes_supported: ['query', 'fragment', 'form_post'],
+          subject_types_supported: ['pairwise'],
+          id_token_signing_alg_values_supported: ['ES256'],
+          scopes_supported: ['openid', 'email', 'name'],
+          token_endpoint_auth_methods_supported: ['client_secret_post'],
+        })
+      }
+
+      if (request.method === 'GET' && path === '/apple/auth/keys') {
+        return apple.keysDown
+          ? json({ error: 'unavailable' }, 503)
+          : json({ keys: [{ ...(await signingKey()).jwk, kid: 'contract-1', alg: 'ES256', use: 'sig' }] })
+      }
+
+      if (request.method === 'POST' && path === '/apple/auth/token') {
+        return appleToken(request)
+      }
+
+      if (request.method === 'POST' && path === '/apple/auth/revoke') {
+        return appleRevoke(request)
       }
 
       return json({ error: 'not_found' }, 404)
@@ -221,4 +333,108 @@ export function signIn(authorizeUrl: string, account: Account): string {
   callback.search = new URLSearchParams({ code, state, iss: issuer() }).toString()
 
   return callback.pathname + callback.search
+}
+
+/** Who signs in at the stand-in for Apple. */
+export interface AppleAccount {
+  subject: string
+  /** Left out, the ID token has no address. */
+  email?: string
+  /**
+   * What Apple posts as "user" on the user's first sign in with the app:
+   * their name, and the address they chose to share.
+   */
+  user?: { name?: { firstName?: string, lastName?: string }, email?: string }
+  /** Seconds the browser's clock runs ahead, so the token is current there. */
+  clock?: number
+}
+
+/**
+ * Sign in at the stand-in for Apple from the URL an app sent the browser
+ * to, and answer with what Apple would post back: the callback's path, and
+ * its fields. The URL has to be a request Keyring makes of Apple: a code
+ * flow for the Services ID, with Apple's scopes, a form post, state and a
+ * nonce, and no PKCE.
+ */
+export function signInWithApple(authorizeUrl: string, account: AppleAccount): { path: string, fields: Record<string, string> } {
+  const url = new URL(authorizeUrl)
+  const query = url.searchParams
+  const redirectUri = query.get('redirect_uri') ?? ''
+  const state = query.get('state') ?? ''
+
+  if (url.origin + url.pathname !== `${appleIssuer()}/auth/authorize`) {
+    throw new Error(`The app sent the browser to ${url.origin + url.pathname}, not Apple.`)
+  }
+
+  for (const [key, expected] of [['response_type', 'code'], ['client_id', APPLE_CLIENT_ID], ['response_mode', 'form_post'], ['scope', 'name email']]) {
+    if (query.get(key) !== expected) {
+      throw new Error(`The authorization request's ${key} is ${query.get(key)}, not ${expected}.`)
+    }
+  }
+
+  if (state === '' || !query.get('nonce') || query.has('code_challenge') || query.has('code_challenge_method')) {
+    throw new Error('The authorization request has no state or nonce, or a PKCE challenge Apple doesn\'t take.')
+  }
+
+  const now = Math.floor(Date.now() / 1000) + (account.clock ?? 0)
+  const code = crypto.randomUUID()
+
+  grants.set(code, {
+    redirectUri,
+    challenge: '',
+    used: false,
+    claims: {
+      iss: appleIssuer(),
+      aud: APPLE_CLIENT_ID,
+      exp: now + 600,
+      iat: now,
+      sub: account.subject,
+      nonce: query.get('nonce'),
+      c_hash: base64url(crypto.getRandomValues(new Uint8Array(16))),
+      ...(account.email === undefined ? {} : { email: account.email, email_verified: 'true', is_private_email: 'false' }),
+      auth_time: now - 60,
+      nonce_supported: true,
+    },
+  })
+
+  return {
+    path: new URL(redirectUri).pathname,
+    fields: { code, state, ...(account.user === undefined ? {} : { user: JSON.stringify(account.user) }) },
+  }
+}
+
+/** How a notification from the stand-in for Apple is made. */
+export interface AppleNotification {
+  /** The user it's about. */
+  subject: string
+  /** Its "aud": the Services ID by default. */
+  audience?: string
+  /** When it happened, in milliseconds, as Apple sends it: now by default. */
+  eventTime?: number
+  /** The key ID it names: the published key's by default. */
+  kid?: string
+  /** Signed with a key nobody published. */
+  forged?: boolean
+}
+
+/**
+ * A server-to-server notification from the stand-in for Apple, as the body
+ * Apple posts: {"payload": "<JWT>"}, signed as its ID tokens are, issued
+ * now, with the event in "events", a JSON string.
+ */
+export async function appleNotification(type: string, notification: AppleNotification): Promise<{ payload: string }> {
+  const now = Math.floor(Date.now() / 1000)
+  const forger = notification.forged
+    ? (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])).privateKey
+    : undefined
+
+  const payload = await sign({
+    iss: appleIssuer(),
+    aud: notification.audience ?? APPLE_CLIENT_ID,
+    iat: now,
+    jti: crypto.randomUUID(),
+    events: JSON.stringify({ type, sub: notification.subject, event_time: notification.eventTime ?? Date.now() }),
+  }, notification.kid, forger)
+
+  return { payload }
 }

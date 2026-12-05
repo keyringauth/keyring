@@ -138,8 +138,9 @@ class ContractServiceProvider extends ServiceProvider
         }
 
         // The fake identity provider the suite serves (contract/src/idp.ts),
-        // as an OpenID Connect provider named "contract", and again as
-        // "contract-post", which posts the user back.
+        // as an OpenID Connect provider named "contract", again as
+        // "contract-post", which posts the user back, and its stand-in for
+        // Apple as "contract-apple".
         if (is_string($idp = getenv('KEYRING_CONTRACT_IDP')) && $idp !== '') {
             config(['keyring.sso.providers' => [
                 'contract' => [
@@ -158,6 +159,20 @@ class ContractServiceProvider extends ServiceProvider
                     'client_secret' => 'contract-secret',
                 ],
             ]]);
+
+            // Its stand-in for Apple, with Keyring's own driver, signing
+            // its client secrets with the key bin/run-php made.
+            if (is_string($key = getenv('KEYRING_CONTRACT_APPLE_KEY')) && $key !== '') {
+                config(['keyring.sso.providers.contract-apple' => [
+                    'driver' => 'apple',
+                    'issuer' => $idp.'/apple',
+                    'client_id' => 'com.keyring.contract.web',
+                    'team_id' => 'CONTRACT01',
+                    'key_id' => 'CONTRACTK1',
+                    'private_key' => $key,
+                    'notification_audiences' => ['com.keyring.contract'],
+                ]]);
+            }
         }
     }
 

@@ -7,7 +7,7 @@
 #
 # Starts the contract app in workbench/ with PHP's built-in server, on a
 # free port of 127.0.0.1 and a SQLite file of its own in a temporary
-# directory, waits for it, runs `bun test` against it, and stops it. Needs `composer install` and `bun install` in contract/ first.
+# directory, waits for it, runs `bun test` against it, and stops it. Needs `composer install`, `bun install` in contract/ first, and openssl (to make a key for the stand-in for Apple).
 # The server's log is printed when a test fails.
 
 set -uo pipefail
@@ -41,6 +41,10 @@ export BCRYPT_ROUNDS=4
 # the app is configured to sign in with.
 idp_port=$(php -r '$s = stream_socket_server("tcp://127.0.0.1:0"); echo substr(strrchr(stream_socket_get_name($s, false), ":"), 1);')
 export KEYRING_CONTRACT_IDP=http://127.0.0.1:$idp_port
+# The key the app signs its client secrets for the stand-in for Apple with,
+# which the identity provider checks them against.
+export KEYRING_CONTRACT_APPLE_KEY=$tmp/apple.p8
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$KEYRING_CONTRACT_APPLE_KEY" 2>/dev/null || { echo "openssl couldn't make the key for the stand-in for Apple." >&2; exit 1; }
 
 touch "$KEYRING_CONTRACT_DATABASE"
 php workbench/artisan migrate --force --no-interaction >"$log" 2>&1 || { cat "$log"; exit 1; }

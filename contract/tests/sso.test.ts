@@ -3,7 +3,7 @@ import { Browser } from '../src/browser'
 import { baseUrl } from '../src/config'
 import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, securityLog, type User } from '../src/hooks'
-import { type Account, CLIENT_ID, POSTING_PROVIDER, PROVIDER, signIn } from '../src/idp'
+import { type Account, APPLE_PROVIDER, CLIENT_ID, POSTING_PROVIDER, PROVIDER, signIn } from '../src/idp'
 
 // Single sign-on with the fake OpenID Connect provider the suite serves
 // (src/idp.ts), configured in each app as "contract". An account there signs
@@ -90,6 +90,7 @@ describe('signing in with an identity provider', () => {
     expect(page.body.props.providers).toEqual([
       { name: PROVIDER, label: 'Contract', url: `${baseUrl()}/auth/${PROVIDER}/redirect` },
       { name: POSTING_PROVIDER, label: 'Contract (post)', url: `${baseUrl()}/auth/${POSTING_PROVIDER}/redirect` },
+      { name: APPLE_PROVIDER, label: 'Apple', url: `${baseUrl()}/auth/${APPLE_PROVIDER}/redirect` },
     ])
   })
 
