@@ -42,6 +42,11 @@ tokio::task_local! {
     /// signed out is read from here, as the PHP package reads it when
     /// Laravel's `Logout` fires.
     static ON: std::sync::Mutex<Option<String>>;
+
+    /// The keys of the owners' locks [`holding`] holds for the change
+    /// running now, which reaches what the change awaits, not a task it
+    /// spawns.
+    static HOLDING: Vec<String>;
 }
 
 /// Put the session on the record `id`, and note it for
@@ -231,7 +236,13 @@ const WAIT_FOR: Duration = Duration::from_secs(10);
 /// and needs what the session lock needs already: a cache store with locks
 /// that every server shares. Every change commits before the lock goes.
 ///
-/// The changes never nest, so one never waits on a lock it holds itself.
+/// A change made inside another for the same owner, as an application's
+/// password action that calls
+/// [`force_remove_authenticators`](crate::force_remove_authenticators)
+/// while a reset holds the lock, runs under the lock that's held
+/// ([`HOLDING`]) rather than waiting on it: the cache lock isn't
+/// re-entrant, so it would wait on itself. What it ends is announced when
+/// the outer change lets go.
 pub(crate) async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
@@ -244,12 +255,25 @@ where
             account.session_kind, account.id
         )))
     );
+
+    if HOLDING
+        .try_with(|held| held.contains(&key))
+        .unwrap_or(false)
+    {
+        return change().await;
+    }
+
+    let mut held = HOLDING.try_with(Clone::clone).unwrap_or_default();
+    held.push(key.clone());
     let lock = cache::lock(&key, HOLD_FOR)?.between_attempts(Duration::from_millis(50));
 
     // What the change ended is announced once the lock has gone, so no
     // listener runs while it's held.
-    let (changed, ended) =
-        crate::announce::holding_back(Box::pin(lock.block(WAIT_FOR).get(change))).await;
+    let (changed, ended) = crate::announce::holding_back(Box::pin(
+        lock.block(WAIT_FOR)
+            .get(move || HOLDING.scope(held, change())),
+    ))
+    .await;
     crate::announce::revoked(ended).await;
 
     match changed {

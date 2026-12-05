@@ -11,8 +11,8 @@ use laravel::testing::prelude::*;
 
 use self::support::{Browser, PASSWORD, User, Users, user};
 
-const EMAIL: &str = "taylor@example.test";
-const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
+pub(crate) const EMAIL: &str = "taylor@example.test";
+pub(crate) const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
 
 /// A reset token, and its hash as the PHP package's broker stores it:
 /// `password_hash()` with bcrypt, made by PHP.
@@ -41,7 +41,7 @@ fn revealing() -> Application {
 
 /// Store a reset link for the address as the PHP side does, made `ago`
 /// seconds before now.
-async fn php_reset_link(email: &str, ago: i64) -> laravel::Result<()> {
+pub(crate) async fn php_reset_link(email: &str, ago: i64) -> laravel::Result<()> {
     // As a civil time, which binds as the column's own type on every
     // database, and as `Y-m-d H:i:s` on SQLite.
     let made = laravel::time::tz::Offset::UTC.to_datetime(
@@ -58,7 +58,7 @@ async fn php_reset_link(email: &str, ago: i64) -> laravel::Result<()> {
     Ok(())
 }
 
-fn reset_form(password: &str) -> serde_json::Value {
+pub(crate) fn reset_form(password: &str) -> serde_json::Value {
     json!({ "token": TOKEN, "email": EMAIL, "password": password, "password_confirmation": password })
 }
 

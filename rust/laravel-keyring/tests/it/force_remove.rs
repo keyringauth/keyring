@@ -13,9 +13,13 @@ use laravel::auth::UserProvider;
 use laravel::db;
 use laravel::notification;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
-use laravel_keyring::{force_remove_authenticator, force_remove_authenticators};
+use laravel_keyring::{
+    Input, ResetsUserPasswords, force_remove_authenticator, force_remove_authenticators,
+};
 
-use self::support::{MORPH_CLASS, User, Users, recovery_codes, totp, user};
+use crate::accounts::{EMAIL, NEW_PASSWORD, php_reset_link, reset_form};
+
+use self::support::{Accounts, Browser, MORPH_CLASS, User, Users, recovery_codes, totp, user};
 
 fn app() -> Application {
     let app = support::app();
@@ -224,6 +228,59 @@ async fn the_users_devices_stop_being_trusted(_app: Application) -> laravel::Res
     force_remove_authenticator(&user, &app_id).await?;
 
     assert_eq!(trusted().await?, Some(0));
+
+    Ok(())
+}
+
+/// A reset action that takes every other sign-in method away once it has
+/// saved the password, as the docs suggest.
+struct ResetsAndRemoves;
+
+impl ResetsUserPasswords<User> for ResetsAndRemoves {
+    async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
+        Accounts.reset(user, input).await?;
+        force_remove_authenticators(user, None).await?;
+
+        Ok(())
+    }
+}
+
+fn resetting_and_removing() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.reset_passwords = true,
+        |provider| provider.reset_user_passwords_using(ResetsAndRemoves),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// The reset runs its action under the lock on the user, which removing
+// takes as well: inside it, removing runs under the lock that's held
+// rather than waiting for itself.
+#[laravel::test(app = resetting_and_removing)]
+async fn removing_from_the_applications_reset_action_doesnt_wait_on_the_resets_lock(
+    app: Application,
+) -> laravel::Result<()> {
+    let (id, _) = taylor().await?;
+    let _notifications = notification::fake();
+    totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    php_reset_link(EMAIL, 0).await?;
+
+    let started = std::time::Instant::now();
+    let mut browser = Browser::new(&app, "Browser 1");
+    let reset = tokio::time::timeout(
+        Duration::from_secs(5),
+        browser.post("/reset-password", reset_form(NEW_PASSWORD)),
+    )
+    .await
+    .expect("the reset finished without waiting on its own lock");
+
+    reset.assert_ok();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(left(id).await?.is_empty());
+    assert_eq!(logged().await?, ["authenticator_removed", "password_reset"]);
 
     Ok(())
 }

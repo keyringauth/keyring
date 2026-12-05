@@ -1153,9 +1153,12 @@ async fn take(
 /// it, once, which writes the security log and emails the user.
 ///
 /// For your own code once it knows who it's dealing with, such as after a
-/// password reset that should take away every other sign-in method. Never
-/// for a user's say-so: Keyring's `DELETE /user/authenticators/{id}` is for
-/// that.
+/// password reset that should take away every other sign-in method: from a
+/// [`PasswordReset`](events::PasswordReset) listener, or from your
+/// [`ResetsUserPasswords`](crate::ResetsUserPasswords) action itself. Keyring
+/// runs that action under the lock on the user, and a removal inside it runs
+/// under that lock rather than waiting for it. Never for a user's say-so:
+/// Keyring's `DELETE /user/authenticators/{id}` is for that.
 ///
 /// Returns what was removed, the recovery codes that went with it included,
 /// or nothing for an ID that isn't one of the user's.
@@ -1179,7 +1182,7 @@ where
 /// Remove every one of the user's authenticators, or every one of a factor,
 /// such as `sso` for the accounts linked at identity providers, as
 /// [`force_remove_authenticator`] removes each: one at a time, each under
-/// the lock on its own.
+/// the lock on its own. It may be called from the same places.
 ///
 /// # Errors
 ///
