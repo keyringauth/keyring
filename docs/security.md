@@ -379,7 +379,40 @@ Behind a load balancer or CDN that ends TLS, list the proxies with `trustProxies
 - Laravel marks its cookies `Secure` only on requests it knows came over HTTPS, so without `SESSION_SECURE_COOKIE` they go out without it,
 - the pages Keyring returns to after signing in are `http://` URLs, and a guest stopped on a form post goes to `home` unless the page is on `APP_URL`'s origin (see [Where They Go Next](sign-in-flow.md#where-they-go-next)).
 
-Keyring goes by `$request->ip()` wherever it reads an address. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP`, isn't one `trustProxies()` reads: have a middleware of yours, first in the stack, set `REMOTE_ADDR` from it with `$request->server->set()`, and Laravel and Keyring both go by it. The Rust crate and the Go module have a setting for it instead, since their frameworks don't let middleware change the address.
+Keyring goes by `$request->ip()` wherever it reads an address. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP`, isn't one `trustProxies()` reads. Have a middleware of yours put it in `X-Forwarded-For`, in place of whatever the client sent, and leave `REMOTE_ADDR` alone, so the host's proxy is still the trusted peer and `X-Forwarded-Proto` still counts:
+
+```php
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+
+class ClientIpFromHost
+{
+    public function handle(Request $request, Closure $next): Response
+    {
+        $ip = $request->headers->get('Fly-Client-IP');
+
+        if (filter_var($ip, FILTER_VALIDATE_IP) !== false) {
+            $request->headers->set('X-Forwarded-For', $ip);
+        }
+
+        return $next($request);
+    }
+}
+```
+
+Add it first, beside the proxies you trust, in `bootstrap/app.php`:
+
+```php
+->withMiddleware(function (Middleware $middleware): void {
+    $middleware->prepend(ClientIpFromHost::class);
+    $middleware->trustProxies(at: '*');
+})
+```
+
+Laravel and Keyring then both go by it. Only read a header your host sets on every request, replacing any a client sent: whoever can set it chooses their address, so they get a fresh per-IP limit with each one and write what they like as the address in the security log, the sessions list and the emails. Cloudflare's `CF-Connecting-IP` is only that header when your origin takes requests from Cloudflare alone. The Rust crate and the Go module have a setting for it instead, since their frameworks' trusted proxies read `X-Forwarded-For` alone and their middleware can't change the address.
 
 Keyring's cookies don't depend on this, since they go by `APP_URL`. Trust only proxies you run. A trusted proxy's `X-Forwarded-For` is believed, so a client that can reach the app directly could choose its address. `X-Forwarded-Prefix` and `Host` never reach an [emailed link](#links-and-headers).
 

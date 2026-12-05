@@ -162,7 +162,9 @@ config.section_mut::<laravel_keyring::KeyringConfig>().client_ip_using = Some(|r
 });
 ```
 
-Only read a header your host sets on every request and that a client can't send past it. `laravel_keyring::client_ip(&request)` gives the address Keyring goes by, for your own limits. The PHP package has no such setting, since a PHP application changes what `$request->ip()` answers instead. See [Differences From PHP](differences.md#what-laravel-for-rust-would-need).
+Only read a header your host sets on every request, replacing any a client sent. Whoever can set it chooses their address: they get a fresh per-IP limit with each one, and write what they like as the address in the security log, the sessions list, the devices and the emails. Cloudflare's `CF-Connecting-IP` is only safe to read when your origin accepts requests from Cloudflare's addresses alone, so check the peer, `request.ip()`, is one of them before believing it. The function runs on every request Keyring reads an address on, so one that panics breaks them all: fall back to `request.ip()` rather than unwrap.
+
+`laravel_keyring::client_ip(&request)` gives the address Keyring goes by, for your own limits. The PHP package has no such setting, since a PHP application has Laravel's trusted proxies read the header instead (see its [Trusted Proxies](../security.md#trusted-proxies)). See [Differences From PHP](differences.md#what-laravel-for-rust-would-need).
 
 ### Secure Cookies
 
