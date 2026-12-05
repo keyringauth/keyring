@@ -1185,8 +1185,35 @@ where
     force_remove(user, id, &config).await
 }
 
-/// Remove every one of the user's authenticators, or every one of a factor,
-/// such as `sso` for the accounts linked at identity providers, as
+/// Remove every one of the user's authenticators of a factor, such as `sso`
+/// for the accounts linked at identity providers, as
+/// [`force_remove_authenticator`] removes each: one at a time, each under
+/// the lock on its own. It may be called from the same places, the same
+/// way. An empty factor is refused, as a mistake rather than every one:
+/// [`force_remove_all_authenticators`] removes every one.
+///
+/// # Errors
+///
+/// Fails for an empty factor, when the database can't be read or written,
+/// or a listener fails. What was removed before then stays removed.
+pub async fn force_remove_authenticators<U>(
+    user: &U,
+    factor: &str,
+) -> laravel::Result<Vec<events::Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if factor.is_empty() {
+        return Err(laravel::Error::msg(
+            "force_remove_authenticators() needs a factor; use force_remove_all_authenticators() to remove every one",
+        ));
+    }
+
+    force_remove_each(user, Some(factor)).await
+}
+
+/// Remove every one of the user's authenticators, as
 /// [`force_remove_authenticator`] removes each: one at a time, each under
 /// the lock on its own. It may be called from the same places, the same
 /// way.
@@ -1195,7 +1222,19 @@ where
 ///
 /// Fails when the database can't be read or written, or a listener fails.
 /// What was removed before then stays removed.
-pub async fn force_remove_authenticators<U>(
+pub async fn force_remove_all_authenticators<U>(
+    user: &U,
+) -> laravel::Result<Vec<events::Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    force_remove_each(user, None).await
+}
+
+/// Remove each of the user's authenticators, or each of a factor, as
+/// [`force_remove_authenticator`] removes it.
+async fn force_remove_each<U>(
     user: &U,
     factor: Option<&str>,
 ) -> laravel::Result<Vec<events::Authenticator>>

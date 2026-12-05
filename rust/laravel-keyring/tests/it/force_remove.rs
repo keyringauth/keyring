@@ -1,5 +1,6 @@
-//! `force_remove_authenticator()` and `force_remove_authenticators()`, the
-//! PHP package's `AuthenticatorChanges::forceRemove()` and
+//! `force_remove_authenticator()`, `force_remove_authenticators()` and
+//! `force_remove_all_authenticators()`, the PHP package's
+//! `AuthenticatorChanges::forceRemove()`, `forceRemoveFactor()` and
 //! `forceRemoveAll()`: the application's own code removing sign-in methods
 //! as Keyring's own removal does, whatever the policy, the freeze or the
 //! password would say.
@@ -14,7 +15,8 @@ use laravel::db;
 use laravel::notification;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
 use laravel_keyring::{
-    Input, ResetsUserPasswords, force_remove_authenticator, force_remove_authenticators,
+    Input, ResetsUserPasswords, force_remove_all_authenticators, force_remove_authenticator,
+    force_remove_authenticators,
 };
 
 use crate::accounts::{EMAIL, NEW_PASSWORD, php_reset_link, reset_form};
@@ -149,19 +151,39 @@ async fn every_one_of_a_factor_goes_or_every_one_the_user_has(
     let other = support::user("other@example.test").await?;
     link(other, "theirs").await?;
 
-    let links = force_remove_authenticators(&user, Some("sso")).await?;
+    let links = force_remove_authenticators(&user, "sso").await?;
 
     assert_eq!(links.len(), 2);
     assert!(links.iter().all(|gone| gone.factor == "sso"));
     assert_eq!(left(id).await?, ["recovery", "totp"]);
 
-    let rest = force_remove_authenticators(&user, None).await?;
+    let rest = force_remove_all_authenticators(&user).await?;
 
     assert_eq!(rest.len(), 2);
     assert!(left(id).await?.is_empty());
     assert_eq!(left(other).await?, ["sso"]);
     // One for each link and one for the app, whose recovery codes went with it.
     assert_eq!(logged().await?.len(), 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn every_one_of_no_factor_is_refused_rather_than_removing_every_one(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (id, user) = taylor().await?;
+    totp(id, MORPH_CLASS).await?;
+
+    let refused = force_remove_authenticators(&user, "").await;
+
+    assert!(refused.is_err_and(|error| {
+        error
+            .to_string()
+            .contains("force_remove_all_authenticators()")
+    }));
+    assert_eq!(left(id).await?, ["totp"]);
+    assert!(logged().await?.is_empty());
 
     Ok(())
 }
@@ -239,7 +261,7 @@ struct ResetsAndRemoves;
 impl ResetsUserPasswords<User> for ResetsAndRemoves {
     async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
         Accounts.reset(user, input).await?;
-        force_remove_authenticators(user, None).await?;
+        force_remove_all_authenticators(user).await?;
 
         Ok(())
     }
