@@ -313,6 +313,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 - `VirtualAuthenticator::eddsa()` makes keys this crate refuses.
 - `VirtualAuthenticator::ml_dsa(level)` always takes the level (44, 65 or 87), where the PHP package's `mldsa()` makes ML-DSA-65 without one.
 - `FakeIdentityProvider` goes in `sso.providers` (`provider(name)` for `register()`) and is `serve()`d in the test, one at a time, with no `HostResolver` fake.
+- `FakeLocator` is `laravel_keyring::location::FakeLocator`, beside `HeaderLocator`, so a local application doesn't need the `testing` feature. It takes its locations as JSON objects, and `new()` and `from_string()` return an `InvalidFakeLocation` rather than throwing. It goes in `devices.locator` itself, so outside `local` and `testing`, where the PHP package asks the locator `devices.locator` names, it fails with `FakeLocatorInProduction` as the PHP package does when that's a fake too: the error is reported, and every location is unknown.
 - `KeyringConformance` is a builder that returns a report rather than a trait of test methods, acknowledges dangerous steps and unchecked routes with `acknowledge_dangerous_steps()` and `acknowledge_unchecked_routes()`, and doesn't check that a registry returns what it revokes or bcrypt's half of the 64-character password check (Laravel for Rust only hashes with bcrypt).
 
 ## What Laravel for Rust Would Need

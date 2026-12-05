@@ -12,7 +12,10 @@ use Keyring\Contracts\LocatesIps;
  * trust these when requests can't reach your app without going through
  * the proxy. Without such headers, locations are simply unknown.
  *
- *     $this->app->bind(LocatesIps::class, fn () => new HeaderLocator(['country' => 'X-Country-Code']));
+ * Set "devices.locator" to this class, and for another proxy's headers
+ * bind it with your own map:
+ *
+ *     $this->app->bind(HeaderLocator::class, fn () => new HeaderLocator(['country' => 'X-Country-Code']));
  */
 class HeaderLocator implements LocatesIps
 {
