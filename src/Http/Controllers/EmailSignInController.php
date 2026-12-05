@@ -87,8 +87,10 @@ class EmailSignInController
         }
 
         // Out of guesses, with an account or without: only asking again,
-        // for a new sign in, goes on from here.
-        if ($factor->guessesFor($pending['id']) >= $factor->maxGuesses()) {
+        // for a new sign in, goes on from here. The address, and its
+        // account, have a cap of their own across sign-ins and browsers.
+        if ($factor->guessesFor($pending['id']) >= $factor->maxGuesses()
+            || $this->throttle->guessingSignIn($factor->key(), $pending['address'], $this->signIns->user($pending), $factor->maxGuesses(), $request)) {
             $this->signIns->forget();
 
             return $this->startAgain($request, __('keyring::keyring.too_many_codes'), RefusalReason::TooManyCodes);

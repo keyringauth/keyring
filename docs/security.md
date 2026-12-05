@@ -766,6 +766,7 @@ Each of these is a choice. The reason is given once, here, and the [requirement 
 
 - **A fresh session can add a sign-in method and make one change.** Signing in counts as a fresh verification for 15 minutes, so whoever holds a copy of the session cookie in that window can add a passkey or authenticator app to an account with an established second factor.
   - A password-only account, or one whose second factors are all new, needs [the password](authenticators.md#the-password-for-a-first-second-factor) for it.
+  - An account with no password, one that signs in with a passkey alone, through an identity provider, or with an [emailed code](factors.md#signing-in-with-an-emailed-code), has no password to ask for, so the copy needs nothing more for a first second factor either. That includes every account [registered without a password](sign-in-flow.md#registration-without-a-password).
   - The added factor signs in like any other, but it doesn't trigger `noDowngrade()` for 7 days.
   - The owner can remove it while it's new, as long as they can still sign in and verify with what they had. Once it's established, it's removed like any other.
   - Nothing established can be removed or replaced while it's there, unless the request proves an established key the copy lacks.
@@ -777,7 +778,7 @@ Each of these is a choice. The reason is given once, here, and the [requirement 
 
 - **A proof for new recovery codes waits with their enrollment.** The proof, and the password for a first second factor, is kept with the enrollment. A copy of the session taken in between could confirm that one enrollment before the owner did, saving codes it can't see and gaining nothing else.
 - **`skip_with_totp` lets a phished code make a change.** With it on, a code from an established app can make one change while the account is frozen, by whoever phishes it while holding the session. That's why it's off.
-- **A new account has nothing established.** Every authenticator set up in the last 7 days is new, including the owner's, so any of them can be removed while the account is frozen. Adding a second factor to such an account takes the password, so a copy can't add one unless the account has no password.
+- **A new account has nothing established.** Every authenticator set up in the last 7 days is new, including the owner's, so any of them can be removed while the account is frozen. Adding a second factor to such an account takes the password, so a copy can't add one unless the account has no password, as with passkey-only and email sign-in accounts.
 - **An account without a password can't be asked for one.** Such an account adds a second factor on the fresh verification alone.
   - While its own passkey is new, a copy of a session that just signed in could add one too, and Keyring can't tell them apart. Once the owner's key is established, a new key can't freeze it out.
   - Under an `ifEnrolled()` policy, a factor added without the password being checked isn't asked for at sign-in until it's established, even after a password reset gives the account a password.

@@ -31,6 +31,7 @@ use Keyring\Notifications\VerificationCode;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Support\EncryptedSession;
+use Keyring\Support\Throttle;
 use Keyring\Tests\Fixtures\User;
 
 beforeEach(function () {
@@ -332,6 +333,22 @@ describe('signing in with an emailed code', function () {
 
         expect(array_keys($unknown))->toBe(array_keys($known))
             ->and(array_map(fn ($value) => strlen((string) $value), $unknown))->toEqual(array_map(fn ($value) => strlen((string) $value), $known));
+    });
+
+    it('caps the guesses at an address and its account at what its codes could take, then answers as running out', function () {
+        $throttle = app(Throttle::class);
+        $guess = fn (?User $user, string $address = 'taylor@example.com') => $throttle->guessingSignIn(EmailCode::KEY, $address, $user, 5, request());
+
+        foreach (range(1, 15) as $attempt) {
+            expect($guess($this->user))->toBeFalse();
+        }
+
+        expect($guess($this->user))->toBeTrue()
+            ->and($guess($this->user, 'alias@example.com'))->toBeTrue()
+            ->and($guess(null, 'alias@example.com'))->toBeFalse();
+
+        askForCode();
+        $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'too_many_codes');
     });
 
     it('sends an account three codes however its address is typed, then nothing, with the same answer', function () {
