@@ -285,6 +285,8 @@ The user's records in `keyring_sessions` that weren't replaced (a session that m
 
 Nobody visits `/authorize`. A test hands `signIn()` the URL the app sent the browser to, with the account to sign in as, and gets back the callback the provider would send the browser to, `?code`, `state` and `iss`, or `error=access_denied` for a user who says no. It checks the URL is a request Keyring would make: a code flow for this client, with `openid` among the scopes, a state, a nonce and an S256 PKCE challenge. The ID token it then gives has the nonce, `sub`, `aud`, `iat` and `exp` on the browser's clock, the address as verified, `amr: ["pwd"]`, and `auth_time`: now when the request asked for a new sign in (`max_age=0` or `prompt=login`), a minute ago otherwise, or whatever the test says.
 
+Each contract app configures it twice: as `contract`, which sends the user back with a `GET`, and as `contract-post` (label `Contract (post)`), which asks for `response_mode=form_post` and takes the callback as a `POST`, as Apple's driver does. For `contract-post`, a test posts what `signIn()` gives to the callback itself, as the provider's site would. The PHP app's is `Workbench\App\Sso\FormPostProvider`, an `OidcProvider` whose `postsBack()` is `true`.
+
 ## The Clock Header
 
 ```
@@ -512,7 +514,17 @@ Read through the [mail hook](#post-_keyring-testmail): the new address gets "Con
 
 Against the [fake identity provider](#the-fake-identity-provider), as `contract`.
 
-- `GET /login` lists it in `providers`: `[{ "name": "contract", "label": "Contract", "url" }]`, the `url` being `/auth/contract/redirect`. A provider that isn't configured is a `404` there and at `/auth/{provider}/callback`. A provider that sends the user back with a `GET`, as `contract` does, takes no `POST` at its callback: `POST /auth/contract/callback` is a `404`, as it is for a provider that isn't configured. That route is where a provider that posts back, Apple, sends the user, which the suite can't stand in for, since Apple's issuer is fixed.
+- `GET /login` lists it in `providers`, with the [posting one](#the-fake-identity-provider): `[{ "name": "contract", "label": "Contract", "url" }, { "name": "contract-post", "label": "Contract (post)", "url" }]`, each `url` being `/auth/{name}/redirect`. A provider that isn't configured is a `404` there and at `/auth/{provider}/callback`. A provider that sends the user back with a `GET`, as `contract` does, takes no `POST` at its callback: `POST /auth/contract/callback` is a `404`, as it is for a provider that isn't configured. That route is where a provider that posts back sends the user: see below.
+
+### A provider that posts the user back (`sso-form-post.test.ts`)
+
+Against the fake identity provider as `contract-post`, which posts the user back (`response_mode=form_post`), as Apple does.
+
+- `GET /auth/contract-post/redirect`, for JSON: `200` `{ "url" }` with `response_mode=form_post`, and a cookie named `sso_binding_` and 16 lowercase hex digits (`__Secure-` before it over HTTPS): `HttpOnly`, `Secure`, `SameSite=None`, `Path=/auth/contract-post/callback`, no `Domain`.
+- The provider's `POST /auth/contract-post/callback`, form-encoded, from a browser with only that cookie, no session and no XSRF token: `303` to `/auth/contract-post/callback?resume=` and a 43-character key, setting no cookie. `GET` that, from the browser that started it, for an account a user linked: `200` `{ "status": "authenticated" }`, signed in, and the binding cookie removed.
+- The `POST` without the cookie, or with another browser's: `303` to `/auth/contract-post/callback` with nothing, which the browser then gets a `422` from. The same state posted twice: the second is that `303` too.
+- The key from another browser with the binding cookie copied but not the session: `422`. A `code` and `state` sent straight to the `GET` callback: `422`.
+- A link that's no longer fresh when the provider posts back: the key's `GET` is the `423`, and after `POST /confirm/password` the same `GET` answers `200` `authenticator-added`.
 - `GET /auth/contract/redirect`, for JSON: `200` `{ "url" }`, the provider's authorization endpoint with `response_type=code`, the client ID, `redirect_uri` `/auth/contract/callback` on the server, `openid` among the scopes, a 43-character `state`, `nonce` and `code_challenge` (`S256`), and `claims` `{"id_token":{"auth_time":{"essential":true}}}` (its sign ins count from when the user signed in there), with no `max_age`.
 - The callback, `GET /auth/contract/callback?code&state&iss`, for an account a user linked: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, signed in, logged as `signed_in` with `meta` `{ "factors": ["sso"] }`. For a user with an authenticator app: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, and the challenge page asks for the code. For an account nobody linked: `422` on `email`, as a wrong password.
 - `?remember=1` on the redirect remembers the sign in its callback finishes: the `remembered_session` cookie, and the session listed as `remembered`. Without it, neither.

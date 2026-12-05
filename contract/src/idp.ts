@@ -9,12 +9,19 @@
  * client's secret, the redirect URI and the PKCE verifier. Nobody types
  * anything at it: a test hands it the URL an app sent the browser to, with
  * the account to sign in as, and gets back the callback the browser would
- * be sent to.
+ * be sent to. Asked with response_mode=form_post, that's what it would post
+ * there, in the query string, for the test to post.
  */
 
 export const CLIENT_ID = 'keyring-contract'
 export const CLIENT_SECRET = 'contract-secret'
 export const PROVIDER = 'contract'
+
+/**
+ * The same provider, configured to post the user back
+ * (response_mode=form_post), as Apple does.
+ */
+export const POSTING_PROVIDER = 'contract-post'
 
 /** The provider's issuer, such as http://127.0.0.1:43210. */
 export function issuer(): string {

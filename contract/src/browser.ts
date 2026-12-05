@@ -4,7 +4,8 @@ type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 /**
  * A cookie as the server set it. Only what the suite looks at is kept:
- * the jar is for one origin, and every cookie Keyring sets has path "/".
+ * the jar is for one origin, and sends every cookie on every path, which
+ * only the binding cookie of a provider that posts back is kept to.
  */
 export interface Cookie {
   name: string
@@ -12,6 +13,8 @@ export interface Cookie {
   httpOnly: boolean
   secure: boolean
   sameSite: string | null
+  path: string | null
+  domain: string | null
 }
 
 /**
@@ -125,6 +128,18 @@ export class Browser {
   }
 
   /**
+   * A form posted from another site, as an identity provider posts the user
+   * back: form-encoded, asking for HTML, with this browser's cookies and no
+   * XSRF token.
+   */
+  postForm(path: string, form: Record<string, string>): Promise<Answer> {
+    return this.fetch('POST', path, new URLSearchParams(form).toString(), {
+      'Accept': 'text/html,application/xhtml+xml',
+      'Content-Type': 'application/x-www-form-urlencoded',
+    })
+  }
+
+  /**
    * An Inertia visit, as Inertia's client makes one: `X-Inertia`, asking
    * for HTML, as an XMLHttpRequest, a form's fields as JSON.
    */
@@ -221,6 +236,8 @@ export class Browser {
         httpOnly: attribute('httponly') !== undefined,
         secure: attribute('secure') !== undefined,
         sameSite: attribute('samesite')?.split('=')[1]?.toLowerCase() ?? null,
+        path: attribute('path')?.split('=')[1] ?? null,
+        domain: attribute('domain')?.split('=')[1] ?? null,
       }
 
       this.cookies.set(name, cookie)

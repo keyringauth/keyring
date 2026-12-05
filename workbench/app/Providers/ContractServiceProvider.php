@@ -43,6 +43,7 @@ use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
+use Workbench\App\Sso\FormPostProvider;
 use Workbench\App\Factors\Partner;
 use Workbench\App\Factors\TextMessage;
 use Workbench\App\Http\Controllers\SignUpController;
@@ -137,12 +138,21 @@ class ContractServiceProvider extends ServiceProvider
         }
 
         // The fake identity provider the suite serves (contract/src/idp.ts),
-        // as an OpenID Connect provider named "contract".
+        // as an OpenID Connect provider named "contract", and again as
+        // "contract-post", which posts the user back.
         if (is_string($idp = getenv('KEYRING_CONTRACT_IDP')) && $idp !== '') {
             config(['keyring.sso.providers' => [
                 'contract' => [
                     'driver' => 'oidc',
                     'name' => 'Contract',
+                    'issuer' => $idp,
+                    'client_id' => 'keyring-contract',
+                    'client_secret' => 'contract-secret',
+                ],
+                // The same provider, posting the user back, as Apple does.
+                'contract-post' => [
+                    'driver' => 'contract-form-post',
+                    'name' => 'Contract (post)',
                     'issuer' => $idp,
                     'client_id' => 'keyring-contract',
                     'client_secret' => 'contract-secret',
@@ -159,6 +169,7 @@ class ContractServiceProvider extends ServiceProvider
         // which only a user who adds one ever sees. And `partner`, a primary
         // factor of the app's own that signs in whoever a partner's one-time
         // token names (Workbench\App\Factors\Partner).
+        Keyring::sso()->extend('contract-form-post', fn (array $config, string $name) => new FormPostProvider($name, $config));
         Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
