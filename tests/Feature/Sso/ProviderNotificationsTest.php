@@ -8,14 +8,20 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
+use Keyring\Contracts\SessionRegistry;
+use Keyring\Enums\Assurance;
+use Keyring\Enums\SessionEndReason;
 use Keyring\Events\ProviderNotified;
+use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Models\Authenticator;
+use Keyring\Sessions\RegisteredSession;
 use Keyring\Sso\ProviderNotification;
 use Keyring\Sso\Providers\AppleProvider;
 use Keyring\Testing\FakeIdentityProvider;
+use Keyring\Tests\Fixtures\User;
 
 beforeEach(function () {
     Http::preventStrayRequests();
@@ -34,20 +40,133 @@ function notifyFromApple(array $body): TestResponse
     return test()->postJson(route('keyring.sso.notifications', 'apple'), $body);
 }
 
-it('unlinks a user who stopped using Apple with the app, or deleted their Apple Account, without revoking', function (string $type) {
-    Event::fake([ProviderNotified::class]);
+/**
+ * A session of the user's in the registry, signed in an hour ago.
+ */
+function sessionOf(User $user, string $id = 'apple-session'): string
+{
+    app(SessionRegistry::class)->save(new RegisteredSession($id, (string) $user->id, RegisteredSession::typeOf($user), 'web', null, Assurance::AAL1, null, null, now()->subHour()->getTimestamp(), now()->getTimestamp(), now()->addHour()->getTimestamp()));
 
-    notifyFromApple($this->apple->notification($type))->assertOk();
+    return $id;
+}
 
-    expect(Authenticator::find($this->link->id))->toBeNull()
+it('signs a user who stopped using Apple with the app out, and forgets the link\'s refresh token without revoking it', function () {
+    Event::fake([ProviderNotified::class, RegisteredSessionEnded::class]);
+    $session = sessionOf($this->user);
+
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED))->assertOk()->assertExactJson([]);
+
+    expect($this->link->fresh())->not->toBeNull()
+        ->and($this->link->fresh()->secret)->toBeNull()
         ->and($this->apple->revoked)->toBe([])
-        ->and(logEntry('provider_unlinked')->meta)->toEqual(['name' => $this->link->name, 'provider' => 'apple', 'reason' => $type])
-        ->and(logEntry('provider_unlinked')->authenticatable_id)->toBe($this->user->id);
+        ->and(app(SessionRegistry::class)->find($session)->revokedAt)->not->toBeNull()
+        ->and(loggedTypes())->toBe(['sessions_revoked']);
+    Event::assertDispatched(RegisteredSessionEnded::class, fn (RegisteredSessionEnded $event) => $event->reason === SessionEndReason::ProviderSignedOut);
     Event::assertDispatched(ProviderNotified::class, fn (ProviderNotified $event) => $event->user->is($this->user)
         && $event->authenticator->id === $this->link->id
-        && $event->notification->type === $type
+        && $event->notification->signsOut()
+        && ! $event->notification->unlinks());
+});
+
+it('lets a user who stopped using Apple with the app sign in with it again', function () {
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED))->assertOk();
+
+    signInAtApple($this->apple)->assertRedirect('/dashboard');
+
+    $this->assertAuthenticatedAs($this->user);
+});
+
+it('unlinks and signs out a user who deleted their Apple Account, without revoking, even when it was their only way in', function (string $type) {
+    Event::fake([ProviderNotified::class]);
+    $user = User::create(['name' => 'Apple Only', 'email' => 'only@example.com', 'password' => null]);
+    $link = Authenticator::factory()->sso('apple', 'only-apple', AppleProvider::ISSUER)->for($user, 'authenticatable')->create(['secret' => 'fake-refresh-only']);
+    $session = sessionOf($user);
+
+    notifyFromApple($this->apple->notification($type, ['sub' => 'only-apple']))->assertOk();
+
+    expect(Authenticator::find($link->id))->toBeNull()
+        ->and($this->apple->revoked)->toBe([])
+        ->and(app(SessionRegistry::class)->find($session)->revokedAt)->not->toBeNull()
+        ->and(logEntry('provider_unlinked')->meta)->toEqual(['name' => $link->name, 'provider' => 'apple', 'reason' => ProviderNotification::ACCOUNT_DELETED])
+        ->and(logEntry('provider_unlinked')->authenticatable_id)->toBe($user->id);
+    Event::assertDispatched(ProviderNotified::class, fn (ProviderNotified $event) => $event->user->is($user)
+        && $event->authenticator->id === $link->id
+        && $event->notification->type === ProviderNotification::ACCOUNT_DELETED
         && $event->notification->unlinks());
+})->with([
+    'as Apple has sent it' => ProviderNotification::ACCOUNT_DELETED,
+    'as Apple documents it' => 'account-deleted',
+]);
+
+it('leaves a link made after the event alone, however late Apple sends it', function (string $type) {
+    Event::fake([ProviderNotified::class]);
+    $session = sessionOf($this->user);
+    $sent = now()->subMinutes(10);
+
+    notifyFromApple($this->apple->notification($type, ['event_time' => $sent->getTimestampMs()]))->assertOk();
+    notifyFromApple($this->apple->notification($type, ['event_time' => $sent->getTimestamp()]))->assertOk();
+    notifyFromApple($this->apple->notification($type, ['event_time' => null], ['iat' => $sent->getTimestamp()]))->assertOk();
+
+    expect($this->link->fresh())->not->toBeNull()
+        ->and($this->link->fresh()->secret)->toBe('fake-refresh-kept')
+        ->and(app(SessionRegistry::class)->find($session)->revokedAt)->toBeNull();
+    Event::assertNotDispatched(ProviderNotified::class);
 })->with([ProviderNotification::CONSENT_REVOKED, ProviderNotification::ACCOUNT_DELETED]);
+
+it('acts on a notification whose work failed when Apple sends it again', function () {
+    $calls = 0;
+    Event::listen(ProviderNotified::class, function () use (&$calls) {
+        if (++$calls === 1) {
+            throw new RuntimeException('The listener failed.');
+        }
+    });
+    $body = $this->apple->notification(ProviderNotification::ACCOUNT_DELETED);
+
+    notifyFromApple($body)->assertServerError();
+
+    expect($this->link->fresh())->not->toBeNull();
+
+    notifyFromApple($body)->assertOk();
+
+    expect(Authenticator::find($this->link->id))->toBeNull()
+        ->and($calls)->toBe(2);
+});
+
+it('takes a notification for one of the notification_audiences, such as the primary App ID', function () {
+    config(['keyring.sso.providers.apple.notification_audiences' => ['com.example.app']]);
+    Event::fake([ProviderNotified::class]);
+
+    notifyFromApple($this->apple->notification(ProviderNotification::EMAIL_DISABLED, claims: ['aud' => 'com.example.app']))->assertOk();
+    notifyFromApple($this->apple->notification(ProviderNotification::EMAIL_DISABLED, claims: ['aud' => 'com.example.other']))->assertStatus(400);
+
+    Event::assertDispatchedTimes(ProviderNotified::class, 1);
+});
+
+it('leaves out a notification audience that isn\'t set', function () {
+    config(['keyring.sso.providers.apple.notification_audiences' => [null, '', 'com.example.app']]);
+
+    notifyFromApple($this->apple->notification(ProviderNotification::EMAIL_DISABLED, claims: ['aud' => 'com.example.app']))->assertOk();
+});
+
+it('refuses notification_audiences that aren\'t a list of App IDs', function (mixed $audiences) {
+    config(['keyring.sso.providers.apple.notification_audiences' => $audiences]);
+
+    expect(fn () => Keyring::sso()->provider('apple'))->toThrow(InvalidArgumentException::class, 'notification_audiences');
+})->with([
+    'a string' => 'com.example.app',
+    'a number' => [[42]],
+    'not a list' => [['app' => 'com.example.app']],
+]);
+
+it('answers 503 when Apple\'s keys can\'t be read, so Apple sends it again', function () {
+    Event::fake([ProviderNotified::class]);
+    $body = $this->apple->notification(ProviderNotification::EMAIL_DISABLED);
+    $this->apple->down();
+
+    notifyFromApple($body)->assertStatus(503);
+
+    Event::assertNotDispatched(ProviderNotified::class);
+});
 
 it('keeps whether a relay address forwards mail on the link, and says so', function () {
     Event::fake([ProviderNotified::class]);

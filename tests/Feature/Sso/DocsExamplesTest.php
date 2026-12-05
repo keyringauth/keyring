@@ -460,6 +460,7 @@ it('signs in with the Apple config "More Identity Providers" gives', function ()
         'team_id' => env('APPLE_TEAM_ID'),
         'key_id' => env('APPLE_KEY_ID'),
         'private_key' => env('APPLE_PRIVATE_KEY'),
+        'notification_audiences' => [env('APPLE_APP_ID')],
     ];
     $apple = FakeIdentityProvider::apple();
     $apple->register('apple', [...$config, 'client_id' => FakeIdentityProvider::CLIENT_ID, 'team_id' => FakeIdentityProvider::TEAM_ID, 'key_id' => FakeIdentityProvider::KEY_ID, 'private_key' => $apple->privateKey()]);

@@ -39,10 +39,17 @@ use Throwable;
  *   relay address (@privaterelay.appleid.com) is verified, and only
  *   forwards mail from the domains the app registered with Apple.
  * - Apple documents no PKCE, so none is sent, and the nonce is what ties
- *   the code to this sign in. Nor does it say when the user signed in, or
- *   take prompt=login or max_age, so its freshness is never.
+ *   the code to this sign in. Its ID tokens carry auth_time, though Apple
+ *   doesn't document it, but it takes neither prompt=login nor max_age, so
+ *   its freshness is never by default, and can't be reauthenticate.
  * - The subject is the user's ID for the app's team, the same for every
  *   Services ID and app the team has.
+ * - Its server-to-server notifications are for the primary App ID the
+ *   endpoint is registered on, so their "aud" may be its bundle ID rather
+ *   than the Services ID: "notification_audiences" lists those taken
+ *   besides the client ID.
+ * - "issuer" is Apple's, and only set to point the driver at a stand-in
+ *   for Apple, such as the contract suite's.
  */
 class AppleProvider extends OidcProvider implements ReceivesNotifications, RevokesTokens
 {
@@ -71,17 +78,34 @@ class AppleProvider extends OidcProvider implements ReceivesNotifications, Revok
     protected const string CANCELLED = 'user_cancelled_authorize';
 
     /**
+     * The App IDs a notification may be for besides the client ID.
+     *
+     * @var list<string>
+     */
+    protected array $notificationAudiences;
+
+    /**
      * @param  array<string, mixed>  $config
      */
     public function __construct(string $name, array $config)
     {
-        parent::__construct($name, [...$config, 'issuer' => self::ISSUER]);
+        parent::__construct($name, [...$config, 'issuer' => $config['issuer'] ?? self::ISSUER]);
 
         foreach (['team_id', 'key_id', 'private_key'] as $key) {
             if (! is_string($config[$key] ?? null) || $config[$key] === '') {
                 throw new InvalidArgumentException("Identity provider [{$name}] needs a {$key}.");
             }
         }
+
+        // An environment variable that isn't set is left out, as a scope is.
+        $audiences = $config['notification_audiences'] ?? [];
+        $audiences = is_array($audiences) && array_is_list($audiences) ? array_values(array_filter($audiences, fn (mixed $audience) => $audience !== null && $audience !== '')) : null;
+
+        if ($audiences === null || ! array_all($audiences, fn (mixed $audience) => is_string($audience))) {
+            throw new InvalidArgumentException("Identity provider [{$name}] has \"notification_audiences\" that aren't a list of App IDs.");
+        }
+
+        $this->notificationAudiences = $audiences;
 
         $this->privateKey();
     }
@@ -167,7 +191,7 @@ class AppleProvider extends OidcProvider implements ReceivesNotifications, Revok
                 'iss' => $this->config['team_id'],
                 'iat' => $now,
                 'exp' => $now + static::SECRET_FOR,
-                'aud' => self::ISSUER,
+                'aud' => $this->issuer(),
                 'sub' => $this->clientId(),
             ]);
 
@@ -234,9 +258,15 @@ class AppleProvider extends OidcProvider implements ReceivesNotifications, Revok
     /**
      * A server-to-server notification: Apple posts {"payload": "<JWT>"},
      * signed with one of the keys it signs ID tokens with, from Apple, for
-     * this app, issued within NOTIFICATION_FOR, with the event in its
-     * "events" claim, a JSON string. Its "jti" is its ID, or failing one,
-     * the payload's hash.
+     * this app (the client ID, or one of "notification_audiences"), issued
+     * within NOTIFICATION_FOR, with the event in its "events" claim, a JSON
+     * string. Its "jti" is its ID, or failing one, the payload's hash. When
+     * it happened is the event's "event_time", which Apple sends in
+     * milliseconds or seconds, or failing that, when it was issued. Apple
+     * documents account deletion as "account-deleted" and has sent
+     * "account-delete": both are ACCOUNT_DELETED.
+     *
+     * @throws SsoFailed unavailable when Apple's keys can't be read, so Apple tries again, and an invalid token otherwise
      */
     public function notification(array $body): ProviderNotification
     {
@@ -261,11 +291,11 @@ class AppleProvider extends OidcProvider implements ReceivesNotifications, Revok
         $issued = static::time($claims['iat'] ?? null);
         $now = now()->getTimestamp();
 
-        if (($claims['iss'] ?? null) !== self::ISSUER) {
+        if (($claims['iss'] ?? null) !== $this->issuer()) {
             $this->refuse('The notification is from another issuer.');
         }
 
-        if (! is_array($audience) || ! in_array($this->clientId(), $audience, true)) {
+        if (! is_array($audience) || array_intersect($this->notificationAudiences(), $audience) === []) {
             $this->refuse('The notification is for another app.');
         }
 
@@ -281,13 +311,37 @@ class AppleProvider extends OidcProvider implements ReceivesNotifications, Revok
 
         return new ProviderNotification(
             provider: $this->name,
-            issuer: self::ISSUER,
+            issuer: $this->issuer(),
             subject: $event['sub'],
-            type: $event['type'],
+            type: $event['type'] === 'account-deleted' ? ProviderNotification::ACCOUNT_DELETED : $event['type'],
             id: is_string($claims['jti'] ?? null) && $claims['jti'] !== '' ? $claims['jti'] : hash('sha256', $payload),
             email: is_string($event['email'] ?? null) ? $event['email'] : null,
             event: $event,
+            time: static::eventTime($event['event_time'] ?? null) ?? $issued,
         );
+    }
+
+    /**
+     * Who a notification may be for: the client ID, and the App IDs in
+     * "notification_audiences", such as the primary App ID's bundle ID.
+     *
+     * @return list<string>
+     */
+    protected function notificationAudiences(): array
+    {
+        return [$this->clientId(), ...$this->notificationAudiences];
+    }
+
+    /**
+     * An event's time in seconds: Apple sends milliseconds, and its
+     * documentation shows seconds. A number past the year 5000 in seconds
+     * is taken as milliseconds.
+     */
+    protected static function eventTime(mixed $value): ?int
+    {
+        $time = static::time($value);
+
+        return $time !== null && abs($time) >= 100_000_000_000 ? intdiv($time, 1000) : $time;
     }
 
     /**

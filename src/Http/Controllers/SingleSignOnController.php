@@ -37,6 +37,7 @@ use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\PendingAuthorizations;
 use Keyring\Sso\ProviderNotifications;
 use LogicException;
+use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -159,9 +160,11 @@ class SingleSignOnController
     /**
      * Where a provider that sends server-to-server notifications (Apple)
      * posts them: checked to be the provider's, and acted on once
-     * (ProviderNotifications). Answered 200 for one acted on, a copy, or
-     * one for an account nobody linked, so the provider stops sending it,
-     * and 400 for one that isn't the provider's. Runs without the session.
+     * (ProviderNotifications). Answered 200 with {} for one acted on, a
+     * copy, or one for an account nobody linked, so the provider stops
+     * sending it, 400 for one that isn't the provider's, and 503 when the
+     * provider's keys can't be read to check it, so the provider sends it
+     * again. Runs without the session.
      */
     public function notify(Request $request, string $provider): Response
     {
@@ -175,12 +178,14 @@ class SingleSignOnController
         } catch (SsoFailed $e) {
             report_unless($e->expected(), $e);
 
-            return new JsonResponse(['message' => 'The notification was refused.'], 400);
+            return $e->reason === SsoFailure::Unavailable
+                ? new JsonResponse(['message' => 'The notification could not be checked.'], 503)
+                : new JsonResponse(['message' => 'The notification was refused.'], 400);
         }
 
         app(ProviderNotifications::class)->handle($notification);
 
-        return new JsonResponse([]);
+        return new JsonResponse(new stdClass);
     }
 
     /**

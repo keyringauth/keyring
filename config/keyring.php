@@ -162,7 +162,8 @@ return [
     | "oidc" for any OpenID Connect provider (give its "issuer"), "google",
     | "microsoft" (with a "tenant": an ID or domain, "organizations",
     | "consumers" or "common"), "github", "apple" (with a "team_id", a
-    | "key_id" and the .p8 "private_key", in place of a "client_secret"), or
+    | "key_id" and the .p8 "private_key", in place of a "client_secret",
+    | and its primary App ID's bundle ID in "notification_audiences"), or
     | one registered with Keyring::sso()->extend(). Each takes a "client_id"
     | and, unless it's a public client, a "client_secret". "scopes" replaces the driver's,
     | "name" is what its button says, "parameters" are sent with the user
