@@ -140,7 +140,7 @@ trait ManagesNotifications
     public function greeting(object $notifiable): ?string
     {
         $name = $this->greeter === null ? null : rescue(fn () => ($this->greeter)($notifiable));
-        $name = is_string($name) || $name instanceof Stringable ? Str::squish(Str::limit(mb_scrub((string) $name), 100)) : '';
+        $name = is_string($name) || $name instanceof Stringable ? Str::limit(Str::squish(mb_scrub((string) $name)), 100) : '';
 
         if ($name === '') {
             return null;

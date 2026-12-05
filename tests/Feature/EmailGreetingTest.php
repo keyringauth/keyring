@@ -125,6 +125,12 @@ it('cuts a name to 100 characters', function () {
     expect(Keyring::greeting($this->user))->toBe('Hello '.str_repeat('a', 100).',');
 });
 
+it('counts a name\'s length once its spaces are squished, so padding doesn\'t cut it', function () {
+    Keyring::greetUsing(fn (object $notifiable) => str_repeat(' ', 120).'Taylor'.str_repeat(' ', 120)."\n Otwell");
+
+    expect(Keyring::greeting($this->user))->toBe('Hello Taylor Otwell,');
+});
+
 it('takes a name the callback gives as a stringable', function () {
     Keyring::greetUsing(fn (object $notifiable) => str($notifiable->name)->before(' '));
 
