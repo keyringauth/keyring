@@ -114,6 +114,53 @@ async fn a_frontend_gets_a_423_and_the_same_key_finishes_the_link_after(
     Ok(())
 }
 
+#[laravel::test(app = apple_app)]
+async fn a_redeemed_key_is_kept_in_the_session_only_until_request_for_runs_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser");
+    let to = link_gone_stale(&app, &mut browser).await;
+
+    // Redeemed into the session, and sent to confirm.
+    browser.get(&to).await.assert_status(423);
+
+    app.travel(Duration::from_secs(10 * 60 + 1));
+    browser.get("/confirm").await.assert_ok();
+    browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok();
+
+    let answer = browser.get(&to).await;
+    answer.assert_unprocessable();
+    let message = answer.json()["errors"]["provider"][0]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    // Gone from the session, the key names no sign in. Still there, it
+    // would name the link, which has expired too, and say it took too long.
+    assert!(!message.is_empty());
+    assert!(!message.contains("too long"), "{message}");
+
+    Ok(())
+}
+
+#[laravel::test(app = apple_app)]
+async fn a_redeemed_key_is_forgotten_when_the_user_signs_in_again_before_coming_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser");
+    let to = link_gone_stale(&app, &mut browser).await;
+    browser.get(&to).await.assert_status(423);
+
+    browser.post("/logout", json!({})).await;
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser.get(&to).await.assert_unprocessable();
+
+    Ok(())
+}
+
 #[laravel::test(app = round_trip)]
 async fn a_step_up_is_confirmed_at_apple(app: Application) -> laravel::Result<()> {
     let apple = apple();

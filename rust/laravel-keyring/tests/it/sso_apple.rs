@@ -716,6 +716,28 @@ async fn the_subject_address_and_only_the_first_time_the_name_come_back(
 }
 
 #[laravel::test(app = apple_app)]
+async fn a_sign_in_without_an_address_links_and_signs_in_by_the_subject_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    linked(&apple, "apple.no-address").await?;
+    apple.sign_in(json!({ "email": null }));
+    let mut browser = Browser::new(&app, "Browser");
+
+    signed_in_at_apple(&mut browser, &app, &apple)
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+
+    let identity = &accepted_as("apple.no-address")[0];
+    assert_eq!(identity.email, None);
+    assert!(!identity.email_verified);
+    assert_eq!(identity.claims["is_private_email"], json!(false));
+
+    Ok(())
+}
+
+#[laravel::test(app = apple_app)]
 async fn the_name_is_handed_to_the_sign_in_it_came_with(app: Application) -> laravel::Result<()> {
     let apple = apple();
     linked(&apple, "apple.named").await?;
@@ -955,14 +977,21 @@ fn refusal(provider: &SsoProvider) -> String {
         .unwrap_or_default()
 }
 
-#[test]
-fn it_cant_be_made_to_reauthenticate() {
-    use laravel_keyring::sso::IdentityProvider;
+fn reauthenticating() -> Application {
+    with_apple(|provider| provider.freshness = Some(SsoFreshness::Reauthenticate))
+}
 
-    let apple = Apple::new(&entry(|_| {})).expect("Apple");
+#[laravel::test(app = reauthenticating)]
+async fn it_cant_be_made_to_reauthenticate(_app: Application) -> laravel::Result<()> {
+    let refused = laravel_keyring::sso::provider("apple").expect_err("refused");
 
-    assert!(!apple.supports_reauthentication());
-    assert_eq!(apple.freshness(), SsoFreshness::Never);
+    assert!(
+        refused
+            .to_string()
+            .contains("can't be asked for a new sign in")
+    );
+
+    Ok(())
 }
 
 #[test]
