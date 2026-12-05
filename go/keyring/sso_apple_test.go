@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -778,6 +779,30 @@ func TestConfiguringApple(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				client, _, _ := appleApp(t, func(cfg *keyring.Config) { change(&cfg.SSO.Providers[0]) })
 				client.GetJSON("/auth/apple/redirect").AssertStatus(500)
+			})
+		}
+	})
+	t.Run("taking an issuer of a stand-in for Apple only in the local and testing environments", func(t *testing.T) {
+		for env, taken := range map[string]bool{"testing": true, "local": true, "staging": false, "production": false} {
+			t.Run(env, func(t *testing.T) {
+				for _, issuer := range []string{"https://apple.stand-in.test", "https://appleid.apple.com"} {
+					apple := keyringtest.AppleIdentityProvider()
+					client := newApp(t, quick(apple.Register("apple"), func(cfg *keyring.Config) {
+						cfg.SSO.Providers[0].Issuer = issuer
+					}), laraveltest.Env(map[string]string{"APP_ENV": env, "APP_URL": "http://example.com"}))
+					apple.Serve(t, client).PreventStrayRequests()
+
+					res := client.GetJSON("/auth/apple/redirect")
+					refused := slices.ContainsFunc(res.Reported, func(err error) bool {
+						return strings.Contains(err.Error(), "names an issuer other than Apple's")
+					})
+					if want := issuer != "https://appleid.apple.com" && !taken; refused != want {
+						t.Errorf("%s: refused %v, reported %v", issuer, refused, res.Reported)
+					}
+					if issuer == "https://appleid.apple.com" {
+						res.AssertOK()
+					}
+				}
 			})
 		}
 	})

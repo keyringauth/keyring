@@ -63,6 +63,10 @@ type SSO struct {
 	ResolveHosts func(ctx context.Context, host string) []string
 	// drivers are the drivers the application registered with Extend.
 	drivers map[string]func(provider SSOProvider) (IdentityProvider, error)
+	// standIns is whether an Apple entry may name an issuer other than
+	// Apple's, for a stand-in for Apple: Register sets it when the
+	// application runs in the local or testing environment.
+	standIns bool
 }
 
 // Extend registers a driver of the application's own, or replaces one of

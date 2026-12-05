@@ -50,7 +50,8 @@ import (
 //     [SSOProvider.NotificationAudiences] lists those taken besides the
 //     client ID.
 //   - [SSOProvider.Issuer] is Apple's unless set, which is only for a
-//     stand-in for Apple, such as the contract suite's.
+//     stand-in for Apple, such as the contract suite's: another is refused
+//     outside the local and testing environments.
 
 const (
 	// AppleRelayDomain is the domain of Apple's private relay addresses.
@@ -101,7 +102,14 @@ func newApple(base oauth2) (*apple, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyring: identity provider [%s] has a \"private_key\" that isn't a Sign in with Apple key (a .p8 file, or its contents)", base.name)
 	}
-	provider, err := newOIDC(base, cmp.Or(base.config.Issuer, appleIssuer))
+	// A stand-in's issuer would trust whoever answers there to say who
+	// signed in, so it's only for an application running locally or in
+	// tests.
+	issuer := cmp.Or(base.config.Issuer, appleIssuer)
+	if issuer != appleIssuer && !base.sso.standIns {
+		return nil, fmt.Errorf("keyring: identity provider [%s] names an issuer other than Apple's, which is only for a stand-in for Apple in the local or testing environment", base.name)
+	}
+	provider, err := newOIDC(base, issuer)
 	if err != nil {
 		return nil, err
 	}

@@ -325,7 +325,7 @@ apple := keyring.AppleProvider("apple", os.Getenv("APPLE_CLIENT_ID"), keyring.Ap
 apple.NotificationAudiences = []string{os.Getenv("APPLE_APP_ID")}
 ```
 
-Apple's `Issuer` is `https://appleid.apple.com`. Only set it to point the driver at a stand-in for Apple, as the contract suite does.
+Apple's `Issuer` is `https://appleid.apple.com`. Only set it to point the driver at a stand-in for Apple in tests, as the contract suite does, since whoever answers at the issuer is trusted to say who signed in. Outside the `local` and `testing` environments, an `Issuer` other than Apple's stops the provider being built.
 
 Everything else is the PHP package's, as its docs describe:
 
