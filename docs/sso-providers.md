@@ -796,7 +796,7 @@ Signing out everywhere ends every session of the user's, whatever they signed in
 
 A user whose only way in was Apple has no way to sign in once their Apple Account is deleted. They come back through a [password reset](protected-changes.md#resetting-the-password) to their address. Apple stops forwarding mail to a relay address when the account is deleted, so a user who hid their address can only come back through you: give support a way to change their address first.
 
-A `consent-revoked` or `account-delete` that happened before the link was made, by its `event_time`, or when that's missing, when Apple issued it, is about an earlier link, and leaves the user and the link alone.
+A `consent-revoked` or `account-delete` that happened more than a minute before the link was made or last signed in with, by its `event_time`, or when that's missing, when Apple issued it, is about an earlier grant, and leaves the user and the link alone. So a user who stopped using Apple and then signed in with it again isn't signed out by a late copy of the first. The minute allows for Apple's clock and your server's disagreeing: an event made just after a sign-in is never dropped, though one made just before it still signs the user out.
 
 Each dispatches `Keyring\Events\ProviderNotified`, with the user, the link and the `ProviderNotification`, whose `signsOut()` is true for the first two and `unlinks()` for `account-delete` alone. A notification for an account nobody linked, or of a type Keyring doesn't know, does nothing. Keyring keeps sending its own emails to the account's address while forwarding is off, and Apple drops them, so listen for `email-disabled` and ask the user for an address that reaches them:
 

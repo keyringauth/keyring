@@ -20,6 +20,7 @@ use Keyring\Models\Authenticator;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sso\ProviderNotification;
 use Keyring\Sso\Providers\AppleProvider;
+use Keyring\Sso\Providers\OidcProvider;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\User;
 
@@ -112,6 +113,41 @@ it('leaves a link made after the event alone, however late Apple sends it', func
         ->and(app(SessionRegistry::class)->find($session)->revokedAt)->toBeNull();
     Event::assertNotDispatched(ProviderNotified::class);
 })->with([ProviderNotification::CONSENT_REVOKED, ProviderNotification::ACCOUNT_DELETED]);
+
+it('keeps a user who signed in with Apple again since signed in, however late Apple sends the revocation', function () {
+    Event::fake([ProviderNotified::class]);
+    $this->link->forceFill(['created_at' => now()->subDay()])->save();
+    $revoked = now()->subMinutes(10);
+
+    // They stopped using Apple ten minutes ago, then signed in with it
+    // again, before Apple's notification of the first came.
+    signInAtApple($this->apple)->assertRedirect('/dashboard');
+    $session = sessionOf($this->user);
+    $token = $this->link->fresh()->secret;
+
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED, ['event_time' => $revoked->getTimestampMs()]))->assertOk();
+
+    expect($token)->toBe($this->apple->refreshTokens[0])
+        ->and($this->link->fresh()->secret)->toBe($token)
+        ->and(app(SessionRegistry::class)->find($session)->revokedAt)->toBeNull();
+    Event::assertNotDispatched(ProviderNotified::class);
+});
+
+it('allows a minute of clock drift either side of the latest sign in with the link', function (int $before, bool $acts) {
+    $this->link->forceFill(['created_at' => now()->subDay(), 'last_used_at' => now()->subMinutes(5)])->save();
+    $session = sessionOf($this->user);
+    $happened = now()->subMinutes(5)->getTimestamp() - $before;
+
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED, ['event_time' => $happened]))->assertOk();
+
+    expect(app(SessionRegistry::class)->find($session)->revokedAt !== null)->toBe($acts)
+        ->and($this->link->fresh()->secret === null)->toBe($acts);
+})->with([
+    'more than a minute before it is about an earlier grant' => [OidcProvider::LEEWAY + 1, false],
+    'a minute before it may be a clock running ahead' => [OidcProvider::LEEWAY, true],
+    'seconds before it' => [5, true],
+    'seconds after it, by a clock running behind' => [-5, true],
+]);
 
 it('acts on a notification whose work failed when Apple sends it again', function () {
     $calls = 0;

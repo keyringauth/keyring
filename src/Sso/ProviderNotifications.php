@@ -14,6 +14,7 @@ use Keyring\Facades\Keyring;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Models\Authenticator;
 use Keyring\Sessions\Sessions;
+use Keyring\Sso\Providers\OidcProvider;
 use Throwable;
 
 /**
@@ -28,8 +29,9 @@ use Throwable;
  * so they can sign in with the provider again. A user who deleted their
  * account there is signed out and unlinked, even when the link was their
  * only way in, and logged as provider_unlinked: the account is gone, so
- * they come back through a password reset. Neither touches a link made
- * after the event happened, which a late copy could otherwise end. A user
+ * they come back through a password reset. Neither touches a link made,
+ * or signed in with, after the event happened, which a late copy could
+ * otherwise end. A user
  * whose relay address stopped or started forwarding mail has that kept on
  * the link. Each dispatches ProviderNotified. A notification for an
  * account nobody linked does nothing.
@@ -97,7 +99,7 @@ class ProviderNotifications
             return;
         }
 
-        if ($notification->signsOut() && $link->created_at !== null && $notification->happenedBefore($link->created_at->getTimestamp())) {
+        if ($notification->signsOut() && $this->predates($notification, $link)) {
             return;
         }
 
@@ -117,6 +119,26 @@ class ProviderNotifications
 
             ProviderNotified::dispatch($user, $link, $notification);
         });
+    }
+
+    /**
+     * Whether the sign-out happened before the link was last made or signed
+     * in with: a late copy of one about an earlier grant, which would sign
+     * the user out of the new one and forget its refresh token. A sign in
+     * with the provider stamps last_used_at, so a user who stopped using it
+     * and then signed in with it again keeps the new sign in.
+     *
+     * The provider's clock and the app's can disagree, so the event has to
+     * be more than OidcProvider::LEEWAY older than that to be left alone.
+     * Erring that way means a copy that's only just late still signs the
+     * user out, which they can undo by signing in again, while one made
+     * seconds after a sign in, by a clock running behind, is never dropped.
+     */
+    protected function predates(ProviderNotification $notification, Authenticator $link): bool
+    {
+        $latest = max($link->created_at?->getTimestamp() ?? 0, $link->last_used_at?->getTimestamp() ?? 0);
+
+        return $latest > 0 && $notification->happenedBefore($latest - OidcProvider::LEEWAY);
     }
 
     /**
