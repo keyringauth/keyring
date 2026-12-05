@@ -490,9 +490,62 @@ describe('coming back to the callback after a detour', function () {
         resumeAt($post->headers->get('Location'))->assertRedirect('/dashboard');
         $this->assertAuthenticatedAs($this->user);
     });
+
+    it('keeps a redeemed key in the session only until request_for runs out', function () {
+        linkApple($this->user);
+        [$url, $cookie] = startAtApple();
+        $post = postFromApple($this->apple->approve($url), $cookie);
+        $resume = $post->headers->get('Location');
+
+        foreach (range(1, 60) as $ignored) {
+            RateLimiter::hit(md5('keyring-login-options127.0.0.1'));
+        }
+        continueFromApple($post, $cookie)->assertStatus(429);
+        RateLimiter::clear(md5('keyring-login-options127.0.0.1'));
+
+        expect(app(CallbackBindings::class)->received(Request::create($resume), 'apple'))->toHaveKey('code');
+
+        $this->travel(10 * 60 + 1)->seconds();
+
+        expect(app(CallbackBindings::class)->received(Request::create($resume), 'apple'))->toBeNull();
+        resumeAt($resume)->assertSessionHasErrors('email');
+        $this->assertGuest();
+    });
+
+    it('forgets a redeemed key when the user has to sign in again before coming back', function () {
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+        [$url, $cookie] = beginAppleLink();
+        $post = postFromApple($this->apple->approve($url), $cookie);
+        $resume = $post->headers->get('Location');
+
+        // Signed out meanwhile, keeping the session.
+        Auth::guard()->logout();
+
+        continueFromApple($post, $cookie)->assertRedirect(route('login'));
+
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect($resume);
+        resumeAt($resume)->assertSessionHasErrors('provider');
+
+        expect($this->user->keyring->refresh()->of('sso'))->toBeEmpty();
+    });
 });
 
 describe('who Apple says signed in', function () {
+    it('takes a sign in without an address, and links it by the subject alone', function () {
+        $this->apple->signIn(['sub' => APPLE_SUBJECT, 'email' => null]);
+
+        $identity = appleIdentity($this->apple);
+
+        expect($identity->subject)->toBe(APPLE_SUBJECT)
+            ->and($identity->email)->toBeNull()
+            ->and($identity->emailVerified)->toBeFalse()
+            ->and($identity->claims['is_private_email'])->toBeFalse();
+
+        linkApple($this->user);
+        signInAtApple($this->apple)->assertRedirect('/dashboard');
+        $this->assertAuthenticatedAs($this->user);
+    });
+
     it('takes the subject, the address and, only the first time, the name', function () {
         $first = appleIdentity($this->apple);
         $second = appleIdentity($this->apple);
