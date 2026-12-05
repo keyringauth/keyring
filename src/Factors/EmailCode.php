@@ -273,7 +273,7 @@ class EmailCode extends CodeFactor implements PrimaryFactor
 
         $url = $this->link ? $this->sealedLink($pending, $code, $attemptExpiresAt) : null;
 
-        defer(fn () => $this->notify($user, $code, url: $url));
+        defer(fn () => $this->notify($user, $code, url: $url, signingIn: true));
 
         return $expiresAt;
     }
@@ -389,7 +389,7 @@ class EmailCode extends CodeFactor implements PrimaryFactor
         $this->notify($user, $code, enrolling: ! $authenticator->exists);
     }
 
-    protected function notify(Authenticatable&Model $user, #[\SensitiveParameter] string $code, bool $enrolling = false, #[\SensitiveParameter] ?string $url = null): void
+    protected function notify(Authenticatable&Model $user, #[\SensitiveParameter] string $code, bool $enrolling = false, #[\SensitiveParameter] ?string $url = null, bool $signingIn = false): void
     {
         Notification::send($user, Keyring::requiredNotification('verification_code', [
             'code' => $code,
@@ -398,6 +398,7 @@ class EmailCode extends CodeFactor implements PrimaryFactor
             // Only when there's one, so a notification of the app's own
             // with a $url of its own meaning isn't handed null.
             ...($url === null ? [] : ['url' => $url]),
+            ...($signingIn ? ['signingIn' => true] : []),
         ]));
     }
 

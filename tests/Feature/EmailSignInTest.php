@@ -77,6 +77,9 @@ describe('signing in with an emailed code', function () {
     it('sends a code to the address, which signs in at AAL1 as a knowledge factor', function () {
         askForCode()->assertOk()->assertExactJson(['status' => 'code-sent', 'message' => 'We sent you a new code.']);
 
+        Notification::assertSentTo($this->user, VerificationCode::class, fn (VerificationCode $notification) => $notification->signingIn
+            && str_contains(renderedMail($notification->toMail($this->user))['text'], 'Nobody can sign in without this code.'));
+
         $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])
             ->assertOk()
             ->assertJsonPath('status', 'authenticated');
