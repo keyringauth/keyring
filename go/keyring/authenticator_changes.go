@@ -1049,7 +1049,7 @@ func (k *Keyring[U]) passwordStandsAlone(r *web.Request, user *U, password strin
 		return false, err
 	}
 	if !right {
-		return false, invalidOn("password", passwordToRemoveMessage)
+		return false, refusedBecause(becauseInvalidProof, "password", passwordToRemoveMessage)
 	}
 
 	if minimum := k.config.Passwords.MinWithoutMFA; utf8.RuneCountInString(normalizePassword(password)) < minimum {
@@ -1075,7 +1075,7 @@ func (k *Keyring[U]) confirmPasswordToAdd(r *web.Request, user *U, factor string
 		return err
 	}
 	if !right {
-		return errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "password"}), invalidOn("password", wrongCurrentMessage))
+		return errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "password"}), refusedBecause(becauseInvalidProof, "password", wrongCurrentMessage))
 	}
 
 	return nil

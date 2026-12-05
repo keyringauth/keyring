@@ -62,9 +62,16 @@ type refusedError struct {
 // refusedOnField is the refusal with message on field, for the reason
 // its message stands for.
 func refusedOnField(field, message string) error {
+	return refusedBecause(reasonOf[message], field, message)
+}
+
+// refusedBecause is the refusal with message on field, for the reason
+// given, where the message alone doesn't say: a wrong password to remove
+// the last second factor is worded as a missing one is.
+func refusedBecause(reason, field, message string) error {
 	return &refusedError{
 		InputError: &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}},
-		reason:     reasonOf[message],
+		reason:     reason,
 		status:     http.StatusUnprocessableEntity,
 	}
 }
