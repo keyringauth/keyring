@@ -16,10 +16,12 @@ use laravel::validation::InvalidInput;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// Why Keyring refused.
+/// Why Keyring refused, as the PHP package's `RefusalReason`, which a
+/// refusal's JSON carries as `reason`. It serializes as that string, such
+/// as `"throttled"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Reason {
+pub enum RefusalReason {
     /// The username and password, or the first factor, matched no account.
     InvalidCredentials,
     /// The answer to a step, a confirm or an enrollment was wrong.
@@ -45,13 +47,13 @@ const NOTED: &str = "keyring.refusal";
 /// A reason, with the message of the refusal it's for.
 #[derive(Serialize, Deserialize)]
 struct Noted {
-    reason: Reason,
+    reason: RefusalReason,
     message: String,
 }
 
 /// Note why the request is refused with this message, for the renderers.
 /// Outside a request there's nothing to answer, so nothing is noted.
-pub(crate) fn note(reason: Reason, message: &str) {
+pub(crate) fn note(reason: RefusalReason, message: &str) {
     if laravel::context::Context::current().is_some() {
         laravel::context::add_hidden(
             NOTED,
@@ -63,8 +65,32 @@ pub(crate) fn note(reason: Reason, message: &str) {
     }
 }
 
+impl RefusalReason {
+    /// The reason as the JSON says it, such as `throttled`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidCredentials => "invalid_credentials",
+            Self::InvalidProof => "invalid_proof",
+            Self::TooManyCodes => "too_many_codes",
+            Self::Expired => "expired",
+            Self::Throttled => "throttled",
+            Self::AccountLocked => "account_locked",
+            Self::FactorLocked => "factor_locked",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Why Keyring refused with this error, for a renderer of your own for
+/// `InvalidInput` or `TooManyAttempts`, which comes ahead of Keyring's and
+/// so leaves the reason out unless it adds it. `None` for an error Keyring
+/// didn't refuse with in this request, such as ordinary validation.
+pub fn refusal_reason(error: &(dyn std::error::Error + 'static)) -> Option<RefusalReason> {
+    noted(&error.to_string())
+}
+
 /// The reason noted for the refusal with this message.
-fn noted(message: &str) -> Option<Reason> {
+fn noted(message: &str) -> Option<RefusalReason> {
     laravel::context::get_hidden::<Noted>(NOTED)
         .filter(|noted| noted.message == message)
         .map(|noted| noted.reason)

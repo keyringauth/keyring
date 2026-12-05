@@ -333,7 +333,7 @@ where
     let Some(enrollment) = enrollment::get(&session, &factor, &enrollment::owner(&user, &config)?)
     else {
         return Err(changes::invalid_because(
-            crate::http::Reason::Expired,
+            crate::http::RefusalReason::Expired,
             factor.field(&config.username),
             enrollment::EXPIRED,
         ));
@@ -364,7 +364,7 @@ where
             changes::refuse_enrollment(&user, &factor, "invalid").await?;
 
             return Err(changes::invalid_because(
-                crate::http::Reason::InvalidProof,
+                crate::http::RefusalReason::InvalidProof,
                 factor.field(&config.username),
                 enrollment::INVALID,
             ));
@@ -382,7 +382,7 @@ where
     // session it comes back in.
     if !enrollment::claim(&enrollment).await? {
         return Err(changes::invalid_because(
-            crate::http::Reason::Expired,
+            crate::http::RefusalReason::Expired,
             factor.field(&config.username),
             enrollment::EXPIRED,
         ));

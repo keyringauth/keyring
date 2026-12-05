@@ -716,3 +716,46 @@ async fn unlocking_the_password_lets_it_in_again_after_the_cap(
 
     Ok(())
 }
+
+/// An application that renders invalid input its own way, reading the
+/// reason Keyring gave.
+fn rendering_its_own_way() -> Application {
+    let app = support::configure(|_| {})
+        .with_errors(|errors, _| {
+            errors.render(
+                |invalid: &laravel::validation::InvalidInput,
+                 _: &laravel::http::Request,
+                 status| {
+                    let reason = laravel_keyring::http::refusal_reason(invalid)
+                        .map(laravel_keyring::http::RefusalReason::as_str);
+
+                    Some((
+                        status,
+                        laravel::http::Json(serde_json::json!({ "why": reason })),
+                    ))
+                },
+            );
+        })
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = rendering_its_own_way)]
+async fn a_renderer_of_the_applications_own_can_read_why(app: Application) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .sign_in("taylor@example.test", WRONG)
+        .await
+        .assert_unprocessable()
+        .assert_exact_json(serde_json::json!({ "why": "invalid_credentials" }));
+    browser
+        .post("/login", serde_json::json!({}))
+        .await
+        .assert_unprocessable()
+        .assert_exact_json(serde_json::json!({ "why": null }));
+
+    Ok(())
+}

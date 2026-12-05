@@ -22,7 +22,7 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
 
-use super::{Reason, challenge, config, forms, home, refused};
+use super::{RefusalReason, challenge, config, forms, home, refused};
 use crate::changes::{self, Refused};
 use crate::config::KeyringConfig;
 use crate::enrollment;
@@ -1197,7 +1197,7 @@ fn failed(request: &Request, to: &str, field: &str, message: &str) -> laravel::R
 fn timed_out(request: &Request, to: &str, field: &str, message: &str) -> laravel::Result<Response> {
     if super::wants_json(request) {
         return Err(super::refusal_because(
-            Reason::Expired,
+            RefusalReason::Expired,
             422,
             InvalidInput::new().with(field, message),
         ));

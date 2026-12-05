@@ -796,7 +796,8 @@ fn credentials_from(
     }
 }
 
-pub(crate) use self::reasons::{Reason, render as render_reasons};
+pub(crate) use self::reasons::render as render_reasons;
+pub use self::reasons::{RefusalReason, refusal_reason};
 
 /// A refusal as its answer: the message on the field, with the refusal's
 /// status and reason.
@@ -808,7 +809,11 @@ pub(crate) fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
 
 /// A refusal Keyring decided, as [`invalid`] answers it, whose JSON also
 /// says why (`reason`).
-pub(crate) fn refusal_because(reason: Reason, status: u16, errors: InvalidInput) -> laravel::Error {
+pub(crate) fn refusal_because(
+    reason: RefusalReason,
+    status: u16,
+    errors: InvalidInput,
+) -> laravel::Error {
     reasons::note(reason, &errors.to_string());
 
     invalid(status, errors)
@@ -901,7 +906,7 @@ fn signed_out_of_this_browser(request: &Request) -> laravel::Result<Response> {
 /// A rate limiter on Keyring's routes refused: Laravel's `429`, whose JSON
 /// also says why (`reason` `throttled`).
 fn throttled(refused: laravel::rate_limit::TooManyAttempts) -> laravel::Error {
-    reasons::note(Reason::Throttled, &refused.to_string());
+    reasons::note(RefusalReason::Throttled, &refused.to_string());
 
     refused.into()
 }

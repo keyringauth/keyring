@@ -696,7 +696,7 @@ async fn confirm_key(
     // Answered before, in another copy of the session.
     let Some(options) = options else {
         return Err(changes::invalid_because(
-            crate::http::Reason::Expired,
+            crate::http::RefusalReason::Expired,
             factor.error_key(),
             EXPIRED,
         ));

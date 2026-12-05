@@ -1295,7 +1295,7 @@ pub(crate) async fn verify(
 /// The enrollment's refusal once it has run out of guesses.
 fn too_many_enrollment_guesses() -> laravel::Error {
     crate::http::refusal_because(
-        crate::http::Reason::TooManyCodes,
+        crate::http::RefusalReason::TooManyCodes,
         422,
         InvalidInput::new().with("code", ENROLLMENT_TOO_MANY),
     )

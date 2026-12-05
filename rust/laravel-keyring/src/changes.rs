@@ -119,7 +119,7 @@ pub(crate) fn invalid(field: &str, message: &str) -> laravel::Error {
 
 /// The same, for a refusal Keyring decided, whose JSON also says why.
 pub(crate) fn invalid_because(
-    reason: crate::http::Reason,
+    reason: crate::http::RefusalReason,
     field: &str,
     message: &str,
 ) -> laravel::Error {
@@ -1308,7 +1308,7 @@ where
 
     if !check_password(user, passwords, password, request, config).await? {
         return Err(invalid_because(
-            crate::http::Reason::InvalidProof,
+            crate::http::RefusalReason::InvalidProof,
             "password",
             PASSWORD_TO_REMOVE,
         ));
@@ -1389,7 +1389,7 @@ where
             refuse_enrollment(user, factor, "password").await?;
 
             Err(invalid_because(
-                crate::http::Reason::InvalidProof,
+                crate::http::RefusalReason::InvalidProof,
                 "password",
                 "The password is incorrect.",
             ))

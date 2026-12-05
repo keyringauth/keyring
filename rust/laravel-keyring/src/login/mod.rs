@@ -171,12 +171,12 @@ impl Refusal {
     }
 
     /// Why, as its JSON says.
-    pub(crate) fn reason(&self) -> crate::http::Reason {
+    pub(crate) fn reason(&self) -> crate::http::RefusalReason {
         match self {
-            Self::Credentials => crate::http::Reason::InvalidCredentials,
-            Self::Throttled(_) => crate::http::Reason::Throttled,
-            Self::Locked => crate::http::Reason::AccountLocked,
-            Self::FactorLocked => crate::http::Reason::FactorLocked,
+            Self::Credentials => crate::http::RefusalReason::InvalidCredentials,
+            Self::Throttled(_) => crate::http::RefusalReason::Throttled,
+            Self::Locked => crate::http::RefusalReason::AccountLocked,
+            Self::FactorLocked => crate::http::RefusalReason::FactorLocked,
         }
     }
 
@@ -520,7 +520,7 @@ pub(crate) async fn known_browser(
 /// check: a 422 on `field`, as the PHP package's `unavailable` message.
 pub(crate) fn unavailable(field: &str) -> laravel::Error {
     crate::http::refusal_because(
-        crate::http::Reason::Unavailable,
+        crate::http::RefusalReason::Unavailable,
         422,
         laravel::validation::InvalidInput::new().with(
             field,

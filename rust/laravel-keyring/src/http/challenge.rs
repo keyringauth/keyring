@@ -15,7 +15,9 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
 
-use super::{KeyringResponse, Reason, config, home, iso8601, page, refused, respond, wants_json};
+use super::{
+    KeyringResponse, RefusalReason, config, home, iso8601, page, refused, respond, wants_json,
+};
 use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
@@ -145,7 +147,14 @@ where
             user.clone(),
         ),
         (None, Who::Guest) => {
-            return expired(request, session, &config, &who, (Reason::Expired, EXPIRED)).await;
+            return expired(
+                request,
+                session,
+                &config,
+                &who,
+                (RefusalReason::Expired, EXPIRED),
+            )
+            .await;
         }
     };
 
@@ -157,7 +166,7 @@ where
             session,
             &config,
             &who,
-            (Reason::TooManyCodes, TOO_MANY_CODES),
+            (RefusalReason::TooManyCodes, TOO_MANY_CODES),
         )
         .await;
     }
@@ -176,7 +185,7 @@ where
                 request,
                 Purpose::Login,
                 &config.username,
-                (Reason::Unavailable, UNAVAILABLE),
+                (RefusalReason::Unavailable, UNAVAILABLE),
             )),
             // Once enrolled, they carry on to the page the confirm was for,
             // if they were sent here for one: on a visit of their own,
@@ -435,7 +444,14 @@ where
     let Some((mut attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
-        return expired(request, session, &config, &who, (Reason::Expired, EXPIRED)).await;
+        return expired(
+            request,
+            session,
+            &config,
+            &who,
+            (RefusalReason::Expired, EXPIRED),
+        )
+        .await;
     };
 
     let factor = match factor {
@@ -589,9 +605,9 @@ where
             timebox.wait().await;
 
             let (reason, message) = if attempt.exhausted {
-                (Reason::TooManyCodes, TOO_MANY_CODES)
+                (RefusalReason::TooManyCodes, TOO_MANY_CODES)
             } else {
-                (Reason::InvalidProof, INVALID)
+                (RefusalReason::InvalidProof, INVALID)
             };
 
             refused_with(super::refusal_because(
@@ -675,7 +691,14 @@ where
     let Some((attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
-        return expired(request, session, &config, &who, (Reason::Expired, EXPIRED)).await;
+        return expired(
+            request,
+            session,
+            &config,
+            &who,
+            (RefusalReason::Expired, EXPIRED),
+        )
+        .await;
     };
 
     if attempt.exhausted {
@@ -686,7 +709,7 @@ where
             session,
             &config,
             &who,
-            (Reason::TooManyCodes, TOO_MANY_CODES),
+            (RefusalReason::TooManyCodes, TOO_MANY_CODES),
         )
         .await;
     }
@@ -756,7 +779,7 @@ where
             session,
             &config,
             &who,
-            (Reason::TooManyCodes, TOO_MANY_CODES),
+            (RefusalReason::TooManyCodes, TOO_MANY_CODES),
         )
         .await;
     }
@@ -801,7 +824,7 @@ async fn expired<U>(
     session: &Session,
     config: &KeyringConfig,
     who: &Who<U>,
-    why: (Reason, &str),
+    why: (RefusalReason, &str),
 ) -> laravel::Result<Response>
 where
     U: Authenticatable,
@@ -835,7 +858,7 @@ fn start_again(
     request: &Request,
     purpose: Purpose,
     field: &str,
-    (reason, message): (Reason, &str),
+    (reason, message): (RefusalReason, &str),
 ) -> Response {
     let (name, url) = match purpose {
         Purpose::Login => ("login", "/login"),
