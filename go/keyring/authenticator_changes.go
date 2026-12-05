@@ -132,6 +132,23 @@ func (passwordRequiredError) Error() string {
 // managedOf is the authenticators of the factors the application has, as
 // the PHP package's UserKeyring::all() has them: one of a factor Keyring
 // for Go can't check, or that's turned off, isn't among them.
+// ownedAmong is the user's authenticator with this ID among all, their
+// confirmed ones, or else among their unconfirmed ones of the factors the
+// application has, which are theirs to rename or remove too, as the PHP
+// package's owned() finds any they own.
+func (k *Keyring[U]) ownedAmong(ctx context.Context, owner account, all []authenticator, id string) (authenticator, bool, error) {
+	if found, ok := find(all, id); ok {
+		return found, true, nil
+	}
+	unconfirmed, err := loadUnconfirmed(ctx, k.config, owner)
+	if err != nil {
+		return authenticator{}, false, err
+	}
+	found, ok := find(managedOf(unconfirmed), id)
+
+	return found, ok, nil
+}
+
 func managedOf(authenticators []authenticator) []authenticator {
 	return slices.DeleteFunc(slices.Clone(authenticators), func(a authenticator) bool { return a.unknown })
 }
@@ -754,7 +771,10 @@ func (k *Keyring[U]) updateAuthenticator(r *web.Request, user *U, chosen authent
 		// Removed since the request found it: there's nothing to change,
 		// where the PHP package would save its stale copy to no row and
 		// answer that it did.
-		current, ok := find(all, chosen.ID)
+		current, ok, err := k.ownedAmong(ctx, owner, all, chosen.ID)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			return &web.Error{Status: http.StatusNotFound}
 		}
@@ -855,14 +875,12 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		if err != nil {
 			return err
 		}
-		// An unconfirmed one is the user's to remove too, as the PHP
-		// package's remove() finds any they own, gauged against the
-		// confirmed ones.
-		unconfirmed, err := loadUnconfirmed(ctx, k.config, owner)
+		// An unconfirmed one is the user's to remove too, gauged against
+		// the confirmed ones.
+		found, ok, err := k.ownedAmong(ctx, owner, all, id)
 		if err != nil {
 			return err
 		}
-		found, ok := find(slices.Concat(all, managedOf(unconfirmed)), id)
 		if !ok {
 			outcome = notOwned
 

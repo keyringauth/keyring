@@ -290,6 +290,16 @@ it('cannot touch someone else\'s authenticators', function () {
     $this->deleteJson(route('keyring.authenticators.destroy', $theirs->id))->assertNotFound();
 });
 
+it('renames an unconfirmed authenticator of the user\'s, as any other', function () {
+    $unconfirmed = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['confirmed_at' => null]);
+
+    $this->patchJson(route('keyring.authenticators.update', $unconfirmed->id), ['name' => 'Renamed'])
+        ->assertOk()
+        ->assertJsonPath('authenticator.name', 'Renamed');
+
+    expect($unconfirmed->fresh()->name)->toBe('Renamed');
+});
+
 it('removes an unconfirmed authenticator of the user\'s, as any other', function () {
     $unconfirmed = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['confirmed_at' => null]);
 

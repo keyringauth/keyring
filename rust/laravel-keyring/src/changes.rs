@@ -833,7 +833,8 @@ where
 }
 
 /// One of the user's authenticators, by its ID, or `None` for one that
-/// isn't theirs.
+/// isn't theirs. An unconfirmed one is theirs too, to rename or remove, as
+/// the PHP package's `owned()` finds any they own.
 pub(crate) async fn owned<U>(
     user: &U,
     id: &str,
@@ -843,10 +844,35 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    Ok(load(user, config)
+    let all = load(user, config).await?;
+
+    owned_among(user, &all, id, config).await
+}
+
+/// The user's authenticator with this ID among `all`, their confirmed ones,
+/// or else among their unconfirmed ones.
+async fn owned_among<U>(
+    user: &U,
+    all: &[Authenticator],
+    id: &str,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let found = all
+        .iter()
+        .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id);
+
+    if let Some(found) = found {
+        return Ok(Some(found.clone()));
+    }
+
+    Ok(load_unconfirmed(user, config)
         .await?
         .into_iter()
-        .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id))
+        .find(|authenticator| authenticator.id == id))
 }
 
 /// One of the user's authenticators, as the PHP package's `find()`: asking
@@ -908,12 +934,10 @@ where
 
         // As it is now, under the lock: one removed since it was loaded
         // would otherwise take the default from the others and keep none.
-        let Some(authenticator) = all
-            .iter()
-            .find(|current| !current.is_virtual() && current.id == authenticator.id)
-        else {
+        let Some(authenticator) = owned_among(user, &all, &authenticator.id, config).await? else {
             return Err(laravel::abort(404));
         };
+        let authenticator = &authenticator;
 
         if let Some(name) = &name
             && name != &authenticator.name
@@ -1059,16 +1083,9 @@ where
     let removed =
         holding(&account, || async {
             let all = load(user, config).await?;
-            // An unconfirmed one is the user's to remove too, as the PHP
-            // package's remove() finds any they own, gauged against the
-            // confirmed ones.
-            let unconfirmed = load_unconfirmed(user, config).await?;
-            let Some(authenticator) = all
-                .iter()
-                .chain(&unconfirmed)
-                .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
-                .cloned()
-            else {
+            // An unconfirmed one is the user's to remove too, gauged against
+            // the confirmed ones.
+            let Some(authenticator) = owned_among(user, &all, id, config).await? else {
                 return Ok(Removal::NotOwned);
             };
 
