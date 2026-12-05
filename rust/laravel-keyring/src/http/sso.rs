@@ -147,8 +147,12 @@ where
         );
     };
 
-    let authenticators =
-        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
+    let authenticators = authenticators::load(
+        &config,
+        attempt.user_id,
+        crate::passwords::has_password(&user),
+    )
+    .await?;
 
     let options: Vec<&Authenticator> = attempt
         .options(&authenticators, &config)
@@ -574,9 +578,12 @@ where
                 })
                 .await?;
 
-                let authenticators =
-                    authenticators::load(config, link.owner_id, user.auth_password().is_some())
-                        .await?;
+                let authenticators = authenticators::load(
+                    config,
+                    link.owner_id,
+                    crate::passwords::has_password(&user),
+                )
+                .await?;
 
                 // A risk lock, risk denying it, or a step of the
                 // application's own refuses it now, as after a password or a
@@ -708,9 +715,12 @@ where
     // for is the one in progress and still offers it.
     let confirming = match current {
         Some((attempt, _)) if Some(attempt.id.as_str()) == pending.data_str("attempt") => {
-            let authenticators =
-                authenticators::load(config, attempt.user_id, user.auth_password().is_some())
-                    .await?;
+            let authenticators = authenticators::load(
+                config,
+                attempt.user_id,
+                crate::passwords::has_password(user),
+            )
+            .await?;
 
             let link = attempt
                 .options(&authenticators, config)

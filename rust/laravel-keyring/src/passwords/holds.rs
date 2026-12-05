@@ -49,7 +49,11 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let Some(password) = user.auth_password().map(|hash| hash.as_str().to_owned()) else {
+    let Some(password) = user
+        .auth_password()
+        .filter(|_| super::has_password(user))
+        .map(|hash| hash.as_str().to_owned())
+    else {
         return Ok(false);
     };
 
@@ -118,7 +122,7 @@ pub(crate) async fn holds<U: Authenticatable>(
     user: &U,
     account: &Account,
 ) -> laravel::Result<bool> {
-    if user.auth_password().is_none() {
+    if !super::has_password(user) {
         return Ok(false);
     }
 

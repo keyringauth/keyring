@@ -588,6 +588,7 @@ pub fn status_message(status: &str) -> Option<&'static str> {
         "impersonation-refused" => crate::impersonation::REFUSED,
         "impersonation-started" => super::impersonation::STARTED,
         "not-impersonating" => super::impersonation::NOT_IMPERSONATING,
+        "password-removed" => "Your password has been removed.",
         "password-reset" => "Your password has been reset. Please sign in.",
         "password-updated" => "Your password has been changed.",
         "registered" => "Your account has been created. You can sign in once it's ready.",

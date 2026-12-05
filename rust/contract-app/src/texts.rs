@@ -25,6 +25,8 @@ impl SendsCodes<User> for Texts {
             code: code.to_owned(),
             minutes: to.expires_in.as_secs() / 60,
             enrolling: to.enrolling,
+            signing_in: false,
+            without_password: false,
             contact: None,
             url: None,
         }

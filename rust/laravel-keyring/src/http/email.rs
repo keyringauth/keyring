@@ -292,11 +292,12 @@ where
     )
     .await?;
 
-    let redirect = if config.features.reset_passwords {
-        crate::urls::url("/forgot-password")
-    } else {
-        login()
-    };
+    let redirect =
+        if config.features.reset_passwords && config.registers(&crate::login::Factor::Password) {
+            crate::urls::url("/forgot-password")
+        } else {
+            login()
+        };
 
     super::status(&request, "email-change-reverted", Some(redirect))
 }

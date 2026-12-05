@@ -533,18 +533,16 @@ impl Requirement {
 
     fn limited_to_proofs(&self, provable: &[Proof]) -> Self {
         // A fresh one never counts what can't be recent, toward a key it
-        // asks for or anything else.
-        let recent: Vec<Proof>;
-        let provable = if self.fresh {
-            recent = provable
-                .iter()
-                .filter(|proof| !proof.never_recent())
-                .cloned()
-                .collect();
-            recent.as_slice()
-        } else {
-            provable
-        };
+        // asks for or anything else. What signs in without being a factor
+        // (an emailed code that signs in) is never planned for: it stands
+        // in for the one factor the user signs in with, and asks nothing
+        // more of anyone.
+        let planned: Vec<Proof> = provable
+            .iter()
+            .filter(|proof| !proof.signs_in && (!self.fresh || !proof.never_recent()))
+            .cloned()
+            .collect();
+        let provable = planned.as_slice();
 
         let limited = Self {
             phishing_resistant: self.phishing_resistant
@@ -592,7 +590,7 @@ impl Requirement {
         let counted = self.counted(proved);
         let categories = categories_in(&counted);
 
-        authenticating(&categories) >= usize::from(self.factors)
+        self.factors_in(&counted, &categories) >= usize::from(self.factors)
             && categories.len() >= usize::from(self.steps)
             && (!self.possession || categories.contains(&Category::Possession))
             && self
@@ -617,6 +615,12 @@ impl Requirement {
 
         if self.counted(next).is_empty() {
             return false;
+        }
+
+        // A sign in that isn't a factor helps only where it would be the
+        // one factor asked for.
+        if next[0].signs_in && !self.met_by(proved) && self.met_by(&[proved, next].concat()) {
+            return true;
         }
 
         let counted = self.counted(proved);
@@ -735,6 +739,23 @@ impl Requirement {
     /// The proofs it counts: all of them, or all but recovery codes, for an
     /// attested key, only that key's and what the user doesn't hold, and
     /// for a fresh one, only those that can say when they were proved.
+    /// How many factors the proofs prove, as the PHP package's
+    /// `factorsIn()`: their authenticating categories, or, when they prove
+    /// none and one factor is all that's asked, one for a proof that signs
+    /// in without being a factor (`Proof::signs_in`). NIST doesn't take an
+    /// emailed code as an authenticator, so beside a factor it adds
+    /// nothing, and alone it's AAL1, standing in for the password the inbox
+    /// could reset.
+    fn factors_in(&self, counted: &[Proof], categories: &[Category]) -> usize {
+        let factors = authenticating(categories);
+
+        if factors == 0 && self.factors == 1 && counted.iter().any(|proof| proof.signs_in) {
+            1
+        } else {
+            factors
+        }
+    }
+
     fn counted(&self, proved: &[Proof]) -> Vec<Proof> {
         proved
             .iter()

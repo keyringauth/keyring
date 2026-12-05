@@ -77,6 +77,18 @@ impl Authenticator {
         }
     }
 
+    /// The emailed code every user has while the codes sign in
+    /// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)),
+    /// with no row of its own, as the PHP package's virtual one.
+    pub(crate) fn email_code() -> Self {
+        Self {
+            id: Factor::EmailCode.key().to_owned(),
+            factor: Factor::EmailCode,
+            name: "Email".to_owned(),
+            ..Self::password()
+        }
+    }
+
     /// As a page that manages them shows it, the PHP package's `present()`:
     /// with when it was added and last used, so the owner can spot one they
     /// didn't add.
@@ -167,8 +179,9 @@ impl Authenticator {
     }
 }
 
-/// The user's confirmed authenticators, and their password if they have
-/// one, in the order the PHP package offers them: their default first,
+/// The user's confirmed authenticators, their password if they have one,
+/// and the emailed code while the codes sign in (in place of any stored
+/// one), in the order the PHP package offers them: their default first,
 /// then by the factor's priority, then the oldest first.
 ///
 /// Fails closed: rows for this user ID under any type but the configured
@@ -234,6 +247,14 @@ async fn load_rows(
         });
     }
 
+    // Every user has it, whatever rows are stored, as the PHP package's
+    // `EmailCode::asSignIn()` makes it a virtual one.
+    let email_sign_in = crate::config::EmailCodes::signs_in(config);
+
+    if email_sign_in && confirmed {
+        authenticators.push(Authenticator::email_code());
+    }
+
     for row in &rows {
         let stored = row.try_get::<String>("authenticatable_type")?;
 
@@ -251,6 +272,10 @@ async fn load_rows(
         }
 
         let mut authenticator = Authenticator::from_row(row)?;
+
+        if email_sign_in && authenticator.factor == Factor::EmailCode {
+            continue;
+        }
 
         // One of a factor this application doesn't have, such as security
         // keys while they're off, can't be checked: it's kept as unknown,

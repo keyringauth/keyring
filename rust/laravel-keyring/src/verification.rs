@@ -162,6 +162,37 @@ where
     actions.allows_sign_in(user).await
 }
 
+/// Whether this user may sign in with an emailed code
+/// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)), as
+/// the PHP package's `Keyring::allowsSignIn($user, provesAddress: true)`:
+/// the application's [`allow_sign_in_when()`](crate::KeyringServiceProvider::allow_sign_in_when)
+/// lets them, and the code proves the inbox, so an unverified address is
+/// let in, which the code then verifies, but never on an account with any
+/// password stored, one the application lets it have or not, whatever
+/// registration hides: whoever registered the address chose that password,
+/// and the owner signing in by email would leave it working.
+pub(crate) async fn allows_sign_in_by_email<U>(
+    user: &U,
+    _session: Option<&Session>,
+) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+{
+    let actions = actions::of::<U>().await?;
+    let unverified = actions
+        .emails()
+        .is_some_and(|emails| !emails.verified(user));
+    let stored = user
+        .auth_password()
+        .is_some_and(|hash| !hash.as_str().is_empty());
+
+    if unverified && stored {
+        return Ok(false);
+    }
+
+    actions.allows_sign_in(user).await
+}
+
 /// Whether registering signs this user in, as the PHP package's
 /// `Keyring::signsInAfterRegistering()`, for a registration flow of the
 /// application's own that should follow the same rule: never where

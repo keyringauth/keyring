@@ -82,7 +82,7 @@ When each fires is the PHP package's, as its [table](../events.md#sessions-and-d
 
 ### Why a Registered Session Ended
 
-`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `reason` is a `SessionEndReason`, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `account_deleted`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended).
+`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `reason` is a `SessionEndReason`, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `account_deleted`, `password_changed`, `password_removed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended).
 
 Two differences: your own `auth.logout()` always gives `logged_out`, as there's no `Sessions::because()`, and `Sessions::sign_out_everywhere()` gives `revoked`. With [the sweep](devices-and-sessions.md#sweeping-ended-sessions) on, the event is at least once.
 
@@ -98,6 +98,7 @@ Two differences: your own `auth.logout()` always gives `logged_out`, as there's 
 | `EmailChanged<U>` | `user`, `change` |
 | `EmailChangeReverted<U>` | `user`, `change` |
 | `PasswordChanged<U>` | `user` |
+| `PasswordRemoved<U>` | `user`: removed with `DELETE /user/password` or `force_remove_password()` |
 | `PasswordReset<U>` | `user` |
 | `PasswordChangeRequired<U>` | `user`, `reason` |
 | `ProtectionBypassed<U>` | `user` (the actor who made the change, if any), `reason` |
@@ -116,6 +117,7 @@ Two differences: your own `auth.logout()` always gives `logged_out`, as there's 
 | `RateLimited<U>` | The `keyring-login-options`, `keyring-session-changes`, `keyring` or `keyring-pages` limiter refused a request. |
 | `EnrollmentRefused<U>` | A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or `password`. |
 | `AuthenticatorRemovalRefused<U>` | A sign-in method was kept: `last_factor` or `frozen`. |
+| `PasswordRemovalRefused<U>` | The password was kept: `last_factor` or `frozen`. |
 | `LinkRefused<U>` | An emailed link was refused: a reset link's token, a verification or "this wasn't me" link's signature, an email change's link (`token`, `ended` or `unknown`), or a sign-in link Keyring didn't make (`sign_in_link`, `token`). |
 | `VerificationRefused<U>` | A verification was refused at the end, because a mandatory step hadn't run. It carries the `user` beside the attempt, and the skipped steps' short names. |
 

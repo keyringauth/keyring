@@ -37,8 +37,8 @@ struct Aimed {
 /// The challenge page's URL.
 pub(super) const PAGE: &str = "/login/challenge";
 
-const EXPIRED: &str = "Your sign in timed out. Please start again.";
-const TOO_MANY_CODES: &str = "Too many wrong codes. Please start again.";
+pub(super) const EXPIRED: &str = "Your sign in timed out. Please start again.";
+pub(super) const TOO_MANY_CODES: &str = "Too many wrong codes. Please start again.";
 const INVALID: &str = "That didn't work. Check it and try again.";
 const UNAVAILABLE: &str =
     "Your account needs a sign-in method that isn't set up. Please contact support.";
@@ -171,8 +171,12 @@ where
         .await;
     }
 
-    let authenticators =
-        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
+    let authenticators = authenticators::load(
+        &config,
+        attempt.user_id,
+        crate::passwords::has_password(&user),
+    )
+    .await?;
     let options = attempt.options(&authenticators, &config);
 
     // Nothing the user has can finish it, and coming back here would only
@@ -395,6 +399,22 @@ where
         return Ok(home(&config()).into_response());
     }
 
+    // The link of an email sign-in, in the browser that asked for it:
+    // answered as typing its code would be.
+    if !session.has(Purpose::Login.key()) && super::email_sign_in::pending(&session).is_some() {
+        let input: Map<String, Value> = request.parse()?;
+        let code = input
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+
+        return super::email_sign_in::sign_in::<P>(
+            &auth, &users, &session, &request, &input, &code,
+        )
+        .await;
+    }
+
     verify_as::<P>(
         Who::Guest,
         Some(Factor::EmailCode),
@@ -513,8 +533,12 @@ where
             _ => Err(error),
         }
     };
-    let authenticators =
-        authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
+    let authenticators = authenticators::load(
+        config,
+        attempt.user_id,
+        crate::passwords::has_password(user),
+    )
+    .await?;
 
     // One Keyring can't check would be skipped: refused, as at the password.
     if authenticators
@@ -720,8 +744,12 @@ where
         return Err(laravel::abort(404));
     };
 
-    let authenticators =
-        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
+    let authenticators = authenticators::load(
+        &config,
+        attempt.user_id,
+        crate::passwords::has_password(&user),
+    )
+    .await?;
     let options = attempt.options(&authenticators, &config);
 
     // The one the request names, the one the page showed, or the only one
@@ -840,8 +868,12 @@ where
         user,
         Requirement::aal1_without_recovery_codes().freshly_proved(),
     )?;
-    let authenticators =
-        authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
+    let authenticators = authenticators::load(
+        config,
+        attempt.user_id,
+        crate::passwords::has_password(user),
+    )
+    .await?;
     let options = attempt.options(&authenticators, config);
     let field = default_of(&options).map_or(config.username.as_str(), |next| {
         next.factor.field(&config.username)
@@ -854,7 +886,7 @@ where
 /// `startAgain()`: for JSON, the error as a validation error puts it, with
 /// the page to go to by name and the reason, and for a browser, a redirect
 /// there with the error.
-fn start_again(
+pub(super) fn start_again(
     request: &Request,
     purpose: Purpose,
     field: &str,

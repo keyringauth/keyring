@@ -211,7 +211,8 @@ where
                 .await?;
 
                 let authenticators =
-                    authenticators::load(&config, owner, user.auth_password().is_some()).await?;
+                    authenticators::load(&config, owner, crate::passwords::has_password(&user))
+                        .await?;
 
                 // A risk lock, risk denying it, or a step of the
                 // application's own refuses it now, as after a password.

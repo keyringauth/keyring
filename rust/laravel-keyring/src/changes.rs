@@ -147,7 +147,7 @@ pub(crate) const LAST_FACTOR: &str =
 /// past that the change fails without running. On SQLite, or when that
 /// table isn't there, the change runs without it
 /// ([`sessions::holding_user_row`]).
-async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
+pub(crate) async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<T>>,
@@ -206,6 +206,31 @@ pub(crate) async fn date_password(account: &Account, set_now: bool) -> laravel::
     Ok(())
 }
 
+/// Whether the account's password is established, as the PHP package's
+/// `UserKeyring::isEstablished()` reads the password: unless it's a first
+/// one set from a session less than `established_after` ago.
+pub(crate) async fn password_established(
+    account: &Account,
+    config: &KeyringConfig,
+) -> laravel::Result<bool> {
+    let (kind, id) = (&account.kind, account.id);
+    let set_at = db::query!(
+        "SELECT password_set_at FROM keyring_sign_in_changes
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+    )
+    .scalar::<Option<laravel::time::Timestamp>>()
+    .await?
+    .flatten();
+
+    Ok(keyring::is_established(
+        &Authenticator {
+            created_at: set_at.map(laravel::time::Timestamp::as_second),
+            ..Authenticator::password()
+        },
+        config,
+    ))
+}
+
 /// The user's authenticators as they are now, the password among them.
 pub(crate) async fn load<U>(user: &U, config: &KeyringConfig) -> laravel::Result<Vec<Authenticator>>
 where
@@ -215,7 +240,7 @@ where
     authenticators::load(
         config,
         user.auth_id().to_i64()?,
-        user.auth_password().is_some(),
+        crate::passwords::has_password(user),
     )
     .await
 }
@@ -323,7 +348,7 @@ async fn ensure_may_lose(
 }
 
 /// Start the freeze over: the account just lost something it counted on.
-async fn record_change(account: &Account) -> laravel::Result<()> {
+pub(crate) async fn record_change(account: &Account) -> laravel::Result<()> {
     let (kind, id, now) = (&account.kind, account.id, crate::time::now());
 
     let existing = db::query!(
@@ -1116,7 +1141,7 @@ where
             // can come between.
             if !password_checked
                 && leaves_no_second_factor(&all, &authenticator, config)
-                && user.auth_password().is_some()
+                && crate::passwords::has_password(&*user)
                 && config.registers(&Factor::Password)
             {
                 return Err(invalid("password", PASSWORD_TO_REMOVE));

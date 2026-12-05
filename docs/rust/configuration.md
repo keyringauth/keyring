@@ -259,6 +259,8 @@ See [Protected Changes](protected-changes.md).
 
 | Setting | Default | Notes |
 |---|---|---|
+| `factors.password` | `true` | Whether there are passwords at all. Off, nobody's password counts: `POST /login`, `PUT` and `DELETE /user/password` and the reset routes answer `404`, the login page's `canResetPassword` and `canSignInWithPassword` are `false`, and registration takes no password, which needs `email_codes` set to `EmailCodes::as_sign_in()`. |
+| `email_codes` | `None` | Emailed codes: `EmailCodes::as_extra_step()` beside the password, or `EmailCodes::as_sign_in()` to sign in with email alone. See [Email Codes](factors.md#email-codes). |
 | `passwords.min_without_mfa` | 15 | The shortest new password `PasswordRules` takes at registration and from a user without a second factor, and the shortest that can stand alone once the last second factor is removed. Under eight stops the application booting. |
 | `passwords.min_with_mfa` | 8 | The shortest new password `PasswordRules` takes from a user with a second factor. Under eight stops the application booting. |
 | `passwords.max` | 128 | The longest new password `PasswordRules` takes. |
@@ -268,6 +270,14 @@ See [Protected Changes](protected-changes.md).
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
 | `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`. A held user gets past `RequireEnrollment` there, so serve only the change-password page at this path. |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
+
+To let some users have a password and not others, give the provider `allow_passwords_when()`, as the PHP package's `Keyring::allowPasswordsWhen()`:
+
+```rust
+KeyringServiceProvider::<Users>::new().allow_passwords_when(|user: &User| !user.staff);
+```
+
+It's asked of a user wherever a password counts. A user it says no to has none, whatever the users table holds: signing in with it fails as a wrong one does, in the same time, `PUT` and `DELETE /user/password` answer `404`, a reset sends nothing and its link is refused (a reset would unlink every identity provider, which may be their only way in), and nothing holds them until they change it. Saying yes again brings back a hash left in place, but not one taken away with `force_remove_password()`. `allows_password(&user)` asks it, with the factor, and `has_password(&user)` also wants a hash that isn't empty.
 
 See [Password Rules](protected-changes.md#password-rules).
 
@@ -342,7 +352,7 @@ There's no facade. What you set in code goes on the provider or in the config, a
 | `Keyring::attempt($request, $factor)` | `sign_in::attempt()`. See [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself). |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `require_password_change()`, `requires_password_change()`, `password_change_reason()` and `cancel_password_change()`. |
 | `Keyring::unlock($user, $factor = null)` | `unlock(&user)` and `unlock_factor(&user, factor)`. `clear_account(&user)` starts the account's sign-in limits over. |
-| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()` | The provider's `allow_sign_in_when()`, `allow_enrollment_when()` and `allow_impersonation_when()`. |
+| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()`, `allowPasswordsWhen()` | The provider's `allow_sign_in_when()`, `allow_enrollment_when()`, `allow_impersonation_when()` and `allow_passwords_when()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `impersonation::impersonate()` and `impersonation::stop_impersonating()`. |
 | `Keyring::linkRootUsing()` | The provider's `link_root_using()`. |
 | `Keyring::sso()` | `sso.extend()` in the config, and `sso::start()`, `sso::complete()`, `sso::providers()`, `sso::provider()`, `sso::has()`, `sso::names()` and `sso::freshness()`. |
@@ -374,7 +384,7 @@ These answer questions about your setup:
 | `Keyring::hidesRegisteredAddresses()` | `KeyringConfig::hides_registered_addresses()`. |
 | `Keyring::signsInAfterRegistering()` | `signs_in_after_registering()`. |
 | `Keyring::recordedIp()` | `KeyringConfig::recorded_ip()`. |
-| `Keyring::allowsSignIn()`, `allowsEnrollment()` | `allows_sign_in()` and `allows_enrollment()`. |
+| `Keyring::allowsSignIn()`, `allowsEnrollment()`, `allowsPassword()` | `allows_sign_in()`, `allows_enrollment()` and `allows_password()`. `has_password()` says whether the user has one Keyring counts. |
 | `Keyring::allowsImpersonation()`, `impersonationRefusal()` | `impersonation::allows()` and `impersonation::refusal()`. |
 | `Keyring::impersonating()`, `impersonator()`, `impersonation()` | `impersonation::active()`, `impersonation::impersonator::<User>()` and `impersonation::banner()`. |
 | `Keyring::guard()`, `provider()`, `username()`, `email()`, `user()` | Your guard and provider, and `username` and `email` in the config. |

@@ -44,6 +44,7 @@ pub use self::flow::{
 pub enum NoticeKind {
     NewDevice,
     PasswordChanged,
+    PasswordRemoved,
     AuthenticatorAdded,
     AuthenticatorRemoved,
     SecondFactorFailed,
@@ -62,6 +63,7 @@ impl NoticeKind {
         match self {
             Self::NewDevice => "new_device",
             Self::PasswordChanged => "password_changed",
+            Self::PasswordRemoved => "password_removed",
             Self::AuthenticatorAdded => "authenticator_added",
             Self::AuthenticatorRemoved => "authenticator_removed",
             Self::SecondFactorFailed => "second_factor_failed",
@@ -107,6 +109,7 @@ impl SecurityNotice {
         match self.kind {
             NoticeKind::NewDevice => "New sign-in to your account".into(),
             NoticeKind::PasswordChanged => "Your password was changed".into(),
+            NoticeKind::PasswordRemoved => "Your password was removed".into(),
             NoticeKind::AuthenticatorAdded => "A sign-in method was added".into(),
             NoticeKind::AuthenticatorRemoved => "A sign-in method was removed".into(),
             NoticeKind::SecondFactorFailed if self.name.is_none() => {
@@ -134,6 +137,7 @@ impl SecurityNotice {
                 "Your account was just signed in to from a device we haven't seen before.".into()
             }
             NoticeKind::PasswordChanged => "The password for your account was just changed.".into(),
+            NoticeKind::PasswordRemoved => "The password for your account was just removed.".into(),
             NoticeKind::AuthenticatorAdded => {
                 format!("\"{name}\" was added as a way to sign in to your account.")
             }
@@ -309,6 +313,13 @@ pub struct VerificationCode {
     pub minutes: u64,
     /// Whether it's for adding the address as a sign-in method.
     pub enrolling: bool,
+    /// Whether it's for signing in by email alone
+    /// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)),
+    /// where no password was typed, so the email says nothing of one.
+    pub signing_in: bool,
+    /// Whether the user has no password, for any other code: the email then
+    /// says nothing of one either.
+    pub without_password: bool,
     /// `support_contact`: a URL or an address.
     pub contact: Option<String>,
     /// The sign-in link, when the factor sends one
@@ -327,6 +338,8 @@ impl std::fmt::Debug for VerificationCode {
             .field("code", &"[redacted]")
             .field("minutes", &self.minutes)
             .field("enrolling", &self.enrolling)
+            .field("signing_in", &self.signing_in)
+            .field("without_password", &self.without_password)
             .field("contact", &self.contact)
             .field("url", &self.url.as_ref().map(|_| "[redacted]"))
             .finish()
@@ -341,7 +354,13 @@ impl VerificationCode {
 
     /// What to do if it wasn't the user who asked for it.
     pub fn if_not_you(&self) -> &'static str {
-        if self.enrolling {
+        if self.signing_in {
+            "If you didn't try to sign in, you can ignore this email. Nobody can sign in without \
+             this code."
+        } else if self.without_password {
+            "If you didn't ask for this code, someone may be signed in to your account. Please \
+             sign out of your other sessions and check your sign-in methods."
+        } else if self.enrolling {
             "If you didn't ask to add this email as a sign-in method, someone may be signed in to \
              your account. Please change your password."
         } else {
@@ -627,6 +646,7 @@ where
         .listen(new_device::<U>)
         .listen(unrecorded_device::<U>)
         .listen(password_changed::<U>)
+        .listen(password_removed::<U>)
         .listen(password_reset::<U>)
         .listen(authenticator_added::<U>)
         .listen(authenticator_removed::<U>)
@@ -719,6 +739,20 @@ where
     send(
         &event.user,
         NoticeKind::PasswordChanged,
+        With::default(),
+        false,
+    )
+    .await
+}
+
+async fn password_removed<U>(event: Event<events::PasswordRemoved<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::PasswordRemoved,
         With::default(),
         false,
     )
@@ -871,10 +905,12 @@ where
     // The account stays locked until its password is reset, so the notice
     // carries the way to the reset form when the application has one.
     let with = With {
-        url: config()
-            .features
-            .reset_passwords
-            .then(|| crate::emails::link(&crate::urls::path("/forgot-password"))),
+        url: {
+            let config = config();
+
+            (config.features.reset_passwords && config.registers(&crate::login::Factor::Password))
+                .then(|| crate::emails::link(&crate::urls::path("/forgot-password")))
+        },
         ..With::default()
     };
 
@@ -1055,6 +1091,8 @@ mod tests {
             code: "12345678".into(),
             minutes: 10,
             enrolling: false,
+            signing_in: false,
+            without_password: false,
             contact: None,
             url: Some("https://example.test/login/challenge/email-code/link?token=secret".into()),
         };
@@ -1062,6 +1100,40 @@ mod tests {
         assert_eq!(code.intro(), "Your verification code is 12345678");
         assert!(!format!("{code:?}").contains("1234"));
         assert!(!format!("{code:?}").contains("secret"));
+    }
+
+    #[test]
+    fn a_codes_last_line_says_nothing_of_a_password_nobody_typed() {
+        let code = |enrolling, signing_in, without_password| VerificationCode {
+            code: "12345678".into(),
+            minutes: 10,
+            enrolling,
+            signing_in,
+            without_password,
+            contact: None,
+            url: None,
+        };
+
+        assert_eq!(
+            code(false, true, true).if_not_you(),
+            "If you didn't try to sign in, you can ignore this email. Nobody can sign in without \
+             this code."
+        );
+        assert_eq!(
+            code(true, false, true).if_not_you(),
+            "If you didn't ask for this code, someone may be signed in to your account. Please \
+             sign out of your other sessions and check your sign-in methods."
+        );
+        assert!(
+            code(true, false, false)
+                .if_not_you()
+                .contains("add this email")
+        );
+        assert!(
+            code(false, false, false)
+                .if_not_you()
+                .contains("someone may know your password")
+        );
     }
 
     #[test]

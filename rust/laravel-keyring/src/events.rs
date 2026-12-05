@@ -108,6 +108,10 @@ pub struct Verification {
     /// Whether the key's maker vouched for it when it was added, as the PHP
     /// package's `Verification::$attested`.
     pub attested: bool,
+    /// Whether it signed in without being a factor, an emailed code while
+    /// the codes sign in, as the PHP package's `Verification::$signsIn`: a
+    /// requirement for one factor takes it as that one.
+    pub signs_in: bool,
 }
 
 impl Verification {
@@ -149,6 +153,7 @@ impl Verification {
             authenticated_at: self.authenticated_at,
             provider_amr: self.provider_amr.clone(),
             provider_acr: self.provider_acr.clone(),
+            signs_in: self.signs_in,
             ..Proof::new(Factor::from_key(&self.factor))
         }
     }
@@ -172,6 +177,7 @@ impl From<&Proof> for Verification {
             phishing_resistant: proof.phishing_resistant,
             device_bound: proof.device_bound,
             attested: proof.attested,
+            signs_in: proof.signs_in,
         }
     }
 }
@@ -627,6 +633,23 @@ pub struct EnrollmentRefused<U> {
 #[derive(Clone)]
 pub struct PasswordChanged<U> {
     pub user: U,
+}
+
+/// The user removed their password, with `DELETE /user/password`, or the
+/// application took it away with
+/// [`force_remove_password`](crate::force_remove_password).
+#[derive(Clone)]
+pub struct PasswordRemoved<U> {
+    pub user: U,
+}
+
+/// The password was kept: removing it would have left the user unable to
+/// sign in as their policy requires (`last_factor`), or their sign-in
+/// methods are frozen (`frozen`).
+#[derive(Clone)]
+pub struct PasswordRemovalRefused<U> {
+    pub user: U,
+    pub reason: String,
 }
 
 /// The password was reset from a reset link. Laravel for Rust has no

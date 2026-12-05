@@ -892,6 +892,11 @@ impl<'a> Browser<'a> {
         self.send(request).await
     }
 
+    pub async fn delete_with(&mut self, uri: &str, body: Value) -> &TestResponse {
+        let request = self.app.delete(uri).json(body);
+        self.send(request).await
+    }
+
     /// The last answer the browser got.
     pub fn last(&self) -> &TestResponse {
         self.last.as_ref().expect("the browser has sent a request")

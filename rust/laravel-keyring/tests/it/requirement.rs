@@ -18,7 +18,41 @@ fn proved(factor: &str) -> Verification {
         phishing_resistant: matches!(factor, "passkey" | "security-key"),
         device_bound: false,
         attested: false,
+        signs_in: false,
     }
+}
+
+/// An emailed code that signed in (`EmailCodes::as_sign_in()`): an address
+/// proved, and no factor.
+fn signed_in_by_email() -> Verification {
+    Verification {
+        categories: vec!["address"],
+        signs_in: true,
+        ..proved("email-code")
+    }
+}
+
+#[test]
+fn an_email_sign_in_alone_is_the_one_factor_aal1_asks() {
+    assert!(Requirement::aal1().is_met_by(&[signed_in_by_email()]));
+    assert!(!Requirement::aal2().is_met_by(&[signed_in_by_email()]));
+}
+
+#[test]
+fn beside_a_factor_an_email_sign_in_adds_nothing() {
+    let totp = Verification {
+        categories: vec!["possession"],
+        ..proved("totp")
+    };
+
+    assert!(!Requirement::aal2().is_met_by(&[signed_in_by_email(), totp.clone()]));
+    assert!(Requirement::aal1().is_met_by(&[signed_in_by_email(), totp]));
+}
+
+#[test]
+fn an_email_sign_in_progresses_only_where_it_would_be_the_one_factor() {
+    assert!(Requirement::aal1().would_progress(&[], &signed_in_by_email()));
+    assert!(!Requirement::aal1().would_progress(&[proved("password")], &signed_in_by_email()));
 }
 
 /// A passkey that verified the user: something they have and are.

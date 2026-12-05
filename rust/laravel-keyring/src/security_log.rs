@@ -64,6 +64,7 @@ pub const TYPES: &[&str] = &[
     "email_changed",
     "email_change_reverted",
     "password_changed",
+    "password_removed",
     "password_reset",
     "protection_bypassed",
     "clone_suspected",
@@ -77,6 +78,7 @@ pub const TYPES: &[&str] = &[
     "access_refused",
     "enrollment_refused",
     "authenticator_removal_refused",
+    "password_removal_refused",
     "link_refused",
     "verification_refused",
     "refusals_limited",
@@ -111,6 +113,7 @@ impl Severity {
             | "recovery_code_used"
             | "email_changed"
             | "password_changed"
+            | "password_removed"
             | "password_reset"
             | "risk_step_up"
             | "risk_reauthenticate"
@@ -131,6 +134,7 @@ impl Severity {
             | "access_refused"
             | "enrollment_refused"
             | "authenticator_removal_refused"
+            | "password_removal_refused"
             | "link_refused"
             | "refusals_limited"
             | "risk_denied"
@@ -1071,6 +1075,8 @@ where
         .listen(session_contested::<U>)
         .listen(session_resumed::<U>)
         .listen(password_changed::<U>)
+        .listen(password_removed::<U>)
+        .listen(password_removal_refused::<U>)
         .listen(password_reset::<U>)
         .listen(clone_suspected::<U>)
         .listen(risk_assessed::<U>)
@@ -1449,6 +1455,29 @@ where
     record(Entry::new("password_changed").user(&event.user)).await;
 }
 
+async fn password_removed<U>(event: Event<events::PasswordRemoved<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(Entry::new("password_removed").user(&event.user)).await;
+}
+
+async fn password_removal_refused<U>(event: Event<events::PasswordRemovalRefused<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record_refusal(
+        Entry::new("password_removal_refused")
+            .user(&event.user)
+            .factor("password")
+            .meta("reason", json!(event.reason)),
+        None,
+    )
+    .await;
+}
+
 async fn password_reset<U>(event: Event<events::PasswordReset<U>>)
 where
     U: Authenticatable,
@@ -1616,7 +1645,9 @@ mod tests {
         assert_eq!(Severity::of("second_factor_failed"), Severity::Warning);
         assert_eq!(Severity::of("clone_suspected"), Severity::Critical);
         assert_eq!(Severity::of("acme.exported"), Severity::Info);
-        assert_eq!(TYPES.len(), 43);
+        assert_eq!(Severity::of("password_removed"), Severity::Notice);
+        assert_eq!(Severity::of("password_removal_refused"), Severity::Warning);
+        assert_eq!(TYPES.len(), 45);
     }
 
     #[test]

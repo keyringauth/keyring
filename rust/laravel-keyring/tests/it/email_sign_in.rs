@@ -1,0 +1,386 @@
+//! Signing in with an emailed code, as the PHP package's
+//! `EmailCode::asSignIn()`: asked for by address, the same answer whether
+//! or not the address has an account, then typed, or its link pressed, in
+//! the browser that asked.
+
+use crate::support;
+
+use laravel::Application;
+use laravel::db;
+use laravel::mail::{MailFake, Message};
+use laravel::testing::prelude::*;
+use laravel_keyring::config::EmailCodes;
+use serde_json::Value;
+
+use self::support::{Browser, MORPH_CLASS, PASSWORD, user};
+
+const EMAIL: &str = "taylor@example.test";
+const NOBODY: &str = "nobody@example.test";
+const BUTTON: &str = "/login/challenge/email-code/link";
+
+fn signing_in() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_sign_in().with_link());
+        keyring.limits.per_account = 100;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// The codes emailed to the address, oldest first, waiting a little for
+/// them: they go out after the answer.
+pub(crate) async fn codes_to(mail: &MailFake, address: &str, count: usize) -> Vec<String> {
+    let mut codes = Vec::new();
+
+    for _ in 0..100 {
+        codes = mail
+            .sent::<Message>()
+            .iter()
+            .filter(|sent| sent.subject() == "Your verification code")
+            .filter(|sent| {
+                sent.to()
+                    .iter()
+                    .any(|to| to.email().eq_ignore_ascii_case(address))
+            })
+            .filter_map(|sent| {
+                let text = sent.text()?;
+                Some(
+                    text["Your verification code is ".len()..]
+                        .chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect(),
+                )
+            })
+            .collect();
+        if codes.len() >= count {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    codes
+}
+
+async fn ask(browser: &mut Browser<'_>, address: &str) {
+    browser
+        .post("/login/email-code/send", json!({ "email": address }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "code-sent");
+}
+
+/// The security log's entry types, oldest first.
+async fn logged() -> laravel::Result<Vec<String>> {
+    db::query!("SELECT type FROM keyring_events ORDER BY id")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("type"))
+        .collect()
+}
+
+#[laravel::test(app = support::app)]
+async fn the_routes_are_only_there_while_codes_sign_in(app: Application) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_not_found();
+    browser
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn a_code_sent_to_the_address_signs_in(app: Application) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    ask(&mut browser, EMAIL).await;
+    let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    assert!(browser.signed_in().await);
+    assert!(logged().await?.contains(&"signed_in".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn an_address_with_no_account_is_answered_the_same_and_sent_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    ask(&mut browser, NOBODY).await;
+
+    assert!(codes_to(&mail, NOBODY, 1).await.is_empty());
+    let page = browser.get("/login").await.json();
+    assert_eq!(page["props"]["emailSignIn"]["sent"], true);
+    assert!(page["props"]["emailSignIn"]["expiresAt"].is_string());
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn a_wrong_code_is_refused_as_a_wrong_password_is(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, EMAIL).await;
+
+    browser
+        .post("/login/email-code", json!({ "code": "00000000" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials")
+        .assert_json_path(
+            "errors.code.0",
+            "These credentials do not match our records.",
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn guesses_for_an_address_with_no_account_run_out_as_any_do(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, NOBODY).await;
+
+    for _ in 0..5 {
+        browser
+            .post("/login/email-code", json!({ "code": "12345678" }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+    }
+
+    browser
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "too_many_codes")
+        .assert_json_path("page", "login");
+    browser
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "expired");
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn an_address_is_sent_three_codes_in_ten_minutes(app: Application) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    for _ in 0..3 {
+        ask(&mut browser, NOBODY).await;
+    }
+
+    browser
+        .post("/login/email-code/send", json!({ "email": NOBODY }))
+        .await
+        .assert_status(429)
+        .assert_json_path("reason", "throttled");
+    assert!(browser.last().json()["errors"]["email"][0].is_string());
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn the_link_signs_in_from_the_browser_that_asked(app: Application) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, EMAIL).await;
+    codes_to(&mail, EMAIL, 1).await;
+    let text = mail
+        .sent::<Message>()
+        .last()
+        .and_then(|sent| sent.text().map(str::to_owned))
+        .unwrap_or_default();
+    let link = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Sign in: "))
+        .expect("the email has the link");
+    let path = &link[link.find(BUTTON).expect("the link is to the page")..];
+
+    let page = browser.get(path).await.json();
+    assert_eq!(page["props"]["sameBrowser"], true);
+    let code = page["props"]["code"].clone();
+
+    browser
+        .post(BUTTON, json!({ "code": code }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn every_user_has_it_and_none_can_add_it(app: Application) -> laravel::Result<()> {
+    let id = support::user_without_password(EMAIL).await?;
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, EMAIL).await;
+    let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_ok();
+
+    browser
+        .post("/user/authenticators/email-code", json!({}))
+        .await
+        .assert_not_found();
+
+    let taylor = <support::Users as laravel::auth::UserProvider>::find(&support::Users, &id)
+        .await?
+        .expect("the user");
+    let methods = laravel_keyring::sign_in_methods(&taylor).await?;
+    assert!(methods.authenticators.is_empty());
+    assert!(!methods.enrollable.contains(&"email-code".to_owned()));
+    assert!(!methods.has_second_factor);
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn stored_emailed_codes_are_ignored(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at,
+                updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    // The password alone signs in: the stored row isn't a step after it.
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn starting_a_password_sign_in_forgets_the_email_one(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, NOBODY).await;
+
+    browser
+        .sign_in(EMAIL, "not it")
+        .await
+        .assert_unprocessable();
+
+    let props: Value = browser.get("/login").await.json()["props"].clone();
+    assert_eq!(props["emailSignIn"]["sent"], false);
+
+    Ok(())
+}
+
+/// Codes that run out before their sign in does.
+fn short_codes() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes {
+            expire_after: std::time::Duration::from_secs(5 * 60),
+            ..EmailCodes::as_sign_in()
+        });
+        keyring.limits.per_account = 100;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = short_codes)]
+async fn a_guess_with_no_code_on_record_still_counts(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, EMAIL).await;
+    app.travel(std::time::Duration::from_secs(6 * 60));
+
+    for _ in 0..5 {
+        browser
+            .post("/login/email-code", json!({ "code": "12345678" }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+    }
+
+    browser
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "too_many_codes");
+
+    Ok(())
+}
+
+/// Two codes an address may be sent in ten minutes, so ten guesses at it.
+fn two_codes() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_sign_in());
+        keyring.limits.per_account = 100;
+        keyring.limits.codes = 2;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = two_codes)]
+async fn the_guesses_at_an_address_are_capped_across_sign_ins(
+    app: Application,
+) -> laravel::Result<()> {
+    let wrong = json!({ "code": "12345678" });
+    let mut first = Browser::new(&app, "Browser 1");
+    ask(&mut first, NOBODY).await;
+    // Five wrong guesses, and a sixth turned away.
+    for _ in 0..6 {
+        first.post("/login/email-code", wrong.clone()).await;
+    }
+
+    let mut second = Browser::new(&app, "Browser 2");
+    ask(&mut second, NOBODY).await;
+    for _ in 0..4 {
+        second
+            .post("/login/email-code", wrong.clone())
+            .await
+            .assert_json_path("reason", "invalid_credentials");
+    }
+
+    // Four wrong guesses at its own code, but the address has had more
+    // than ten.
+    second
+        .post("/login/email-code", wrong)
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "too_many_codes");
+
+    Ok(())
+}

@@ -1,0 +1,643 @@
+//! Signing in with an emailed code, while the codes sign in on their own
+//! ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)): the
+//! PHP package's email sign-in routes. `POST /login/email-code/send`
+//! asks for a code for an address, and `POST /login/email-code` signs in
+//! with it.
+//!
+//! Asking gets the same answer, in the same time, whether the address has
+//! an account or not, and the email goes out after the answer. Only an
+//! account that may sign in by email is sent a code; every other address
+//! gets a pending sign in all the same, whose guesses count as any other's.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use laravel::auth::{Auth, Authenticatable, UserProvider};
+use laravel::container::Inject;
+use laravel::http::{IntoResponse, Request, Response};
+use laravel::notification::ReceivesMail;
+use laravel::session::Session;
+use laravel::validation::InvalidInput;
+use serde_json::{Map, Value, json};
+use subtle::ConstantTimeEq;
+
+use super::challenge::{EXPIRED, TOO_MANY_CODES, start_again};
+use super::{RefusalReason, config, home, refused, status};
+use crate::account::Account;
+use crate::config::{EmailCodes, KeyringConfig};
+use crate::events;
+use crate::login::authenticators::{self, Authenticator};
+use crate::login::email_sign_in::{self, Pending};
+use crate::login::throttle::{self, Throttled};
+use crate::login::{self, Factor, Purpose, Refusal, attempts, normalise_username, unix_now};
+use crate::timebox::Timebox;
+use crate::user::IntegerId;
+
+/// The longest address taken, as Laravel's `max:255`.
+const MAX_ADDRESS: usize = 255;
+
+/// `POST /login/email-code/send`: start an email sign-in for the address
+/// typed, under the username's field, and send its account a code if it may
+/// sign in by email.
+pub(super) async fn send<P>(
+    auth: Auth<P::User>,
+    users: Inject<P>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+
+    if auth.check().await? {
+        return Ok(home(&config).into_response());
+    }
+
+    let Some(settings) = settings(&config) else {
+        return Err(laravel::abort(404));
+    };
+
+    let input: Map<String, Value> = request.parse()?;
+    let field = config.username.clone();
+    let mut errors = InvalidInput::new();
+    let typed = super::required_string(&input, &field, &mut errors);
+
+    if typed
+        .as_ref()
+        .is_some_and(|typed| typed.chars().count() > MAX_ADDRESS)
+    {
+        errors.add(
+            &field,
+            format!(
+                "The {} field must not be greater than {MAX_ADDRESS} characters.",
+                field.replace('_', " ")
+            ),
+        );
+    }
+
+    let Some(typed) = typed.filter(|_| errors.is_empty()) else {
+        return Err(errors.into());
+    };
+
+    let address = normalise_username(&typed);
+    let timebox = Timebox::start(config.timebox);
+    let started = start::<P>(&users, &session, &request, &config, &settings, &address).await;
+
+    // However it went, it takes as long: whether the address has an
+    // account doesn't show.
+    timebox.wait().await;
+    started?;
+
+    status(&request, "code-sent", None)
+}
+
+/// Count the send against the address, keep the pending sign in, and
+/// make, keep and mail a code for an account that may sign in by email.
+async fn start<P>(
+    users: &P,
+    session: &Session,
+    request: &Request,
+    config: &KeyringConfig,
+    settings: &crate::codes::Settings,
+    address: &str,
+) -> laravel::Result<()>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    // Only an account that may sign in by email counts as found.
+    let found = match users.find_for_login(address).await? {
+        Some(user)
+            if crate::verification::allows_sign_in_by_email(&user, Some(session)).await? =>
+        {
+            Some(user)
+        }
+        _ => None,
+    };
+    let account = match &found {
+        Some(user) => Some(Account::of(user, config)?),
+        None => None,
+    };
+    let bucket = match &account {
+        Some(account) => crate::codes::send_bucket(request, config, account, false).await?,
+        None => "",
+    };
+
+    crate::codes::sending_to(address, bucket, &config.username, config).await?;
+
+    // The account is counted too, as several ways of typing it may find
+    // it: over its limit, quietly nothing is sent, as for an address with
+    // no account, since a `429` would say it has one.
+    let found = match &account {
+        Some(account) if crate::codes::sending_to_account(account, bucket, config).await? => None,
+        _ => found,
+    };
+
+    let now = unix_now();
+    // The same address carries on where it was, wrong guesses and all.
+    let id = email_sign_in::current(session, config, now)
+        .filter(|pending| pending.address == address)
+        .map_or_else(|| laravel::str::random(40), |pending| pending.id);
+    let pending = Pending {
+        id,
+        user: Pending::user_field(
+            found
+                .as_ref()
+                .map(|user| user.auth_id().to_i64())
+                .transpose()?,
+        ),
+        guard: config.guard.clone(),
+        address: address.to_owned(),
+        credentials: match &found {
+            Some(user) => attempts::credentials(user),
+            None => Pending::no_credentials()?,
+        },
+        code_expires_at: now.saturating_add(settings.ttl_seconds()),
+        expires_at: now
+            .saturating_add(i64::try_from(config.pending_logins.as_secs()).unwrap_or(i64::MAX)),
+    };
+
+    // A sign in half done in this browser is over.
+    attempts::forget_for(session, Purpose::Login);
+    email_sign_in::save(session, &pending)?;
+
+    let Some(user) = found else {
+        return Ok(());
+    };
+    let encrypter = request.encrypter()?;
+    let Some(code) = crate::codes::issue_for_sign_in(&pending.id, settings, encrypter).await?
+    else {
+        return Ok(());
+    };
+    let url = EmailCodes::sends_links(config)
+        .then(|| crate::codes::link_for(&pending.id, pending.expires_at, &code, encrypter))
+        .transpose()?;
+    let config = config.clone();
+
+    // After the answer, so how long the email takes doesn't show.
+    laravel::task::background(async move {
+        crate::codes::mail_for_sign_in(&user, &code, url, &config).await
+    })?;
+
+    Ok(())
+}
+
+/// `POST /login/email-code`: sign in with the code sent for this browser's
+/// pending email sign-in.
+pub(super) async fn store<P>(
+    auth: Auth<P::User>,
+    users: Inject<P>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+
+    if auth.check().await? {
+        return Ok(home(&config).into_response());
+    }
+
+    if settings(&config).is_none() {
+        return Err(laravel::abort(404));
+    }
+
+    let input: Map<String, Value> = request.parse()?;
+    let mut errors = InvalidInput::new();
+    let code = super::required_string(&input, "code", &mut errors);
+    let longest = Factor::EmailCode.max_input().unwrap_or(32);
+
+    if code
+        .as_ref()
+        .is_some_and(|code| code.chars().count() > longest)
+    {
+        errors.add(
+            "code",
+            format!("The code field must not be greater than {longest} characters."),
+        );
+    }
+
+    let Some(code) = code.filter(|_| errors.is_empty()) else {
+        return Err(errors.into());
+    };
+
+    sign_in::<P>(&auth, &users, &session, &request, &input, &code).await
+}
+
+/// Whether this browser holds an email sign-in, for the sign-in link's
+/// button, which finishes one as typing its code would.
+pub(super) fn pending(session: &Session) -> Option<String> {
+    email_sign_in::current(session, &config(), unix_now()).map(|pending| pending.id)
+}
+
+/// The login page's `emailSignIn`: `null` unless the codes sign in, and
+/// otherwise how many digits, whether this browser holds an email sign-in
+/// (asked for, whether or not anything was sent), and until when its last
+/// code works.
+pub(super) fn props(session: &Session, config: &KeyringConfig) -> Value {
+    let Some(settings) = settings(config) else {
+        return Value::Null;
+    };
+    let pending = email_sign_in::current(session, config, unix_now());
+
+    json!({
+        "length": settings.length,
+        "sent": pending.is_some(),
+        "expiresAt": pending.and_then(|pending| super::iso8601(pending.code_expires_at)),
+    })
+}
+
+/// The emailed code's settings, while the codes sign in.
+fn settings(config: &KeyringConfig) -> Option<crate::codes::Settings> {
+    crate::codes::settings(&Factor::EmailCode, config).filter(|_| EmailCodes::signs_in(config))
+}
+
+/// Check the code for the pending email sign-in, under the sign-in limits
+/// of the address it was asked for, as a first factor's proof: the
+/// pipeline's steps, risk and the policy run as after a password. Signed
+/// in, or on to the challenge, as the answer.
+pub(super) async fn sign_in<P>(
+    auth: &Auth<P::User>,
+    users: &P,
+    session: &Session,
+    request: &Request,
+    input: &Map<String, Value>,
+    code: &str,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let Some(settings) = settings(&config) else {
+        return Err(laravel::abort(404));
+    };
+    let username = config.username.clone();
+    let now = unix_now();
+
+    let Some(pending) = email_sign_in::current(session, &config, now) else {
+        return Ok(start_again(
+            request,
+            Purpose::Login,
+            &username,
+            (RefusalReason::Expired, EXPIRED),
+        ));
+    };
+
+    let found = match pending.user_id() {
+        Some(id) => users.find(&IntegerId::from_i64(id)?).await?,
+        None => None,
+    };
+    // The account it's for, while its password and address are the ones it
+    // had when the code was sent.
+    let still = found.as_ref().filter(|user| {
+        bool::from(
+            pending
+                .credentials
+                .as_bytes()
+                .ct_eq(attempts::credentials(*user).as_bytes()),
+        )
+    });
+    let guessed_account = match still {
+        Some(user) => Some(Account::of(user, &config)?),
+        None => None,
+    };
+    let bucket = match &guessed_account {
+        Some(account) => crate::codes::send_bucket(request, &config, account, false).await?,
+        None => "",
+    };
+
+    // Out of guesses, with an account or without: only asking again, for a
+    // new sign in, goes on from here. The address, and its account, have a
+    // cap of their own across sign ins and browsers.
+    let out_of_guesses = crate::codes::guesses(&Factor::EmailCode, &pending.id).await?
+        >= u64::from(settings.max_guesses);
+    let capped = crate::codes::guessing_sign_in(
+        &pending.address,
+        guessed_account.as_ref(),
+        bucket,
+        settings.max_guesses,
+        &config,
+    )
+    .await?;
+
+    if out_of_guesses || capped {
+        email_sign_in::forget(session);
+
+        return Ok(start_again(
+            request,
+            Purpose::Login,
+            &username,
+            (RefusalReason::TooManyCodes, TOO_MANY_CODES),
+        ));
+    }
+
+    attempts::forget_for(session, Purpose::Login);
+
+    let factor = Factor::EmailCode;
+    let ticked = login::Ticked::from_input(input);
+    let timebox = Timebox::start(config.timebox);
+    let encrypter = request.encrypter()?;
+    let identified: Mutex<Option<P::User>> = Mutex::default();
+    // A right code a later step refused: no wrong answer to say.
+    let refused_after = AtomicBool::new(false);
+
+    let outcome = async {
+        let account = match &found {
+            Some(user) => Some(Account::of(user, &config)?),
+            None => None,
+        };
+        let device = crate::devices::token(request, &config);
+        let known = login::known_browser(device.as_deref(), account.as_ref()).await?;
+        let cleared = throttle::cleared(
+            &account
+                .as_ref()
+                .map_or_else(|| format!("name:{}", pending.address), Account::key),
+        )
+        .await?;
+        let limits = throttle::limits_for_factor(
+            &config.limits,
+            factor.key(),
+            &pending.address,
+            config.client_ip(request),
+            account.as_ref(),
+            known,
+            &cleared,
+        );
+
+        events::dispatch(events::Attempting {
+            factor: factor.key().to_owned(),
+            purpose: events::Purpose::Login,
+        })
+        .await?;
+
+        throttle::run(
+            limits,
+            &config.limits,
+            &factor,
+            async || {
+                let Some(user) = identify(found, &pending, session).await? else {
+                    return Ok(None);
+                };
+
+                *identified.lock().unwrap_or_else(PoisonError::into_inner) = Some(user.clone());
+
+                let authenticator = Authenticator::email_code();
+                // A test may decide the code itself (see `testing::fake`).
+                let right = match crate::faked::decision(factor.key()).await {
+                    Some(passes) => passes,
+                    // With no code on record (it expired, or the store lost
+                    // it), a guess still counts, as for an address with no
+                    // account.
+                    None if !crate::codes::has_code(&factor, &pending.id).await? => {
+                        crate::codes::guessed(
+                            &factor,
+                            &pending.id,
+                            pending.expires_at.saturating_sub(unix_now()),
+                            &settings,
+                        )
+                        .await?;
+
+                        false
+                    }
+                    None => {
+                        crate::codes::verify(
+                            &pending.id,
+                            pending.expires_at,
+                            &authenticator,
+                            code,
+                            &settings,
+                            encrypter,
+                        )
+                        .await?
+                        .0
+                    }
+                };
+                crate::faked::record(factor.key(), right).await;
+
+                if !right {
+                    return Ok(None);
+                }
+
+                email_sign_in::forget(session);
+                let user = verify_address(users, user, &config).await?;
+                let proof = login::keyring::verified(&authenticator, None, &config).proved_now();
+
+                events::dispatch(events::FactorVerified {
+                    user: user.clone(),
+                    attempt: events::Attempt::of(Purpose::Login, std::slice::from_ref(&proof)),
+                    authenticator: events::Authenticator::from(&authenticator),
+                    verification: events::Verification::from(&proof),
+                })
+                .await?;
+
+                let authenticators = authenticators::load(
+                    &config,
+                    user.auth_id().to_i64()?,
+                    crate::passwords::has_password(&user),
+                )
+                .await?;
+
+                let Some(passed) = login::after_first_factor::<P>(
+                    request,
+                    &config,
+                    &user,
+                    &proof,
+                    ticked.remember,
+                    &authenticators,
+                    session,
+                )
+                .await?
+                else {
+                    refused_after.store(true, Ordering::Relaxed);
+
+                    return Ok(None);
+                };
+
+                // One Keyring can't check would be skipped, so the sign in is
+                // refused instead, as after a password.
+                if authenticators
+                    .iter()
+                    .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
+                {
+                    return Err(login::unavailable("code"));
+                }
+
+                Ok(Some((user, proof, passed)))
+            },
+            async || {
+                if refused_after.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+
+                let user = identified
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+
+                events::dispatch(events::FactorFailed {
+                    attempt: user
+                        .as_ref()
+                        .map(|_| events::Attempt::of(Purpose::Login, &[])),
+                    authenticator: user
+                        .as_ref()
+                        .map(|_| events::Authenticator::from(&Authenticator::email_code())),
+                    user,
+                    factor: factor.key().to_owned(),
+                    username: Some(pending.address.clone()),
+                })
+                .await
+            },
+            async || {
+                let user = identified
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+
+                match user {
+                    Some(user) => {
+                        events::dispatch(events::AccountLocked {
+                            user,
+                            factor: factor.key().to_owned(),
+                        })
+                        .await
+                    }
+                    None => Ok(()),
+                }
+            },
+        )
+        .await
+    }
+    .await;
+
+    let (user, proof, passed) = match outcome {
+        Ok(Throttled::Verified(verified)) => verified,
+        Ok(Throttled::Failed) => {
+            // A code for nobody counts a guess as a wrong one would, so it
+            // runs out of guesses the same way.
+            let nobody = identified
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none();
+
+            if nobody && !refused_after.load(Ordering::Relaxed) {
+                crate::codes::guessed(
+                    &factor,
+                    &pending.id,
+                    pending.expires_at.saturating_sub(unix_now()),
+                    &settings,
+                )
+                .await?;
+            }
+
+            timebox.wait().await;
+
+            return Err(refused("code", &Refusal::Credentials));
+        }
+        Ok(Throttled::LockedOut(retry_after)) => {
+            timebox.wait().await;
+
+            return Err(refused(
+                "code",
+                &Refusal::locked_out_of(&factor, retry_after, &config),
+            ));
+        }
+        Err(error) => {
+            timebox.wait().await;
+
+            return Err(error);
+        }
+    };
+
+    // Signed in when what it proved is enough, and otherwise on to the
+    // challenge, as after any first factor.
+    match login::Outcome::of(user, vec![proof], passed) {
+        login::Outcome::Authenticated { user, proved } => {
+            let alerts =
+                login::complete(auth, session, request, &config, &user, &proved, ticked).await?;
+
+            super::authenticated(request, &config, Some(alerts), false)
+        }
+        login::Outcome::Challenge {
+            user,
+            proved,
+            passed,
+        } => {
+            super::challenge::begin(session, &config, &user, proved, ticked, &passed)?;
+
+            super::challenge::challenged(request, Purpose::Login)
+        }
+        login::Outcome::Refused(refusal) => Err(refused("code", &refusal)),
+    }
+}
+
+/// Who the pending sign in is for, as the PHP package's
+/// `VerifyFactor::identify()` finds them: the account the address found,
+/// still there, whose password and address haven't changed since, and
+/// that may sign in by email. Anyone else is nobody.
+async fn identify<U>(
+    found: Option<U>,
+    pending: &Pending,
+    session: &Session,
+) -> laravel::Result<Option<U>>
+where
+    U: Authenticatable,
+{
+    let Some(user) = found else {
+        return Ok(None);
+    };
+    let same = bool::from(
+        pending
+            .credentials
+            .as_bytes()
+            .ct_eq(attempts::credentials(&user).as_bytes()),
+    );
+
+    if !same || !crate::verification::allows_sign_in_by_email(&user, Some(session)).await? {
+        return Ok(None);
+    }
+
+    Ok(Some(user))
+}
+
+/// The code proved the inbox: an address that wasn't verified is now, as
+/// following the verification link would, and the user as they are since.
+/// Whoever registered the address may still be signed in, so every session
+/// of the account ends (`revoked`): the one signing in isn't one yet.
+async fn verify_address<P>(
+    users: &P,
+    user: P::User,
+    config: &KeyringConfig,
+) -> laravel::Result<P::User>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let actions = crate::actions::of::<P::User>().await?;
+    let Some(emails) = actions.emails().filter(|emails| !emails.verified(&user)) else {
+        return Ok(user);
+    };
+
+    emails.mark_verified(user.clone()).await?;
+    let user = users.find(&user.auth_id()).await?.unwrap_or(user);
+
+    super::sign_out_everywhere(
+        users,
+        &user,
+        &Account::of(&user, config)?,
+        None,
+        crate::sessions::EndReason::Revoked,
+        unix_now(),
+    )
+    .await?;
+
+    Ok(user)
+}

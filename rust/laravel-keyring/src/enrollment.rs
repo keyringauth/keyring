@@ -172,6 +172,11 @@ pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
         return crate::sso::enabled(config);
     }
 
+    // Every user has it while the codes sign in, so there's nothing to add.
+    if *factor == Factor::EmailCode && crate::config::EmailCodes::signs_in(config) {
+        return false;
+    }
+
     config.registers(factor)
         && (matches!(
             factor,

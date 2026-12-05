@@ -120,7 +120,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes. That includes `password_removed` (notice) when a password is removed, and `password_removal_refused` (warning), with the `reason` in `meta`, when removing it is refused.
 
 ## "Was This You?" Alerts
 
@@ -165,7 +165,7 @@ Laravel for Rust builds an email as it queues it, where Laravel builds it in the
 
 ### Email Types
 
-The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
+The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `PasswordRemoved` ("Your password was removed", sent with `password_removed` in the log, from `DELETE /user/password` and `force_remove_password()`), `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
 
 The `SecurityNotice` has `kind`, `when` (the time as text, in UTC), `at`, `device`, `ip`, `name`, `remaining`, `reasons`, `url` and `contact`, and `subject()`, `intro()`, `action()`, `if_not_you()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
 
@@ -191,7 +191,7 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 | `confirm_email_change()` | `ConfirmEmailChange` | `url`, `expires_at` |
 | `email_change_notice()` | `EmailChangeNotice` | `email` (the new address, mostly hidden), `revert_url`, `confirm_url` when this address must confirm too, and `contact` |
 | `email_address_in_use()` | `EmailAddressInUse` | Nothing |
-| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `contact`, and `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one |
+| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `signing_in` (an [email sign-in](factors.md#signing-in-with-email-alone)'s code), `without_password` (any other code, for a user with no password), `contact`, and `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one |
 
 The types are in `laravel_keyring::notifications`, and each one's `message()` is Keyring's own email, to start from:
 

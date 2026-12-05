@@ -121,6 +121,21 @@ fn gated_members() -> Application {
 }
 
 fn members_with(verified_before_sign_in: bool) -> Application {
+    members_configured(move |keyring| {
+        keyring.registration.verified_before_sign_in = verified_before_sign_in;
+    })
+}
+
+/// Members who sign in with emailed codes (`EmailCodes::as_sign_in()`),
+/// unverified ones among them.
+fn emailing_members() -> Application {
+    members_configured(|keyring| {
+        keyring.registration.verified_before_sign_in = false;
+        keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+    })
+}
+
+fn members_configured(more: impl FnOnce(&mut KeyringConfig) + 'static) -> Application {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
@@ -131,7 +146,7 @@ fn members_with(verified_before_sign_in: bool) -> Application {
             let keyring = config.section_mut::<KeyringConfig>();
             keyring.timebox = std::time::Duration::ZERO;
             keyring.features.email_verification = true;
-            keyring.registration.verified_before_sign_in = verified_before_sign_in;
+            more(keyring);
         })
         .with_services(|app| {
             app.singleton(|_| async { Ok(Members) });
@@ -676,6 +691,96 @@ async fn the_button_refused_while_impersonating_keeps_its_403_for_inertia(
     answer.assert_forbidden();
     assert!(answer.headers().get("x-inertia-location").is_none());
     assert!(!verified().await?);
+
+    Ok(())
+}
+
+/// An unverified member with no password.
+async fn unverified_without_password() -> laravel::Result<i64> {
+    support::user_without_password(EMAIL).await
+}
+
+async fn sign_in_by_email(
+    browser: &mut Browser<'_>,
+    mail: &laravel::mail::MailFake,
+    count: usize,
+) -> laravel::Result<()> {
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    let code = crate::email_sign_in::codes_to(mail, EMAIL, count)
+        .await
+        .pop()
+        .expect("a code");
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn an_unverified_member_with_a_password_is_never_sent_a_sign_in_code(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    user(EMAIL).await?;
+
+    Browser::new(&app, "Browser 1")
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+
+    assert!(
+        crate::email_sign_in::codes_to(&mail, EMAIL, 1)
+            .await
+            .is_empty()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn an_email_sign_in_verifies_an_unverified_member_without_a_password(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    unverified_without_password().await?;
+
+    sign_in_by_email(&mut Browser::new(&app, "Browser 1"), &mail, 1).await?;
+
+    assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn verifying_by_email_signs_out_whoever_was_signed_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    unverified_without_password().await?;
+    let mut earlier = Browser::new(&app, "Browser 1");
+    sign_in_by_email(&mut earlier, &mail, 1).await?;
+    db::query!("UPDATE users SET email_verified_at = NULL")
+        .update()
+        .await?;
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    sign_in_by_email(&mut browser, &mail, 2).await?;
+
+    assert!(!earlier.signed_in().await);
+    assert!(browser.signed_in().await);
+    let reasons =
+        db::query!("SELECT end_reason FROM keyring_sessions WHERE revoked_at IS NOT NULL")
+            .select()
+            .await?
+            .iter()
+            .map(|row| row.try_get::<String>("end_reason"))
+            .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(reasons, ["revoked"]);
 
     Ok(())
 }

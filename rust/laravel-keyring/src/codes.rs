@@ -271,7 +271,7 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    fn ttl_seconds(&self) -> i64 {
+    pub(crate) fn ttl_seconds(&self) -> i64 {
         i64::try_from(self.ttl.as_secs()).unwrap_or(i64::MAX)
     }
 
@@ -1040,6 +1040,176 @@ pub(crate) async fn sending(
     Ok(())
 }
 
+/// Count an email sign-in's code about to be sent to the address typed, and
+/// refuse it when that address has been sent `limits.codes` in
+/// `limits.codes_per`, as the PHP package's `Throttle::sendingTo()`: a `429`
+/// on `field`. Keyed on the address rather than the account, so whether it
+/// has one doesn't show, in [`send_bucket`]'s buckets: browsers that signed
+/// in to the account it found (`|known`), and everyone else.
+pub(crate) async fn sending_to(
+    address: &str,
+    bucket: &str,
+    field: &str,
+    config: &KeyringConfig,
+) -> laravel::Result<()> {
+    let key = format!(
+        "keyring-send:{}",
+        sha1(&format!(
+            "{}|sign-in|{address}{bucket}",
+            Factor::EmailCode.key()
+        ))
+    );
+    let sent = rate::hit(&key, config.limits.codes_per).await?;
+
+    if sent > u64::from(config.limits.codes) {
+        let wait = rate::available_in(&key).await?;
+        return Err(crate::http::refused(
+            field,
+            &Refusal::Throttled(Duration::from_secs(wait)),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Make and keep a code for an email sign-in, under its pending ID, as
+/// [`send`] keeps one for a pending login, for the virtual authenticator
+/// every user has. `None`, keeping nothing, once its guesses are used up.
+pub(crate) async fn issue_for_sign_in(
+    sign_in: &str,
+    settings: &Settings,
+    encrypter: &Encrypter,
+) -> laravel::Result<Option<String>> {
+    let owner = attempt_owner(&Factor::EmailCode, sign_in);
+
+    if store::guesses(&owner).await? >= u64::from(settings.max_guesses) {
+        return Ok(None);
+    }
+
+    let code = generate(settings.length)?;
+    store::replace(
+        &owner,
+        &issue(encrypter, settings, &code, Factor::EmailCode.key())?,
+    )
+    .await?;
+
+    Ok(Some(code))
+}
+
+/// Email an email sign-in's code, with its link when `email_codes` sends
+/// one.
+pub(crate) async fn mail_for_sign_in<U>(
+    user: &U,
+    code: &str,
+    url: Option<String>,
+    config: &KeyringConfig,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+{
+    let Some(settings) = settings(&Factor::EmailCode, config) else {
+        return Ok(());
+    };
+
+    mail(user, &settings, code, (false, true), url, config).await
+}
+
+/// Count an email sign-in's code against the account it would go to, in
+/// the same buckets as [`sending_to`], as the PHP package's
+/// `Throttle::sendingSignIn()`: several ways of typing an address may find
+/// one account. `true` once it's over `limits.codes`, when nothing is to be
+/// sent, quietly.
+pub(crate) async fn sending_to_account(
+    account: &Account,
+    bucket: &str,
+    config: &KeyringConfig,
+) -> laravel::Result<bool> {
+    let key = format!(
+        "keyring-send:{}",
+        sha1(&format!(
+            "{}|sign-in-account|{}{bucket}",
+            Factor::EmailCode.key(),
+            account.key()
+        ))
+    );
+
+    Ok(rate::hit(&key, config.limits.codes_per).await? > u64::from(config.limits.codes))
+}
+
+/// Count a guess at an email sign-in's code, and say whether the address it
+/// was asked for, or the account that address found, has had too many: as
+/// many as the codes it may be sent in `limits.codes_per` could take
+/// (`max_guesses` each), as the PHP package's `Throttle::guessingSignIn()`.
+/// Counted whether or not there's an account, and answered as running out
+/// of guesses, so it says nothing about which. Without it, each of several
+/// ways of typing an address that find one account would bring its own
+/// codes' guesses. Browsers that signed in to the account count apart
+/// (`bucket`, as for sending), so guessing elsewhere can't lock the owner
+/// out.
+pub(crate) async fn guessing_sign_in(
+    address: &str,
+    account: Option<&Account>,
+    bucket: &str,
+    max_guesses: u32,
+    config: &KeyringConfig,
+) -> laravel::Result<bool> {
+    let cap = u64::from(config.limits.codes) * u64::from(max_guesses);
+    let factor = Factor::EmailCode.key();
+    let mut keys = vec![format!(
+        "keyring-guess:{}",
+        sha1(&format!("{factor}|sign-in|{address}{bucket}"))
+    )];
+
+    if let Some(account) = account {
+        keys.push(format!(
+            "keyring-guess:{}",
+            sha1(&format!(
+                "{factor}|sign-in-account|{}{bucket}",
+                account.key()
+            ))
+        ));
+    }
+
+    let mut over = false;
+
+    for key in keys {
+        over |= rate::hit(&key, config.limits.codes_per).await? > cap;
+    }
+
+    Ok(over)
+}
+
+/// Whether a code is on record for a pending sign in, unexpired.
+pub(crate) async fn has_code(factor: &Factor, attempt: &str) -> laravel::Result<bool> {
+    Ok(store::current(&attempt_owner(factor, attempt))
+        .await?
+        .is_some())
+}
+
+/// The wrong guesses made at the codes sent for a pending sign in.
+pub(crate) async fn guesses(factor: &Factor, attempt: &str) -> laravel::Result<u64> {
+    store::guesses(&attempt_owner(factor, attempt)).await
+}
+
+/// Count a wrong guess at a pending sign in's codes, for `seconds`, as a
+/// guess at a code that was sent would be: for one nobody was sent, so it
+/// runs out of guesses as one that was would. Forgets the code once the
+/// guesses are used up.
+pub(crate) async fn guessed(
+    factor: &Factor,
+    attempt: &str,
+    seconds: i64,
+    settings: &Settings,
+) -> laravel::Result<()> {
+    let owner = attempt_owner(factor, attempt);
+
+    if store::guessed(&owner, seconds).await? >= u64::from(settings.max_guesses) {
+        store::forget(&owner).await?;
+    }
+
+    Ok(())
+}
+
 /// What the challenge page gets for a code factor, as the PHP package's
 /// `CodeFactor::challenge()`: how many digits, whether a code was sent for
 /// the attempt, and until when it's good.
@@ -1085,12 +1255,12 @@ async fn mail<U>(
     user: &U,
     settings: &Settings,
     code: &str,
-    enrolling: bool,
+    (enrolling, signing_in): (bool, bool),
     url: Option<String>,
     config: &KeyringConfig,
 ) -> laravel::Result<()>
 where
-    U: ReceivesMail,
+    U: Authenticatable + ReceivesMail,
 {
     // As the PHP package's mail channel: a user with no address is sent
     // nothing.
@@ -1102,6 +1272,8 @@ where
         code: code.to_owned(),
         minutes: settings.ttl.as_secs() / 60,
         enrolling,
+        signing_in,
+        without_password: !signing_in && !crate::passwords::has_password(user),
         contact: config.support_contact.clone(),
         url,
     };
@@ -1163,10 +1335,10 @@ where
         Sender::Email => {
             let url = (crate::config::EmailCodes::sends_links(config)
                 && attempt.purpose == crate::login::Purpose::Login)
-                .then(|| link_for(attempt, &code, encrypter))
+                .then(|| link_for(&attempt.id, attempt.expires_at, &code, encrypter))
                 .transpose()?;
 
-            mail(user, settings, &code, false, url, config).await?;
+            mail(user, settings, &code, (false, false), url, config).await?;
         }
         Sender::App(sender) => {
             sender
@@ -1191,16 +1363,18 @@ const LINK: &str = "keyring-sign-in-link";
 /// `keyring.login.link`.
 pub(crate) const LINK_PATH: &str = "/login/challenge/email-code/link";
 
-/// The code, sealed with `APP_KEY` to the attempt it was sent for, in a link
-/// to the page that opens it, as the PHP package's `EmailCode::linkFor()`.
+/// The code, sealed with `APP_KEY` to the attempt it was sent for (a
+/// pending login's, or an email sign-in's) and when that ends, in a link to
+/// the page that opens it, as the PHP package's `EmailCode::linkFor()`.
 /// Nothing about it is kept on the server: the code's own record says
 /// whether it still works.
-fn link_for(
-    attempt: &crate::login::attempts::Attempt,
+pub(crate) fn link_for(
+    attempt: &str,
+    expires_at: i64,
     code: &str,
     encrypter: &Encrypter,
 ) -> laravel::Result<String> {
-    let sealed = serde_json::to_string(&json!([LINK, attempt.id, code, attempt.expires_at]))?;
+    let sealed = serde_json::to_string(&json!([LINK, attempt, code, expires_at]))?;
     let token = encrypter
         .encrypt_string(&sealed)
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
@@ -1339,7 +1513,7 @@ where
     store::replace(&owner, &issue(encrypter, &settings, &code, &reference)?).await?;
 
     match &sender {
-        Sender::Email => mail(user, &settings, &code, true, None, config).await?,
+        Sender::Email => mail(user, &settings, &code, (true, false), None, config).await?,
         Sender::App(sender) => {
             let target = Target {
                 id: None,

@@ -23,7 +23,9 @@ pub enum Factor {
     Key(String),
     /// A code emailed to the user's address, the PHP package's
     /// `EmailCode`: a step at sign in, never a factor, registered when
-    /// `email_codes` is set.
+    /// `email_codes` is set, or a sign in of its own, AAL1 alone and never a
+    /// factor, with
+    /// [`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in).
     EmailCode,
     /// A code factor of the application's own, such as a text message,
     /// given to the provider with
@@ -95,10 +97,12 @@ impl Factor {
     /// coming second. Its rate limits are then the account's sign-in limits:
     /// `lock_after` holds it, and a password reset clears it.
     pub fn starts_sign_in(&self) -> bool {
-        matches!(
-            self,
-            Self::Password | Self::Passkey | Self::Sso | Self::Primary(_)
-        )
+        match self {
+            Self::Password | Self::Passkey | Self::Sso | Self::Primary(_) => true,
+            // While the codes sign in on their own.
+            Self::EmailCode => crate::config::EmailCodes::signs_in_now(),
+            _ => false,
+        }
     }
 
     /// Whether the challenge step can check this factor's proof. A factor
@@ -306,6 +310,15 @@ pub struct Proof {
     /// again what sessions already proved. `None` for a proof made now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recorded: Option<Categories>,
+    /// Whether it signs in without being a factor: an emailed code while
+    /// the codes sign in
+    /// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)),
+    /// as the PHP package's `Verification::$signsIn`. Its category is
+    /// `Address`, so it counts toward no factor, and a requirement for one
+    /// factor of any kind takes it as that one: it stands in for the
+    /// password the inbox could reset, and for nothing more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signs_in: bool,
 }
 
 impl Proof {
@@ -315,6 +328,9 @@ impl Proof {
     pub const UNKNOWN: i64 = 0;
 
     pub fn new(factor: Factor) -> Self {
+        let factor_signs_in =
+            factor == Factor::EmailCode && crate::config::EmailCodes::signs_in_now();
+
         Self {
             phishing_resistant: factor.phishing_resistant(),
             device_bound: factor.device_bound(),
@@ -327,6 +343,7 @@ impl Proof {
             provider_amr: Vec::new(),
             provider_acr: None,
             recorded: None,
+            signs_in: factor_signs_in,
         }
     }
 
@@ -498,7 +515,7 @@ impl Proof {
             // It stands in for the password, so it's the same kind of proof.
             Factor::Sso => &[Category::Knowledge],
             // Proof that the inbox can be read, not of something the user
-            // has.
+            // has, even when it signs in on its own (see `signs_in`).
             Factor::EmailCode => &[Category::Address],
             // Something the user has, as the PHP package's `CodeFactor`
             // says, unless the factor said otherwise, such as that its codes

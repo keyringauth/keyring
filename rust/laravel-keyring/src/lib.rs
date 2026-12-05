@@ -122,8 +122,8 @@ pub use self::login::normalize_username;
 pub use self::login::requirement::Proved;
 pub use self::passwords::rules::PasswordRules;
 pub use self::passwords::{
-    cancel_password_change, password_change_reason, require_password_change,
-    requires_password_change,
+    allows_password, cancel_password_change, force_remove_password, has_password,
+    password_change_reason, require_password_change, requires_password_change,
 };
 pub use self::provider::KeyringServiceProvider;
 pub use self::registry::SessionEndReason;

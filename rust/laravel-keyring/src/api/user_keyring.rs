@@ -55,7 +55,7 @@ impl UserKeyring {
         let authenticators = authenticators::load(
             &config,
             user.auth_id().to_i64()?,
-            user.auth_password().is_some(),
+            crate::passwords::has_password(user),
         )
         .await?;
 
