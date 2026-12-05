@@ -281,6 +281,30 @@ func TestAnMLDSAKeyWhoseTypeOrAlgorithmIsTextIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnMLDSAKeyWithATagInItIsRefused(t *testing.T) {
+	pub := newKey(t, MLDSA44).signer.Public().(*mldsa.PublicKey).Bytes()
+	header := []byte{0x59, byte(len(pub) >> 8), byte(len(pub))}
+	// Tag 6, which no one gives a meaning to.
+	const tag = 0xc6
+
+	for name, cose := range map[string][]byte{
+		"kty tagged":     slices.Concat([]byte{0xa3, 0x01, tag, 0x07, 0x03, 0x38, 0x2f, 0x20}, header, pub),
+		"alg tagged":     slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, tag, 0x38, 0x2f, 0x20}, header, pub),
+		"pub tagged":     slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, 0x38, 0x2f, 0x20, tag}, header, pub),
+		"a label tagged": slices.Concat([]byte{0xa3, tag, 0x01, 0x07, 0x03, 0x38, 0x2f, 0x20}, header, pub),
+		"the key tagged": slices.Concat([]byte{tag, 0xa3, 0x01, 0x07, 0x03, 0x38, 0x2f, 0x20}, header, pub),
+	} {
+		if parsed, err := ParsePublicKey(cose); !errors.Is(err, errKey) {
+			t.Errorf("%s: %#v, %v", name, parsed, err)
+		}
+	}
+
+	// The same key untagged is read.
+	if _, err := ParsePublicKey(slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, 0x38, 0x2f, 0x20}, header, pub)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAnMLDSAKeyIsReadButChecksNothingWhereThisBuildHasNoMLDSA(t *testing.T) {
 	key := newKey(t, MLDSA65)
 	signature := key.sign(t, []byte("data"))
