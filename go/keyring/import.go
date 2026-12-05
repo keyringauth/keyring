@@ -735,7 +735,10 @@ func passkeyRefusal(cfg Config, algorithm string, users []int64) string {
 	}
 	passkeys := fmt.Sprintf("%d imported %s signing with %s will be refused at sign in", len(users), noun, algorithm)
 	listed := slices.Contains(cfg.WebAuthn.Algorithms, algorithm)
-	_, known := webauthn.AlgorithmNamed(algorithm)
+	// Known, and one this build can check: listing ML-DSA does nothing in a
+	// build against the FIPS 140-3 Go Cryptographic Module v1.0.0.
+	number, known := webauthn.AlgorithmNamed(algorithm)
+	known = known && (!webauthn.IsMLDSA(number) || mlDSAAvailable())
 
 	var why string
 	switch {

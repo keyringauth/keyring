@@ -333,6 +333,19 @@ func TestMLDSAIsOfferedOnlyWhereItsListedInTheListsOrder(t *testing.T) {
 	}
 }
 
+func TestMLDSAIsntOfferedWhereThisBuildHasNoMLDSA(t *testing.T) {
+	keyring.WithoutMLDSAForTest(t.Cleanup)
+	client := managing(t, func(cfg *keyring.Config) {
+		cfg.WebAuthn.Algorithms = []string{"ML-DSA-65", "ES256"}
+	})
+	createUser(t, client, "taylor@example.test")
+	options := creationOptions(t, withPassword(t, client), map[string]any{"password": password})
+
+	if params, _ := json.Marshal(options["pubKeyCredParams"]); string(params) != `[{"alg":-7,"type":"public-key"}]` {
+		t.Errorf("%s, want ES256 alone", params)
+	}
+}
+
 func TestAPasswordOnlyAccountGivesItsPasswordToBeginAddingAnApp(t *testing.T) {
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")

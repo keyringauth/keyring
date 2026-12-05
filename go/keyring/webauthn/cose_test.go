@@ -266,12 +266,37 @@ func TestAnMLDSAKeyWhoseTypeOrAlgorithmIsTextIsRefused(t *testing.T) {
 	for name, cose := range map[string][]byte{
 		// kty "AKP", alg -48.
 		"kty as text": slices.Concat([]byte{0xa3, 0x01, 0x63, 'A', 'K', 'P', 0x03, 0x38, 0x2f, 0x20}, header, pub),
+		// kty "7", alg -48.
+		"kty as a number in text": slices.Concat([]byte{0xa3, 0x01, 0x61, '7', 0x03, 0x38, 0x2f, 0x20}, header, pub),
 		// kty 7, alg "-48".
 		"alg as text": slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, 0x63, '-', '4', '8', 0x20}, header, pub),
+		// Labels "1", "3" and "-1", which other keys may use.
+		"labels as text": slices.Concat([]byte{0xa3, 0x61, '1', 0x07, 0x61, '3', 0x38, 0x2f, 0x62, '-', '1'}, header, pub),
+		// pub as text, not bytes.
+		"pub as text": slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, 0x38, 0x2f, 0x20, 0x79, byte(len(pub) >> 8), byte(len(pub))}, pub),
 	} {
 		if parsed, err := ParsePublicKey(cose); !errors.Is(err, errKey) {
 			t.Errorf("%s: %#v, %v", name, parsed, err)
 		}
+	}
+}
+
+func TestAnMLDSAKeyIsReadButChecksNothingWhereThisBuildHasNoMLDSA(t *testing.T) {
+	key := newKey(t, MLDSA65)
+	signature := key.sign(t, []byte("data"))
+	previous := mlDSAAvailable
+	mlDSAAvailable = func() bool { return false }
+	t.Cleanup(func() { mlDSAAvailable = previous })
+
+	parsed, err := ParsePublicKey(key.cose(t))
+	if err != nil || parsed.Algorithm != MLDSA65 {
+		t.Fatalf("%#v, %v", parsed, err)
+	}
+	if parsed.verify([]byte("data"), signature) {
+		t.Error("it checks a signature")
+	}
+	if (RelyingParty{Algorithms: []int64{MLDSA65}}).Takes(parsed) {
+		t.Error("it's taken")
 	}
 }
 

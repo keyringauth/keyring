@@ -99,13 +99,29 @@ func relyingPartyOf(cfg WebAuthn, appURL string) (webauthn.RelyingParty, error) 
 			rp.Origins = append(rp.Origins, normalized)
 		}
 	}
+	rp.Algorithms = passkeyAlgorithms(cfg)
+
+	return rp, nil
+}
+
+// mlDSAAvailable reports whether this build can check ML-DSA signatures,
+// which a build against the FIPS 140-3 Go Cryptographic Module v1.0.0
+// can't. The tests swap it.
+var mlDSAAvailable = webauthn.MLDSAAvailable
+
+// passkeyAlgorithms are the COSE numbers of the algorithms cfg lists, in
+// its order: the ones offered to a browser, and the only ones a key may
+// sign with. ML-DSA is left out where this build can't check it, as the
+// PHP package leaves it out on an OpenSSL older than 3.5.
+func passkeyAlgorithms(cfg WebAuthn) []int64 {
+	var algorithms []int64
 	for _, name := range cfg.Algorithms {
-		if algorithm, ok := webauthn.AlgorithmNamed(name); ok {
-			rp.Algorithms = append(rp.Algorithms, algorithm)
+		if algorithm, ok := webauthn.AlgorithmNamed(name); ok && (!webauthn.IsMLDSA(algorithm) || mlDSAAvailable()) {
+			algorithms = append(algorithms, algorithm)
 		}
 	}
 
-	return rp, nil
+	return algorithms
 }
 
 // hostToASCII turns a domain into its ASCII form as the WHATWG URL

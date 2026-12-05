@@ -734,6 +734,21 @@ func TestAnMLDSAKeyComesAcrossAndIsSaidToBeRefusedUnlessItsLevelIsListed(t *test
 	}
 }
 
+func TestAnMLDSAKeyIsSaidToBeRefusedEvenListedWhereThisBuildHasNoMLDSA(t *testing.T) {
+	keyring.WithoutMLDSAForTest(t.Cleanup)
+	client := fortifyApp(t, quick(func(cfg *keyring.Config) {
+		cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "ML-DSA-65"}
+	}))
+	id := createUser(t, client, consoleEmail)
+	madeByLaravelPasskeys(t, client, 1, id, func(record *keyring.PasskeyRecord) { record.PublicKey = mldsaKey(t, mldsa.MLDSA65()) })
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf(`1 imported passkey signing with ML-DSA-65 will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User %d.`, id))
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 1 {
+		t.Errorf("the import stored %d passkeys, want 1", len(passkeys))
+	}
+}
+
 func TestAnAKPKeyOfAnotherAlgorithmComesAcrossAndIsSaidToBeRefusedByItsAlgorithm(t *testing.T) {
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)

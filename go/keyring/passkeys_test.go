@@ -1239,6 +1239,22 @@ func TestAnUnknownAlgorithmIsRefusedNamingEveryOneKeyringKnows(t *testing.T) {
 	}
 }
 
+func TestMLDSAAloneStopsBootingWhereThisBuildHasNoMLDSA(t *testing.T) {
+	keyring.WithoutMLDSAForTest(t.Cleanup)
+
+	err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} }), nil)
+	if err == nil || !strings.Contains(err.Error(), "WebAuthn.Algorithms lists only ML-DSA, which this build can't check: the FIPS 140-3 Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0) doesn't have it") {
+		t.Errorf("booting said %v", err)
+	}
+	if err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ML-DSA-65", "ES256"} }), nil); err != nil {
+		t.Errorf("ML-DSA with ES256 didn't boot: %v", err)
+	}
+	// An unknown name is refused for itself, not as ML-DSA.
+	if err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ES384"} }), nil); err == nil || strings.Contains(err.Error(), "lists only ML-DSA") {
+		t.Errorf("booting said %v", err)
+	}
+}
+
 func TestOriginsABrowserCouldAnswerFromBoot(t *testing.T) {
 	for name, configure := range map[string]func(cfg *keyring.Config){
 		"APP_URL's": nil,

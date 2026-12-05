@@ -209,7 +209,7 @@ Use the PHP side's `APP_KEY` when the two share a database.
 | RS256, PS256, ES256, EdDSA (Keyring's `jose` package) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
 
-Unlike the Rust crate, Ed25519 passkeys are checked, so `EdDSA` is offered by default, as in the PHP package. The post-quantum ML-DSA passkeys are checked too, and off by default, as [ML-DSA (Post-Quantum)](passkeys.md#ml-dsa-post-quantum) says.
+Unlike the Rust crate, Ed25519 passkeys are checked, so `EdDSA` is offered by default, as in the PHP package. The post-quantum ML-DSA passkeys are checked too, and off by default, except in a build against the FIPS 140-3 Go Cryptographic Module v1.0.0, which has no ML-DSA, as [ML-DSA (Post-Quantum)](passkeys.md#ml-dsa-post-quantum) says.
 
 ### Random Values
 

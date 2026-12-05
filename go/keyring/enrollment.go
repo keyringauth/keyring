@@ -335,10 +335,8 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 		Attestation:            "none",
 		ExcludeCredentials:     []webauthn.Descriptor{},
 	}
-	for _, named := range k.config.WebAuthn.Algorithms {
-		if algorithm, ok := webauthn.AlgorithmNamed(named); ok {
-			options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
-		}
+	for _, algorithm := range passkeyAlgorithms(k.config.WebAuthn) {
+		options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
 	}
 
 	// Every key the user has, of any factor, confirmed or not, as the PHP

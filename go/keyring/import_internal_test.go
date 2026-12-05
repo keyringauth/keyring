@@ -32,6 +32,20 @@ func TestAnMLDSALevelThatIsntListedIsSentToTheList(t *testing.T) {
 	}
 }
 
+func TestAnMLDSALevelIsntSentToTheListWhereThisBuildHasNoMLDSA(t *testing.T) {
+	previous := mlDSAAvailable
+	mlDSAAvailable = func() bool { return false }
+	t.Cleanup(func() { mlDSAAvailable = previous })
+
+	for _, listed := range [][]string{{"ES256", "EdDSA"}, {"ES256", "ML-DSA-65"}} {
+		cfg := Config{WebAuthn: WebAuthn{Algorithms: listed}}
+
+		if got, want := passkeyRefusal(cfg, "ML-DSA-65", []int64{7}), "1 imported passkey signing with ML-DSA-65 will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 7."; got != want {
+			t.Errorf("with %v listed, the refusal says %q, want %q", listed, got, want)
+		}
+	}
+}
+
 func TestAnUnreadableKeyCannotBeChecked(t *testing.T) {
 	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
 

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"math/big"
 	"slices"
+	"sync"
 
 	"keyringauth.com/go/internal/edpoint"
 )
@@ -27,6 +28,27 @@ const (
 	MLDSA65 int64 = -49
 	MLDSA87 int64 = -50
 )
+
+// IsMLDSA reports whether the COSE algorithm is ML-DSA-44, ML-DSA-65 or
+// ML-DSA-87.
+func IsMLDSA(algorithm int64) bool {
+	return algorithm == MLDSA44 || algorithm == MLDSA65 || algorithm == MLDSA87
+}
+
+// MLDSAAvailable reports whether this build can check ML-DSA signatures.
+// Go's crypto/mldsa always can, except in a build against the FIPS 140-3
+// Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0), which doesn't have
+// ML-DSA and refuses every key. Asked once, by reading a key.
+func MLDSAAvailable() bool {
+	return mlDSAAvailable()
+}
+
+var mlDSAAvailable = sync.OnceValue(func() bool {
+	params := mldsa.MLDSA44()
+	_, err := mldsa.NewPublicKey(params, make([]byte, params.PublicKeySize()))
+
+	return err == nil
+})
 
 // AlgorithmNamed is the COSE number of an algorithm the PHP package names
 // in keyring.webauthn.algorithms (ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65
@@ -117,7 +139,8 @@ func ES256Key(x, y []byte) []byte {
 // an RSA key of at most LongestRSAKey bits for RS256, an AKP key whose pub
 // is the FIPS 204 encoding of a key at that level (1312, 1952 or 2592
 // bytes) for ML-DSA-44, ML-DSA-65 or ML-DSA-87. A key with any other
-// algorithm is read, but can't check anything.
+// algorithm, or an ML-DSA key where this build can't check ML-DSA, is
+// read, but can't check anything.
 func ParsePublicKey(cose []byte) (PublicKey, error) {
 	if len(cose) == 65 && cose[0] == 0x04 {
 		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), cose)
@@ -209,11 +232,27 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 	case MLDSA44, MLDSA65, MLDSA87:
 		params := map[int64]mldsa.Parameters{MLDSA44: mldsa.MLDSA44(), MLDSA65: mldsa.MLDSA65(), MLDSA87: mldsa.MLDSA87()}[algorithm]
 		// An AKP key (Algorithm Key Pair, kty 7) has its public key in
-		// pub, label -1, which has to be as long as its level's. As in
-		// the PHP package's AkpKey, kty and alg have to be integers.
-		pub := bytesAt(-1)
-		if !isInteger(kty, 7) || !isInteger(alg, algorithm) || len(pub) != params.PublicKeySize() {
+		// pub, label -1, which has to be as long as its level's. As the
+		// PHP package's AkpKey::fromCbor() and the Rust crate read one,
+		// kty and alg have to be integers, and kty, alg and pub under
+		// integer labels, not text ones.
+		atInteger := func(label int64) any {
+			for _, pair := range fields {
+				if key, ok := pair.key.(int64); ok && key == label {
+					return pair.value
+				}
+			}
+
+			return nil
+		}
+		pub, _ := atInteger(-1).([]byte)
+		if !isInteger(atInteger(1), 7) || !isInteger(atInteger(3), algorithm) || len(pub) != params.PublicKeySize() {
 			return PublicKey{}, errKey
+		}
+		// Read but checking nothing where this build has no ML-DSA (see
+		// MLDSAAvailable), as a key of an algorithm nothing here checks.
+		if !MLDSAAvailable() {
+			return PublicKey{Algorithm: algorithm}, nil
 		}
 		key, err := mldsa.NewPublicKey(params, pub)
 		if err != nil {
