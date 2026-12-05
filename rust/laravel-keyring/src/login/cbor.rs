@@ -13,17 +13,21 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_cbor_2::Value as Cbor;
 
-/// How deep arrays, maps and tags may nest: serde_cbor_2's own limit.
-const MAX_DEPTH: usize = 128;
+/// How deep arrays, maps and tags may nest below the value they start in,
+/// as the Go module's decoder and the PHP package's `CborDepth` allow. A
+/// COSE key or an attestation object needs a handful.
+pub(crate) const MAX_DEPTH: usize = 16;
 
-/// Whether `data` is one CBOR value and nothing after it, with no map in
-/// it, at any depth, that has a key in it twice.
+/// Whether `data` is one CBOR value and nothing after it, nested no deeper
+/// than [`MAX_DEPTH`], with no map in it, at any depth, that has a key in
+/// it twice.
 pub(crate) fn each_key_once(data: &[u8]) -> bool {
     walk(data, 0) == Some(data.len())
 }
 
 /// How long the map at the start of `data` is, when it's one (or a tagged
-/// one), with no key in it twice at any depth.
+/// one), nested no deeper than [`MAX_DEPTH`], with no key in it twice at
+/// any depth.
 pub(crate) fn one_map(data: &[u8]) -> Option<usize> {
     let length = walk(data, 0)?;
 
@@ -119,8 +123,10 @@ pub(crate) fn entries(map: &[u8]) -> Option<Vec<Entry>> {
     rest.is_empty().then_some(entries)
 }
 
-/// How long the CBOR value at the start of `data` is, when it's well
-/// formed and has no map in it with a key in it twice.
+/// How long the CBOR value at the start of `data` is, `depth` levels down,
+/// when it's well formed, nests no deeper than [`MAX_DEPTH`] (an array's
+/// items, a map's keys and values and a tag's content are a level down),
+/// and has no map in it with a key in it twice.
 fn walk(data: &[u8], depth: usize) -> Option<usize> {
     if depth > MAX_DEPTH {
         return None;
@@ -165,7 +171,8 @@ fn walk(data: &[u8], depth: usize) -> Option<usize> {
                 if chunk.first()? >> 5 != major || chunk.first()? & 0x1f == 31 {
                     return None;
                 }
-                *at += walk(chunk, depth + 1)?;
+                // A chunk isn't a level down.
+                *at += walk(chunk, depth)?;
                 Some(())
             })?;
             Some(at)
@@ -276,6 +283,70 @@ mod tests {
         ] {
             assert_eq!(each_key_once(data), once, "{what}");
         }
+    }
+
+    /// An array in an array, `levels` deep, with 0 in the innermost.
+    fn nested(levels: usize) -> Vec<u8> {
+        [vec![0x81; levels], vec![0]].concat()
+    }
+
+    #[test]
+    fn cbor_nested_deeper_than_the_go_module_and_php_package_read_is_refused() {
+        assert_eq!(MAX_DEPTH, 16);
+
+        for (what, data, taken) in [
+            ("16 levels", nested(16), true),
+            ("17 levels", nested(17), false),
+            // A map's keys and values, and a tag's content, are a level down.
+            (
+                "a map's value 16 levels down",
+                [vec![0xa1, 0], nested(15)].concat(),
+                true,
+            ),
+            (
+                "a map's value 17 levels down",
+                [vec![0xa1, 0], nested(16)].concat(),
+                false,
+            ),
+            (
+                "a map's key 17 levels down",
+                [vec![0xa1], nested(16), vec![0]].concat(),
+                false,
+            ),
+            (
+                "a tag's content 16 levels down",
+                [vec![0xc6], nested(15)].concat(),
+                true,
+            ),
+            (
+                "a tag's content 17 levels down",
+                [vec![0xc6], nested(16)].concat(),
+                false,
+            ),
+            // An indefinite string's chunks aren't a level down.
+            (
+                "a chunked string 16 levels down",
+                [vec![0x9f; 16], b"\x5f\x41a\xff".to_vec(), vec![0xff; 16]].concat(),
+                true,
+            ),
+        ] {
+            assert_eq!(each_key_once(&data), taken, "{what}");
+        }
+
+        // The key and the extensions in authenticator data are each read
+        // from where they start.
+        let fixed = |flags: u8| [vec![0; 32], vec![flags], vec![0; 4]].concat();
+        let key = |levels| [vec![0xa1, 0x01], nested(levels)].concat();
+        let attested = |key: Vec<u8>| [vec![0; 16], vec![0, 2, 9, 9], key].concat();
+        assert!(authenticator_data(
+            &[fixed(0xc1), attested(key(15)), key(15)].concat()
+        ));
+        assert!(!authenticator_data(
+            &[fixed(0xc1), attested(key(16)), key(15)].concat()
+        ));
+        assert!(!authenticator_data(
+            &[fixed(0xc1), attested(key(15)), key(16)].concat()
+        ));
     }
 
     #[test]

@@ -2574,3 +2574,61 @@ async fn a_passkey_with_a_key_twice_or_bytes_after_its_key_is_refused(
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_passkey_nested_deeper_than_the_other_ports_read_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    // The ES256 key's five labels, then -5 holding arrays in arrays: 16
+    // deep, so the 0 in the innermost is 17 levels below the key's map.
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.change_key = |cose| {
+        [
+            vec![0xa6],
+            cose[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 16],
+            vec![0],
+        ]
+        .concat()
+    };
+    let refused = browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(
+        error(refused, "credential"),
+        "That didn't work. Check it and try again."
+    );
+
+    // One fewer, 16 levels down, is as deep as they read.
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.change_key = |cose| {
+        [
+            vec![0xa6],
+            cose[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 15],
+            vec![0],
+        ]
+        .concat()
+    };
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}

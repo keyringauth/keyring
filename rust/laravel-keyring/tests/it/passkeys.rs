@@ -711,6 +711,59 @@ async fn a_stored_key_with_a_label_in_it_twice_cant_sign_in(
 }
 
 #[laravel::test(app = app)]
+async fn an_answer_or_stored_key_nested_deeper_than_the_other_ports_read_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    // The ES256 key's five labels, then -5 holding arrays in arrays, 15
+    // deep: the 0 in the innermost is 16 levels down, as deep as they read.
+    key.add_with(id, |record| {
+        record.public_key = [
+            vec![0xa6],
+            record.public_key[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 15],
+            vec![0],
+        ]
+        .concat();
+    })
+    .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // Extensions holding arrays as deep, then one deeper.
+    key.extensions = true;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.after_key = [b"\xa1\x61a".to_vec(), vec![0x81; 16], vec![0]].concat(),
+        |key| key.after_key = [b"\xa1\x61a".to_vec(), vec![0x81; 15], vec![0]].concat(),
+    )
+    .await;
+
+    // A stored key one deeper.
+    let mut deeper = VirtualPasskey::new();
+    deeper
+        .add_with(id, |record| {
+            record.public_key = [
+                vec![0xa6],
+                record.public_key[1..].to_vec(),
+                vec![0x24],
+                vec![0x81; 16],
+                vec![0],
+            ]
+            .concat();
+        })
+        .await?;
+
+    let options = options(&mut browser).await;
+    refused(sign_in(&mut browser, deeper.assert(&options)).await);
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn an_answer_that_fails_a_check_is_refused(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     let mut key = VirtualPasskey::new();
