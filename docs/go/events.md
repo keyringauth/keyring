@@ -47,7 +47,7 @@ No event carries a password, code or token, but for the registry IDs in the `Han
 | `FactorChallenged[U]` | The challenge or confirm page showed a factor. | `User`, `Purpose`, `Factor`, `AuthenticatorID` |
 | `FactorVerified[U]` | A factor's proof was right. | `User`, `Factor` |
 | `ProviderIdentityAccepted[U]` | An [identity provider](sso.md#hearing-about-accepted-identities) account was accepted as the user's link. | `User`, `AuthenticatorID`, `Identity`, `Purpose` |
-| `ProviderNotified[U]` | A provider's [server-to-server notification](sso-providers.md#apples-notifications) unlinked the user, or said whether their relay address forwards mail. | `User`, `AuthenticatorID`, `Name`, `Notification` |
+| `ProviderNotified[U]` | A provider's [server-to-server notification](sso-providers.md#apples-notifications) signed the user out (and forgot the link's refresh token, or unlinked them for a deleted account), or said whether their relay address forwards mail. | `User`, `AuthenticatorID`, `Name`, `Notification` |
 | `FactorFailed[U]` | A factor's proof was wrong, or the user wasn't found. | `User` (nil when not found), `Factor`, `Username` (what was typed), `Purpose`, `AuthenticatorID`, `FirstFactor`, `Identifying` |
 | `Lockout` | A rate limit refused a sign in. It fires for every refused request. | `Factor`, `RetryAfter` |
 | `AccountLocked[U]` | Failed attempts got a sign-in factor refused until a reset or `Keyring.Unlock`. | `User`, `Factor` |
@@ -84,7 +84,7 @@ When each fires is the PHP package's, as its [table](../events.md#sessions-and-d
 
 ### Why a Registered Session Ended
 
-`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `Reason` is a string, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended). A record that moved to a new one isn't announced, since its session carried on there.
+`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `Reason` is a string, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed`, `impersonation_ended` and `provider_signed_out`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended). A record that moved to a new one isn't announced, since its session carried on there.
 
 Two differences: your own `auth.Logout` always gives `logged_out`, as there's no `Sessions::because()`, and `account_deleted` isn't given yet. Keyring notes in `keyring_sessions` which announcements went out, for the sweep: with [the sweep](devices-and-sessions.md#sweeping-ended-sessions) on, the event is at least once.
 

@@ -173,7 +173,7 @@ Attestation, security keys, more key factors, `attestation_roots` and your own `
 | `SSO.Providers` | Empty | The identity providers, as `SSOProvider` values (`keyring.OIDCProvider()`, `GoogleProvider()`, `MicrosoftProvider()`, `GitHubProvider()`, `AppleProvider()`), in the order the login page lists them. A name given twice stops `Register`. |
 | `SSO.RequestFor` | 10 minutes | How long a user sent to a provider has to come back. |
 | `SSO.CacheFor`, `SSO.Store` | One hour, the default store | How long providers' discovery documents and keys are cached, and in which cache store. |
-| `SSO.Cookie` | `sso_binding` | The name, before part of the state's hash, of the cookie a provider that posts back, such as Apple, has a browser hold for each sign-in. |
+| `SSO.Cookie` | Empty | The name, before part of the state's hash, of the cookie a provider that posts back, such as Apple, has a browser hold for each sign-in. Empty gives `sso_binding`. |
 | `SSO.ResolveHosts` | `nil` | Every address a host has, for telling whether an endpoint points inside your network. `nil` asks DNS. For tests. |
 | `cfg.SSO.Extend(driver, resolve)` | | Adds a driver of your own. |
 

@@ -109,7 +109,7 @@ Any provider with a discovery document works with `keyring.OIDCProvider`, given 
 | `SSO.RequestFor` | 10 minutes | How long a user sent to a provider has to come back. Each browser keeps up to five at once. |
 | `SSO.CacheFor` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. |
 | `SSO.Store` | The default store | The cache store for them, by name. |
-| `SSO.Cookie` | `sso_binding` | The name, before 16 hex digits of the state's hash, of the cookie a provider that posts back has a browser hold for each sign-in. |
+| `SSO.Cookie` | Empty | The name, before 16 hex digits of the state's hash, of the cookie a provider that posts back has a browser hold for each sign-in. Empty gives `sso_binding`. |
 | `SSO.ResolveHosts` | DNS | Every address a host name has, for the private-address check. A test gives one of its own, as the PHP package's `HostResolver::fake()`. The token and key requests also check the address they actually connect to, through the system's DNS, so a name `ResolveHosts` calls public that really resolves to a private address is refused: set `PrivateEndpoints` for that provider instead. |
 
 Each `SSOProvider` has the PHP package's options as fields:
@@ -121,7 +121,8 @@ Each `SSOProvider` has the PHP package's options as fields:
 | `ClientID`, `ClientSecret` | `ClientSecret` is `""` for a public client. Every request uses PKCE either way, except to Apple, which documents none. |
 | `TeamID`, `KeyID`, `PrivateKey` | Apple's: see [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
 | `PostsBack` | Has an `oidc` provider post the user back (`response_mode=form_post`), as Apple's driver does. |
-| `Issuer` | The `oidc` driver's issuer. |
+| `Issuer` | The `oidc` driver's issuer. Apple's is its own: only set it to point Apple's driver at a stand-in. |
+| `NotificationAudiences` | Apple's: the App IDs a server-to-server notification may be for besides `ClientID`, such as the primary App ID's bundle ID. See [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
 | `Tenant` | The `microsoft` driver's tenant. `""` is `common`. |
 | `Label` | The button's text, the PHP package's `name`. `""` is the driver's own: for `oidc`, the name as Laravel's `Str::headline()` writes it, so `my_idp` is `My Idp` and `AzureAD` is `Azure A D`. |
 | `Scopes` | Replaces the driver's. Nil keeps the driver's. |
