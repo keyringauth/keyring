@@ -77,13 +77,13 @@ func (a lateAction) Update(ctx context.Context, u *user, input map[string]any) e
 
 // lateApp is Keyring whose password actions land their write late, with a
 // deadline short enough for a test.
-func lateApp(t *testing.T, action lateAction) *laraveltest.Client {
+func lateApp(t *testing.T, action lateAction, configure ...func(cfg *keyring.Config)) *laraveltest.Client {
 	t.Helper()
 
-	keyring := quick(func(cfg *keyring.Config) {
+	keyring := quick(append([]func(cfg *keyring.Config){func(cfg *keyring.Config) {
 		cfg.Features.ResetPasswords = true
 		cfg.Features.UpdatePasswords = true
-	}).ResetPasswordsWith(action).UpdatePasswordsWith(action)
+	}}, configure...)...).ResetPasswordsWith(action).UpdatePasswordsWith(action)
 	if action.armed != nil {
 		keyring = keyring.FindUsersWith(unreadableUsers{armed: action.armed})
 	}
@@ -555,5 +555,84 @@ func TestSettlingSendsAnImpersonatorBack(t *testing.T) {
 	}
 	if ended := metaOfType(t, client, taylor, "impersonation_ended"); len(ended) != 1 || ended[0]["returned"] != true {
 		t.Errorf("the user's log has %v", ended)
+	}
+}
+
+// A second change stopped later adds to the account's mark without making
+// it last any longer: once it has run out, a late write doesn't run a
+// second pass.
+func TestAMarkKeepsItsFirstExpiryWhenAnotherStopAddsToIt(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land})
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1").PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	client.Travel(20 * 24 * time.Hour)
+	signedInBrowser(t, client, "Browser 2").PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	// Past the first stop's 30 days, Sessions.Absolute.
+	client.Travel(15 * 24 * time.Hour)
+	landLate(t, client, land)
+	signedInWith(t, client, "Browser 3", fresh)
+
+	if changed := loggedOf(t, client, "password_changed"); len(changed) != 0 {
+		t.Errorf("a mark that ran out was settled: %d password_changed entries", len(changed))
+	}
+}
+
+// A reset that goes through after one was stopped took away all a saved
+// password does: a late write of the stopped one after it is said as a
+// change, which proves no address, and leaves the identity providers
+// linked since.
+func TestALateWriteAfterAResetThatWentThroughIsSaidAsAChange(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land, once: &atomic.Bool{}})
+	id := createUser(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, "a second choice of password")).AssertOK()
+	after := browser(client, "Browser 3")
+	signIn(after, "taylor@example.test", "a second choice of password").AssertOK()
+	linkIdentityProvider(t, client, id)
+
+	landLate(t, client, land)
+	signedIn(t, after)
+
+	if reset := loggedOf(t, client, "password_reset"); len(reset) != 1 {
+		t.Errorf("%d password_reset entries, want the one that went through", len(reset))
+	}
+	if changed := loggedOf(t, client, "password_changed"); len(changed) != 1 {
+		t.Errorf("%d password_changed entries, want the late write's", len(changed))
+	}
+	if linked, _ := db.Table("keyring_authenticators").Where("factor", "=", "sso").Count(client.Context()); linked != 1 {
+		t.Error("the identity provider linked after the reset that went through was unlinked")
+	}
+}
+
+// A change stopped after a reset was stopped means the reset's link no
+// longer proves the address: once a write lands, the reset's email goes
+// only to an address that was already verified.
+func TestAChangeStoppedAfterAResetWasLeavesTheAddressUnproven(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land}, func(cfg *keyring.Config) { cfg.Features.EmailVerification = true })
+	fake := mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"email_verified_at": nil}); err != nil {
+		t.Fatal(err)
+	}
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+	signedInBrowser(t, client, "Browser 2").PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	landLate(t, client, land)
+	signedInWith(t, client, "Browser 3", fresh)
+
+	if reset := loggedOf(t, client, "password_reset"); len(reset) != 1 {
+		t.Fatalf("%d password_reset entries, want the late write's", len(reset))
+	}
+	if slices.Contains(subjectsTo(fake, "taylor@example.test"), "Your password was changed") {
+		t.Error("an address the change left unproven was told as though the reset's link proved it")
 	}
 }

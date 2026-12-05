@@ -60,6 +60,27 @@ type unsettledMark struct {
 	Before string       `json:"before"`
 	Via    unsettledVia `json:"via"`
 	Proven string       `json:"proven,omitempty"`
+	// ExpiresAt is when it goes, as a Unix time: kept as it was first
+	// set, whatever is added to it later.
+	ExpiresAt int64 `json:"expires_at"`
+}
+
+// heldMark is the account's mark, unless it has run out: a store that
+// keeps it longer than it was meant to last doesn't make it last.
+func heldMark(ctx context.Context, owner account) (unsettledMark, bool, error) {
+	mark, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
+
+	return mark, found && mark.ExpiresAt > unixNow(ctx), err
+}
+
+// keep stores the mark until it was first meant to go.
+func (m unsettledMark) keep(ctx context.Context, owner account) error {
+	left := m.ExpiresAt - unixNow(ctx)
+	if left <= 0 {
+		return cache.Forget(ctx, unsettledKey(owner))
+	}
+
+	return cache.Put(ctx, unsettledKey(owner), m, time.Duration(left)*time.Second)
 }
 
 // notProven is the address a settled reset proves when the account's has
@@ -69,39 +90,43 @@ const notProven = "\x00"
 // markUnsettled marks the account: its password, before until now, may
 // still change. A reset's proven is the address its link went to. Run
 // under the lock on the user, it adds to a mark the account has: the
-// oldest hash stays, so a write of either action still counts, and a
-// reset's stays a reset, so its identity providers still go.
+// oldest hash and the first expiry stay, so a write of either action still
+// counts and the mark still goes when it would have, and a reset's stays a
+// reset, so its identity providers still go. A change after it means the
+// reset's link no longer proves the address.
 func (k *Keyring[U]) markUnsettled(ctx context.Context, owner account, before string, via unsettledVia, proven string) error {
-	mark := unsettledMark{Before: hashFingerprint(before), Via: via}
+	mark := unsettledMark{Before: hashFingerprint(before), Via: via, ExpiresAt: unixNow(ctx) + int64(unsettledFor(k.config)/time.Second)}
 	if via == viaReset {
 		mark.Proven = hashFingerprint(proven)
 	}
-	held, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
+	held, found, err := heldMark(ctx, owner)
 	if err != nil {
 		return err
 	}
 	if found {
-		mark.Before = held.Before
-		if held.Via == viaReset && via != viaReset {
-			mark.Via, mark.Proven = held.Via, held.Proven
+		mark.Before, mark.ExpiresAt = held.Before, held.ExpiresAt
+		if held.Via == viaReset {
+			mark.Via = viaReset
 		}
 	}
 
-	return cache.Put(ctx, unsettledKey(owner), mark, unsettledFor(k.config))
+	return mark.keep(ctx, owner)
 }
 
 // settledBy points the account's mark, if it has one, at the hash a reset
 // or change that went through just saved, under the lock on the user: it
 // took away all a saved password does, so only a late write of the action
-// stopped before it, which would replace that hash, still counts.
+// stopped before it, which would replace that hash, still counts, and
+// that's said as a change: nothing proves an address any more, and the
+// identity providers linked since the reset that went through stay.
 func (k *Keyring[U]) settledBy(ctx context.Context, owner account, saved string) error {
-	mark, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
+	mark, found, err := heldMark(ctx, owner)
 	if err != nil || !found {
 		return err
 	}
-	mark.Before = hashFingerprint(saved)
+	mark.Before, mark.Via, mark.Proven = hashFingerprint(saved), viaChange, ""
 
-	return cache.Put(ctx, unsettledKey(owner), mark, unsettledFor(k.config))
+	return mark.keep(ctx, owner)
 }
 
 // settleUnsettled, once the password of a marked account has changed,
@@ -113,7 +138,7 @@ func (k *Keyring[U]) settledBy(ctx context.Context, owner account, saved string)
 // goes before anything is taken, so it happens once.
 func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia, error) {
 	owner := accountOf(k.config, user)
-	mark, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
+	mark, found, err := heldMark(ctx, owner)
 	if err != nil || !found || hashFingerprint(passwordOf(user)) == mark.Before {
 		return "", err
 	}
@@ -121,7 +146,7 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 	var settled unsettledMark
 	var saved *U
 	err = holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
-		mark, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
+		mark, found, err := heldMark(ctx, owner)
 		if err != nil || !found {
 			return err
 		}
