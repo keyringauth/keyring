@@ -161,7 +161,8 @@ type Config struct {
 	// Go's trusted proxies can't read. Keyring goes by it everywhere it
 	// reads an address: the rate limits keyed by address, the sessions
 	// list, the devices, the security log and the security emails. Nil
-	// takes r.IP(), as does "" from the function.
+	// takes r.IP(), as does an answer that isn't an IP address, "" among
+	// them.
 	ClientIP func(r *web.Request) string
 	// SupportContact is where users can reach the application about their
 	// account, a page's URL or an email address, as the PHP package's

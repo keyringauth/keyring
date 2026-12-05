@@ -297,7 +297,7 @@ The signals and the response are code: `RiskSignals()` adds signals, as `Keyring
 | `Notifications.Mail`, `Notifications.AccountMail` | `nil` | Your own security emails, and your own registration, verification and reset emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `SupportContact` | Empty | Where to get help, which every security email ends with. |
 | `LinkRoot` | `APP_URL` | Where the links in Keyring's emails start, as `Keyring::linkRootUsing()`: a `func(ctx context.Context) string`. |
-| `ClientIP` | `nil` | The visitor's address, for an application that works it out itself, such as from a header its host sets: a `func(r *web.Request) string`. Every limit keyed by address, the log, the emails, the sessions and the devices go by it. `nil`, or `""` from it, takes `r.IP()`. See [Trusted Proxies](security.md#trusted-proxies). |
+| `ClientIP` | `nil` | The visitor's address, for an application that works it out itself, such as from a header its host sets: a `func(r *web.Request) string`. Every limit keyed by address, the log, the emails, the sessions and the devices go by it. `nil`, or an answer that isn't an IP address, takes `r.IP()`. See [Trusted Proxies](security.md#trusted-proxies). |
 
 There's no `security_log.channel`, `security_log.unlisted` or `recordIpsUsing` yet. See [Security Log & Emails](security-log-and-emails.md).
 

@@ -171,7 +171,7 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 })
 ```
 
-Only read a header your host sets on every request and that a client can't send past it. An empty answer falls back to `r.IP()`. The PHP package has no such setting, since a PHP application changes what `$request->ip()` answers instead.
+Only read a header your host sets on every request and that a client can't send past it. An answer that isn't an IP address, an empty one or junk a client sent included, falls back to `r.IP()`. The PHP package has no such setting, since a PHP application changes what `$request->ip()` answers instead.
 
 ### Secure Cookies
 

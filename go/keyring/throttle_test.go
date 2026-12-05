@@ -3,6 +3,7 @@ package keyring_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"testing"
@@ -635,4 +636,26 @@ func TestTheLimitForAnAddressGoesByTheClientIPTheApplicationWorksOut(t *testing.
 
 	signIn(from("198.51.100.7"), "taylor@example.test", wrong).AssertStatus(429)
 	signIn(from("203.0.113.9"), "taylor@example.test", wrong).AssertStatus(422)
+}
+
+func TestAClientIPThatIsntAnAddressFallsBackToTheRequests(t *testing.T) {
+	client := newApp(t, quick(tight, fromFlyClientIP))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	from := func(header string) *laraveltest.Client {
+		return browser(client, "Browser 1").WithHeader("Fly-Client-IP", header)
+	}
+
+	// Junk that differs each time is still one address, the request's.
+	for _, junk := range []string{"not an address", "1.2.3.4, 5.6.7.8", "999.1.1.1"} {
+		signIn(from(junk), "taylor@example.test", wrong).AssertStatus(422)
+	}
+
+	signIn(from("<script>"), "taylor@example.test", wrong).AssertStatus(429)
+
+	for _, row := range events(t, client) {
+		if _, err := netip.ParseAddr(text(row.IP)); err != nil {
+			t.Errorf("the %s entry kept %q, want the request's address", row.Type, text(row.IP))
+		}
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -611,8 +612,12 @@ type noteRequest struct {
 func (n noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
 	noted := visitorFrom(r)
 	if n.clientIP != nil {
-		if ip := n.clientIP(r); ip != "" {
-			noted.ip, noted.realIP = nullable(ip), ip
+		// Only an address: whatever else the function gives, such as a
+		// header a client filled with junk, would key the limits and fill
+		// the log with what that client chose.
+		if ip, err := netip.ParseAddr(n.clientIP(r)); err == nil {
+			canonical := ip.Unmap().String()
+			noted.ip, noted.realIP = nullable(canonical), canonical
 		}
 	}
 	ctx := context.WithValue(r.Context(), visitorKey{}, noted)
