@@ -327,6 +327,10 @@ pub(crate) struct Visitor {
     /// so they're left off that user's entries, as the PHP package's
     /// `aboutImpersonated()` leaves them.
     pub impersonated: Option<i64>,
+    /// The request without its body, for the locator: a security email
+    /// written in a listener says where the request came from, asking
+    /// `devices.locator` only then, and at most once a request.
+    pub request: Option<Arc<Request>>,
 }
 
 #[derive(Debug, Default)]
@@ -339,7 +343,14 @@ async fn current() -> Arc<Current> {
 /// Note the request entries are written in, as the PHP package reads
 /// `request()` wherever an entry is made. Outside a request, such as in a
 /// queued job, entries have no address or browser.
-pub(crate) async fn note_request(request: &Request) {
+pub(crate) async fn note_request(request: &mut Request) {
+    // Everything but the body, which the locator has no use for.
+    let mut head = laravel::axum::http::Request::new(laravel::axum::body::Body::empty());
+    *head.method_mut() = request.method().clone();
+    *head.uri_mut() = request.uri().clone();
+    *head.headers_mut() = request.headers().clone();
+    *head.extensions_mut() = request.extensions_mut().clone();
+
     let visitor = Visitor {
         ip: config().recorded_ip(request),
         real_ip: Some(config().client_ip(request).to_string()),
@@ -348,6 +359,7 @@ pub(crate) async fn note_request(request: &Request) {
             .map(|agent| agent.chars().take(500).collect::<String>())
             .filter(|agent| !agent.is_empty()),
         impersonated: None,
+        request: Some(Arc::new(Request::from_http(head))),
     };
 
     *current()
