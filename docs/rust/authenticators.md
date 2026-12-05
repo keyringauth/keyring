@@ -80,7 +80,7 @@ As in the PHP package: recovery codes need a factor to back up, new ones replace
 
 ## Removing Authenticators
 
-`DELETE /user/authenticators/{factor}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `if_enrolled` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`passwords.min_without_mfa`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went.
+`DELETE /user/authenticators/{factor}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `if_enrolled` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`passwords.min_without_mfa`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went. An unconfirmed one (`confirmed_at` empty), which nothing asks for or counts, can be removed too, as in PHP.
 
 ### Removing From Your Own Code
 

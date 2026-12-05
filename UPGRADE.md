@@ -31,7 +31,7 @@ force_remove_authenticators(&user, "sso").await?;
 force_remove_all_authenticators(&user).await?;
 ```
 
-The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
+The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. So does their `DELETE /user/authenticators/{authenticator}`, which answered `404` for one before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
 
 ## From 0.5.0 to 0.5.1
 

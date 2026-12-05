@@ -194,6 +194,8 @@ Removing the last second factor (beyond recovery codes, email codes and [identit
 
 An authenticator that failed too many times in a row is refused until it's set up again (see [At the Cap](security.md#at-the-cap)). Removing it clears those failures. The password isn't an authenticator, so it can't be removed this way.
 
+An authenticator whose `confirmed_at` is empty, such as a row your own code saved without confirming it, is never asked for at sign-in or counted toward the policy, but it's still the user's, so they can remove it by its ID like any other.
+
 Removing an [established](#established-authenticators) authenticator is refused while the account is [frozen](#frozen-sign-in-methods), unless the request proves an established key for it.
 
 ### Removing From Your Own Code
