@@ -21,9 +21,11 @@ use LogicException;
  *     FakeLocator::fromString('city=Leeds,country=GB;country=BR')->randomly();
  *
  * Never bind it in production: anyone would be wherever it says, and the
- * location risk signals would mean nothing. In production it asks the
- * locator "devices.locator" names instead, whoever bound it, as
- * FakeVerifyFactor checks for real there.
+ * location risk signals would mean nothing. It only places requests in the
+ * local and testing environments. Anywhere else, production, staging or
+ * an APP_ENV spelled another way, it asks the locator "devices.locator"
+ * names instead, whoever bound it, as FakeVerifyFactor checks for real in
+ * production.
  */
 class FakeLocator implements LocatesIps
 {
@@ -110,7 +112,7 @@ class FakeLocator implements LocatesIps
      */
     public function locate(Request $request): ?array
     {
-        if (app()->isProduction()) {
+        if (! self::allowedIn((string) app()->environment())) {
             return $this->realLocator()->locate($request);
         }
 
@@ -122,8 +124,18 @@ class FakeLocator implements LocatesIps
     }
 
     /**
-     * The locator "devices.locator" names, which production uses in place
-     * of this one, so the location signals keep working. A FakeLocator
+     * Whether a fake may place requests in the environment: only local and
+     * testing, in any case, so a production that's spelled "prod" or
+     * "Production" fails closed.
+     */
+    protected static function allowedIn(string $environment): bool
+    {
+        return in_array(strtolower($environment), ['local', 'testing'], true);
+    }
+
+    /**
+     * The locator "devices.locator" names, which every environment but
+     * local and testing uses in place of this one, so the location signals keep working. A FakeLocator
      * there would only stand in for itself, so that throws, and
      * Location::of() reports it.
      */
@@ -132,7 +144,7 @@ class FakeLocator implements LocatesIps
         $locator = app(config()->string('keyring.devices.locator'));
 
         if (! $locator instanceof LocatesIps || $locator instanceof self) {
-            throw new LogicException('A FakeLocator is bound in production, where it asks the locator "devices.locator" names, and that is no real locator. Set devices.locator to one, and don\'t bind FakeLocator in production.');
+            throw new LogicException('A FakeLocator is bound outside the local and testing environments, where it asks the locator "devices.locator" names, and that is no real locator. Set devices.locator to one, and only bind FakeLocator in local and testing.');
         }
 
         return $locator;

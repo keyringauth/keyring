@@ -324,11 +324,12 @@ var fakeFields = []string{"city", "region", "country", "latitude", "longitude"}
 // wrong.
 var ErrInvalidFakeLocation = errors.New("keyring: invalid FakeLocator location")
 
-// ErrFakeLocatorInProduction is what a [FakeLocator] fails with in
-// production, where it would place anyone wherever it says, as the PHP
-// package's LogicException. Keyring reports it, and the location is
+// ErrFakeLocatorInProduction is what a [FakeLocator] fails with outside
+// the local and testing environments, such as in production, where it
+// would place anyone wherever it says, as the PHP package's
+// LogicException. Keyring reports it, and the location is
 // unknown for the request.
-var ErrFakeLocatorInProduction = errors.New("keyring: a FakeLocator is Devices.Locator in production, where it is no real locator. Set Devices.Locator to one, and don't use FakeLocator in production")
+var ErrFakeLocatorInProduction = errors.New("keyring: a FakeLocator is Devices.Locator outside the local and testing environments, where it is no real locator. Set Devices.Locator to one, and only use FakeLocator in local and testing")
 
 // FakeLocator places every request where you say, for tests and local
 // development, where no real locator knows anything, as the PHP package's
@@ -344,9 +345,11 @@ var ErrFakeLocatorInProduction = errors.New("keyring: a FakeLocator is Devices.L
 //	cfg.Devices.Locator = inTurn.Randomly()
 //
 // Never use it in production: anyone would be wherever it says, and the
-// location risk signals would mean nothing. As a safeguard, in the
-// production environment it locates nothing and fails with
-// [ErrFakeLocatorInProduction], which is reported. The PHP package asks
+// location risk signals would mean nothing. As a safeguard, it only places
+// requests in the local and testing environments, in any case. Anywhere
+// else (production, staging, or an APP_ENV spelled another way) it
+// locates nothing and fails with [ErrFakeLocatorInProduction], which is
+// reported. The PHP package asks
 // the locator devices.locator names there instead, and fails the same way
 // when that's a fake too, which is where this one always is.
 //
@@ -416,9 +419,10 @@ func (f *FakeLocator) Randomly() *FakeLocator {
 	return f
 }
 
-// Locate is the next location, in turn or at random, outside production.
+// Locate is the next location, in turn or at random, in the local and
+// testing environments.
 func (f *FakeLocator) Locate(r *web.Request) (Location, error) {
-	if config.From(r.Context()).App.Env == config.Production {
+	if env := string(config.From(r.Context()).App.Env); !strings.EqualFold(env, string(config.Local)) && !strings.EqualFold(env, string(config.Testing)) {
 		return nil, ErrFakeLocatorInProduction
 	}
 

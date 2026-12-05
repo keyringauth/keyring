@@ -131,7 +131,7 @@ The value is read as the application starts, so a mistake in it, such as `county
 `FakeLocatorFromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, is refused. With one location, every request is there. With several, it takes them in turn, one for each request Keyring locates, or `Randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`.
 
 > [!WARNING]
-> Never use `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, in the `production` environment it locates nothing and fails with `keyring.ErrFakeLocatorInProduction`, which is reported, so every location is unknown.
+> Never use `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it only places requests in the `local` and `testing` environments, whatever the case of `APP_ENV`. Anywhere else, `production`, `staging` or an `APP_ENV` such as `prod`, it locates nothing and fails with `keyring.ErrFakeLocatorInProduction`, which is reported, so every location is unknown.
 
 For tests, see [Locations](testing.md#locations) in Testing.
 

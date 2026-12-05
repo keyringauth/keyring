@@ -408,3 +408,25 @@ func TestAHeaderLocatorPlacesNothingWithoutAForwardedFor(t *testing.T) {
 		t.Errorf("%+v, %v", located, err)
 	}
 }
+
+func TestAFakeLocatorOnlyPlacesRequestsInLocalAndTesting(t *testing.T) {
+	locator := mustFakeLocator(t)(keyring.NewFakeLocator(keyring.Location{{Key: "country", Value: "GB"}}))
+
+	for env, places := range map[string]bool{
+		"local": true, "Local": true, "testing": true, "TESTING": true,
+		"production": false, "Production": false, "prod": false, "staging": false, "preview": false,
+	} {
+		t.Run(env, func(t *testing.T) {
+			client := newApp(t, quick(), laraveltest.Env(map[string]string{"APP_ENV": env, "APP_URL": "http://example.com"}))
+			req := httptest.NewRequest("GET", "/", nil).WithContext(client.Context())
+
+			location, err := locator.Locate(&web.Request{Request: req})
+			if places && (err != nil || len(location) != 1) {
+				t.Errorf("%+v, %v", location, err)
+			}
+			if !places && (!errors.Is(err, keyring.ErrFakeLocatorInProduction) || location != nil) {
+				t.Errorf("%+v, %v", location, err)
+			}
+		})
+	}
+}
