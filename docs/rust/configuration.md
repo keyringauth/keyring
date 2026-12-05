@@ -296,6 +296,7 @@ There's no `risk.store`: risk locks are in the default cache store. See [Risk](r
 | `notifications` | All on but `clone_suspected` | A switch for each security email, and closures for your own emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
 | `record_ips_using` | `None` | What's kept of a request's address in the log, the emails, the sessions and the devices, as `Keyring::recordIpsUsing()`: a plain `fn(&Request) -> Option<String>`. `None` keeps the address. Rate limits always use the real one. |
+| `client_ip_using` | `None` | The visitor's address, for an application that works it out itself, such as from a header its host sets: a plain `fn(&Request) -> IpAddr`. Every limit keyed by address, the log, the emails, the sessions and the devices go by it. `None` takes `Request::ip()`. See [Trusted Proxies](security.md#trusted-proxies). |
 
 There's no `security_log.channel`. See [Security Log & Emails](security-log-and-emails.md).
 

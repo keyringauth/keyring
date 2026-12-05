@@ -304,15 +304,39 @@ func underOwnerLock(ctx context.Context, taken time.Time) (context.Context, cont
 // it (holdingUserRow). It needs what the session lock needs already, a
 // cache store with locks every server shares. What the change ended is
 // announced once the lock has gone, so no listener runs while it's held.
+//
+// A change made inside another for the same owner, with the context the
+// outer one was given, as an application's password action that calls
+// ForceRemoveAllAuthenticators while a reset holds the lock, runs under the
+// lock that's held rather than waiting on it: the cache lock isn't
+// re-entrant, so it would wait on itself. What it ends is announced when the
+// outer change lets go, or by itself when the outer one let go first. A
+// nested change has to run on the outer one's goroutine, one after another:
+// two run at once from goroutines the outer change starts aren't kept
+// apart from each other, and one still running once the outer change has
+// returned takes the lock again.
 func holding(ctx context.Context, owner account, change func(ctx context.Context, ended *[]endedRecord) error) error {
-	lock := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
+	name := ownerLockName(owner)
+	if held, ok := ctx.Value(heldOwnerLock{name}).(*heldLock); ok && !held.isReleased() {
+		var ended []endedRecord
+		changed := change(ctx, &ended)
+		if !held.add(ended) {
+			announce(ctx, ended)
+		}
+
+		return changed
+	}
+
+	lock := cache.Lock(ctx, name, holdOwnerFor)
 
 	var ended []endedRecord
 	var changed error
 	ran := false
 	err := lock.BlockRun(ctx, waitForOwner, func(ctx context.Context) error {
 		ran = true
-		changed = change(ctx, &ended)
+		held := &heldLock{own: &ended}
+		defer held.release()
+		changed = change(context.WithValue(ctx, heldOwnerLock{name}, held), &ended)
 
 		return nil
 	})
@@ -338,6 +362,70 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 	}
 
 	return err
+}
+
+// heldOwnerLock is the context key holding marks the owner's lock with, by
+// its name, for what the change it holds the lock for runs.
+type heldOwnerLock struct{ name string }
+
+// heldLock is the owner's lock a change holds, and what the changes nested
+// in it have ended. It's released once the change returns, even by a
+// panic, so a goroutine the change left running with its context takes the
+// lock again. A nested change notes what it ended here rather than on the
+// change's own list, which only the change's goroutine touches, so one run
+// from another goroutine doesn't race it.
+type heldLock struct {
+	mu       sync.Mutex
+	own      *[]endedRecord
+	nested   []endedRecord
+	released bool
+}
+
+// isReleased says whether the change that holds the lock has returned.
+func (h *heldLock) isReleased() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.released
+}
+
+// add notes what a nested change ended, for the holder to announce, and
+// says false when the holder has let go already, leaving the nested change
+// to announce it.
+func (h *heldLock) add(ended []endedRecord) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released {
+		return false
+	}
+	h.nested = append(h.nested, ended...)
+
+	return true
+}
+
+// mark is how much nested changes have ended so far, for rollBack.
+func (h *heldLock) mark() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return len(h.nested)
+}
+
+// rollBack forgets what nested changes ended since mark, whose ends rolled
+// back with the holder's transaction.
+func (h *heldLock) rollBack(mark int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nested = h.nested[:min(mark, len(h.nested))]
+}
+
+// release marks the lock let go and adds what the nested changes ended to
+// the holder's own list, to be announced with it.
+func (h *heldLock) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.released = true
+	*h.own = append(*h.own, h.nested...)
 }
 
 // ownerLockName is the name of the lock on the owner's sessions.
@@ -377,7 +465,8 @@ var waitForUserRow = 5 * time.Second
 //
 // What change ends is announced once the owner's lock goes (holding), after
 // the commit. When the transaction rolls back, the records change noted as
-// ended are taken off ended again, as their ends rolled back with it.
+// ended are taken off ended again, as their ends rolled back with it, and
+// so are those changes nested in it noted.
 func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, change func(ctx context.Context) error) error {
 	table, err := userTable(ctx, owner)
 	if err != nil {
@@ -387,7 +476,16 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 		return change(ctx)
 	}
 
-	before := len(*ended)
+	// What changes nested in this one ended rolls back with it too, when
+	// this is the change holding the owner's lock.
+	held, _ := ctx.Value(heldOwnerLock{ownerLockName(owner)}).(*heldLock)
+	if held != nil && held.own != ended {
+		held = nil
+	}
+	before, nestedBefore := len(*ended), 0
+	if held != nil {
+		nestedBefore = held.mark()
+	}
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		if err := lockUserRow(ctx, table, owner.id); err != nil {
 			return err
@@ -397,6 +495,9 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 	})
 	if err != nil {
 		*ended = (*ended)[:before]
+		if held != nil {
+			held.rollBack(nestedBefore)
+		}
 	}
 
 	return err

@@ -33,7 +33,10 @@ where
             ),
             config.limits.forms,
         ),
-        None => (request.ip().to_string(), config.limits.guest_forms),
+        None => (
+            config.client_ip(request).to_string(),
+            config.limits.guest_forms,
+        ),
     };
 
     run("keyring", &key, limit, user, route).await
@@ -53,7 +56,7 @@ where
 {
     run(
         "keyring-pages",
-        &request.ip().to_string(),
+        &config.client_ip(request).to_string(),
         config.limits.pages,
         user,
         route,
@@ -82,7 +85,7 @@ async fn run<U: Authenticatable>(
         })
         .await?;
 
-        return Err(refused.into());
+        return Err(super::throttled(refused));
     }
 
     rate_limit::hit(&key, limit).await?;
@@ -133,7 +136,7 @@ pub(super) async fn limit_login_options<U: Authenticatable>(
     let Some(per_minute) = config.limits.login_options.filter(|limit| *limit > 0) else {
         return Ok(());
     };
-    let key = format!("keyring-login-options|{}", request.ip());
+    let key = format!("keyring-login-options|{}", config.client_ip(request));
 
     if let Err(refused) = rate_limit::attempt(&key, Limit::per_minute(per_minute)).await? {
         events::dispatch(events::RateLimited {
@@ -144,7 +147,7 @@ pub(super) async fn limit_login_options<U: Authenticatable>(
         })
         .await?;
 
-        return Err(refused.into());
+        return Err(super::throttled(refused));
     }
 
     Ok(())

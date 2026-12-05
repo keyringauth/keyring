@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -903,23 +904,7 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 			return invalidOn("password", passwordToRemoveMessage)
 		}
 
-		// Distrusting the devices is part of the removal, as in the PHP
-		// package's transaction: when it fails, nothing is removed, and
-		// nothing is said to have been.
-		err = db.Transaction(ctx, func(ctx context.Context) error {
-			if err := deleteAuthenticators(ctx, owner, append([]authenticator{found}, cascade...)); err != nil {
-				return err
-			}
-			if err := k.distrustDevices(ctx, owner, nil); err != nil {
-				return err
-			}
-			if destructive {
-				return recordChange(ctx, owner)
-			}
-
-			return nil
-		})
-		if err != nil {
+		if err := k.take(ctx, owner, append([]authenticator{found}, cascade...), destructive); err != nil {
 			return err
 		}
 		outcome = removed
@@ -948,6 +933,155 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 	return event.Dispatch(r, AuthenticatorRemoved[U]{User: user, ID: gone.ID, Factor: gone.Factor, Name: gone.Name})
 }
 
+// take deletes what a removal loses, with the failures in a row counted
+// against it, stops trusting the user's devices, and starts the freeze over
+// when the account counted on any of it. Distrusting the devices is part of
+// the removal, as in the PHP package's transaction: when it fails, nothing
+// is removed, and nothing is said to have been.
+func (k *Keyring[U]) take(ctx context.Context, owner account, gone []authenticator, destructive bool) error {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		if err := deleteAuthenticators(ctx, owner, gone); err != nil {
+			return err
+		}
+		if err := k.distrustDevices(ctx, owner, nil); err != nil {
+			return err
+		}
+		if destructive {
+			return recordChange(ctx, owner)
+		}
+
+		return nil
+	})
+}
+
+// ForceRemoveAuthenticator removes one of the user's authenticators
+// whatever the policy, the freeze and the password would say, as the PHP
+// package's AuthenticatorChanges::forceRemove(), doing everything else
+// Keyring's own removal does: its failures in a row and the recovery codes
+// that only backed it up go with it, the user's devices stop being
+// trusted, the freeze starts over when it was established, and
+// AuthenticatorRemoved is dispatched for it, once, which writes the
+// security log and emails the user. One of a factor Keyring for Go can't check goes
+// too.
+//
+// It's for your own code once it knows who it's dealing with, such as
+// after a password reset that should take away every other sign-in method:
+// from a PasswordReset listener, or from your ResetsUserPasswords action
+// itself, with the context it was given. Keyring runs that action under the
+// lock on the user, and a removal inside it runs under that lock rather than
+// waiting for it. Call it from the action itself, one call after another:
+// removals run at once from goroutines aren't kept apart from each other,
+// and one still running once the action has returned takes the lock again.
+// Inside the action, AuthenticatorRemoved is dispatched, and the user
+// emailed, while the reset or change still holds the lock, before its
+// transaction commits: if the action then fails, the removal rolls back
+// with it on PostgreSQL and MySQL, but the email may already have gone. A
+// PasswordReset listener emails only once the reset has gone through.
+// Never for a user's say-so: DELETE /user/authenticators/{authenticator} is
+// for that.
+//
+// It returns what was removed, recovery codes that went with it included,
+// each as the AuthenticatorRemoved that names it, of which only the first
+// is dispatched; none for an ID that isn't one of the user's.
+func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id string) ([]AuthenticatorRemoved[U], error) {
+	owner := accountOf(k.config, user)
+
+	var gone []authenticator
+	err := changing(ctx, owner, func(ctx context.Context) error {
+		all, err := loadAuthenticators(ctx, k.config, owner, passwordOf(user) != "")
+		if err != nil {
+			return err
+		}
+		found, ok := find(all, id)
+		if !ok {
+			return nil
+		}
+
+		// Ignoring the freeze, it only says whether this starts it over. One
+		// of a factor Keyring for Go can't check can't say whether it was
+		// counted on, so it's taken to be, as the freeze fails closed.
+		destructive, err := k.ensureMayLose(ctx, owner, all, []authenticator{found}, true)
+		if err != nil {
+			return err
+		}
+		destructive = destructive || found.unknown
+		_, cascade := leftAfter(all, found)
+		gone = append([]authenticator{found}, cascade...)
+
+		return k.take(ctx, owner, gone, destructive)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	removed := []AuthenticatorRemoved[U]{}
+	for _, a := range gone {
+		removed = append(removed, AuthenticatorRemoved[U]{User: user, ID: a.ID, Factor: a.Factor, Name: a.Name})
+	}
+	// Announced once this removal's lock and transaction are over, or,
+	// inside a password action that holds the lock, while the action's
+	// change or reset still holds it, before its transaction commits; and
+	// once, as any removal is: the recovery codes that went with it go
+	// unannounced, as they do when the user removes it.
+	if len(removed) > 0 {
+		if err := event.Dispatch(ctx, removed[0]); err != nil {
+			return removed, err
+		}
+	}
+
+	return removed, nil
+}
+
+// ForceRemoveAllAuthenticators removes every one of the user's
+// authenticators, as ForceRemoveAuthenticator removes each: one at a time,
+// each under the lock on its own. It may be called from the same places,
+// the same way.
+func (k *Keyring[U]) ForceRemoveAllAuthenticators(ctx context.Context, user *U) ([]AuthenticatorRemoved[U], error) {
+	return k.forceRemoveEach(ctx, user, func(authenticator) bool { return true })
+}
+
+// ForceRemoveAuthenticators removes every one of the user's authenticators
+// of a factor, such as "sso" for the accounts linked at identity providers,
+// as ForceRemoveAuthenticator removes each: one at a time, each under the
+// lock on its own. An empty factor is refused, as a mistake rather than
+// every one: ForceRemoveAllAuthenticators removes every one.
+func (k *Keyring[U]) ForceRemoveAuthenticators(ctx context.Context, user *U, factor string) ([]AuthenticatorRemoved[U], error) {
+	if factor == "" {
+		return nil, errors.New("keyring: ForceRemoveAuthenticators needs a factor; use ForceRemoveAllAuthenticators to remove every one")
+	}
+
+	return k.forceRemoveEach(ctx, user, func(a authenticator) bool { return a.Factor == factor })
+}
+
+// forceRemoveEach removes each of the user's authenticators chosen picks,
+// as ForceRemoveAuthenticator removes it.
+func (k *Keyring[U]) forceRemoveEach(ctx context.Context, user *U, chosen func(authenticator) bool) ([]AuthenticatorRemoved[U], error) {
+	all, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), false)
+	if err != nil {
+		return nil, err
+	}
+
+	// Recovery codes last, so they go with the last factor they back up,
+	// as they would if the user removed it, rather than on their own.
+	slices.SortStableFunc(all, func(a, b authenticator) int {
+		return cmp.Compare(boolInt(a.Factor == "recovery"), boolInt(b.Factor == "recovery"))
+	})
+
+	removed := []AuthenticatorRemoved[U]{}
+	for _, a := range all {
+		if a.virtual || !chosen(a) {
+			continue
+		}
+		gone, err := k.ForceRemoveAuthenticator(ctx, user, a.ID)
+		removed = append(removed, gone...)
+		if err != nil {
+			return removed, err
+		}
+	}
+
+	return removed, nil
+}
+
 // passwordStandsAlone checks the password typed to remove the last second
 // factor, as the PHP package's ensurePasswordStandsAlone(): under the
 // password's rate limits, as a step-up's would be, a wrong one counting as
@@ -964,7 +1098,7 @@ func (k *Keyring[U]) passwordStandsAlone(r *web.Request, user *U, password strin
 		return false, err
 	}
 	if !right {
-		return false, invalidOn("password", passwordToRemoveMessage)
+		return false, refusedBecause(ReasonInvalidProof, "password", passwordToRemoveMessage)
 	}
 
 	if minimum := k.config.Passwords.MinWithoutMFA; utf8.RuneCountInString(normalizePassword(password)) < minimum {
@@ -990,7 +1124,7 @@ func (k *Keyring[U]) confirmPasswordToAdd(r *web.Request, user *U, factor string
 		return err
 	}
 	if !right {
-		return errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "password"}), invalidOn("password", wrongCurrentMessage))
+		return errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "password"}), refusedBecause(ReasonInvalidProof, "password", wrongCurrentMessage))
 	}
 
 	return nil
@@ -1033,7 +1167,7 @@ func (k *Keyring[U]) factorCheck(r *web.Request, user *U, checking *attempt, fac
 	if err != nil {
 		return nil, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, r.IP(), owner, &shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, &shown, known, cleared)
 
 	var proof *verification
 	check := func() (bool, error) {
@@ -1080,7 +1214,9 @@ func (k *Keyring[U]) factorCheck(r *web.Request, user *U, checking *attempt, fac
 			return nil, err
 		}
 
-		return nil, throttledOn(r, field, k.lockedOutMessage(factor, throttled.retryAfter))
+		reason, message := k.lockedOut(factor, throttled.retryAfter)
+
+		return nil, throttledOn(r, field, reason, message)
 	}
 
 	return proof, nil
@@ -1100,4 +1236,13 @@ func presentedAt(at *time.Time) any {
 	}
 
 	return iso8601(at.Unix())
+}
+
+// boolInt is 1 for true, for sorting by a condition.
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+
+	return 0
 }

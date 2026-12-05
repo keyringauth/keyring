@@ -134,9 +134,17 @@ pub struct KeyringConfig {
     /// the security emails, the sessions list and the devices, as the PHP
     /// package's `Keyring::recordIpsUsing()`: the network rather than the
     /// machine, say, or `None` to keep none. `None` here keeps the address
-    /// as `Request::ip()` gives it. The rate limits always go by the real
-    /// address.
+    /// as [`client_ip`](crate::client_ip) gives it. The rate limits always
+    /// go by the real address.
     pub record_ips_using: Option<fn(&laravel::http::Request) -> Option<String>>,
+    /// The visitor's IP address, for an application that works it out
+    /// itself, such as from a header its host sets that the framework's
+    /// `trust_proxies` can't read. Keyring goes by it everywhere it reads an
+    /// address: the rate limits keyed by address, the sessions list, the
+    /// devices, the security log and the security emails, and what
+    /// `record_ips_using` is given to shorten through
+    /// [`client_ip`](crate::client_ip). `None` here takes `Request::ip()`.
+    pub client_ip_using: Option<fn(&laravel::http::Request) -> std::net::IpAddr>,
     /// What signing in asks of a user, the PHP package's `Keyring::require()`
     /// given a requirement: AAL2 as far as their authenticators can give it
     /// (`Requirement::aal2().if_enrolled()`) unless it's changed. A
@@ -567,12 +575,19 @@ pub struct Passwords {
 }
 
 impl KeyringConfig {
+    /// The visitor's IP address as Keyring sees it: what `client_ip_using`
+    /// gives, or `Request::ip()`.
+    pub fn client_ip(&self, request: &laravel::http::Request) -> std::net::IpAddr {
+        self.client_ip_using
+            .map_or_else(|| request.ip(), |client_ip| client_ip(request))
+    }
+
     /// The request's IP address as Keyring keeps it: what
     /// `record_ips_using` gives, or the address itself.
     pub fn recorded_ip(&self, request: &laravel::http::Request) -> Option<String> {
         match self.record_ips_using {
             Some(record) => record(request),
-            None => Some(request.ip().to_string()),
+            None => Some(self.client_ip(request).to_string()),
         }
     }
 }
@@ -1861,6 +1876,7 @@ impl KeyringConfig {
             support_contact: None,
             authenticators_url: None,
             record_ips_using: None,
+            client_ip_using: None,
             policy: crate::Requirement::aal2().if_enrolled(),
             authenticator_changes: AuthenticatorChanges {
                 established_after: Duration::from_secs(7 * 24 * 60 * 60),

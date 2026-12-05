@@ -344,7 +344,7 @@ async fn current() -> Arc<Current> {
 pub(crate) async fn note_request(request: &Request) {
     let visitor = Visitor {
         ip: config().recorded_ip(request),
-        real_ip: Some(request.ip().to_string()),
+        real_ip: Some(config().client_ip(request).to_string()),
         user_agent: request
             .header(header::USER_AGENT)
             .map(|agent| agent.chars().take(500).collect::<String>())

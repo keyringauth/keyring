@@ -71,15 +71,16 @@ describe('changing the password', () => {
     expect(answer.body.errors.sign_out_others).toEqual([expect.any(String)])
   })
 
-  test('a wrong current password is refused', async () => {
+  test('a wrong current password is refused as a wrong proof', async () => {
     const user = await createUser()
     const browser = new Browser()
     await signInWithPassword(browser, user)
 
     const answer = await browser.put('/user/password', change({ ...user, password: 'not the password at all' }))
 
+    // As a wrong password to add a sign-in method is.
     expect(answer.status).toBe(422)
-    expect(answer.body.errors.current_password).toEqual([expect.any(String)])
+    expect(answer.body).toEqual({ message: expect.any(String), errors: { current_password: [expect.any(String)] }, reason: 'invalid_proof' })
   })
 
   test('the current password is asked for', async () => {
@@ -91,6 +92,7 @@ describe('changing the password', () => {
 
     expect(answer.status).toBe(422)
     expect(answer.body.errors.current_password).toEqual([expect.any(String)])
+    expect(answer.body.reason).toBeUndefined()
   })
 
   test('the current password again is refused as unchanged', async () => {

@@ -262,7 +262,7 @@ pub(super) async fn limit_session_changes<U: Authenticatable>(
             })
             .await?;
 
-            return Err(refused.into());
+            return Err(super::throttled(refused));
         }
     }
 

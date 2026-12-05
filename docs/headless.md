@@ -20,6 +20,7 @@
     - [Troubleshooting](#troubleshooting)
 - [Pages as JSON](#pages-as-json)
 - [Where Each Answer Goes](#where-each-answer-goes)
+- [Why a Request Was Refused](#why-a-request-was-refused)
 - [Building the Frontend With Nuxt](#building-the-frontend-with-nuxt)
     - [Calling Laravel](#calling-laravel)
     - [Signing In](#signing-in)
@@ -420,7 +421,7 @@ Answers carry a `redirect`, a URL on Laravel or from your config. When it's one 
 | `403` `impersonating`, refused while [impersonating](impersonation.md#whats-refused-while-impersonating) the user | | |
 | `409` `not-impersonating`, a stop with nobody impersonated, such as a second one from another tab | | `impersonation.return_url`. Load it in full. |
 | `409` `impersonation-ended`, an impersonation that [ended by itself](impersonation.md#the-time-limit) and went back to the impersonator | | `impersonation.return_url`. Load it in full. |
-| `422` with `page`, a sign in or step-up that ran out or used up its guesses | `login` or `confirm` | That page. The reason is in `errors`. |
+| `422` with `page`, a sign in or step-up that ran out or used up its guesses | `login` or `confirm` | That page. The message is in `errors`, and [`reason`](#why-a-request-was-refused) says which it was. |
 | `422` with `frozen`, a removal, rename or replacement while sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods) | | Stay. `frozen.skip` lists the factors that can make the change now. See [Making a Change With an Established Key](authenticators.md#making-a-change-with-an-established-key). |
 | `422` with `errors.password`, beginning to add a second factor | | Stay. Begin again with the current password as `password`. See [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor). |
 | `200` `email-verified` | | The intended URL, or `home` with `?verified=1` when the link just verified the address. `justNow` says which. |
@@ -449,6 +450,41 @@ Laravel's plain `401` names no page, so send the user to your login page. The br
 Keyring only goes on to a remembered page on your own origins, and never to another site. See [Where They Go Next](sign-in-flow.md#where-they-go-next).
 
 After a JSON sign in or step-up, `redirect` is `home`, unless the frontend's origin is the request's own or `APP_URL`'s. Keep the page the user was going to in the frontend, such as in a `?redirect=` query on your login route, and go there on `authenticated`. Only follow a path that starts with a single `/`, since anyone can send a link with `?redirect=https://elsewhere.example`. `continue` is never set on `authenticator-added` for a JSON client (see [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts)).
+
+## Why a Request Was Refused
+
+When Keyring refuses a sign in, a step, a code or an enrollment, its `422` or `429` JSON carries a `reason` beside `message` and `errors`. The message may be translated, so tell refusals apart by `reason`:
+
+```json
+{
+  "message": "Too many login attempts. Please try again in 60 seconds.",
+  "errors": { "email": ["Too many login attempts. Please try again in 60 seconds."] },
+  "reason": "throttled"
+}
+```
+
+| `reason` | Status | When |
+|---|---|---|
+| `invalid_credentials` | `422` | The username and password, a passkey alone, a linked identity provider or another first factor matched no account. An address nobody has gets the same. |
+| `invalid_proof` | `422` | A wrong answer to a second factor, a step-up or an enrollment, such as a wrong code, a wrong password to add or remove a sign-in method, or a wrong current password to change it. |
+| `too_many_codes` | `422` | Too many wrong codes. A sign in or step-up has to start again, at the `page` the answer names. An enrollment can start again in 15 minutes. |
+| `expired` | `422` | A sign in, step-up, enrollment or link to an identity provider ran out of time. Start again. |
+| `unavailable` | `422` | The account needs a sign-in method your app doesn't have. |
+| `throttled` | `429` | A [rate limit](security.md#rate-limiting) refused it, for a while. The message says how long, and a limiter on Keyring's routes sends `Retry-After`. |
+| `account_locked` | `429` | Too many failures in a row on a factor that signs in, such as the password. A [password reset](security.md#at-the-cap) lets the user in again. |
+| `factor_locked` | `429` | Too many failures in a row on a second factor. The user signs in another way, then removes it and adds it again. |
+
+These say why on the field alone, without `reason`: ordinary validation of the fields, such as a missing password, removing a sign-in method the account can't do without (`last_factor`), a change refused while sign-in methods are frozen (which has `frozen`) or a proof for it that didn't work, a single sign-on callback the provider failed, and a password reset link that's wrong or ran out. A rate limiter on Keyring's routes answers `{ "message": "Too Many Attempts.", "reason": "throttled" }`, with no `errors`. A page visit or an Inertia visit gets the errors back on the form, as before, without the reason.
+
+The browser package gives it as `reason` on a `KeyringRequestError` and on each `Answer`, or `null` when there's none. Its `RefusalReason` type lists these, and takes any other string too, since a newer server may send a reason it doesn't know yet, so treat one you don't know as a plain refusal:
+
+```ts
+const answer = await form.post(routes.login)
+
+if (answer.reason === 'account_locked') {
+  showResetPasswordLink()
+}
+```
 
 ## Building the Frontend With Nuxt
 

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 
-use crate::changes::{Adding, invalid};
+use crate::changes::{self, Adding, invalid};
 use crate::config::KeyringConfig;
 use crate::login::authenticators::Authenticator;
 use crate::login::registration::{self, Holder, Registration};
@@ -695,7 +695,11 @@ async fn confirm_key(
 
     // Answered before, in another copy of the session.
     let Some(options) = options else {
-        return Err(invalid(factor.error_key(), EXPIRED));
+        return Err(changes::invalid_because(
+            crate::http::RefusalReason::Expired,
+            factor.error_key(),
+            EXPIRED,
+        ));
     };
 
     let profile = config

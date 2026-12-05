@@ -10,6 +10,7 @@
 - [Recovery Codes](#recovery-codes)
 - [Renaming and Choosing the Default](#renaming-and-choosing-the-default)
 - [Removing Authenticators](#removing-authenticators)
+    - [Removing From Your Own Code](#removing-from-your-own-code)
 - [Frozen Sign-In Methods](#frozen-sign-in-methods)
     - [Established Authenticators](#established-authenticators)
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
@@ -80,6 +81,22 @@ As in the PHP package: recovery codes need a factor to back up, new ones replace
 ## Removing Authenticators
 
 `DELETE /user/authenticators/{factor}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `if_enrolled` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`passwords.min_without_mfa`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went.
+
+### Removing From Your Own Code
+
+`force_remove_authenticator()` and `force_remove_authenticators()` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+
+```rust
+use laravel_keyring::{force_remove_authenticator, force_remove_authenticators};
+
+force_remove_authenticator(&user, &authenticator_id).await?;
+force_remove_authenticators(&user, Some("sso")).await?; // every account linked at an identity provider
+force_remove_authenticators(&user, None).await?; // every sign-in method but the password
+```
+
+Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. Never call them for a user's say-so.
+
+To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it. Await each call in the action itself, one after another: removals run at once, as with `join!`, aren't kept apart from each other, and one in a task the action spawns waits for the lock the action holds. A removal inside the action dispatches `AuthenticatorRemoved`, and so emails the user, while the reset or change still holds the lock, before it's done.
 
 ## Frozen Sign-In Methods
 

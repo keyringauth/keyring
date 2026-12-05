@@ -443,7 +443,7 @@ func storedUserAgent(agent string) *string {
 
 // recordedIP is the request's IP address as Keyring keeps it, or nil.
 func recordedIP(r *web.Request) *string {
-	return nullable(r.IP())
+	return nullable(clientIP(r))
 }
 
 // cut is text cut to at most n characters, as PHP's mb_substr($text, 0,

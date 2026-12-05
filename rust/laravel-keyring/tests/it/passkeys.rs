@@ -964,10 +964,31 @@ async fn asking_for_login_options_too_often_is_a_429(app: Application) -> larave
 
     options(&mut browser).await;
     options(&mut browser).await;
-    browser
-        .get("/login/passkey/options")
-        .await
-        .assert_status(429);
+    let refused = browser.get("/login/passkey/options").await;
+    refused
+        .assert_status(429)
+        .assert_exact_json(serde_json::json!({
+            "message": "Too Many Attempts.",
+            "reason": "throttled",
+        }));
+    for header in [
+        "retry-after",
+        "x-ratelimit-limit",
+        "x-ratelimit-remaining",
+        "x-ratelimit-reset",
+    ] {
+        assert!(refused.headers().contains_key(header), "no {header}");
+    }
+
+    // A page visit gets the framework's own page.
+    let page = browser
+        .send_for_page(
+            app.get("/login/passkey/options")
+                .header("accept", "text/html"),
+        )
+        .await;
+    page.assert_status(429);
+    assert!(!page.text().contains("throttled"));
 
     // A minute later it's allowed again.
     app.travel(std::time::Duration::from_secs(61));

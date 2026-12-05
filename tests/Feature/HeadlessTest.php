@@ -130,6 +130,7 @@ describe('signing in', function () {
                 'errors' => ['email' => [__('keyring::keyring.expired')]],
                 'page' => 'login',
                 'redirect' => route('login'),
+                'reason' => 'expired',
             ]);
 
         $this->getJson(route('keyring.login.challenge'))->assertUnprocessable()->assertJsonPath('page', 'login');
@@ -157,6 +158,7 @@ describe('signing in', function () {
                 'errors' => ['email' => [__('keyring::keyring.too_many_codes')]],
                 'page' => 'login',
                 'redirect' => route('login'),
+                'reason' => 'too_many_codes',
             ]);
 
         // The attempt is gone, so the page now says it ran out.

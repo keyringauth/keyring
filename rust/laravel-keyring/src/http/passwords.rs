@@ -14,7 +14,7 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
-use super::{config, home, page, status};
+use super::{RefusalReason, config, home, page, status};
 use crate::actions::Input;
 use crate::config::KeyringConfig;
 use crate::events;
@@ -277,6 +277,7 @@ where
     };
 
     // Users who only sign in with passkeys have no password to type.
+    let mut wrong_current = false;
     let current = match user.auth_password() {
         Some(hash) => match input.get("current_password") {
             None | Some(Value::Null) => {
@@ -296,9 +297,7 @@ where
             Some(Value::String(current)) => {
                 let checked = passwords::rules::for_verifying(current, Some(hash.as_str()));
 
-                if !laravel::hash::check(checked, hash.as_str()).await {
-                    errors.add("current_password", "The password is incorrect.");
-                }
+                wrong_current = !laravel::hash::check(checked, hash.as_str()).await;
                 Some(current.clone())
             }
             Some(_) => {
@@ -314,6 +313,15 @@ where
 
     if !errors.is_empty() {
         return Err(errors.into());
+    }
+    // A wrong one is a wrong proof, as a wrong password to add a sign-in
+    // method is, so its JSON says why.
+    if wrong_current {
+        return Err(crate::changes::invalid_because(
+            RefusalReason::InvalidProof,
+            "current_password",
+            passwords::WRONG_CURRENT,
+        ));
     }
 
     // Asked before the change, which lifts the hold.

@@ -139,7 +139,7 @@ func (limitForms[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
 
-	limit, by := k.config.Limits.GuestForms, r.IP()
+	limit, by := k.config.Limits.GuestForms, clientIP(r)
 	if user != nil {
 		limit, by = k.config.Limits.Forms, accountOf(k.config, user).key()
 	}
@@ -162,7 +162,7 @@ func (limitPages[U]) Handle(r *web.Request, next web.Next) *web.Response {
 		return next(r)
 	}
 
-	return throttleRequest(r, next, pagesLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(pagesLimiter, r.IP()), max: int64(k.config.Limits.Pages)}})
+	return throttleRequest(r, next, pagesLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(pagesLimiter, clientIP(r)), max: int64(k.config.Limits.Pages)}})
 }
 
 // limitLoginOptions is the PHP package's keyring-login-options limiter on
@@ -177,7 +177,7 @@ func (limitLoginOptions[U]) Handle(r *web.Request, next web.Next) *web.Response 
 		return next(r)
 	}
 
-	return throttleRequest(r, next, loginOptionsLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(loginOptionsLimiter, r.IP()), max: int64(k.config.Limits.LoginOptions)}})
+	return throttleRequest(r, next, loginOptionsLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(loginOptionsLimiter, clientIP(r)), max: int64(k.config.Limits.LoginOptions)}})
 }
 
 // sessionChangeLimits are the limits the request counts against, as the
@@ -238,6 +238,22 @@ func (e *tooManyChanges) Error() string {
 // StatusCode returns 429.
 func (e *tooManyChanges) StatusCode() int {
 	return http.StatusTooManyRequests
+}
+
+// Respond answers JSON as Laravel for Go answers the error, with the
+// reason, "throttled", as the PHP package's Throttled does, and leaves any
+// other request to it.
+func (e *tooManyChanges) Respond(r *web.Request) *web.Response {
+	if !r.ExpectsJSON() {
+		return nil
+	}
+
+	res := web.JSON(map[string]string{"message": e.Error(), "reason": string(ReasonThrottled)}).WithStatus(e.StatusCode())
+	for name, values := range e.Header() {
+		res.Header[name] = values
+	}
+
+	return res
 }
 
 // Header returns the headers Laravel's throttle middleware refuses with.

@@ -139,7 +139,7 @@ As in the PHP package. The security log never holds a password, code, token, sig
 
 ## What Keyring Keeps
 
-The tables are the PHP package's, so what Keyring keeps is what its [list](../security.md#what-keyring-keeps) says. There's no `recordIpsUsing()` yet, so addresses are kept as the request gives them.
+The tables are the PHP package's, so what Keyring keeps is what its [list](../security.md#what-keyring-keeps) says. There's no `recordIpsUsing()` yet, so addresses are kept as the request gives them, or as `ClientIP` does.
 
 ## What Your App Must Provide
 
@@ -160,6 +160,18 @@ laravel.Options{
 ```
 
 Each entry is an IP address or a network such as `10.0.0.0/8`. `"*"` trusts every proxy, which is only safe when nothing can reach the app but through one. On Laravel Cloud it's `"*"` by default.
+
+`Middleware.Proxies` reads `X-Forwarded-For`. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP` or Cloudflare's `CF-Connecting-IP`, needs `ClientIP`, a function of the request that returns the address Keyring goes by everywhere: the limits keyed by address, the security log, the emails, the sessions and the devices:
+
+```go
+keyring.New[models.User](func(cfg *keyring.Config) {
+    cfg.ClientIP = func(r *web.Request) string {
+        return r.Header.Get("Fly-Client-IP")
+    }
+})
+```
+
+Only read a header your host sets on every request, replacing any a client sent. Whoever can set it chooses their address: they get a fresh per-IP limit with each one, and write what they like as the address in the security log, the sessions list, the devices and the emails. Cloudflare's `CF-Connecting-IP` is only safe to read when your origin accepts requests from Cloudflare's addresses alone, so check the peer (`r.IP()`) is one of them before believing it. An answer that isn't an IP address, an empty one, junk a client sent or an IPv6 address with a zone (`fe80::1%eth0`) included, falls back to `r.IP()`. The PHP package has no such setting, since a PHP application has Laravel's trusted proxies read the header instead (see its [Trusted Proxies](../security.md#trusted-proxies)).
 
 ### Secure Cookies
 

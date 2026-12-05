@@ -164,7 +164,7 @@ func (k *Keyring[U]) ssoReauthenticate(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if current == nil || current.Exhausted {
-		return failedTo(r, back, invalidOn(k.config.Username, expiredMessage))
+		return failedTo(r, back, refusedBecause(ReasonExpired, k.config.Username, expiredMessage))
 	}
 
 	link, err := k.ssoOption(r, user, current, laravelTrimmed(r.URL.Query().Get("authenticator")))
@@ -320,16 +320,16 @@ func (k *Keyring[U]) ssoUnknown(r *web.Request, provider, state string) *web.Res
 
 	switch {
 	case expired != nil && expired.Purpose == ssoConfirm:
-		return failedTo(r, confirm, invalidOn(k.config.Username, expiredMessage))
+		return failedTo(r, confirm, refusedBecause(ReasonExpired, k.config.Username, expiredMessage))
 	case expired != nil && expired.Purpose == ssoLink:
-		return failedTo(r, k.ssoReturnTo(r, expired), invalidOn("provider", enrollmentExpiredMessage))
+		return failedTo(r, k.ssoReturnTo(r, expired), refusedBecause(ReasonExpired, "provider", enrollmentExpiredMessage))
 	case expired == nil:
 		current, _, err := k.currentAttempt(r, purposeConfirm, idOf(auth.User[U](r)))
 		if err != nil {
 			return web.Fail(err)
 		}
 		if current != nil {
-			return failedTo(r, confirm, invalidOn(k.config.Username, expiredMessage))
+			return failedTo(r, confirm, refusedBecause(ReasonExpired, k.config.Username, expiredMessage))
 		}
 	}
 
@@ -376,7 +376,7 @@ func (k *Keyring[U]) ssoLoginBack(r *web.Request, provider string) *web.Response
 	case result.refused != nil:
 		box.wait()
 
-		return failedTo(r, login, k.refusedOn(r, "sso", k.config.Username, *result.refused, authFailed))
+		return failedTo(r, login, k.refusedOn(r, "sso", k.config.Username, *result.refused, ReasonInvalidCredentials, authFailed))
 	case result.pending != nil:
 		regenerateSession(r)
 		if err := savePendingLogin(r, *result.pending); err != nil {
@@ -406,7 +406,7 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 		return signInResult[U]{}, err
 	}
 
-	limits := ipLimits(factor, r.IP(), k.config.Limits)
+	limits := ipLimits(factor, clientIP(r), k.config.Limits)
 
 	var identified *U
 	var link *authenticator
@@ -578,7 +578,7 @@ func (k *Keyring[U]) ssoConfirmBack(r *web.Request, provider string, pending Aut
 			return web.Fail(err)
 		}
 
-		return failedTo(r, back, invalidOn(k.config.Username, expiredMessage))
+		return failedTo(r, back, refusedBecause(ReasonExpired, k.config.Username, expiredMessage))
 	}
 
 	identity, err := k.completeSSO(r, provider)
@@ -662,7 +662,7 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 
 	kept := currentEnrollment(r, "sso", k.enrollmentOwner(user))
 	if kept == nil || kept.ID != identity.Request.Data["enrollment"] {
-		return failedTo(r, back, invalidOn("provider", enrollmentExpiredMessage))
+		return failedTo(r, back, refusedBecause(ReasonExpired, "provider", enrollmentExpiredMessage))
 	}
 
 	linked, err := k.ssoLinked(r, identity)
@@ -721,7 +721,7 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 		return web.Fail(err)
 	}
 	if !claimed {
-		return failedTo(r, back, invalidOn("provider", enrollmentExpiredMessage))
+		return failedTo(r, back, refusedBecause(ReasonExpired, "provider", enrollmentExpiredMessage))
 	}
 
 	// The password, where linking takes it, was checked when the link

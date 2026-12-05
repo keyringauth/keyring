@@ -22,7 +22,7 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
 
-use super::{challenge, config, forms, home, refused};
+use super::{RefusalReason, challenge, config, forms, home, refused};
 use crate::changes::{self, Refused};
 use crate::config::KeyringConfig;
 use crate::enrollment;
@@ -144,7 +144,7 @@ where
     .await?;
 
     let Some((attempt, _)) = current.filter(|(attempt, _)| !attempt.exhausted) else {
-        return failed(
+        return timed_out(
             &request,
             &crate::urls::url(CONFIRM_PAGE),
             &config.username,
@@ -457,13 +457,13 @@ where
     };
 
     match expired {
-        Some(expired) if expired.purpose == CONFIRM => failed(
+        Some(expired) if expired.purpose == CONFIRM => timed_out(
             request,
             &crate::urls::url(CONFIRM_PAGE),
             &config.username,
             EXPIRED,
         ),
-        Some(expired) if expired.purpose == LINK => failed(
+        Some(expired) if expired.purpose == LINK => timed_out(
             request,
             &return_to(Some(&expired.data), config),
             "provider",
@@ -480,7 +480,7 @@ where
         .await?
         .is_some() =>
         {
-            failed(
+            timed_out(
                 request,
                 &crate::urls::url(CONFIRM_PAGE),
                 &config.username,
@@ -594,7 +594,7 @@ where
     attempts::forget(session);
 
     let timebox = Timebox::start(config.timebox);
-    let limits = throttle::identifying_limits(&config.limits, &factor, request.ip());
+    let limits = throttle::identifying_limits(&config.limits, &factor, config.client_ip(request));
 
     let outcome = async {
         events::dispatch(events::Attempting {
@@ -827,7 +827,7 @@ where
     else {
         pending::pull(session, &pending.state).await?;
 
-        return failed(
+        return timed_out(
             request,
             &crate::urls::url(CONFIRM_PAGE),
             &config.username,
@@ -961,7 +961,7 @@ where
         });
 
     let Some(enrollment) = enrollment else {
-        return failed(request, &back, "provider", enrollment::EXPIRED);
+        return timed_out(request, &back, "provider", enrollment::EXPIRED);
     };
 
     if let Some(linked) = flow::linked(&identity).await? {
@@ -1008,7 +1008,7 @@ where
     // already claimed, so only two callbacks of one link racing each other
     // get here twice.
     if !enrollment::claim(&enrollment).await? {
-        return failed(request, &back, "provider", enrollment::EXPIRED);
+        return timed_out(request, &back, "provider", enrollment::EXPIRED);
     }
 
     let label = sso::provider_of(config, &identity.provider)?
@@ -1314,6 +1314,20 @@ fn failed(request: &Request, to: &str, field: &str, message: &str) -> laravel::R
     Ok(Redirect::to(laravel::url::to(to))
         .with_errors(&errors)
         .into_response())
+}
+
+/// A sign in, step-up or link that ran out of time, as [`failed`] answers
+/// it, whose JSON also says so (`reason` `expired`).
+fn timed_out(request: &Request, to: &str, field: &str, message: &str) -> laravel::Result<Response> {
+    if super::wants_json(request) {
+        return Err(super::refusal_because(
+            RefusalReason::Expired,
+            422,
+            InvalidInput::new().with(field, message),
+        ));
+    }
+
+    failed(request, to, field, message)
 }
 
 /// A refusal of the sign in, with its status, as [`failed`] answers one.

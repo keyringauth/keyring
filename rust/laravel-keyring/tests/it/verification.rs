@@ -310,10 +310,14 @@ async fn the_applications_own_sign_in_keeps_an_unverified_member_out(
         .post("/members/sign-in-as", json!({ "email": EMAIL }))
         .await;
     answer.assert_unprocessable();
-    assert_eq!(
-        answer.json()["errors"]["email"][0],
-        "These credentials do not match our records."
-    );
+    let refused = answer.text();
+    // Byte for byte what a wrong password gets, its reason included.
+    let wrong = Browser::new(&app, "Browser 2")
+        .sign_in(EMAIL, "not the password")
+        .await
+        .text();
+    assert_eq!(refused, wrong);
+    assert!(refused.contains(r#""reason":"invalid_credentials""#));
     assert!(!browser.signed_in().await);
 
     Ok(())

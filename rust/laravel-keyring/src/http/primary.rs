@@ -122,7 +122,7 @@ async fn sign_in_with_no_identity<U: Authenticatable>(
     attempts::forget(session);
 
     let timebox = Timebox::start(config.timebox);
-    let limits = throttle::identifying_limits(&config.limits, &factor, request.ip());
+    let limits = throttle::identifying_limits(&config.limits, &factor, config.client_ip(request));
 
     let outcome = async {
         events::dispatch(events::Attempting {
@@ -244,13 +244,15 @@ where
                     &config.limits,
                     &settings.key,
                     typed,
-                    request.ip(),
+                    config.client_ip(request),
                     account.as_ref(),
                     known,
                     &cleared,
                 )
             }
-            None => throttle::identifying_limits(&config.limits, &factor, request.ip()),
+            None => {
+                throttle::identifying_limits(&config.limits, &factor, config.client_ip(request))
+            }
         };
 
         events::dispatch(events::Attempting {
