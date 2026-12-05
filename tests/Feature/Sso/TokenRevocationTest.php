@@ -141,3 +141,9 @@ it('says when Apple\'s revocation endpoint can\'t be reached', function () {
 
     expect(fn () => Keyring::sso()->provider('apple')->revoke('fake-refresh'))->toThrow(SsoFailed::class, 'could not be reached');
 });
+
+it('says when Apple refuses a revocation signed with another key', function () {
+    config(['keyring.sso.providers.apple.private_key' => FakeIdentityProvider::apple()->privateKey()]);
+
+    expect(fn () => Keyring::sso()->provider('apple')->revoke('fake-refresh'))->toThrow(SsoFailed::class, 'refused to revoke');
+});

@@ -126,3 +126,13 @@ it('answers 404 for a provider that sends no notifications', function () {
     $this->postJson(route('keyring.sso.notifications', 'fake'), ['payload' => 'x'])->assertNotFound();
     $this->postJson(route('keyring.sso.notifications', 'nobody'), ['payload' => 'x'])->assertNotFound();
 });
+
+it('queues the event without the link\'s secret', function () {
+    $event = new ProviderNotified($this->user, $this->link, new ProviderNotification('apple', AppleProvider::ISSUER, '001234.8f2b1c9e0d7a4b6c.0921', ProviderNotification::EMAIL_DISABLED, 'jti'));
+
+    $queued = unserialize(serialize($event));
+
+    expect($queued->authenticator->id)->toBe($this->link->id)
+        ->and($queued->authenticator->getAttributes())->not->toHaveKey('secret')
+        ->and(serialize($event))->not->toContain('fake-refresh-kept');
+});

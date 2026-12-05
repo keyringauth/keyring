@@ -232,6 +232,28 @@ describe('the form post', function () {
         $this->assertGuest();
     });
 
+    it('refuses a post without a state', function () {
+        [$url, $cookie] = startAtApple();
+        $callback = $this->apple->approve($url);
+
+        $post = postFromApple(preg_replace('/&?state=[^&]+/', '', $callback), $cookie);
+
+        expect($post->assertStatus(303)->headers->get('Location'))->toBe(route('keyring.sso.callback', 'apple'));
+    });
+
+    it('lets only one of two requests with the same key go on', function () {
+        linkApple($this->user);
+        [$url, $cookie] = startAtApple();
+        $post = postFromApple($this->apple->approve($url), $cookie);
+        $key = Str::after($post->headers->get('Location'), 'resume=');
+
+        // The other request claimed it between this one finding it and claiming it.
+        Cache::store(config('cache.limiter'))->put('keyring:sso:held:'.hash('sha256', $key).':claimed', true, 60);
+
+        continueFromApple($post, $cookie)->assertSessionHasErrors('email');
+        $this->assertGuest();
+    });
+
     it('refuses a key it never gave, and one too long to be one', function (string $key) {
         linkApple($this->user);
         [, $cookie] = startAtApple();
