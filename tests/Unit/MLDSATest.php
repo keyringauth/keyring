@@ -74,3 +74,16 @@ it('refuses an ml-dsa-87 key with a public key that is too long for the length, 
 it('will not sign', function () {
     MLDSA44::create()->sign('data', mlDsaKeyPair(MLDSA44::class)[1]);
 })->throws(LogicException::class);
+
+it('will not be made where openssl cannot check ml-dsa', function () {
+    $supported = new ReflectionProperty(MLDSA::class, 'supported');
+    $before = $supported->getValue();
+    $supported->setValue(null, [MLDSA65::class => false]);
+
+    try {
+        expect(MLDSA65::isSupported())->toBeFalse()
+            ->and(fn () => MLDSA65::create())->toThrow(RuntimeException::class, 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+    } finally {
+        $supported->setValue(null, $before);
+    }
+});
