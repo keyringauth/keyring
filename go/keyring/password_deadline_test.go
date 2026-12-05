@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,17 +14,23 @@ import (
 	keyring "keyringauth.com/go"
 )
 
-// A password reset's or change's action stopped at its deadline, a little
-// before the lock on the user lapses. Where the transaction holding the
-// user's row takes the action's write (PostgreSQL), it rolls back with the
-// failure. Where there's none (SQLite, or a user table Keyring can't find),
-// a write the action began can still land once Keyring has looked, so the
-// reset or change takes away what a saved password would.
+// A password reset's or change's action stopped early: at its deadline, a
+// little before the lock on the user lapses, or by the client going away.
+// A write it began can still land after Keyring has looked (a driver gives
+// up on a statement without waiting for the server), or after the
+// transaction holding the user's row rolled back (a write made outside
+// it), so the reset or change takes away what a saved password would,
+// wherever it ran, and fails.
 
-// lateAction waits out its deadline and fails, and the write it began
-// lands only once land is closed, after Keyring has answered: as a
-// statement the driver gave up on and the server still ran can.
-type lateAction struct{ land chan struct{} }
+// lateAction waits until its context ends and fails, and the write it
+// began lands only once land is closed, after Keyring has answered. With
+// hangUp, it ends the request's context itself first, as a client going
+// away does. With armed, Keyring's next read of the user fails.
+type lateAction struct {
+	land   chan struct{}
+	hangUp *context.CancelFunc
+	armed  *atomic.Bool
+}
 
 func (a lateAction) save(ctx context.Context, u *user) error {
 	hashed, err := hash.Make(ctx, fresh)
@@ -35,7 +42,13 @@ func (a lateAction) save(ctx context.Context, u *user) error {
 		ctx := context.WithoutCancel(ctx)
 		_, _ = db.Table("users").Where("id", "=", u.ID).Update(ctx, db.Values{"password": hashed, "updated_at": date.Now(ctx).UTC()})
 	}()
+	if a.hangUp != nil {
+		(*a.hangUp)()
+	}
 	<-ctx.Done()
+	if a.armed != nil {
+		a.armed.Store(true)
+	}
 
 	return ctx.Err()
 }
@@ -50,21 +63,24 @@ func (a lateAction) Update(ctx context.Context, u *user, _ map[string]any) error
 
 // lateApp is Keyring whose password actions land their write late, with a
 // deadline short enough for a test.
-func lateApp(t *testing.T) (*laraveltest.Client, chan struct{}) {
+func lateApp(t *testing.T, action lateAction) *laraveltest.Client {
 	t.Helper()
 
-	land := make(chan struct{})
-	action := lateAction{land: land}
-	client := newApp(t, quick(func(cfg *keyring.Config) {
+	keyring := quick(func(cfg *keyring.Config) {
 		cfg.Features.ResetPasswords = true
 		cfg.Features.UpdatePasswords = true
-	}).ResetPasswordsWith(action).UpdatePasswordsWith(action))
-	if db.From(client.Context()).Dialect() == db.Postgres {
-		t.Skip("the user's row lock holds the action's write there: see the tests that it rolls back")
+	}).ResetPasswordsWith(action).UpdatePasswordsWith(action)
+	if action.armed != nil {
+		keyring = keyring.FindUsersWith(unreadableUsers{armed: action.armed})
 	}
-	keyring.ActionDeadlineForTest(t.Cleanup, 300*time.Millisecond)
+	client := newApp(t, keyring)
+	deadlineForTest(t)
 
-	return client, land
+	return client
+}
+
+func deadlineForTest(t *testing.T) {
+	keyring.ActionDeadlineForTest(t.Cleanup, 300*time.Millisecond)
 }
 
 // landLate lets the late write land, and waits until it has.
@@ -81,10 +97,10 @@ func landLate(t *testing.T, client *laraveltest.Client, land chan struct{}) {
 	t.Fatal("the late write didn't land")
 }
 
-func TestAResetStoppedAtItsDeadlineSignsOutAsOneThatSaved(t *testing.T) {
-	client, land := lateApp(t)
-	id := createUser(t, client, "taylor@example.test")
-	earlier := signedInBrowser(t, client, "Browser 1")
+// linkIdentityProvider links the user at an identity provider.
+func linkIdentityProvider(t *testing.T, client *laraveltest.Client, id int64) {
+	t.Helper()
+
 	now := client.Now().UTC().Truncate(time.Second)
 	if err := db.Table("keyring_authenticators").Insert(client.Context(), db.Values{
 		"id": "01kmlinkgithub000000000000", "factor": "sso", "name": "GitHub",
@@ -93,13 +109,19 @@ func TestAResetStoppedAtItsDeadlineSignsOutAsOneThatSaved(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+}
 
-	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
-	landLate(t, client, land)
+// assertSignedOutAfterReset checks what a reset that may have saved takes
+// away: the earlier session, the identity provider's link and the reset
+// link, without saying the reset was done.
+func assertSignedOutAfterReset(t *testing.T, client *laraveltest.Client, earlier *laraveltest.Client) {
+	t.Helper()
 
 	if signedIn(t, earlier) {
 		t.Error("a session from before the reset is still signed in")
+	}
+	if ended := endedFor(t, client, "password_reset"); ended != 1 {
+		t.Errorf("%d sessions ended for password_reset, want 1", ended)
 	}
 	if linked, _ := db.Table("keyring_authenticators").Where("factor", "=", "sso").Count(client.Context()); linked != 0 {
 		t.Error("the identity provider is still linked")
@@ -112,8 +134,77 @@ func TestAResetStoppedAtItsDeadlineSignsOutAsOneThatSaved(t *testing.T) {
 	}
 }
 
+// endedFor counts the session records that ended for reason.
+func endedFor(t *testing.T, client *laraveltest.Client, reason string) int {
+	t.Helper()
+
+	count, err := db.Table("keyring_sessions").Where("end_reason", "=", reason).Count(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return count
+}
+
+func TestAResetStoppedAtItsDeadlineSignsOutAsOneThatSaved(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land})
+	id := createUser(t, client, "taylor@example.test")
+	earlier := signedInBrowser(t, client, "Browser 1")
+	linkIdentityProvider(t, client, id)
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+	landLate(t, client, land)
+
+	assertSignedOutAfterReset(t, client, earlier)
+}
+
+// Keyring doesn't need to read the user back to know the outcome is
+// unknown, so a read that fails changes nothing.
+func TestAResetStoppedAtItsDeadlineWhoseReadBackFailsStillSignsOut(t *testing.T) {
+	land, armed := make(chan struct{}), &atomic.Bool{}
+	client := lateApp(t, lateAction{land: land, armed: armed})
+	id := createUser(t, client, "taylor@example.test")
+	earlier := signedInBrowser(t, client, "Browser 1")
+	linkIdentityProvider(t, client, id)
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+	landLate(t, client, land)
+	if !armed.Swap(false) {
+		t.Error("the reset read the user back to decide")
+	}
+
+	assertSignedOutAfterReset(t, client, earlier)
+}
+
+// A client that goes away mid-reset cancels the request's context, which
+// stops the action as the deadline does, and doesn't cut short what
+// follows.
+func TestAResetWhoseClientGoesAwaySignsOutAsOneThatSaved(t *testing.T) {
+	land := make(chan struct{})
+	var hangUp context.CancelFunc
+	client := lateApp(t, lateAction{land: land, hangUp: &hangUp})
+	id := createUser(t, client, "taylor@example.test")
+	earlier := signedInBrowser(t, client, "Browser 1")
+	linkIdentityProvider(t, client, id)
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	leaving := browser(client, "Browser 2").WithContext(func(ctx context.Context) context.Context {
+		ctx, hangUp = context.WithCancel(ctx)
+
+		return ctx
+	})
+	leaving.PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh))
+	landLate(t, client, land)
+
+	assertSignedOutAfterReset(t, client, earlier)
+}
+
 func TestAChangeStoppedAtItsDeadlineEndsWhatTheOldPasswordStarted(t *testing.T) {
-	client, land := lateApp(t)
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land})
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
 	elsewhere := signedInBrowser(t, client, "Browser 2")
@@ -125,6 +216,9 @@ func TestAChangeStoppedAtItsDeadlineEndsWhatTheOldPasswordStarted(t *testing.T) 
 	if signedIn(t, elsewhere) {
 		t.Error("the other browser is still signed in")
 	}
+	if ended := endedFor(t, client, "password_changed"); ended != 1 {
+		t.Errorf("%d sessions ended for password_changed, want 1", ended)
+	}
 	if rows := resetRows(t, client); len(rows) != 0 {
 		t.Error("the reset link outlived a change that may have saved")
 	}
@@ -133,47 +227,24 @@ func TestAChangeStoppedAtItsDeadlineEndsWhatTheOldPasswordStarted(t *testing.T) 
 	}
 }
 
-// stalledApp is Keyring whose password actions save, then wait out their
-// deadline and fail, on PostgreSQL, where the transaction holding the
-// user's row takes the write.
-func stalledApp(t *testing.T) *laraveltest.Client {
-	t.Helper()
-
+// Where the transaction holding the user's row takes the action's write
+// (PostgreSQL), it rolls back, but a write made outside it may not have:
+// the outcome is unknown there too, and the password the user had stays.
+func TestAResetStoppedAtItsDeadlineUnderTheUsersRowLockStillSignsOut(t *testing.T) {
 	client := newApp(t, passwords(passwordAction{
 		after: func(ctx context.Context) { <-ctx.Done() },
 		then:  context.DeadlineExceeded,
 	}))
-	if db.From(client.Context()).Dialect() != db.Postgres {
-		t.Skip("only PostgreSQL holds the user's row: see the tests for a write that lands late")
-	}
-	keyring.ActionDeadlineForTest(t.Cleanup, 300*time.Millisecond)
-
-	return client
-}
-
-func TestAResetStoppedAtItsDeadlineUnderTheUsersRowLockChangesNothing(t *testing.T) {
-	client := stalledApp(t)
-	createUser(t, client, "taylor@example.test")
+	deadlineForTest(t)
+	id := createUser(t, client, "taylor@example.test")
 	earlier := signedInBrowser(t, client, "Browser 1")
+	linkIdentityProvider(t, client, id)
 	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
 
 	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
 
-	if matchesStored(t, client, fresh) || !signedIn(t, earlier) || len(resetRows(t, client)) != 1 {
-		t.Error("a reset that rolled back still changed something")
+	if db.From(client.Context()).Dialect() == db.Postgres && matchesStored(t, client, fresh) {
+		t.Error("the write didn't roll back with the user's row lock")
 	}
-}
-
-func TestAChangeStoppedAtItsDeadlineUnderTheUsersRowLockChangesNothing(t *testing.T) {
-	client := stalledApp(t)
-	createUser(t, client, "taylor@example.test")
-	here := signedInBrowser(t, client, "Browser 1")
-	elsewhere := signedInBrowser(t, client, "Browser 2")
-	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
-
-	here.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
-
-	if matchesStored(t, client, fresh) || !signedIn(t, here) || !signedIn(t, elsewhere) || len(resetRows(t, client)) != 1 {
-		t.Error("a change that rolled back still changed something")
-	}
+	assertSignedOutAfterReset(t, client, earlier)
 }

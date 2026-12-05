@@ -236,27 +236,28 @@ func (k *Keyring[U]) resetByAddress(ctx context.Context, email, token string, in
 // unlinked whatever failed after it, before the failure is returned. A
 // password that can't be read back counts as saved once the action
 // returned, and not before, as the PHP package's savedOver() with
-// unreadable: $wrote. An action stopped at its deadline with no
-// transaction to roll it back may still save after Keyring has looked
-// (stoppedAtDeadline), so the link is used up and whoever knew the old
-// password signed out and unlinked as though it had, and the reset fails.
+// unreadable: $wrote. An action stopped at its deadline, or by the client
+// going away, may still save after Keyring has looked (stoppedEarly), so
+// the link is used up and whoever knew the old password signed out and
+// unlinked as though it had, and the reset fails. What follows the action
+// runs on a context the client going away doesn't cancel (detached).
 func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input map[string]any, password string) (*U, error) {
 	owner := accountOf(k.config, user)
 	named := emailOf(user)
 
-	var accepted, transactional, mayHaveSaved bool
-	var before, held string
+	var accepted, transactional, stopped bool
+	var before, held, address string
 	var unreadable error
 	var saved *U
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		taken := time.Now()
 
-		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+		err := holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			stored, err := k.findUser(ctx, owner.id)
 			if err != nil || stored == nil {
 				return err
 			}
-			address := emailOf(stored)
+			address = emailOf(stored)
 			if address != named {
 				return nil
 			}
@@ -269,11 +270,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				return k.everyRuleBroken(ctx, stored, input)
 			}
 
-			table, err := userTable(ctx, owner)
-			if err != nil {
-				return err
-			}
-			transactional = table != ""
+			transactional = holdsUserRow(ctx)
 			accepted = true
 			before = passwordOf(stored)
 			if held, err = heldPassword(ctx, owner); err != nil {
@@ -284,8 +281,16 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 			// and nothing else that is (Keyring.GuardChanges).
 			acting, cancel := underOwnerLock(ctx, taken)
 			wrote := k.resetter.Reset(changingProtected(acting, passwordAttribute), stored, input)
-			stopped := stoppedAtDeadline(acting, wrote)
+			stopped = stoppedEarly(acting, wrote)
 			cancel()
+			if stopped {
+				// What it began may still land: settled below, outside
+				// this transaction, whose rollback would put the link back.
+				return wrote
+			}
+
+			ctx, cancelSettle := detached(ctx)
+			defer cancelSettle()
 
 			// The link is used up once the password is saved, whatever
 			// followed, unless the failure rolls the save back with it.
@@ -302,11 +307,6 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				saved, unreadable = stored, err
 			case after != nil && passwordOf(after) != before:
 				saved = after
-			case stopped && !transactional:
-				// Stopped at its deadline, with no transaction to roll its
-				// write back: it may still land, so the link is used up
-				// and everyone signed out as though it had.
-				mayHaveSaved = true
 			default:
 				return wrote
 			}
@@ -321,7 +321,24 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 
 			return wrote
 		})
+
+		// An action stopped early may still save, so its link is used up
+		// while the lock is still held, whatever the request's context
+		// says by now.
+		if stopped {
+			settle, cancel := detached(ctx)
+			defer cancel()
+			if forgot := forgetResetToken(settle, address); forgot != nil {
+				laravel.Report(settle, forgot)
+			}
+		}
+
+		return err
 	})
+
+	// What follows runs even once the client has gone away.
+	ctx, cancel := detached(ctx)
+	defer cancel()
 
 	// A failure rolls the save back where the row lock's transaction
 	// holds it.
@@ -336,7 +353,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 		// the write has landed, whatever failed after it, or once it may
 		// still land. The hold stays: only a password known to have
 		// changed lifts it.
-		if saved == nil && mayHaveSaved {
+		if saved == nil && stopped {
 			saved = user
 		}
 		if saved != nil {

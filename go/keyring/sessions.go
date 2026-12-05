@@ -285,14 +285,28 @@ func underOwnerLock(ctx context.Context, taken time.Time) (context.Context, cont
 	return context.WithDeadline(ctx, taken.Add(holdOwnerFor-actionLeeway))
 }
 
-// stoppedAtDeadline says whether an action run under acting
-// (underOwnerLock) failed once its deadline had passed. Its outcome is
-// then unknown where no transaction holds its write: a driver gives up on
-// a statement when the context ends without waiting for the server, which
+// stoppedEarly says whether an action run under acting (underOwnerLock)
+// failed once its context had ended: at its deadline, or because the
+// client went away. Its outcome is then unknown. A driver gives up on a
+// statement when the context ends without waiting for the server, which
 // can still run it to the end and commit it, as MySQL does until it
-// notices the connection has gone, after Keyring has looked for it.
-func stoppedAtDeadline(acting context.Context, failed error) bool {
-	return failed != nil && errors.Is(acting.Err(), context.DeadlineExceeded)
+// notices the connection has gone, after Keyring has looked. A write the
+// action made somewhere other than the transaction holding the user's row
+// (another pool, or outside it) can land after that transaction rolls
+// back. So Keyring takes it as one that may have saved, wherever it ran.
+func stoppedEarly(acting context.Context, failed error) bool {
+	return failed != nil && acting.Err() != nil
+}
+
+// settleFor is how long what follows a password action may take once the
+// request's own context has ended (detached).
+const settleFor = 30 * time.Second
+
+// detached is ctx without its cancellation, for what has to follow a
+// password action even when the client went away meanwhile, which
+// cancels the request's context: for settleFor at most.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), settleFor)
 }
 
 // holding runs a change to which sessions the owner has while holding a
@@ -511,7 +525,7 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 			return err
 		}
 
-		return change(ctx)
+		return change(context.WithValue(ctx, userRowHeld{}, true))
 	})
 	if err != nil {
 		*ended = (*ended)[:before]
@@ -521,6 +535,18 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 	}
 
 	return err
+}
+
+// userRowHeld marks the context holdingUserRow gives a change it runs in
+// the transaction holding the user's row.
+type userRowHeld struct{}
+
+// holdsUserRow says whether ctx is a change's that holdingUserRow runs in
+// the transaction holding the user's row, so its writes roll back with it.
+func holdsUserRow(ctx context.Context) bool {
+	held, _ := ctx.Value(userRowHeld{}).(bool)
+
+	return held
 }
 
 // lockUserRow locks the user's row in table, in the transaction that's
