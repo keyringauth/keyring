@@ -788,7 +788,7 @@ func (k *Keyring[U]) deliverCode(ctx context.Context, user *U, settings codeSett
 		return fmt.Errorf("keyring: there's no sender for the %s factor", settings.key)
 	}
 
-	return k.emailCode(ctx, user, to, code, "")
+	return k.emailCode(ctx, user, to, code, "", false)
 }
 
 // deliverCodeFor sends the code for a sign in or step-up, as the PHP
@@ -808,7 +808,7 @@ func (k *Keyring[U]) deliverCodeFor(ctx context.Context, user *U, settings codeS
 			return err
 		}
 
-		return k.emailCode(ctx, user, to, code, link)
+		return k.emailCode(ctx, user, to, code, link, false)
 	}
 
 	for _, factor := range k.codeFactors {
@@ -824,8 +824,9 @@ func (k *Keyring[U]) deliverCodeFor(ctx context.Context, user *U, settings codeS
 
 // emailCode emails the code to the user's address, in [VerificationCode]
 // or the application's own email (EmailCodes.Mail), with the sign-in link
-// when there's one.
-func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, code, link string) error {
+// when there's one. signingIn is true for a code that signs in on its own
+// ([EmailCodesAsSignIn]).
+func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, code, link string, signingIn bool) error {
 	// As the PHP package's mail channel: a user with no address is sent
 	// nothing.
 	recipient := recipientOf(user)
@@ -833,7 +834,7 @@ func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, c
 		return nil
 	}
 
-	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link}
+	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link, SigningIn: signingIn}
 	var mailable mail.Mailable = message
 	if build := k.config.Factors.EmailCodes.Mail; build != nil {
 		var err error
@@ -1130,6 +1131,10 @@ type VerificationCode struct {
 	// that started, and anywhere else opens a page asking for the code to
 	// be typed in the browser that started.
 	URL string
+	// SigningIn is whether the code signs in on its own
+	// ([EmailCodesAsSignIn]), which anyone can ask for with the address:
+	// one nobody asked for says nothing about the password.
+	SigningIn bool
 }
 
 // String hides the code and the link, so they never reach a log.
@@ -1151,8 +1156,11 @@ func (c VerificationCode) GoString() string {
 // as the other emails have it.
 func (c VerificationCode) Build() mail.Message {
 	notYou := "If you didn't try to sign in, someone may know your password. Please change it."
-	if c.Enrolling {
+	switch {
+	case c.Enrolling:
 		notYou = "If you didn't ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password."
+	case c.SigningIn:
+		notYou = "If you didn't try to sign in, you can ignore this email. Nobody can sign in without this code."
 	}
 	first := "Your verification code is " + c.Code
 	expires := "It expires in " + strconv.Itoa(c.Minutes) + " minutes."

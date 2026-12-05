@@ -141,6 +141,11 @@ func TestTheCodeEmailHasTheCodeAsOneRunOfDigitsBesideTheWordCode(t *testing.T) {
 		t.Errorf("the email is %+v", enrolling)
 	}
 
+	signingIn := VerificationCode{Code: "01234567", Minutes: 10, SigningIn: true}.Build()
+	if !strings.Contains(signingIn.Text, "you can ignore this email. Nobody can sign in without this code.") || strings.Contains(signingIn.Text, "know your password") {
+		t.Errorf("the sign-in email says %q", signingIn.Text)
+	}
+
 	// Neither the code nor a recipient's secret reaches a log.
 	secret := "+44 7700 900000"
 	for _, printed := range []string{

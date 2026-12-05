@@ -294,7 +294,7 @@ func (k *Keyring[U]) mailSignInCode(ctx context.Context, user *U, settings codeS
 		}
 	}
 
-	return k.emailCode(ctx, user, CodeRecipient{Name: settings.defaultName, ExpiresIn: settings.ttl}, code, link)
+	return k.emailCode(ctx, user, CodeRecipient{Name: settings.defaultName, ExpiresIn: settings.ttl}, code, link, true)
 }
 
 // signInWithEmailCode answers POST /login/email-code, as the PHP package's
