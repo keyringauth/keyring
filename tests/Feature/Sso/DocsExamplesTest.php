@@ -3,10 +3,13 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Http\Request;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
@@ -14,6 +17,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\SsoFailure;
 use Keyring\Enums\SsoFreshness;
@@ -30,6 +34,7 @@ use Keyring\Models\Authenticator;
 use Keyring\Notifications\AuthenticatorAdded;
 use Keyring\Notifications\PasswordChanged;
 use Keyring\Sso\AuthorizationRequest;
+use Keyring\Sso\CallbackBindings;
 use Keyring\Sso\Identity;
 use Keyring\Sso\Providers\GitHubProvider;
 use Keyring\Sso\Providers\GoogleProvider;
@@ -185,6 +190,28 @@ it('signs people up with a provider from routes of the app\'s own', function () 
         ->assertRedirect(route('register'))
         ->assertSessionHasErrors('email');
     $this->assertGuest();
+});
+
+it('takes Apple\'s post back at a sign-up callback of the app\'s own', function () {
+    $apple = FakeIdentityProvider::apple()->register('apple');
+
+    Route::middleware('web')->group(function () {
+        Route::post('/sign-up/apple/callback', fn (Request $request) => redirect(Keyring::sso()->hold($request, 'apple'), 303))
+            ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class])
+            ->middleware('throttle:keyring-login-options');
+
+        Route::get('/sign-up/apple/callback', fn (Request $request) => Keyring::sso()->complete($request, 'apple')->name);
+    });
+
+    $url = Keyring::sso()->start('apple', 'sign-up', 'http://localhost/sign-up/apple/callback');
+    $cookie = Cookie::queued('keyring_sso_apple')->getValue();
+    parse_str((string) parse_url($apple->approve($url), PHP_URL_QUERY), $posted);
+    Cookie::flushQueuedCookies();
+
+    $post = $this->withCookie('keyring_sso_apple', $cookie)->post('/sign-up/apple/callback', $posted)->assertStatus(303);
+
+    expect($post->headers->getCookies())->toBe([]);
+    $this->withCookie('keyring_sso_apple', $cookie)->get($post->headers->get('Location'))->assertOk()->assertSee('Taylor Otwell');
 });
 
 it('signs up a Google Workspace account, and announces a method added while the sign up is fresh', function () {
@@ -424,6 +451,30 @@ it('signs in with the GitLab, Okta, Auth0, Keycloak, Cognito and Salesforce conf
         'freshness' => 'never',
     ], 'https://login.salesforce.com/id/00D5e000000abcdEAA/0055e000001AbCdAAK', SsoFreshness::Never],
 ]);
+
+it('signs in with the Apple config "More Identity Providers" gives', function () {
+    $config = [
+        'driver' => 'apple',
+        'client_id' => env('APPLE_CLIENT_ID'),
+        'team_id' => env('APPLE_TEAM_ID'),
+        'key_id' => env('APPLE_KEY_ID'),
+        'private_key' => env('APPLE_PRIVATE_KEY'),
+    ];
+    $apple = FakeIdentityProvider::apple();
+    $apple->register('apple', [...$config, 'client_id' => FakeIdentityProvider::CLIENT_ID, 'team_id' => FakeIdentityProvider::TEAM_ID, 'key_id' => FakeIdentityProvider::KEY_ID, 'private_key' => $apple->privateKey()]);
+
+    $url = Keyring::sso()->start('apple', 'login', SSO_CALLBACK);
+    $cookie = Cookie::queued(app(CallbackBindings::class)->cookieName('apple'))->getValue();
+    parse_str((string) parse_url($apple->approve($url), PHP_URL_QUERY), $posted);
+    $resume = Keyring::sso()->hold(Request::create(SSO_CALLBACK, 'POST', $posted, ['keyring_sso_apple' => $cookie]), 'apple');
+    $identity = Keyring::sso()->complete(Request::create($resume, cookies: ['keyring_sso_apple' => $cookie]), 'apple');
+
+    expect($identity->issuer)->toBe('https://appleid.apple.com')
+        ->and($identity->name)->toBe('Taylor Otwell')
+        ->and(authorizationQuery($url)['scope'])->toBe('name email')
+        ->and(Keyring::sso()->provider('apple')->label())->toBe('Apple')
+        ->and(Keyring::sso()->freshness('apple'))->toBe(SsoFreshness::Never);
+});
 
 it('reads a GitLab sign in, and keeps no address without the email scope', function () {
     $this->freezeTime();
