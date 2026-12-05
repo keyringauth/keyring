@@ -143,7 +143,7 @@ func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
 	// A wrong one is a wrong proof, as a wrong password to add a sign-in
 	// method is, so its JSON says why.
 	if wrongCurrent {
-		return web.Fail(refusedBecause(becauseInvalidProof, "current_password", wrongCurrentMessage))
+		return web.Fail(refusedBecause(ReasonInvalidProof, "current_password", wrongCurrentMessage))
 	}
 
 	// Asked before the change, which lifts the hold.
@@ -285,7 +285,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			}
 
 			if passwordOf(stored) != checked {
-				return refusedBecause(becauseInvalidProof, "current_password", wrongCurrentMessage)
+				return refusedBecause(ReasonInvalidProof, "current_password", wrongCurrentMessage)
 			}
 			table, err := userTable(ctx, owner)
 			if err != nil {

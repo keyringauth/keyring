@@ -26,10 +26,10 @@ func (k *Keyring[U]) sendChallengeCode(r *web.Request) *web.Response {
 	startOver := func() *web.Response {
 		forgetPendingLogin(r)
 
-		return k.startAgainAtLogin(r, tooManyCodesMessage)
+		return k.startAgainAtLogin(r, ReasonTooManyCodes, tooManyCodesMessage)
 	}
 	if pending == nil {
-		return k.startAgainAtLogin(r, expiredMessage)
+		return k.startAgainAtLogin(r, ReasonExpired, expiredMessage)
 	}
 	if pending.Exhausted {
 		return startOver()
@@ -49,7 +49,7 @@ func (k *Keyring[U]) sendConfirmCode(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if confirming == nil {
-		return k.expired(r, user, expiredMessage)
+		return k.expired(r, user, ReasonExpired, expiredMessage)
 	}
 	if confirming.Exhausted {
 		return k.startOver(r, user)

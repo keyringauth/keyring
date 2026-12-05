@@ -477,7 +477,7 @@ func (k *Keyring[U]) confirmPasskey(r *web.Request, kept enrollment, input map[s
 	// Answered before, in another copy of the session. With the session
 	// kept on the server the enrollment would be gone, so say the same.
 	if spent == "" {
-		return nil, refusedOnField("credential", enrollmentExpiredMessage)
+		return nil, refusedBecause(ReasonExpired, "credential", enrollmentExpiredMessage)
 	}
 
 	var issued creationOptions

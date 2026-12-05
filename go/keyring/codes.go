@@ -680,7 +680,7 @@ func (k *Keyring[U]) sending(r *web.Request, factor string, owner account, signe
 		return err
 	}
 
-	return throttledOn(r, "code", becauseThrottled, countdownMessage(wait))
+	return throttledOn(r, "code", ReasonThrottled, countdownMessage(wait))
 }
 
 // signedInBefore reports whether the browser can show it finished a sign in
@@ -950,7 +950,7 @@ func (k *Keyring[U]) beginCode(r *web.Request, user *U, settings codeSettings, i
 		return begun{}, err
 	}
 	if guesses >= int64(settings.maxGuesses) {
-		return begun{}, refusedOnField("code", enrollmentTooManyCodes)
+		return begun{}, refusedBecause(ReasonTooManyCodes, "code", enrollmentTooManyCodes)
 	}
 
 	var made NewCodeAuthenticator
@@ -1018,7 +1018,7 @@ func (k *Keyring[U]) confirmCode(r *web.Request, settings codeSettings, kept enr
 	}
 	if !valid {
 		if guesses >= int64(settings.maxGuesses) {
-			return nil, refusedOnField("code", enrollmentTooManyCodes)
+			return nil, refusedBecause(ReasonTooManyCodes, "code", enrollmentTooManyCodes)
 		}
 
 		return nil, nil

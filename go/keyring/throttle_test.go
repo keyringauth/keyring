@@ -681,7 +681,7 @@ func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
 				return nil
 			}
 
-			return web.JSON(map[string]any{"why": keyring.RefusalReason(err)}).WithStatus(http.StatusUnprocessableEntity)
+			return web.JSON(map[string]any{"why": keyring.RefusalReasonOf(err)}).WithStatus(http.StatusUnprocessableEntity)
 		}
 	})
 	// A form that doesn't ask for JSON gets a lockout back as errors on

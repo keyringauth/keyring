@@ -303,7 +303,7 @@ func (k *Keyring[U]) signInWithPasskey(r *web.Request) (*web.Response, error) {
 	if result.refused != nil {
 		box.wait()
 
-		return nil, k.refusedOn(r, "passkey", "credential", *result.refused, authFailed)
+		return nil, k.refusedOn(r, "passkey", "credential", *result.refused, ReasonInvalidCredentials, authFailed)
 	}
 
 	return k.finishSignIn(r, result, asked)

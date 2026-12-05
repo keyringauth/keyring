@@ -245,7 +245,7 @@ func (e *tooManyChanges) Respond(r *web.Request) *web.Response {
 		return nil
 	}
 
-	res := web.JSON(map[string]string{"message": e.Error(), "reason": becauseThrottled}).WithStatus(e.StatusCode())
+	res := web.JSON(map[string]string{"message": e.Error(), "reason": string(ReasonThrottled)}).WithStatus(e.StatusCode())
 	for name, values := range e.Header() {
 		res.Header[name] = values
 	}

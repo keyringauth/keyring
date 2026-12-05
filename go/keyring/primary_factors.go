@@ -371,7 +371,7 @@ func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error)
 		refusal = signInRefusal{throttled: true, retryAfter: throttled.retryAfter}
 	}
 
-	return nil, k.refusedOn(r, factor, k.config.Username, refusal, authFailed)
+	return nil, k.refusedOn(r, factor, k.config.Username, refusal, ReasonInvalidCredentials, authFailed)
 }
 
 // signInWithFactor signs in with a first factor of the application's own,
@@ -412,7 +412,7 @@ func (k *Keyring[U]) signInWithFactor(r *web.Request, factor *PrimaryFactor[U]) 
 	if result.refused != nil {
 		box.wait()
 
-		return nil, k.refusedOn(r, factor.Key, factor.field(), *result.refused, authFailed)
+		return nil, k.refusedOn(r, factor.Key, factor.field(), *result.refused, ReasonInvalidCredentials, authFailed)
 	}
 
 	return k.finishSignIn(r, result, asked)
