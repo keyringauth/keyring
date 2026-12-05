@@ -189,16 +189,31 @@ func (h HeaderLocator) Locate(r *web.Request) (Location, error) {
 // for.
 type locatedKey struct{}
 
-// located is a request's location, looked for once.
+// located is a request's location, looked for once, and the request, so
+// a security notice written further down its context can ask for it.
 type located struct {
 	once     sync.Once
 	location Location
+	request  *web.Request
 }
 
 // withLocation gives the request somewhere to keep its location, so the
 // locator is asked once per request whoever asks first.
 func withLocation(ctx context.Context) context.Context {
 	return context.WithValue(ctx, locatedKey{}, &located{})
+}
+
+// locationOf is where the request ctx is about seems to come from, as
+// locationOfRequest says, or nil outside a request.
+func (k *Keyring[U]) locationOf(ctx context.Context) Location {
+	if r, ok := ctx.(*web.Request); ok {
+		return k.locationOfRequest(r)
+	}
+	if memo, _ := ctx.Value(locatedKey{}).(*located); memo != nil && memo.request != nil {
+		return k.locationOfRequest(memo.request)
+	}
+
+	return nil
 }
 
 // locationOfRequest is where the request seems to come from, as the PHP

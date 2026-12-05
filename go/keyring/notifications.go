@@ -77,6 +77,12 @@ type SecurityNotice struct {
 	// Reasons are what the risk signals found, each finding's reason one
 	// after another, for suspicious_activity, or "".
 	Reasons string
+	// Location is where Devices.Locator placed the request it happened in:
+	// whichever of city, region and country it knew, in its order, each as
+	// text cut to one line, and nothing else, so coordinates stay off the
+	// queue. Nil when it placed it nowhere. [SecurityNotice.Place] says it
+	// in words.
+	Location Location
 	// addressProven is whether what it's about proves the address is the
 	// user's, so it goes to an address that isn't verified too: a password
 	// changed from a reset link, say.
@@ -157,19 +163,64 @@ func (n SecurityNotice) IfNotYou() string {
 	return noticeTexts[n.Type].ifNotYou
 }
 
+// Place is where the request came from, as the email says it: "near
+// Leeds, United Kingdom", or "United Kingdom" when the country is all the
+// locator knew, or "" for none. An IP address only places someone roughly,
+// so a town is "near". A two-letter country code is named in English, from
+// the table the PHP package and the Rust crate share.
+func (n SecurityNotice) Place() string {
+	text := func(field string) string {
+		value, _ := n.Location.Get(field)
+		text, _ := value.(string)
+
+		return strings.TrimSpace(text)
+	}
+	town := text("city")
+	if town == "" {
+		town = text("region")
+	}
+	country := text("country")
+	if country != "" {
+		country = countryName(country)
+	}
+
+	switch {
+	case town == "":
+		return country
+	case country == "":
+		return "near " + town
+	}
+
+	return "near " + town + ", " + country
+}
+
+// countryName is a two-letter country code's English name ("GB" is
+// "United Kingdom"), from the table bin/country-names writes from ICU. A
+// code it doesn't know, and anything that isn't a code, is as the locator
+// gave it.
+func countryName(country string) string {
+	if len(country) == 2 && strings.IndexFunc(country, func(r rune) bool { return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') }) < 0 {
+		if name, ok := countryNames[strings.ToUpper(country)]; ok {
+			return name
+		}
+	}
+
+	return country
+}
+
 // Build returns Keyring's own email for the notice, as the PHP package's
-// SecurityNotice::toMail() builds its lines: the intro, when, the device
-// and the IP address (those it has), the button when it has one, what to
-// do if it wasn't the user, and who to contact. A plain-text body, its
-// lines a blank line apart, and an HTML one with everything escaped. The
-// PHP package's email wraps the same lines in Laravel's notification
-// layout (a greeting, a sign-off and the button's URL again), which is
-// Laravel's and not Keyring's.
+// SecurityNotice::toMail() builds its lines: the intro, when, the device,
+// where it was and the IP address (those it has), the button when it has
+// one, what to do if it wasn't the user, and who to contact. A plain-text
+// body, its lines a blank line apart, and an HTML one with everything
+// escaped. The PHP package's email wraps the same lines in Laravel's
+// notification layout (a greeting, a sign-off and the button's URL
+// again), which is Laravel's and not Keyring's.
 func (n SecurityNotice) Build() mail.Message {
 	text := []string{n.Intro()}
 	htmlLines := []string{paragraph(n.Intro())}
 
-	for _, detail := range [][2]string{{"When", n.When}, {"Device", n.Device}, {"IP address", n.IP}} {
+	for _, detail := range [][2]string{{"When", n.When}, {"Device", n.Device}, {"Location", n.Place()}, {"IP address", n.IP}} {
 		if detail[1] == "" {
 			continue
 		}
@@ -270,8 +321,8 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 // user, as the PHP package's Notification::route('mail', ...): the old
 // address once a change moved the account off it, say. Counted under the
 // address, as the PHP package's recipient() keys an AnonymousNotifiable.
-// Without describeRequest it leaves out the request's device and IP
-// address, for an address that may be whoever took the account. A panic
+// Without describeRequest it leaves out the request's device, IP address
+// and location, for an address that may be whoever took the account. A panic
 // is reported, as notify's.
 func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice SecurityNotice, describeRequest bool) {
 	defer func() {
@@ -289,8 +340,9 @@ func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice S
 }
 
 // sendNotice counts and queues a notice to an address, filling in when it
-// happened, the request's device and IP address (with describeRequest)
-// and the support contact.
+// happened, the request's device, IP address and location (with
+// describeRequest) and the support contact. The locator is only asked
+// here, so a notice that's off asks nothing.
 func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string, notice SecurityNotice, describeRequest bool) {
 	// A few of each type, however often the event comes. The security log
 	// still has every one. A count that can't be kept sends the notice all
@@ -316,6 +368,7 @@ func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string
 		if ip := visitorOf(ctx).ip; ip != nil {
 			notice.IP = *ip
 		}
+		notice.Location = noticeLocation(k.locationOf(ctx))
 	}
 	notice.Contact = k.config.SupportContact
 
@@ -326,6 +379,33 @@ func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string
 	if err != nil {
 		laravel.Report(ctx, fmt.Errorf("keyring: the %s notice couldn't be queued: %w", notice.Type, err))
 	}
+}
+
+// noticeLocation is the part of where the locator placed the request that
+// a notice keeps: the town, region and country the email names, as text,
+// each cut to one line, and only those that aren't blank, as the PHP
+// package's SendSecurityNotifications::locationOf() keeps them.
+// Coordinates, and whatever else a locator returns, would otherwise sit on
+// the queue. Cloudflare gives Tor's exits the country "T1", which names no
+// place a reader would know, so it's left out too; the risk signals, which
+// read the locator themselves, still see it. Nil when nothing's left.
+func noticeLocation(located Location) Location {
+	var kept Location
+	for _, field := range located {
+		if field.Key != "city" && field.Key != "region" && field.Key != "country" {
+			continue
+		}
+		text, ok := field.Value.(string)
+		if !ok {
+			continue
+		}
+		if text = cleanLine(text); text == "" || (field.Key == "country" && text == "T1") {
+			continue
+		}
+		kept = append(kept, MetaField{Key: field.Key, Value: text})
+	}
+
+	return kept
 }
 
 // noticeMail is the notice's email: the application's own from
@@ -544,7 +624,7 @@ func (k *Keyring[U]) noticedEmailChange(ctx context.Context, e EmailChanged[U]) 
 // package's SendSecurityNotifications::emailChangeReverted(): only a
 // change that applied ever gave that address the account. That address
 // may be whoever took the account, so its copy leaves out the owner's
-// device and IP address.
+// device, IP address and location.
 func (k *Keyring[U]) noticedEmailChangeRevert(ctx context.Context, e EmailChangeReverted[U]) error {
 	k.notify(ctx, e.User, SecurityNotice{Type: "email_change_reverted"})
 	if e.Change.AppliedAt != nil {

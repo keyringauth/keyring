@@ -646,7 +646,12 @@ func (n noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
 	ctx = db.Concurrent(ctx)
 	warnOfPerProcessCache(ctx)
 
-	return next(r.WithContext(ctx))
+	r = r.WithContext(ctx)
+	if memo, _ := ctx.Value(locatedKey{}).(*located); memo != nil {
+		memo.request = r
+	}
+
+	return next(r)
 }
 
 // lastEventID is the last entry ID this process made: its millisecond, and
