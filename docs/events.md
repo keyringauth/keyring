@@ -36,11 +36,11 @@ Most events are safe to queue. Check these before you queue one:
 > [!WARNING]
 > Don't queue a listener for `Attempting`, `FactorFailed` or `Lockout`, or for Laravel's `Failed`. They carry the request as it arrived, including what the user typed, or your user model as it is. Don't log or serialise the whole request.
 
-- No event carries a password, code or token, except the registry ID in the `session` of `SessionResumed`, `RememberMeReused` and `SessionContested`, and the state, nonce and code verifier in `ProviderIdentityAccepted`'s `identity->request`. A listener in the request sees these. A queued one gets them blank.
+- No event carries a password, code or token, except the registry ID in the `session` of `SessionResumed`, `RememberMeReused` and `SessionContested`, and the state, nonce and code verifier in `ProviderIdentityAccepted`'s `identity->request`, and the provider's refresh token in its `identity->refreshToken`. A listener in the request sees these. A queued one gets them blank.
 - A queued listener gets `user` reloaded by its ID, as with any Laravel event that uses `SerializesModels`.
 - An `attempt` is queued as plain data. `attempt->user()` or `attempt->keyring()` throws `AttemptExpired` if the user has since been deleted. That happens inside your listener, after the job is restored, so `deleteWhenMissingModels` doesn't cover it. Catch the exception, or let the job fail.
 - `AuthenticatorRemoved` queues the authenticator without its `secret`. `FactorChallenged` and `FactorVerified` queue a stored authenticator by ID. An unsaved one, such as the password's, is queued as it is, without its `secret` or its user loaded.
-- `ProviderIdentityAccepted` is queued with the request's state, nonce and PKCE verifier blank, and without the `nonce`, `at_hash` and `c_hash` claims.
+- `ProviderIdentityAccepted` is queued with the request's state, nonce and PKCE verifier blank, without the `nonce`, `at_hash` and `c_hash` claims, and without the refresh token.
 - Its `identity->claims` hold everything the provider sent about the user, so treat them like the user's profile.
 - `SessionResumed`, `RememberMeReused` and `SessionContested` carry a `RegisteredSession`. A queued listener gets it with a blank `id`, and with `replacedBy` and `origin` null. Use `handle` instead. It's always present, and it's the same one the [sessions list](devices-and-sessions.md#listing-and-ending-sessions) shows. `Sessions::find($user, $event->handle)` returns the session while it's active. Don't call `Sessions::handle()` on the queued record, since it throws a `LogicException`.
 
@@ -133,6 +133,7 @@ When one action ends sessions for several reasons, each session gets the reason 
 
 | Event | When | Properties |
 |---|---|---|
+| `ProviderNotified` | An identity provider such as Apple told the app, server to server, that a user stopped using it with the app or deleted their account there (the link is already gone), or turned their relay address's forwarding off or on. See [When a User Leaves](sso-providers.md#when-a-user-leaves). | `user`, `authenticator`, `notification` (`Keyring\Sso\ProviderNotification`) |
 | `AuthenticatorAdded` | The user added a sign-in method. | `user`, `authenticator` |
 | `AuthenticatorRemoved` | The user removed one. | `user`, `authenticator` |
 | `RecoveryCodesGenerated` | New recovery codes were made, and the old ones stopped working. | `user`, `authenticator` |

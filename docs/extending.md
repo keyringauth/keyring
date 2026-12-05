@@ -21,7 +21,7 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | How users sign in | `Keyring::factors()`, `Keyring::extend()`, your own `Factor` | [Factors](factors.md) |
 | What they must prove | `Keyring::require()` | [Policies](policies.md) |
 | The steps a verification runs | `Keyring::pipeline()` | [The Pipeline](sign-in-flow.md#the-verification-pipeline) |
-| Signing in with Google, Microsoft, GitHub or OpenID Connect | The `SingleSignOn` factor and `sso.providers` | [Single Sign-On](sso.md) |
+| Signing in with Google, Microsoft, GitHub, Apple or OpenID Connect | The `SingleSignOn` factor and `sso.providers` | [Single Sign-On](sso.md) |
 | An identity provider Keyring has no driver for, or a change to one it has | `Keyring::sso()->extend()`, your own `IdentityProvider` | [Custom Drivers](sso.md#custom-drivers) |
 | Signing in from a route of your own, such as a provider's callback | `Keyring::attempt()` and a factor that can start a login | [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself) |
 | How a user is found, and how usernames are normalised | `Keyring::findUsersUsing()`, `Keyring::normalizeUsernamesUsing()` | [Finding the User](sign-in-flow.md#finding-the-user) |

@@ -193,6 +193,8 @@ Signed links are signed over their path and query only, so the signatures hold u
 
 With `Keyring::linkRootUsing()` set, the callback URL that Keyring gives [identity providers](sso.md) starts at the frontend too, such as `https://app.example.com/auth/auth/google/callback` with the `auth` prefix. Register that URL with the provider, and serve a page at that path that passes its path and query on to Laravel as JSON. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve).
 
+Sign in with Apple doesn't work this way. Apple posts its callback back to that URL, and Keyring ties the `POST` to the browser with a cookie kept to the host and path of the response that set it, Laravel's. A frontend on a host of its own never gets that cookie back, so the `POST` is refused. Apple needs the [one origin](#one-origin) layout, with the proxy passing the callback's `POST` and the `GET` after it to Laravel, cookies and all. See [How the Callback Comes Back](sso-providers.md#how-the-callback-comes-back).
+
 The browser package's `signInWithProvider()`, `linkProvider()` and `confirmWithProvider()` use the JSON redirect routes for you, and [Signing In](#signing-in) shows the callback page.
 
 ### Local Development

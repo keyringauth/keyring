@@ -159,10 +159,11 @@ Keyring renders its [pages](sign-in-flow.md#pages) as Inertia components or Blad
     'request_for' => '10m',
     'cache_for' => '1h',
     'store' => null,
+    'cookie' => null,
 ],
 ```
 
-`providers` lists the identity providers users can sign in with, by name. Keyring registers the `/auth/{provider}` routes whenever this isn't empty. They answer `404` until the `SingleSignOn` factor is registered. `request_for` is how long a user sent to a provider has to come back. `cache_for` is how long discovery documents and signing keys are cached in `store`, where `null` is your default store. Both are [durations](#durations). Each provider's own options, such as `driver`, `client_id` and `freshness`, are in [Single Sign-On](sso.md#configuration).
+`providers` lists the identity providers users can sign in with, by name. Keyring registers the `/auth/{provider}` routes whenever this isn't empty. They answer `404` until the `SingleSignOn` factor is registered. `request_for` is how long a user sent to a provider has to come back. `cache_for` is how long discovery documents and signing keys are cached in `store`, where `null` is your default store. Both are [durations](#durations). `cookie` names the cookie a sign-in at a provider that posts back, such as Apple, gives the browser: `null` is `sso_binding`, followed by part of the sign-in's state, and prefixed over HTTPS. Each provider's own options, such as `driver`, `client_id` and `freshness`, are in [Single Sign-On](sso.md#configuration).
 
 ## Account Changes and Enrollment
 
@@ -448,7 +449,8 @@ Each of Keyring's four limiters answers with `TooManyAttempts`: a `429` that dis
 |---|---|---|
 | `keyring` | Registration, password resets, enrollment, email changes, verification emails, and the buttons on pages opened from emailed links | 6 a minute per user, or per IP address for guests |
 | `keyring-session-changes` | `PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices` | 6 a minute per session, and 30 a minute for all of the user's sessions together |
-| `keyring-login-options` | `GET /login/{factor}/options` and the identity provider redirects | 60 a minute per IP address |
+| `keyring-login-options` | `GET /login/{factor}/options`, the identity provider redirects, and the callbacks a provider such as Apple posts back | 60 a minute per IP address |
+| `keyring-provider-notifications` | An identity provider's server-to-server notifications, such as Apple's | 600 a minute per IP address |
 | `keyring-pages` | The pages opened from emailed links | 60 a minute per IP address |
 
 Routes that use `keyring` apply it with `keyring.throttle`, which runs after the session middleware and the route's other checks, so requests that are signed out aren't counted. `keyring.throttle:{name}` uses another limiter. For example, to allow 10 requests a minute:

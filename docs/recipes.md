@@ -321,7 +321,7 @@ To use a different provider, change only the `deliver` method. Call that provide
 
 ## Social Login
 
-Keyring signs users in with Google, Microsoft, GitHub and any OpenID Connect provider itself, through the `SingleSignOn` factor. See [Single Sign-On](sso.md), and [More Identity Providers](sso-providers.md) for GitLab, Okta, Discord, Facebook and others. If you followed the Socialite recipe that used to be here, [Migrating From the Socialite Recipe](sso.md#migrating-from-the-socialite-recipe) moves your `github_id` links over.
+Keyring signs users in with Google, Microsoft, GitHub, Apple and any OpenID Connect provider itself, through the `SingleSignOn` factor. See [Single Sign-On](sso.md), and [More Identity Providers](sso-providers.md) for GitLab, Okta, Discord, Facebook and others. If you followed the Socialite recipe that used to be here, [Migrating From the Socialite Recipe](sso.md#migrating-from-the-socialite-recipe) moves your `github_id` links over.
 
 ## Usernames Instead of Email Addresses
 
