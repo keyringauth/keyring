@@ -49,7 +49,8 @@ use Throwable;
  *   than the Services ID: "notification_audiences" lists those taken
  *   besides the client ID.
  * - "issuer" is Apple's, and only set to point the driver at a stand-in
- *   for Apple, such as the contract suite's.
+ *   for Apple, such as the contract suite's: another is refused outside
+ *   the local and testing environments.
  */
 class AppleProvider extends OidcProvider implements ReceivesNotifications, RevokesTokens
 {
@@ -89,7 +90,15 @@ class AppleProvider extends OidcProvider implements ReceivesNotifications, Revok
      */
     public function __construct(string $name, array $config)
     {
-        parent::__construct($name, [...$config, 'issuer' => $config['issuer'] ?? self::ISSUER]);
+        $issuer = $config['issuer'] ?? self::ISSUER;
+
+        // A stand-in's issuer would trust whoever answers there to say who
+        // signed in, so it's only for an app running locally or in tests.
+        if ($issuer !== self::ISSUER && ! app()->environment(['local', 'testing'])) {
+            throw new InvalidArgumentException("Identity provider [{$name}] names an issuer other than Apple's, which is only for a stand-in for Apple in the local or testing environment.");
+        }
+
+        parent::__construct($name, [...$config, 'issuer' => $issuer]);
 
         foreach (['team_id', 'key_id', 'private_key'] as $key) {
             if (! is_string($config[$key] ?? null) || $config[$key] === '') {

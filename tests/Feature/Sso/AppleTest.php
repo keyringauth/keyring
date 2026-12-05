@@ -683,6 +683,29 @@ describe('configuring Apple', function () {
         'escaped line breaks' => [fn (string $pem) => str_replace("\n", '\n', $pem)],
     ]);
 
+    it('takes an issuer of a stand-in for Apple only in the local and testing environments', function (string $environment, bool $taken) {
+        $this->app['env'] = $environment;
+        config(['keyring.sso.providers.apple.issuer' => 'https://apple.stand-in.test']);
+
+        $built = fn () => Keyring::sso()->provider('apple');
+
+        $taken
+            ? expect($built()->issuer())->toBe('https://apple.stand-in.test')
+            : expect($built)->toThrow(InvalidArgumentException::class, "names an issuer other than Apple's");
+    })->with([
+        'testing' => ['testing', true],
+        'local' => ['local', true],
+        'staging' => ['staging', false],
+        'production' => ['production', false],
+    ]);
+
+    it('takes Apple\'s own issuer named in any environment', function () {
+        $this->app['env'] = 'production';
+        config(['keyring.sso.providers.apple.issuer' => AppleProvider::ISSUER]);
+
+        expect(Keyring::sso()->provider('apple')->issuer())->toBe(AppleProvider::ISSUER);
+    });
+
     it('takes scopes of its own, without openid', function () {
         config(['keyring.sso.providers.apple.scopes' => ['email']]);
 

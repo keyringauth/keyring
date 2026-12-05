@@ -706,6 +706,8 @@ Add the provider under `sso.providers`:
 
 `notification_audiences` lists the App IDs a [server-to-server notification](#when-a-user-leaves) may be for besides the Services ID: Apple's documentation shows a bundle ID as their `aud`, and you register the endpoint on the primary App ID, so put its bundle ID there. Without it, only notifications for the Services ID are taken.
 
+Leave out `issuer`: it's Apple's, `https://appleid.apple.com`. It's only there to point the driver at a stand-in for Apple in tests, as the contract suite does, since whoever answers at the issuer is trusted to say who signed in. Outside the `local` and `testing` environments, an `issuer` other than Apple's stops the provider being built.
+
 There's no `client_secret`. Keyring signs one with the key for each request to Apple, as an ES256 JWT from your team (`iss`) for the Services ID (`sub`), for Apple (`aud`), valid for 5 minutes, and sends it in the form. The key is checked when the provider is built, so a provider with a missing or unreadable key is left off the login page and reported.
 
 Keyring asks for the `name` and `email` scopes. With `'scopes' => ['email']`, Apple doesn't ask the user for their name. `openid` isn't added, since Apple sends an ID token anyway.
