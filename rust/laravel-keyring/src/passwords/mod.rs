@@ -578,16 +578,20 @@ where
         let saved = after.as_ref().is_some_and(|after| hash_of(after) != before);
 
         // The link is used up once the password is saved, whatever followed,
-        // or may still be, by an action stopped at its deadline.
-        if saved
+        // or may still be, by an action stopped at its deadline. A failure
+        // to forget it fails the reset only once whoever knew the old
+        // password is signed out, below.
+        let forgot = if saved
             || wrote
                 .as_ref()
                 .is_err_and(|error| error.is::<sessions::OutOfTime>())
         {
-            tokens::forget(&address).await?;
-        }
+            tokens::forget(&address).await
+        } else {
+            Ok(())
+        };
 
-        laravel::Result::Ok(Some((wrote, before, held, after)))
+        laravel::Result::Ok(Some((first_failure(wrote, forgot), before, held, after)))
     })
     .await?;
 
@@ -651,6 +655,19 @@ where
     .await?;
 
     Ok(Reset::Done(saved))
+}
+
+/// The action's failure, or else the step's after it, reporting the step's
+/// when both failed.
+fn first_failure(action: laravel::Result<()>, then: laravel::Result<()>) -> laravel::Result<()> {
+    match (action, then) {
+        (Err(error), Err(also)) => {
+            laravel::report(also);
+            Err(error)
+        }
+        (Ok(()), then) => then,
+        (action, Ok(())) => action,
+    }
 }
 
 /// What a reset takes away once the password is saved, as the PHP

@@ -682,3 +682,163 @@ async fn a_change_stopped_at_its_deadline_ends_what_the_old_password_started(
 
     Ok(())
 }
+
+/// A password action that saves, then does what its name says: forgets
+/// the reset links' table, so using up the link fails, or hangs, so the
+/// client gives up and goes away before the action is stopped.
+#[derive(Clone, Copy)]
+enum SavesThen {
+    DropsTheLinks,
+    Hangs,
+}
+
+impl SavesThen {
+    async fn save(self, user: &User, input: Input) -> laravel::Result<()> {
+        Accounts.reset(user, input).await?;
+
+        match self {
+            Self::DropsTheLinks => {
+                db::query!("DROP TABLE password_reset_tokens")
+                    .update()
+                    .await?;
+
+                Ok(())
+            }
+            Self::Hangs => std::future::pending().await,
+        }
+    }
+}
+
+impl ResetsUserPasswords<User> for SavesThen {
+    async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
+        self.save(user, input).await
+    }
+}
+
+impl UpdatesUserPasswords<User> for SavesThen {
+    async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
+        self.save(user, input).await
+    }
+}
+
+fn saving_then(then: SavesThen) -> Application {
+    let app = support::configure_with(
+        |keyring| {
+            keyring.features.reset_passwords = true;
+            keyring.features.update_passwords = true;
+        },
+        move |provider| {
+            provider
+                .reset_user_passwords_using(then)
+                .update_user_passwords_using(then)
+        },
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+fn saving_then_dropping_the_links() -> Application {
+    saving_then(SavesThen::DropsTheLinks)
+}
+
+fn saving_then_hanging() -> Application {
+    saving_then(SavesThen::Hangs)
+}
+
+/// Wait until the sessions ended are `reasons`, as a task the request left
+/// running ends them.
+async fn sessions_end(reasons: &[&str]) -> laravel::Result<()> {
+    for _ in 0..750 {
+        if ended_sessions().await? == reasons {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    panic!("the sessions ended are {:?}", ended_sessions().await?);
+}
+
+// Using up the link comes after the save, and its failure fails the reset,
+// but only once whoever knew the old password is signed out.
+#[laravel::test(app = saving_then_dropping_the_links)]
+async fn a_reset_whose_link_cant_be_used_up_still_signs_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ('linked', {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    php_reset_link(EMAIL, 0).await?;
+    let mut signed_in = Browser::new(&app, "Browser 1");
+    signed_in.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    Browser::new(&app, "Browser 2")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    assert_eq!(ended_sessions().await?, ["password_reset"]);
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(0));
+
+    Ok(())
+}
+
+// A client that goes away drops the request, but not the reset: it runs on
+// to its deadline, and signs out whoever knew the old password.
+#[laravel::test(app = saving_then_hanging)]
+async fn a_reset_whose_client_goes_away_still_signs_out(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    php_reset_link(EMAIL, 0).await?;
+    let mut signed_in = Browser::new(&app, "Browser 1");
+    signed_in.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut leaving = Browser::new(&app, "Browser 2");
+    let answered = tokio::time::timeout(
+        Duration::from_millis(500),
+        leaving.post("/reset-password", reset_form(NEW_PASSWORD)),
+    )
+    .await;
+    assert!(
+        answered.is_err(),
+        "the reset answered before the client went"
+    );
+
+    sessions_end(&["password_reset"]).await?;
+    assert_eq!(reset_links().await?, Some(0));
+
+    Ok(())
+}
+
+#[laravel::test(app = saving_then_hanging)]
+async fn a_change_whose_client_goes_away_still_ends_the_other_sessions(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let mut elsewhere = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    elsewhere.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let answered = tokio::time::timeout(
+        Duration::from_millis(500),
+        browser.put("/user/password", change_form(PASSWORD, NEW_PASSWORD)),
+    )
+    .await;
+    assert!(
+        answered.is_err(),
+        "the change answered before the client went"
+    );
+
+    sessions_end(&["password_changed"]).await?;
+
+    Ok(())
+}
