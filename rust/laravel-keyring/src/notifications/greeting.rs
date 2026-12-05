@@ -60,7 +60,9 @@ impl crate::config::Notifications {
     /// `Keyring::greetUsing()`. The closure gets who the email is for, a
     /// user or a bare address, and returns the name, or `None` for no
     /// greeting, which is also what every email has until it's given one.
-    /// An empty name counts as `None`. A later one replaces it.
+    /// An empty name counts as `None`. A later one replaces it. Give no
+    /// name until the user's address is verified: anyone can register with
+    /// someone else's address, and a name of their own.
     ///
     /// It covers the security notices and the emails a flow needs alike.
     /// The reset and verification links have Laravel's wording, which
@@ -79,8 +81,10 @@ impl crate::config::Notifications {
     /// without a name, as the PHP package's `Keyring::greeting()`. The name
     /// is the application's text, often typed by the user, so it's cut to
     /// one line of 100 characters, which any real name fits: plain text,
-    /// to escape wherever it's shown. A closure that panics is reported
-    /// and gives no greeting, so the email still goes.
+    /// to escape wherever it's shown, without control or format characters.
+    /// A closure that panics is reported and gives no greeting, so the email
+    /// still goes, as long as panics unwind: under `panic = "abort"` it ends
+    /// the process.
     pub fn greeting(&self, notifiable: Notifiable<'_>) -> Option<String> {
         let greet = self.greeter.as_ref()?;
         let name = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| greet(notifiable)))
@@ -110,7 +114,7 @@ pub fn greeting(notifiable: Notifiable<'_>) -> Option<String> {
 /// `Str::limit(Str::squish($name), 100)`, so its spaces are squished
 /// before it's counted, and a name cut short ends in "...".
 fn greeting_name(name: &str) -> String {
-    let squished = squish(name);
+    let squished = squish(&without_controls(name));
     let cut = crate::enrollment::limit(&squished, 100);
 
     if cut == squished {
@@ -119,6 +123,55 @@ fn greeting_name(name: &str) -> String {
         format!("{cut}...")
     }
 }
+
+/// A name without control or format characters (Unicode's `Cc` and `Cf`),
+/// such as a bidi override that would make the greeting read backwards, or
+/// an invisible space: whitespace becomes a space first, and the
+/// zero-width joiner and non-joiner stay, as Persian and Indic names and
+/// emoji need them.
+fn without_controls(name: &str) -> String {
+    name.chars()
+        .filter_map(|character| match character {
+            _ if character.is_whitespace() => Some(' '),
+            '\u{200C}' | '\u{200D}' => Some(character),
+            _ if character.is_control() || is_format(character) => None,
+            _ => Some(character),
+        })
+        .collect()
+}
+
+/// Whether a character is in Unicode's `Cf` (format) category, as of
+/// Unicode 17.
+fn is_format(character: char) -> bool {
+    FORMAT
+        .iter()
+        .any(|(first, last)| (*first..=*last).contains(&character))
+}
+
+/// Unicode 17's `Cf` characters, as ranges.
+const FORMAT: [(char, char); 21] = [
+    ('\u{AD}', '\u{AD}'),
+    ('\u{600}', '\u{605}'),
+    ('\u{61C}', '\u{61C}'),
+    ('\u{6DD}', '\u{6DD}'),
+    ('\u{70F}', '\u{70F}'),
+    ('\u{890}', '\u{891}'),
+    ('\u{8E2}', '\u{8E2}'),
+    ('\u{180E}', '\u{180E}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{2064}'),
+    ('\u{2066}', '\u{206F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFF9}', '\u{FFFB}'),
+    ('\u{110BD}', '\u{110BD}'),
+    ('\u{110CD}', '\u{110CD}'),
+    ('\u{13430}', '\u{1343F}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0001}', '\u{E0001}'),
+    ('\u{E0020}', '\u{E007F}'),
+];
 
 /// Laravel's `Str::squish()`: the whitespace and invisible characters
 /// around the text trimmed, as `Str::trim()` does, and each run of
@@ -563,6 +616,14 @@ mod tests {
                 "{kind}: {text}"
             );
         }
+
+        // Control and format characters go, such as a bidi override that
+        // would make the line read backwards, but not the joiners names and
+        // emoji need.
+        assert_eq!(
+            greeting_of("Tay\u{202E}lor\0 \u{200B}Smith \u{1F469}\u{200D}\u{1F4BB}").as_deref(),
+            Some("Hello Taylor Smith \u{1F469}\u{200D}\u{1F4BB},")
+        );
 
         Ok(())
     }
