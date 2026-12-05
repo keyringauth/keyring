@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -382,30 +383,66 @@ func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string
 }
 
 // noticeLocation is the part of where the locator placed the request that
-// a notice keeps: the town, region and country the email names, as text,
-// each cut to one line, and only those that aren't blank, as the PHP
-// package's SendSecurityNotifications::locationOf() keeps them.
-// Coordinates, and whatever else a locator returns, would otherwise sit on
-// the queue. Cloudflare gives Tor's exits the country "T1", which names no
-// place a reader would know, so it's left out too; the risk signals, which
-// read the locator themselves, still see it. Nil when nothing's left.
+// a notice keeps: the town, region and country the email names, as
+// placePart keeps them, as the PHP package's
+// SendSecurityNotifications::locationOf() does. Coordinates, and whatever
+// else a locator returns, would otherwise sit on the queue. Nil when
+// nothing's left.
 func noticeLocation(located Location) Location {
 	var kept Location
 	for _, field := range located {
 		if field.Key != "city" && field.Key != "region" && field.Key != "country" {
 			continue
 		}
-		text, ok := field.Value.(string)
-		if !ok {
-			continue
+		if text, ok := field.Value.(string); ok {
+			if part, ok := placePart(field.Key, text); ok {
+				kept = append(kept, MetaField{Key: field.Key, Value: part})
+			}
 		}
-		if text = cleanLine(text); text == "" || (field.Key == "country" && text == "T1") {
-			continue
-		}
-		kept = append(kept, MetaField{Key: field.Key, Value: text})
 	}
 
 	return kept
+}
+
+// placePart is a part of a location as the email may show it, and false
+// to leave it out, as the PHP package's placePart(). A header locator's
+// parts come from the request, so they're held to what a place name looks
+// like, the same in every port: one line, without control or formatting
+// characters (bar the zero-width joiners some scripts need), and not
+// blank. A country is a two-letter code, so Cloudflare's "T1" for Tor,
+// which names no place a reader would know, is left out; the risk
+// signals, which read the locator themselves, still see it. A town or
+// region is at most 64 characters, and nothing a mail app might show as a
+// link or an address: no "/", ":" or "@", and no dot between letters or
+// digits, as in a domain.
+func placePart(field, value string) (string, bool) {
+	value = cleanLine(strings.Map(func(r rune) rune {
+		if (unicode.Is(unicode.Cc, r) && !strings.ContainsRune("\t\n\v\f\r", r)) || (unicode.Is(unicode.Cf, r) && r != '\u200C' && r != '\u200D') {
+			return -1
+		}
+
+		return r
+	}, scrubbed(value)))
+
+	if field == "country" {
+		return value, len(value) == 2 && strings.IndexFunc(value, func(r rune) bool { return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') }) < 0
+	}
+
+	return value, value != "" && utf8.RuneCountInString(value) <= 64 && !strings.ContainsAny(value, "/:@") && !domainShaped(value)
+}
+
+// domainShaped reports whether text has a dot between two letters, digits
+// or underscores, as a domain does.
+func domainShaped(text string) bool {
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' }
+	runes := []rune(text)
+	for i := 1; i+1 < len(runes); i++ {
+		if runes[i] == '.' && word(runes[i-1]) && word(runes[i+1]) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // noticeMail is the notice's email: the application's own from

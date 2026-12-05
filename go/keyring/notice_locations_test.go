@@ -154,18 +154,40 @@ func TestItStillSendsTheEmailWithoutALocationWhenTheLocatorFailsAndReportsIt(t *
 }
 
 func TestItShowsAPlaceFromTheLocatorAsPlainTextCutToOneLine(t *testing.T) {
-	notice, email, _ := noticeOfNewSignIn(t, locatedAt(fakeAt(t, keyring.Location{
-		{Key: "city", Value: "[Leeds](https://evil.example/l)\n\nnext"}, {Key: "country", Value: "<https://evil.example/c>"},
-	})))
+	notice, email, _ := noticeOfNewSignIn(t, locatedAt(fakeAt(t, keyring.Location{{Key: "city", Value: "<b>Leeds\n\nnext"}, {Key: "country", Value: "GB"}})))
 
-	if city, _ := notice.Location.Get("city"); city != "[Leeds](https://evil.example/l) next" {
+	if city, _ := notice.Location.Get("city"); city != "<b>Leeds next" {
 		t.Errorf("the city is %q", city)
 	}
-	if !strings.Contains(email.HTML, "<p>Location: near [Leeds](https://evil.example/l) next, &lt;https://evil.example/c&gt;</p>") || strings.Contains(email.HTML, `href="https://evil.example`) {
+	if !strings.Contains(email.HTML, "<p>Location: near &lt;b&gt;Leeds next, United Kingdom</p>") || strings.Contains(email.HTML, "<b>Leeds") {
 		t.Errorf("the HTML is %q", email.HTML)
 	}
-	if !strings.Contains(email.Text, "Location: near [Leeds](https://evil.example/l) next, <https://evil.example/c>") {
+	if !strings.Contains(email.Text, "Location: near <b>Leeds next, United Kingdom\n") {
 		t.Errorf("the text is %q", email.Text)
+	}
+}
+
+func TestItLeavesOutAPartOfALocationThatDoesntLookLikeAPlace(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		located keyring.Location
+		kept    keyring.Location
+	}{
+		{"a city past 64 characters", keyring.Location{{Key: "city", Value: strings.Repeat("a", 600)}, {Key: "country", Value: "GB"}}, keyring.Location{{Key: "country", Value: "GB"}}},
+		{"a city shaped like a domain", keyring.Location{{Key: "city", Value: "evil.example"}, {Key: "region", Value: "Leeds"}}, keyring.Location{{Key: "region", Value: "Leeds"}}},
+		{"control and formatting characters, but the zero-width joiners", keyring.Location{{Key: "city", Value: "Lee\u202Eds\u0007\u200B"}, {Key: "region", Value: "Ab\u200Cc\u200Dd"}, {Key: "country", Value: "GB"}},
+			keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "region", Value: "Ab\u200Cc\u200Dd"}, {Key: "country", Value: "GB"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			notice, email, _ := noticeOfNewSignIn(t, locatedAt(gives(c.located)))
+
+			if !reflect.DeepEqual(notice.Location, c.kept) {
+				t.Errorf("the location is %+v, want %+v", notice.Location, c.kept)
+			}
+			if strings.Contains(email.Text, "\u202E") || strings.Contains(email.Text, "evil.example") || strings.Contains(email.Text, "aaaa") {
+				t.Errorf("the text is %q", email.Text)
+			}
+		})
 	}
 }
 
