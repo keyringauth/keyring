@@ -155,6 +155,10 @@ fn members_with(verified_before_sign_in: bool, resetting_late: bool) -> Applicat
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/members/sign-in-as", sign_in_as);
+                route.post(
+                    "/members/sign-in-as-in-a-transaction",
+                    sign_in_as_in_a_transaction,
+                );
             });
         })
         .refresh_database()
@@ -182,6 +186,33 @@ async fn sign_in_as(
         &[Verified::password()],
         false,
     )
+    .await?;
+
+    Ok(Json(json!({ "signedIn": true })).into_response())
+}
+
+/// The same, in a transaction of the application's own, which holds back
+/// the listeners of what's dispatched in it until it commits.
+async fn sign_in_as_in_a_transaction(
+    auth: Auth<Member>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
+    let input: serde_json::Map<String, serde_json::Value> = request.parse()?;
+    let email = input["email"].as_str().unwrap_or_default().to_owned();
+    let member = Members.find_for_login(&email).await?.expect("the member");
+
+    db::transaction(async |_| {
+        sign_in::as_user(
+            &auth,
+            &session,
+            &request,
+            &member,
+            &[Verified::password()],
+            false,
+        )
+        .await
+    })
     .await?;
 
     Ok(Json(json!({ "signedIn": true })).into_response())
@@ -713,7 +744,8 @@ const NEW: &str = "saffron kettle orbit meadow";
 
 // A reset stopped early proves the address its link went to only while the
 // account still has it: one the account moved to since, unverified, isn't
-// told as though the link went there once the late write lands.
+// told as though the link went there once the late write lands, even where
+// the application's own transaction holds the email back until it commits.
 #[laravel::test(app = members_resetting_late)]
 async fn a_reset_stopped_early_doesnt_prove_an_address_the_account_moved_to_since(
     app: Application,
@@ -745,23 +777,15 @@ async fn a_reset_stopped_early_doesnt_prove_an_address_the_account_moved_to_sinc
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 
-    // Asking for a reset link loads the user.
+    // Signing in loads the user, in a transaction of the application's own,
+    // whose listeners run once it commits.
     Browser::new(&app, "Browser 2")
         .post(
-            "/forgot-password",
+            "/members/sign-in-as-in-a-transaction",
             json!({ "email": "victim@example.test" }),
         )
         .await
         .assert_ok();
-    for _ in 0..250 {
-        let said = db::query!("SELECT COUNT(*) FROM keyring_events WHERE type = 'password_reset'")
-            .scalar::<i64>()
-            .await?;
-        if said == Some(1) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
 
     let said = db::query!("SELECT COUNT(*) FROM keyring_events WHERE type = 'password_reset'")
         .scalar::<i64>()

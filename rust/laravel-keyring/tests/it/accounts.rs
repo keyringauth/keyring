@@ -1221,3 +1221,179 @@ async fn what_the_old_password_starts_after_a_change_stopped_early_goes_once_the
 
     Ok(())
 }
+
+static TWICE_LANDS: Notify = Notify::const_new();
+
+fn changing_late_twice() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.update_passwords = true,
+        |provider| provider.update_user_passwords_using(SavesLate(&TWICE_LANDS)),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// Count the security log's entries of a type.
+async fn logged_times(kind: &str) -> laravel::Result<usize> {
+    Ok(logged()
+        .await?
+        .into_iter()
+        .filter(|logged| logged == kind)
+        .count())
+}
+
+// A second change stopped later adds to the account's mark without making
+// it last any longer: once it has run out, a late write doesn't run a
+// second pass.
+#[laravel::test(app = changing_late_twice)]
+async fn a_mark_keeps_its_first_expiry_when_another_stop_adds_to_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let day = Duration::from_secs(24 * 60 * 60);
+    let id = user(EMAIL).await?;
+    let mut first = Browser::new(&app, "Browser 1");
+    first.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    first
+        .put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    app.travel(day * 20);
+    let mut second = Browser::new(&app, "Browser 2");
+    second.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    second
+        .put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    // Past the first stop's 30 days, `sessions.absolute`.
+    app.travel(day * 15);
+    TWICE_LANDS.notify_waiters();
+    land(&TWICE_LANDS, id).await?;
+    Browser::new(&app, "Browser 3")
+        .sign_in(EMAIL, NEW_PASSWORD)
+        .await
+        .assert_ok();
+
+    assert_eq!(logged_times("password_changed").await?, 0);
+
+    Ok(())
+}
+
+static RESET_RETRY_LANDS: Notify = Notify::const_new();
+static RESET_RETRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A reset action whose first write lands late, and whose retry goes
+/// through at once with the password it was sent.
+struct ResetLateThenAtOnce;
+
+impl ResetsUserPasswords<User> for ResetLateThenAtOnce {
+    async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
+        if RESET_RETRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Accounts.reset(user, input).await;
+        }
+
+        SavesLate(&RESET_RETRY_LANDS).save(user).await
+    }
+}
+
+fn resetting_again() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.reset_passwords = true,
+        |provider| provider.reset_user_passwords_using(ResetLateThenAtOnce),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// A reset that goes through after one was stopped took away all a saved
+// password does: a late write of the stopped one after it is said as a
+// change, which proves no address, and leaves the identity providers linked
+// since.
+#[laravel::test(app = resetting_again)]
+async fn a_late_write_after_a_reset_that_went_through_is_said_as_a_change(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 2")
+        .post("/reset-password", reset_form("a second choice of password"))
+        .await
+        .assert_ok();
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ('linked', {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    land(&RESET_RETRY_LANDS, id).await?;
+    Browser::new(&app, "Browser 3")
+        .sign_in(EMAIL, NEW_PASSWORD)
+        .await
+        .assert_ok();
+
+    assert_eq!(logged_times("password_reset").await?, 1);
+    assert_eq!(logged_times("password_changed").await?, 1);
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(1));
+
+    Ok(())
+}
+
+/// `PASSWORD` hashed with 5 rounds, which the tests don't use, so signing in
+/// with it stores a new hash.
+const PASSWORD_TO_REHASH: &str = "$2y$05$ZAWCLSs9wjBx44htKHzfQewr0.cEXdmVWlEdABc1wfT1QyhFSI/jG";
+
+static REHASH_LANDS: Notify = Notify::const_new();
+
+fn resetting_late_to_rehash() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.reset_passwords = true,
+        |provider| provider.reset_user_passwords_using(SavesLate(&REHASH_LANDS)),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// Signing in stores a new hash of a password hashed with other rounds: the
+// same password, not a change, so it doesn't run a marked account's second
+// pass.
+#[laravel::test(app = resetting_late_to_rehash)]
+async fn a_password_hashed_again_as_it_signs_in_doesnt_settle_a_mark(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    db::query!("UPDATE users SET password = {PASSWORD_TO_REHASH} WHERE id = {id}")
+        .update()
+        .await?;
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let stored = db::query!("SELECT password FROM users WHERE id = {id}")
+        .scalar::<String>()
+        .await?;
+    assert_ne!(stored.as_deref(), Some(PASSWORD_TO_REHASH));
+    assert!(browser.signed_in().await);
+    assert_eq!(logged_times("password_reset").await?, 0);
+
+    Ok(())
+}

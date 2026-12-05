@@ -77,13 +77,44 @@ struct Mark {
     /// For a reset, the fingerprint of the address its link went to.
     #[serde(default)]
     proven: Option<String>,
+    /// When it goes, as a Unix time: kept as it was first set, whatever is
+    /// added to it later.
+    #[serde(default)]
+    expires_at: i64,
+}
+
+/// The account's mark, unless it has run out: a store that keeps it longer
+/// than it was meant to last doesn't make it last.
+async fn held(account: &Account) -> laravel::Result<Option<Mark>> {
+    Ok(cache::get::<Mark>(&key(account))
+        .await?
+        .filter(|mark| mark.expires_at > crate::login::unix_now()))
+}
+
+impl Mark {
+    /// Keep it until it was first meant to go.
+    async fn keep(self, account: &Account) -> laravel::Result<()> {
+        let left = self.expires_at - crate::login::unix_now();
+        if left <= 0 {
+            return cache::forget(&key(account)).await.map(drop);
+        }
+
+        cache::put(
+            &key(account),
+            &self,
+            Duration::from_secs(left.unsigned_abs()),
+        )
+        .await
+    }
 }
 
 /// Mark the account: its password, `before` until now, may still change. A
 /// reset's `proven` is the address its link went to. Run under the lock on
-/// the user, it adds to a mark the account has: the oldest hash stays, so a
-/// write of either action still counts, and a reset's stays a reset, so its
-/// identity providers still go.
+/// the user, it adds to a mark the account has: the oldest hash and the
+/// first expiry stay, so a write of either action still counts and the mark
+/// still goes when it would have, and a reset's stays a reset, so its
+/// identity providers still go. A change after it means the reset's link no
+/// longer proves the address.
 pub(crate) async fn mark(
     account: &Account,
     before: &str,
@@ -94,30 +125,58 @@ pub(crate) async fn mark(
         before: fingerprint(before),
         via,
         proven: proven.filter(|_| via == Via::Reset).map(fingerprint),
+        expires_at: crate::login::unix_now()
+            + i64::try_from(keep_for().as_secs()).unwrap_or(i64::MAX / 2),
     };
 
-    if let Some(held) = cache::get::<Mark>(&key(account)).await? {
+    if let Some(held) = held(account).await? {
         mark.before = held.before;
-        if held.via == Via::Reset && via != Via::Reset {
-            mark.via = held.via;
-            mark.proven = held.proven;
+        mark.expires_at = held.expires_at;
+        if held.via == Via::Reset {
+            mark.via = Via::Reset;
         }
     }
 
-    cache::put(&key(account), mark, keep_for()).await
+    mark.keep(account).await
 }
 
 /// Point the account's mark, if it has one, at the hash a reset or change
 /// that went through just saved, under the lock on the user: it took away
 /// all a saved password does, so only a late write of the action stopped
-/// before it, which would replace that hash, still counts.
+/// before it, which would replace that hash, still counts, and that's said
+/// as a change: nothing proves an address any more, and the identity
+/// providers linked since the reset that went through stay.
 pub(crate) async fn settled_by(account: &Account, saved: &str) -> laravel::Result<()> {
-    let Some(mut mark) = cache::get::<Mark>(&key(account)).await? else {
+    let Some(mut mark) = held(account).await? else {
         return Ok(());
     };
     mark.before = fingerprint(saved);
+    mark.via = Via::Change;
+    mark.proven = None;
 
-    cache::put(&key(account), mark, keep_for()).await
+    mark.keep(account).await
+}
+
+/// Point the account's mark, if it's on the hash `from`, at `to`: the same
+/// password hashed again as it signed in, which isn't a change. Under the
+/// lock on the user.
+pub(crate) async fn rehashed(account: &Account, from: &str, to: &str) -> laravel::Result<()> {
+    if !marked(account).await? {
+        return Ok(());
+    }
+
+    sessions::holding(account, || async {
+        let Some(mut mark) = held(account).await? else {
+            return Ok(());
+        };
+        if mark.before != fingerprint(from) {
+            return Ok(());
+        }
+        mark.before = fingerprint(to);
+
+        mark.keep(account).await
+    })
+    .await
 }
 
 /// Whether the account is marked, the one read a signed-in user's every
@@ -143,7 +202,7 @@ where
     P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let Some(mark) = cache::get::<Mark>(&key(account)).await? else {
+    let Some(mark) = held(account).await? else {
         return Ok(None);
     };
     if fingerprint(&hash_of(user)) == mark.before {
@@ -151,7 +210,7 @@ where
     }
 
     let settled = sessions::holding(account, || async {
-        let Some(mark) = cache::get::<Mark>(&key(account)).await? else {
+        let Some(mark) = held(account).await? else {
             return Ok(None);
         };
         let Some(stored) = users.find(&user.auth_id()).await? else {
@@ -202,12 +261,11 @@ where
             let address = super::address_of(&saved)
                 .await?
                 .map(|address| fingerprint(&address));
-            let reset = events::dispatch(events::PasswordReset { user: saved });
 
             if address.is_some() && address == mark.proven {
-                reset.await?;
+                events::dispatch(events::PasswordReset::new(saved)).await?;
             } else {
-                crate::notifications::with_address_unproven(reset).await?;
+                events::dispatch(events::PasswordReset::unproven(saved)).await?;
             }
         }
         Via::Change => events::dispatch(events::PasswordChanged { user: saved }).await?,

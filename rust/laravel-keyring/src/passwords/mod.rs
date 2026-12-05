@@ -706,10 +706,7 @@ where
 
     failures.into_result()?;
 
-    events::dispatch(events::PasswordReset {
-        user: saved.clone(),
-    })
-    .await?;
+    events::dispatch(events::PasswordReset::new(saved.clone())).await?;
 
     Ok(Reset::Done(saved))
 }

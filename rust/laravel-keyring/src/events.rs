@@ -630,10 +630,34 @@ pub struct PasswordChanged<U> {
 }
 
 /// The password was reset from a reset link. Laravel for Rust has no
-/// `PasswordReset` of Laravel's own to dispatch beside it.
+/// `PasswordReset` of Laravel's own to dispatch beside it. Made with
+/// [`new`](Self::new).
 #[derive(Clone)]
 pub struct PasswordReset<U> {
     pub user: U,
+    /// Whether the account still has the address the link went to, so the
+    /// reset proves it: not when Keyring says a reset stopped early only
+    /// once the account had moved to another address.
+    pub(crate) address_proven: bool,
+}
+
+impl<U> PasswordReset<U> {
+    /// A reset of `user`'s password, from a link sent to the address they
+    /// have.
+    pub fn new(user: U) -> Self {
+        Self {
+            user,
+            address_proven: true,
+        }
+    }
+
+    /// A reset whose link went to an address the account no longer has.
+    pub(crate) fn unproven(user: U) -> Self {
+        Self {
+            user,
+            address_proven: false,
+        }
+    }
 }
 
 /// A password reset's or change's action was stopped early, at its deadline
