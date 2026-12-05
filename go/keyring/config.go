@@ -156,6 +156,13 @@ type Config struct {
 	// wherever it's put. Nil is APP_URL. Never the request's Host header,
 	// which whoever sent the request chose.
 	LinkRoot func(ctx context.Context) string
+	// ClientIP is the visitor's IP address, for an application that works
+	// it out itself, such as from a header its host sets that Laravel for
+	// Go's trusted proxies can't read. Keyring goes by it everywhere it
+	// reads an address: the rate limits keyed by address, the sessions
+	// list, the devices, the security log and the security emails. Nil
+	// takes r.IP(), as does "" from the function.
+	ClientIP func(r *web.Request) string
 	// SupportContact is where users can reach the application about their
 	// account, a page's URL or an email address, as the PHP package's
 	// support_contact. Keyring's security emails end with "if this wasn't

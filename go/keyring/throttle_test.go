@@ -12,6 +12,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/web"
 
 	keyring "keyringauth.com/go"
 )
@@ -611,4 +612,26 @@ func TestAHeldNameNobodyHasIsRefusedWithoutLookingAtThePassword(t *testing.T) {
 	if failed != 3 || lockouts != 1 {
 		t.Errorf("FactorFailed %d and Lockout %d times, want 3 and 1", failed, lockouts)
 	}
+}
+
+// fromFlyClientIP reads the visitor's address from the header Fly sets,
+// as an application whose proxies Laravel for Go can't trust that way does.
+func fromFlyClientIP(cfg *keyring.Config) {
+	cfg.ClientIP = func(r *web.Request) string { return r.Header.Get("Fly-Client-IP") }
+}
+
+func TestTheLimitForAnAddressGoesByTheClientIPTheApplicationWorksOut(t *testing.T) {
+	client := newApp(t, quick(tight, fromFlyClientIP))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	from := func(ip string) *laraveltest.Client {
+		return browser(client, "Browser 1").WithHeader("Fly-Client-IP", ip)
+	}
+
+	for range 3 {
+		signIn(from("198.51.100.7"), "taylor@example.test", wrong).AssertStatus(422)
+	}
+
+	signIn(from("198.51.100.7"), "taylor@example.test", wrong).AssertStatus(429)
+	signIn(from("203.0.113.9"), "taylor@example.test", wrong).AssertStatus(422)
 }

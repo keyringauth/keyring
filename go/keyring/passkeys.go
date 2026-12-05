@@ -323,7 +323,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 	// Only the address's limit counts a passkey alone, as the PHP package's
 	// Throttle::limitsFor() for an attempt that doesn't know its account
 	// yet: nothing is ever refused for the account here.
-	limits := ipLimits(factor, r.IP(), k.config.Limits)
+	limits := ipLimits(factor, clientIP(r), k.config.Limits)
 
 	// Who the key is, once it names someone who can be loaded, and whether
 	// it answered with a count that didn't go up. A failure before then is

@@ -356,7 +356,7 @@ func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error)
 
 		return event.Dispatch(r, FactorFailed[U]{Factor: factor, Purpose: purposeLogin, Identifying: true})
 	}
-	throttled, err := throttle(r, ipLimits(factor, r.IP(), k.config.Limits), k.config.Limits, check, onFailed)
+	throttled, err := throttle(r, ipLimits(factor, clientIP(r), k.config.Limits), k.config.Limits, check, onFailed)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +440,7 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 	if slices.Contains(factor.IdentifiedBy, k.config.Username) {
 		typed = normalizeUsername(stringField(input, k.config.Username))
 	}
-	limits := ipLimits(key, r.IP(), k.config.Limits)
+	limits := ipLimits(key, clientIP(r), k.config.Limits)
 	if typed != "" {
 		found, err := k.users.FindForLogin(r, typed)
 		if err != nil {
@@ -465,7 +465,7 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 		if err != nil {
 			return signInResult[U]{}, err
 		}
-		limits = factorLimits(k.config.Limits, k.config.Features.Devices, key, typed, r.IP(), owner, known, cleared)
+		limits = factorLimits(k.config.Limits, k.config.Features.Devices, key, typed, clientIP(r), owner, known, cleared)
 	}
 
 	// Who the factor found, once they may be signed in here, for a failure

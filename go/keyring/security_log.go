@@ -578,7 +578,19 @@ func visitorOf(ctx context.Context) visitor {
 }
 
 func visitorFrom(r *web.Request) visitor {
-	return visitor{ip: recordedIP(r), realIP: r.IP(), userAgent: storedUserAgent(r.Header.Get("User-Agent"))}
+	ip := clientIP(r)
+
+	return visitor{ip: nullable(ip), realIP: ip, userAgent: storedUserAgent(r.Header.Get("User-Agent"))}
+}
+
+// clientIP is the visitor's IP address as Keyring goes by it: what
+// Config.ClientIP gave when the request was noted, or r.IP().
+func clientIP(r *web.Request) string {
+	if noted, ok := r.Value(visitorKey{}).(visitor); ok {
+		return noted.realIP
+	}
+
+	return r.IP()
 }
 
 // noteRequest notes the request the security log is written in, for every
@@ -590,11 +602,20 @@ func visitorFrom(r *web.Request) visitor {
 // group's and any other: two entries one request writes share its ID, an
 // entry written in a db.Transaction the request opened keeps its address
 // and browser, and refusals that name nobody are counted per address.
-type noteRequest struct{}
+type noteRequest struct {
+	// clientIP is Config.ClientIP, or nil.
+	clientIP func(r *web.Request) string
+}
 
 // Handle notes the request and runs the rest of it.
-func (noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
-	ctx := context.WithValue(r.Context(), visitorKey{}, visitorFrom(r))
+func (n noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
+	noted := visitorFrom(r)
+	if n.clientIP != nil {
+		if ip := n.clientIP(r); ip != "" {
+			noted.ip, noted.realIP = nullable(ip), ip
+		}
+	}
+	ctx := context.WithValue(r.Context(), visitorKey{}, noted)
 	ctx = log.WithHidden(ctx, requestIDKey, str.UUID())
 	// Somewhere to keep where the request comes from, so the locator is
 	// asked once whoever asks first.

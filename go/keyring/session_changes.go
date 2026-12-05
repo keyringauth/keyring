@@ -136,7 +136,7 @@ func (limitForms[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
 
-	limit, by := k.config.Limits.GuestForms, r.IP()
+	limit, by := k.config.Limits.GuestForms, clientIP(r)
 	if user != nil {
 		limit, by = k.config.Limits.Forms, accountOf(k.config, user).key()
 	}
@@ -159,7 +159,7 @@ func (limitPages[U]) Handle(r *web.Request, next web.Next) *web.Response {
 		return next(r)
 	}
 
-	return throttleRequest(r, next, pagesLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(pagesLimiter, r.IP()), max: int64(k.config.Limits.Pages)}})
+	return throttleRequest(r, next, pagesLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(pagesLimiter, clientIP(r)), max: int64(k.config.Limits.Pages)}})
 }
 
 // limitLoginOptions is the PHP package's keyring-login-options limiter on
@@ -174,7 +174,7 @@ func (limitLoginOptions[U]) Handle(r *web.Request, next web.Next) *web.Response 
 		return next(r)
 	}
 
-	return throttleRequest(r, next, loginOptionsLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(loginOptionsLimiter, r.IP()), max: int64(k.config.Limits.LoginOptions)}})
+	return throttleRequest(r, next, loginOptionsLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(loginOptionsLimiter, clientIP(r)), max: int64(k.config.Limits.LoginOptions)}})
 }
 
 // sessionChangeLimits are the limits the request counts against, as the

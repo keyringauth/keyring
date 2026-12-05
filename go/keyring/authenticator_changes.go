@@ -1029,7 +1029,7 @@ func (k *Keyring[U]) factorCheck(r *web.Request, user *U, checking *attempt, fac
 	if err != nil {
 		return nil, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, r.IP(), owner, &shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, &shown, known, cleared)
 
 	var proof *verification
 	check := func() (bool, error) {

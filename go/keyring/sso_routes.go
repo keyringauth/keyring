@@ -360,7 +360,7 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 		return signInResult[U]{}, err
 	}
 
-	limits := ipLimits(factor, r.IP(), k.config.Limits)
+	limits := ipLimits(factor, clientIP(r), k.config.Limits)
 
 	var identified *U
 	var link *authenticator

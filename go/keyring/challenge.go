@@ -439,7 +439,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	if err != nil {
 		return answered{}, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, r.IP(), owner, shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, shown, known, cleared)
 
 	// Whether a step of the pipeline refused a right answer: refused as a
 	// wrong one, without saying the factor failed.

@@ -222,7 +222,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 	if err != nil {
 		return signInResult[U]{}, err
 	}
-	limits := factorLimits(k.config.Limits, k.config.Features.Devices, factor, username, r.IP(), owner, known, cleared)
+	limits := factorLimits(k.config.Limits, k.config.Features.Devices, factor, username, clientIP(r), owner, known, cleared)
 
 	// Who the attempt is for: an account the name found that has a
 	// password, as the PHP package's Password::identify() finds nobody for
