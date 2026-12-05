@@ -404,6 +404,18 @@ class UserKeyring
     }
 
     /**
+     * The keyring as it would be without the password. without() goes by
+     * ID, and the password has none, nor does an email sign-in's code.
+     */
+    public function withoutPassword(): static
+    {
+        $keyring = clone $this;
+        $keyring->authenticators = $this->all()->reject(fn (Authenticator $other) => $other->factor === Password::KEY)->values();
+
+        return $keyring;
+    }
+
+    /**
      * Whether any authenticator can start a login on its own.
      */
     public function canSignIn(): bool

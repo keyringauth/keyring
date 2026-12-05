@@ -12,6 +12,7 @@ use Keyring\Contracts\PrimaryFactor;
 use Keyring\Events\FactorFailed;
 use Keyring\Events\FactorVerified;
 use Keyring\Events\Lockout;
+use Keyring\Factors\EmailCode;
 use Keyring\KeyringManager;
 use Keyring\Login\Attempt;
 use Keyring\Login\AttemptStore;
@@ -114,7 +115,7 @@ class VerifyFactor
     {
         $authenticator = $factor->identify($request);
 
-        if ($authenticator === null || $this->maySignIn($authenticator->authenticatable)) {
+        if ($authenticator === null || $this->maySignIn($authenticator->authenticatable, $factor instanceof EmailCode)) {
             return $authenticator;
         }
 
@@ -124,11 +125,13 @@ class VerifyFactor
     }
 
     /**
-     * Whether whoever the factor found can be signed in here.
+     * Whether whoever the factor found can be signed in here. A code sent to
+     * the address proves it, so it may sign in an account nobody verified
+     * yet, when that account has no password (KeyringManager::allowsSignIn()).
      */
-    protected function maySignIn(mixed $user): bool
+    protected function maySignIn(mixed $user, bool $provesAddress = false): bool
     {
-        return $user instanceof Authenticatable && $user instanceof Model && $this->keyring->belongsToGuard($user) && $this->keyring->allowsSignIn($user);
+        return $user instanceof Authenticatable && $user instanceof Model && $this->keyring->belongsToGuard($user) && $this->keyring->allowsSignIn($user, $provesAddress);
     }
 
     /**

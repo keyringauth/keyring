@@ -10,6 +10,7 @@ use Keyring\Http\Controllers\AuthenticatorController;
 use Keyring\Http\Controllers\ChallengeController;
 use Keyring\Http\Controllers\DeviceController;
 use Keyring\Http\Controllers\EmailChangeController;
+use Keyring\Http\Controllers\EmailSignInController;
 use Keyring\Http\Controllers\EmailVerificationController;
 use Keyring\Http\Controllers\ImpersonationController;
 use Keyring\Http\Controllers\PasswordController;
@@ -18,6 +19,8 @@ use Keyring\Http\Controllers\RegisteredUserController;
 use Keyring\Http\Controllers\SessionController;
 use Keyring\Http\Controllers\SignInLinkController;
 use Keyring\Http\Controllers\SingleSignOnController;
+use Keyring\Http\Middleware\RequireEmailSignIn;
+use Keyring\Http\Middleware\RequirePasswords;
 use Keyring\Http\Middleware\RequireSignInLinks;
 use Keyring\Http\Middleware\ValidatePostedSignature;
 
@@ -61,11 +64,14 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
         Route::post('/register', [RegisteredUserController::class, 'store'])->middleware('keyring.throttle')->name('register.store');
     }
 
+    // A 404 while the app has no password factor (RequirePasswords).
     if (Features::enabled(Features::resetPasswords())) {
-        Route::get('/forgot-password', [PasswordResetController::class, 'create'])->name('password.request');
-        Route::post('/forgot-password', [PasswordResetController::class, 'store'])->middleware('keyring.throttle')->name('password.email');
-        Route::get('/reset-password/{token}', [PasswordResetController::class, 'edit'])->name('password.reset');
-        Route::post('/reset-password', [PasswordResetController::class, 'update'])->middleware('keyring.throttle')->name('password.update');
+        Route::middleware(RequirePasswords::class)->group(function () {
+            Route::get('/forgot-password', [PasswordResetController::class, 'create'])->name('password.request');
+            Route::post('/forgot-password', [PasswordResetController::class, 'store'])->middleware('keyring.throttle')->name('password.email');
+            Route::get('/reset-password/{token}', [PasswordResetController::class, 'edit'])->name('password.reset');
+            Route::post('/reset-password', [PasswordResetController::class, 'update'])->middleware('keyring.throttle')->name('password.update');
+        });
     }
 
     Route::get('/login', [AuthenticatedSessionController::class, 'create'])->name('login');
@@ -81,6 +87,14 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
         ->middleware(RequireSignInLinks::class)
         ->block()
         ->name('keyring.login.link.store');
+
+    // Sign in with a code emailed to the address (EmailCode::asSignIn()):
+    // ask for one, then type it. A 404 unless the factor signs in. Ahead of
+    // /login/{factor}, which would take the second.
+    Route::middleware(RequireEmailSignIn::class)->group(function () {
+        Route::post('/login/email-code/send', [EmailSignInController::class, 'send'])->block()->name('keyring.login.email.send');
+        Route::post('/login/email-code', [EmailSignInController::class, 'store'])->block()->name('keyring.login.email');
+    });
 
     // Sign in with another primary factor, like a passkey: /login/passkey
     Route::get('/login/{factor}/options', [AuthenticatedSessionController::class, 'options'])
@@ -144,7 +158,10 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
         }
 
         if (Features::enabled(Features::updatePasswords())) {
-            Route::put('/user/password', [PasswordController::class, 'update'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('user-password.update');
+            Route::middleware(RequirePasswords::class)->group(function () {
+                Route::put('/user/password', [PasswordController::class, 'update'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('user-password.update');
+                Route::delete('/user/password', [PasswordController::class, 'destroy'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('user-password.destroy');
+            });
         }
 
         if (Features::enabled(Features::emailChanges())) {

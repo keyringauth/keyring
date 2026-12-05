@@ -446,6 +446,26 @@ class Throttle
     }
 
     /**
+     * Count a code about to be sent to sign in with (EmailCode::asSignIn()),
+     * against the address it was asked for, as typed, whether or not it has
+     * an account, so the limit can't tell which. Browsers that signed in to
+     * the account before share a bucket of their own, as for a sign in's
+     * codes, so someone asking for codes elsewhere can't use up the owner's.
+     * Over the limit, a 429 on the username field.
+     *
+     * @throws ValidationException
+     */
+    public function sendingSignIn(string $factor, string $address, (Authenticatable&Model)|null $user, Request $request): void
+    {
+        $known = $user !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $this->accountOf($user)));
+        $key = 'keyring-send:'.sha1($factor.'|sign-in|'.$address.($known ? '|known' : ''));
+
+        if ($this->limiter->hit($key, Duration::seconds(config('keyring.limits.codes_per'))) > (int) config('keyring.limits.codes')) {
+            throw static::exception($this->keyring->username(), $this->limiter->availableIn($key));
+        }
+    }
+
+    /**
      * Whether the browser can show it finished a sign in to the user since
      * their browsers were last forgotten: a known device, or with devices
      * off, the proof a sign in gave it.

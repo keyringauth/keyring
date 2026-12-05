@@ -38,6 +38,7 @@ class SendSecurityNotifications
             Events\UnrecordedDeviceSignedIn::class => 'unrecordedDevice',
             Events\PasswordChanged::class => 'passwordChanged',
             Events\PasswordReset::class => 'passwordReset',
+            Events\PasswordRemoved::class => 'passwordRemoved',
             Events\AuthenticatorAdded::class => 'authenticatorAdded',
             Events\AuthenticatorRemoved::class => 'authenticatorRemoved',
             Events\FactorFailed::class => 'factorFailed',
@@ -77,6 +78,11 @@ class SendSecurityNotifications
     public function passwordReset(Events\PasswordReset $event): void
     {
         $this->send($event->user, 'password_changed', addressProven: true);
+    }
+
+    public function passwordRemoved(Events\PasswordRemoved $event): void
+    {
+        $this->send($event->user, 'password_removed');
     }
 
     public function authenticatorAdded(Events\AuthenticatorAdded $event): void

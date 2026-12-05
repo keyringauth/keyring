@@ -193,6 +193,8 @@
         "keyring.impersonation.destroy": "POST|DELETE /impersonate",
         "keyring.impersonation.store": "POST /impersonate/{user}",
         "keyring.login.challenge": "GET /login/challenge/{factor?}",
+        "keyring.login.email": "POST /login/email-code",
+        "keyring.login.email.send": "POST /login/email-code/send",
         "keyring.login.factor": "POST /login/{factor}",
         "keyring.login.link": "GET /login/challenge/email-code/link",
         "keyring.login.link.store": "POST /login/challenge/email-code/link",
@@ -214,6 +216,7 @@
         "password.update": "POST /reset-password",
         "register": "GET /register",
         "register.store": "POST /register",
+        "user-password.destroy": "DELETE /user/password",
         "user-password.update": "PUT /user/password",
         "verification.notice": "GET /email/verify",
         "verification.send": "POST /email/verification-notification",
@@ -244,6 +247,7 @@
     "emails": [
         "new_device",
         "password_changed",
+        "password_removed",
         "authenticator_added",
         "authenticator_removed",
         "second_factor_failed",
@@ -264,10 +268,12 @@
         "activity(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, int $limit = 25): Illuminate\\Support\\Collection",
         "allowEnrollmentWhen(Closure $callback): static",
         "allowImpersonationWhen(Closure $callback): static",
+        "allowPasswordsWhen(Closure $callback): static",
         "allowSignInWhen(Closure $callback): static",
         "allowsEnrollment(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
         "allowsImpersonation(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $impersonator, Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
-        "allowsSignIn(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
+        "allowsPassword(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
+        "allowsSignIn(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, bool $provesAddress = false): bool",
         "attempt(Illuminate\\Http\\Request $request, string $factor = Keyring\\Factors\\Password::KEY): Symfony\\Component\\HttpFoundation\\Response",
         "authenticatorModel(): string",
         "belongsToGuard(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
@@ -289,6 +295,7 @@
         "guard(): Illuminate\\Contracts\\Auth\\StatefulGuard",
         "hasFactor(string $key): bool",
         "hasNotification(string $type): bool",
+        "hasPassword(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
         "hidesRegisteredAddresses(): bool",
         "impersonate(Illuminate\\Http\\Request $request, Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): void",
         "impersonating(?Illuminate\\Http\\Request $request = null): bool",
@@ -317,6 +324,7 @@
         "requirementFor(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Login\\Attempt $attempt, bool $reachable = false): Keyring\\Login\\Requirement",
         "requiresPasswordChange(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
         "resetUserPasswordsUsing(string $action): static",
+        "resetsPasswords(): bool",
         "respondWith(string $contract, Closure|string $implementation): static",
         "response(string $contract, mixed ...$with): Illuminate\\Contracts\\Support\\Responsable",
         "result(?string $key = null, mixed $default = null): mixed",
@@ -364,18 +372,21 @@
         "unregistered(): array",
         "usefulFor(Keyring\\Login\\Requirement $requirement, array $verifications, ?Keyring\\Enums\\Purpose $purpose = null): Illuminate\\Support\\Collection",
         "without(Keyring\\Models\\Authenticator ...$authenticators): static",
-        "withoutFallbacks(): static"
+        "withoutFallbacks(): static",
+        "withoutPassword(): static"
     ],
     "authenticator_changes": [
         "add(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor, Keyring\\Models\\Authenticator $authenticator, ?Illuminate\\Http\\Request $request = null, bool $ignoreFreeze = false, bool $passwordConfirmed = false): ?array",
         "confirmPassword(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor, Illuminate\\Http\\Request $request, ?string $password): void",
         "ensureMayAdd(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor): void",
+        "ensurePasswordMayGo(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
         "find(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id): Keyring\\Models\\Authenticator",
         "forceRemove(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id): array",
         "forceRemoveAll(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): array",
         "forceRemoveFactor(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $factor): array",
         "frozen(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): ?Keyring\\Changes\\Freeze",
         "needsPassword(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor): bool",
+        "passwordRemoved(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, bool $destructive): void",
         "remove(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id, ?string $password = null, bool $ignoreFreeze = false): Keyring\\Models\\Authenticator",
         "update(Keyring\\Models\\Authenticator $authenticator, array $changes, bool $ignoreFreeze = false): void"
     ],
@@ -668,6 +679,13 @@
             "user"
         ],
         "Keyring\\Events\\PasswordChanged": [
+            "user"
+        ],
+        "Keyring\\Events\\PasswordRemovalRefused": [
+            "reason",
+            "user"
+        ],
+        "Keyring\\Events\\PasswordRemoved": [
             "user"
         ],
         "Keyring\\Events\\PasswordReset": [

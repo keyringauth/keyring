@@ -11,10 +11,12 @@ use Keyring\Contracts\DiscoverableFactor;
 use Keyring\Contracts\Responses\LogoutResponse;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\LoggedOut;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
 use Keyring\KeyringManager;
+use Keyring\Login\EmailSignIns;
 use Keyring\Login\SignIn;
 use Keyring\Sessions\Sessions;
 
@@ -29,11 +31,38 @@ class AuthenticatedSessionController
     public function create(Request $request): mixed
     {
         return $this->keyring->render('login', [
-            'canResetPassword' => Route::has('password.request'),
+            'canResetPassword' => $this->keyring->resetsPasswords(),
             'canRegister' => Route::has('register'),
+            'canSignInWithPassword' => $this->keyring->hasFactor(Password::KEY),
+            'emailSignIn' => $this->emailSignIn(),
             'status' => $this->statusMessage($request),
             'providers' => $this->providers(),
         ]);
+    }
+
+    /**
+     * While codes sent to the address sign in (EmailCode::asSignIn()): how
+     * long they are, and whether this browser has asked for one, with when
+     * it stops working. The same for an address with an account and one
+     * without, since the browser asked for both alike. Null otherwise.
+     *
+     * @return array{length: int, sent: bool, expiresAt: ?string}|null
+     */
+    protected function emailSignIn(): ?array
+    {
+        $factor = $this->keyring->hasFactor(EmailCode::KEY) ? $this->keyring->factor(EmailCode::KEY) : null;
+
+        if (! $factor instanceof EmailCode || ! $factor->signsIn()) {
+            return null;
+        }
+
+        $pending = app(EmailSignIns::class)->current();
+
+        return [
+            'length' => $factor->length(),
+            'sent' => $pending !== null,
+            'expiresAt' => $pending === null ? null : date(DATE_ATOM, $pending['code_expires_at']),
+        ];
     }
 
     /**

@@ -50,6 +50,9 @@ enum SessionEndReason: string
     /** The password was reset from a reset link. */
     case PasswordReset = 'password_reset';
 
+    /** The password was removed, by the user or with PasswordChanges::forceRemove(). */
+    case PasswordRemoved = 'password_removed';
+
     /** The email address changed, and the other sessions signed out. */
     case EmailChanged = 'email_changed';
 

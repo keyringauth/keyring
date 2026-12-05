@@ -10,6 +10,7 @@ use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Keyring\Events\PasswordChangeRequired;
+use Keyring\Facades\Keyring;
 use Keyring\Models\PasswordHold;
 
 /**
@@ -46,9 +47,11 @@ class PasswordHolds
      */
     public function place(Authenticatable&Model $user, ?string $reason = null): bool
     {
-        if (blank($password = $user->getAuthPassword())) {
+        if (! Keyring::hasPassword($user)) {
             return false;
         }
+
+        $password = $user->getAuthPassword();
 
         // This request's session may just have been told there was none.
         $this->session->forget(static::CLEAR);
@@ -78,7 +81,7 @@ class PasswordHolds
 
     public function holds(Authenticatable&Model $user): bool
     {
-        return filled($user->getAuthPassword()) && PasswordHold::migrated(fn () => $this->query($user)->exists());
+        return Keyring::hasPassword($user) && PasswordHold::migrated(fn () => $this->query($user)->exists());
     }
 
     /**
