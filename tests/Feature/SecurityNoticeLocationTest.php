@@ -149,6 +149,19 @@ it('leaves out the IP address the app keeps none of, as it does everywhere else'
         ->and(renderedMail($notice->toMail($this->user))['text'])->not->toContain('IP address')->toContain('Location: United Kingdom');
 });
 
+it('names a country in English from Keyring\'s own table, the one every port shares', function (string $code, string $name) {
+    expect(new NewDevice(when: 'now', location: ['country' => $code])->place())->toBe($name);
+})->with([
+    'GB' => ['GB', 'United Kingdom'],
+    'US' => ['US', 'United States'],
+    'a code in lowercase' => ['gb', 'United Kingdom'],
+    'North Macedonia, which older ICU calls Macedonia' => ['MK', 'North Macedonia'],
+    'Eswatini, which older ICU calls Swaziland' => ['SZ', 'Eswatini'],
+    'Türkiye, which older ICU calls Turkey' => ['TR', 'Türkiye'],
+    'Kosovo, which has no ISO code of its own' => ['XK', 'Kosovo'],
+    'a code nobody knows' => ['QQ', 'QQ'],
+]);
+
 it('names the country in the language the email is in', function () {
     app()->setLocale('nl');
 

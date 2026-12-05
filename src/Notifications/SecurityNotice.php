@@ -12,6 +12,7 @@ use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Lang;
+use Keyring\Support\CountryNames;
 use Keyring\Support\MailText;
 use Locale;
 
@@ -75,8 +76,8 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
      * Where the request came from, as the email says it: "near Leeds,
      * United Kingdom", or "United Kingdom" when the country is all the
      * locator knew, or null. An IP address only places someone roughly, so a
-     * town is "near". A country code is named in the app's language, which
-     * needs ext-intl: without it the email shows the code.
+     * town is "near". A country code is named in the app's language: in
+     * English from Keyring's own table, and in another with ext-intl.
      */
     public function place(): ?string
     {
@@ -110,16 +111,23 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
 
     /**
      * A two-letter country code's name in the app's language ("GB" is
-     * "United Kingdom"), when ext-intl knows it. Anything else, and every
-     * code without ext-intl, is shown as the locator gave it.
+     * "United Kingdom"). English comes from Keyring's own table, the one
+     * the Rust crate and the Go module name countries with, so every port
+     * and every host's ICU says the same. Another language needs ext-intl,
+     * and without it gets the English name. A code neither knows, and
+     * anything that isn't a code, is shown as the locator gave it.
      */
     protected function countryName(string $country): string
     {
-        if (! extension_loaded('intl') || preg_match('/^[A-Za-z]{2}$/', $country) !== 1) {
+        if (preg_match('/^[A-Za-z]{2}$/', $country) !== 1) {
             return $country;
         }
 
-        return Locale::getDisplayRegion('-'.$country, app()->getLocale()) ?: $country;
+        $locale = app()->getLocale();
+
+        return extension_loaded('intl') && preg_match('/^en($|[_-])/i', $locale) !== 1
+            ? (Locale::getDisplayRegion('-'.$country, $locale) ?: $country)
+            : CountryNames::ENGLISH[strtoupper($country)] ?? $country;
     }
 
     abstract public function subject(): string;
