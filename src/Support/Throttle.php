@@ -17,6 +17,8 @@ use Illuminate\Validation\ValidationException;
 use Keyring\Contracts\Factor;
 use Keyring\Contracts\PrimaryFactor;
 use Keyring\Devices\DeviceManager;
+use Keyring\Enums\RefusalReason;
+use Keyring\Exceptions\Refused;
 use Keyring\Features;
 use Keyring\KeyringManager;
 use Keyring\Login\Attempt;
@@ -483,9 +485,9 @@ class Throttle
      */
     public static function exception(string $field, int $seconds): ValidationException
     {
-        return ValidationException::withMessages([
+        return Refused::because(RefusalReason::Throttled, [
             $field => __('auth.throttle', ['seconds' => $seconds, 'minutes' => (int) ceil($seconds / 60)]),
-        ])->status(429);
+        ], 429);
     }
 
     /**
@@ -502,9 +504,9 @@ class Throttle
             return static::exception($field, $retryAfter);
         }
 
-        $locked = $factor instanceof PrimaryFactor && $factor->startsLogin() ? 'keyring::keyring.locked' : 'keyring::keyring.factor_locked';
-
-        return ValidationException::withMessages([$field => __($locked)])->status(429);
+        return $factor instanceof PrimaryFactor && $factor->startsLogin()
+            ? Refused::because(RefusalReason::AccountLocked, [$field => __('keyring::keyring.locked')], 429)
+            : Refused::because(RefusalReason::FactorLocked, [$field => __('keyring::keyring.factor_locked')], 429);
     }
 
     /**

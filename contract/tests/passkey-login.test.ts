@@ -9,7 +9,7 @@ import { VirtualPasskey } from '../src/passkey'
 
 function expectRefused(answer: { status: number, body: any }) {
   expect(answer.status).toBe(422)
-  expect(answer.body).toEqual({ message: expect.any(String), errors: { credential: [expect.any(String)] } })
+  expect(answer.body).toEqual({ message: expect.any(String), errors: { credential: [expect.any(String)] }, reason: 'invalid_credentials' })
 }
 
 async function options(browser: Browser): Promise<{ challenge: string, rpId: string }> {

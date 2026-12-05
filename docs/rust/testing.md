@@ -22,7 +22,7 @@ Add the crate's `testing` feature to your dev-dependencies only. Cargo unifies i
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { version = "0.1", features = ["testing"] }
+laravel-keyring = { version = "0.2", features = ["testing"] }
 ```
 
 Refused checks take at least `timebox` (500 ms). `testing::instant_timebox(&app)` has them answer at once, where the PHP package's `InteractsWithKeyring` does it by itself:
@@ -160,7 +160,7 @@ let credential = key.register(&options);
 let answer = key.assert(&options);
 ```
 
-`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, `rsa(bits)` makes an RS256 key, and `rewind_counter()` makes it look cloned. `VirtualAuthenticator::eddsa()` makes Ed25519 keys, which the crate refuses, for testing that refusal.
+`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, `rsa(bits)` makes an RS256 key, `ml_dsa(level)` an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key (Keyring only takes one once `webauthn.algorithms` lists its algorithm), and `rewind_counter()` makes it look cloned. `VirtualAuthenticator::eddsa()` makes Ed25519 keys, which the crate refuses, for testing that refusal.
 
 ### Keys That Attest
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { KeyringRequestError } from '../src/http'
+import { KeyringRequestError, type RefusalReason } from '../src/http'
 import {
   challengeFlow,
   destination,
@@ -111,12 +111,34 @@ describe('request', () => {
     expect(fieldErrors(undefined)).toEqual({})
   })
 
+  test('says why Keyring refused, and nothing for an answer that worked', async () => {
+    server.reply('POST /login', [429, { message: 'Too many login attempts. Please try again in 60 seconds.', errors: { email: ['Too many login attempts. Please try again in 60 seconds.'] }, reason: 'throttled' }])
+
+    const refused = await request('POST', '/login', { email: 'taylor@example.com' })
+
+    expect(refused).toMatchObject({ ok: false, reason: 'throttled' })
+    expect(refused.error?.reason).toBe('throttled')
+
+    server.reply('POST /login', [200, { status: 'authenticated', redirect: '/dashboard', alerts: [] }])
+
+    expect((await request('POST', '/login', { email: 'taylor@example.com' })).reason).toBeNull()
+  })
+
+  test('passes on a reason a newer server sends that this package doesn\'t list', async () => {
+    server.reply('POST /login', [422, { message: 'Not now.', errors: { email: ['Not now.'] }, reason: 'paused' }])
+
+    const refused = await request('POST', '/login', { email: 'taylor@example.com' })
+    const reason: RefusalReason | null = refused.reason
+
+    expect(reason).toBe('paused')
+  })
+
   test('resolves to an answer for errors too, and throws when nothing answered', async () => {
     server.reply('POST /login', [422, { message: 'These credentials do not match.', errors: { email: ['These credentials do not match.'] } }])
 
     const answer = await request('POST', '/login', { email: 'taylor@example.com' })
 
-    expect(answer).toMatchObject({ ok: false, errors: { email: 'These credentials do not match.' }, message: 'These credentials do not match.', to: null })
+    expect(answer).toMatchObject({ ok: false, errors: { email: 'These credentials do not match.' }, message: 'These credentials do not match.', reason: null, to: null })
     expect(answer.error?.status).toBe(422)
 
     server.reply('GET /broken', () => Promise.reject(new TypeError('Failed to fetch')))
@@ -217,7 +239,7 @@ describe('submitForm', () => {
 
     const answer = await submitForm('POST', '/login', {}, { onError: (_, given) => (failed = given), onFinish: () => (finished = true) }, { ...state, setFormError: message => errors.push(message) })
 
-    expect(answer).toEqual({ ok: false, data: {}, errors: {}, message: 'Failed to fetch', error: null, to: null })
+    expect(answer).toEqual({ ok: false, data: {}, errors: {}, message: 'Failed to fetch', reason: null, error: null, to: null })
     expect(failed).toBe(answer)
     expect(errors).toEqual([null, 'Failed to fetch'])
     expect(state.changes.at(-1)).toEqual(['processing', false])

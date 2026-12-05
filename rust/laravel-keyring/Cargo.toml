@@ -1,6 +1,6 @@
 [package]
 name = "laravel-keyring"
-version = "0.1.0"
+version = "0.2.1"
 description = "Keyring for Laravel for Rust: passwords, passkeys and second factors, tracked sessions and step-up"
 edition.workspace = true
 rust-version.workspace = true
@@ -45,6 +45,7 @@ tracing.workspace = true
 rsa.workspace = true
 p256.workspace = true
 ed25519-dalek.workspace = true
+ml-dsa.workspace = true
 unicode-normalization.workspace = true
 regex.workspace = true
 # The system's randomness as a `rand_core` generator, which RSA's key

@@ -102,7 +102,7 @@ func (k *Keyring[U]) verifyConfirm(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if confirming == nil {
-		return k.expired(r, user, expiredMessage)
+		return k.expired(r, user, ReasonExpired, expiredMessage)
 	}
 
 	verify, ok := challengeVerifiers[U](k.config)[factor]
@@ -127,7 +127,7 @@ func (k *Keyring[U]) verifyConfirm(r *web.Request) *web.Response {
 // ChallengeController::expired(): a JSON request gets the error as a
 // validation error, with the page by name. A new confirm of one factor is
 // begun for that page.
-func (k *Keyring[U]) expired(r *web.Request, user *U, message string) *web.Response {
+func (k *Keyring[U]) expired(r *web.Request, user *U, reason RefusalReason, message string) *web.Response {
 	confirming, err := k.confirming(r, user)
 	if err != nil {
 		return web.Fail(err)
@@ -143,7 +143,7 @@ func (k *Keyring[U]) expired(r *web.Request, user *U, message string) *web.Respo
 		field = errorKeyOf(next.Factor)
 	}
 
-	return k.startAgain(r, "confirm", k.confirmURL(r), field, message)
+	return k.startAgain(r, "confirm", k.confirmURL(r), field, reason, message)
 }
 
 // startOver drops a confirm whose code was guessed too many times: the
@@ -151,7 +151,7 @@ func (k *Keyring[U]) expired(r *web.Request, user *U, message string) *web.Respo
 func (k *Keyring[U]) startOver(r *web.Request, user *U) *web.Response {
 	forgetAttempt(r, purposeConfirm)
 
-	return k.expired(r, user, tooManyCodesMessage)
+	return k.expired(r, user, ReasonTooManyCodes, tooManyCodesMessage)
 }
 
 // confirmed finishes a confirm that met its requirement, as the PHP

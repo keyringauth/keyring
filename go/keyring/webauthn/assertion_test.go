@@ -10,9 +10,9 @@ import (
 
 func TestARightAnswerFromEachAlgorithmPasses(t *testing.T) {
 	rp := testParty()
-	rp.Algorithms = append(rp.Algorithms, RS256)
+	rp.Algorithms = append(rp.Algorithms, RS256, MLDSA44, MLDSA65, MLDSA87)
 
-	for _, algorithm := range []int64{ES256, EdDSA, RS256} {
+	for _, algorithm := range []int64{ES256, EdDSA, RS256, MLDSA44, MLDSA65, MLDSA87} {
 		key := newKey(t, algorithm)
 		options := testOptions("required")
 

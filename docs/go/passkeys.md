@@ -6,6 +6,7 @@
 - [Relying Party and Origins](#relying-party-and-origins)
 - [Signature Algorithms](#signature-algorithms)
     - [RS256 and Windows Hello](#rs256-and-windows-hello)
+    - [ML-DSA (Post-Quantum)](#ml-dsa-post-quantum)
 - [Attestation and AAGUIDs](#attestation-and-aaguids)
     - [Requiring Attestation](#requiring-attestation)
     - [Attestation and AAL3](#attestation-and-aal3)
@@ -78,6 +79,7 @@ An origin that isn't a full URL, or a relying party ID that isn't each origin's 
 | `ES256` | ECDSA with P-256 and SHA-256 | Nearly every authenticator supports it. |
 | `EdDSA` | Ed25519 | Supported. |
 | `RS256` | RSASSA-PKCS1-v1_5 with SHA-256 | Off by default. See below. |
+| `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | ML-DSA (FIPS 204), post-quantum | Off by default. Not in a `GOFIPS140=v1.0.0` build (or `certified`, which selects v1.0.0 as of Go 1.27). See below. |
 
 An unknown name, or an empty list, stops `Register`, where the PHP package throws at the first ceremony.
 
@@ -90,6 +92,16 @@ cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "RS256"}
 ```
 
 With RS256 on, Keyring refuses RSA keys under `WebAuthn.MinimumRSABits` (2048) when a key is added and at every sign in, and never accepts under 2048 bits. Go's `crypto/rsa` refuses an RSA exponent over 2³¹−1, which OpenSSL takes. No authenticator is known to use one.
+
+### ML-DSA (Post-Quantum)
+
+As in the [PHP docs](../passkeys.md#ml-dsa-post-quantum), ML-DSA-44, ML-DSA-65 and ML-DSA-87 passkeys (COSE algorithms -48, -49 and -50) are checked, but off by default, since few authenticators make these keys yet. Keyring for Go checks them with Go's own `crypto/mldsa`, so nothing else is needed, where the PHP package needs OpenSSL 3.5. The one exception is a build against the FIPS 140-3 Go Cryptographic Module v1.0.0, as `GOFIPS140=v1.0.0` selects (and `certified`, as of Go 1.27), which has no ML-DSA: there Keyring leaves ML-DSA out of the list, as the PHP package does on an older OpenSSL, so it's neither offered nor taken, and a list with nothing else stops the application booting. To take them, list them, first if you want authenticators that can make them to prefer them:
+
+```go
+cfg.WebAuthn.Algorithms = []string{"ML-DSA-65", "ML-DSA-44", "ML-DSA-87", "ES256", "EdDSA"}
+```
+
+An authenticator picks the first algorithm in the list it supports, so keep `ES256` and `EdDSA` for everything else. Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are (1312, 1952 or 2592 bytes), and checks pure ML-DSA signatures with an empty context, not HashML-DSA. See [Post-Quantum](security.md#post-quantum) for what else post-quantum protection needs.
 
 ## Attestation and AAGUIDs
 

@@ -98,7 +98,7 @@ events, err := db.Select[keyring.SecurityEvent](ctx,
 
 ### What's Stored
 
-Entries keep the request's address and user agent, cut to one line of at most 500 characters as the PHP package's `UserAgent::from` cuts it. There's no `recordIpsUsing()` yet: the address kept is always `r.IP()`, in the log, the emails, the sessions and the devices. See [Differences From PHP](differences.md#the-security-log).
+Entries keep the request's address and user agent, cut to one line of at most 500 characters as the PHP package's `UserAgent::from` cuts it. There's no `recordIpsUsing()` yet: the address kept is always `r.IP()`, or what [`ClientIP`](security.md#trusted-proxies) gives, in the log, the emails, the sessions and the devices. See [Differences From PHP](differences.md#the-security-log).
 
 The table's addresses and user agents are the request's, which [Trusted Proxies](security.md#trusted-proxies) decides.
 

@@ -59,7 +59,7 @@ The Go command differs in a few ways:
 - **Keys.** It decrypts with the application key, where the PHP package asks Fortify for its encrypter. If the PHP application used `Fortify::encryptUsing()`, import from the PHP side instead.
 - **Confirmation.** It can't read `config/fortify.php`, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret, or `--unconfirmed` to import them anyway. Without either, such a user counts as failed.
 - **Recovery codes.** They must decrypt to a JSON list of strings. Anything else counts as failed, with a stand-in left in their place.
-- **Passkeys.** One that can't sign in here, an RS256 key while `WebAuthn.Algorithms` leaves it out say, is still imported, since it may be the user's only method, and listed with the PHP package's warnings, naming `WebAuthn.Algorithms` and `WebAuthn.MinimumRSABits` where they name `config/keyring.php`. It counts as refused when Keyring for Go couldn't read its key or wouldn't take it.
+- **Passkeys.** One that can't sign in here, an RS256 key while `WebAuthn.Algorithms` leaves it out say, is still imported, since it may be the user's only method, and listed with the PHP package's warnings, naming `WebAuthn.Algorithms` and `WebAuthn.MinimumRSABits` where they name `config/keyring.php`. It counts as refused when Keyring for Go couldn't read its key or wouldn't take it, or when the key is stored as a bare FIDO U2F key, which gets the PHP package's FIDO U2F warning.
 - **Factors.** With rows in `passkeys`, it refuses to run until `Factors.Passkeys` is on, as the PHP package asks you to register passkeys first. Passkeys are on unless you turned them off.
 
 ## How Fortify Concepts Map

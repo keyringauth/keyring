@@ -6,6 +6,7 @@
 - [Relying Party and Origins](#relying-party-and-origins)
 - [Signature Algorithms](#signature-algorithms)
     - [RS256 and Windows Hello](#rs256-and-windows-hello)
+    - [ML-DSA (Post-Quantum)](#ml-dsa-post-quantum)
 - [Attestation and AAGUIDs](#attestation-and-aaguids)
     - [Requiring Attestation](#requiring-attestation)
     - [Attestation and AAL3](#attestation-and-aal3)
@@ -78,8 +79,9 @@ An origin that isn't a full URL, or a relying party ID that isn't each origin's 
 | `ES256` | ECDSA with P-256 and SHA-256 | Nearly every authenticator supports it. |
 | `EdDSA` | Ed25519 | Never offered or accepted here. |
 | `RS256` | RSASSA-PKCS1-v1_5 with SHA-256 | Off by default. See below. |
+| `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | ML-DSA (FIPS 204), post-quantum | Off by default. See below. |
 
-webauthn-rs-core 0.6.2, which checks the signatures, reads an Ed25519 key but can't verify with it. Checking one another way would mean redoing the whole of webauthn-rs-core's checks, which isn't a small or safe addition. So `EdDSA` in the list is never offered to a browser, an Ed25519 key is never added, and one added on the PHP side is refused here like a wrong answer. If both sides serve the same users, leave `EdDSA` out on the PHP side too. A list with no algorithm the crate can check stops the application booting.
+webauthn-rs-core 0.6.2, which checks the signatures, reads an Ed25519 key but can't verify with it. The crate now makes those checks itself for [ML-DSA keys](#ml-dsa-post-quantum), and Ed25519 keys could go through the same path later, but that hasn't been done. So `EdDSA` in the list is never offered to a browser, an Ed25519 key is never added, and one added on the PHP side is refused here like a wrong answer. If both sides serve the same users, leave `EdDSA` out on the PHP side too. A list with no algorithm the crate can check stops the application booting.
 
 ### RS256 and Windows Hello
 
@@ -90,6 +92,25 @@ keyring.webauthn.algorithms = vec!["ES256".into(), "RS256".into()];
 ```
 
 With RS256 on, Keyring refuses RSA keys under `webauthn.minimum_rsa_bits` (2048) when a key is added and at every sign in, and never accepts under 2048 bits.
+
+### ML-DSA (Post-Quantum)
+
+ML-DSA is the signature NIST standardised in FIPS 204 to resist quantum computers. As the [PHP docs](../passkeys.md#ml-dsa-post-quantum) describe, Keyring checks ML-DSA-44, ML-DSA-65 and ML-DSA-87 passkeys (COSE algorithms -48, -49 and -50). The crate checks them with RustCrypto's pure-Rust `ml-dsa`, as neither `ring` nor webauthn-rs-core has ML-DSA.
+
+They're off by default, since few authenticators make these keys yet. To take them, list them. Put them first if you want authenticators that can make them to prefer them:
+
+```rust
+keyring.webauthn.algorithms = vec![
+    "ML-DSA-65".into(),
+    "ML-DSA-44".into(),
+    "ML-DSA-87".into(),
+    "ES256".into(),
+];
+```
+
+An authenticator picks the first algorithm in the list it supports, so keep `ES256` for everything else. Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are (1312, 1952 or 2592 bytes), when it's added and at every sign in.
+
+webauthn-rs-core can't read these keys, so the crate makes the checks webauthn-rs-core makes for the others itself: the client data's type, challenge and origin, the relying party's hash, the user's presence and verification, the backup flags, the signature (pure ML-DSA with an empty context, over the authenticator data and the client data's SHA-256 hash) and the count. It only reads `none` attestation for them, so ML-DSA isn't offered on a profile that [requires attestation](#requiring-attestation): an authenticator there makes an ES256 or RS256 key instead, and one that sends an ML-DSA key anyway is refused. A profile that requires attestation while the list has nothing but ML-DSA (and `EdDSA`) stops the application booting, since no key could ever be added.
 
 ## Attestation and AAGUIDs
 

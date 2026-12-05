@@ -38,7 +38,7 @@ const ShortestPassword = 8
 // commonList is the PHP package's list of the most common passwords long
 // enough to pass the length rules: the top 10,000 of 8 characters or more
 // and the top 3,000 of 15 or more, trimmed and lowercased. The module keeps
-// a copy, so it builds on its own; a test holds it to the PHP package's
+// a copy, so it builds on its own; the PHP package's suite holds it to its
 // file. The README beside it has the licence (SecLists, MIT).
 //
 //go:embed resources/passwords/common.txt

@@ -31,7 +31,7 @@ use crate::user::IntegerId;
 
 const UNCHANGED: &str = "That is your current password. Choose another.";
 const HELD: &str = "You can't go back to that password. Choose another.";
-const WRONG_CURRENT: &str = "The password is incorrect.";
+pub(crate) const WRONG_CURRENT: &str = "The password is incorrect.";
 
 /// Hold the user until they choose a new password, as the PHP package's
 /// `Keyring::requirePasswordChange()`, for evidence that someone else knows
@@ -192,7 +192,8 @@ pub(crate) struct Change<'a> {
 ///
 /// The current password again, one bcrypt can't take, and one a hold was
 /// placed over are refused before the action runs. The save goes ahead
-/// under the lock on the user's sessions, only while this session's record
+/// under the lock on the user's sessions, done a little before it lapses
+/// ([`sessions::before_lock_lapses`]), only while this session's record
 /// is still active and over the password the user was loaded with, the one
 /// `current` was checked against: a reset or another change that finished
 /// since stored a different one, and this is refused.
@@ -255,6 +256,7 @@ where
     let idle = sessions::Idle::of(&config);
 
     let written = sessions::holding(&account, || async {
+        let taken = tokio::time::Instant::now();
         let Some(stored) = users.find(&user.auth_id()).await? else {
             return Err(unauthenticated());
         };
@@ -277,11 +279,20 @@ where
         }
 
         if hash_of(&stored) != checked {
-            return Err(invalid("current_password", WRONG_CURRENT));
+            return Err(crate::changes::invalid_because(
+                crate::http::RefusalReason::InvalidProof,
+                "current_password",
+                WRONG_CURRENT,
+            ));
         }
 
-        // A flow that may change the password and nothing else.
-        crate::protection::changing(Some(&["password"]), actions.update(&stored, input)).await?;
+        // A flow that may change the password and nothing else, done before
+        // the lock lapses.
+        sessions::before_lock_lapses(
+            taken,
+            crate::protection::changing(Some(&["password"]), actions.update(&stored, input)),
+        )
+        .await?;
 
         // Under the same lock as the password, so the two go together: a
         // first password set from a session isn't established until it's
@@ -476,7 +487,8 @@ pub(crate) enum Reset<U> {
 ///
 /// The token is checked, the action run and the token used up under the
 /// lock on the user's sessions, so of two resets sent with one link only
-/// one goes through. A password bcrypt can't take is refused once the
+/// one goes through. The action has to be done a little before the lock
+/// lapses ([`sessions::before_lock_lapses`]). A password bcrypt can't take is refused once the
 /// token is accepted. Then every session is signed out, the accounts at
 /// identity providers linked to it are unlinked (`sso` authenticators,
 /// which stand in for the password), and the account's sign-in limits are
@@ -507,6 +519,7 @@ where
     };
 
     let written = sessions::holding(&account, || async {
+        let taken = tokio::time::Instant::now();
         if !tokens::exists(&address, token, &config).await? {
             return Ok(None);
         }
@@ -521,8 +534,11 @@ where
         let before = hash_of(&stored);
         let held = holds::held_password(&account).await?;
 
-        let wrote =
-            crate::protection::changing(Some(&["password"]), actions.reset(&stored, input)).await;
+        let wrote = sessions::before_lock_lapses(
+            taken,
+            crate::protection::changing(Some(&["password"]), actions.reset(&stored, input)),
+        )
+        .await;
         let after = users.find(&user.auth_id()).await.ok().flatten();
 
         // The link is used up once the password is saved, whatever followed.

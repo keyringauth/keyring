@@ -1,6 +1,7 @@
 // Package routes holds the application's own routes: the home page, the
-// dashboard and the settings pages. Keyring registers everything under
-// /login, /register, /confirm, /user/... and the emailed links itself.
+// dashboard and the settings pages, appearance among them. Keyring
+// registers everything under /login, /register, /confirm, /user/... and
+// the emailed links itself.
 package routes
 
 import (
@@ -35,6 +36,7 @@ func Web(route *routing.Router, _ *config.Config) {
 		// is refused, as on Keyring's own routes that change the account.
 		route.Patch("/settings/profile", settings.UpdateProfile).Name("profile.update").
 			Middleware(keyring.RefuseWhileImpersonating{})
+		route.Get("/settings/appearance", settings.Appearance).Name("appearance.edit")
 
 		// Pages that change how the user signs in ask for a recent
 		// verification as they load, so the requests they make to

@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use super::factory::TestAuthenticator;
 use super::x509;
 use crate::config::KeyringConfig;
+use crate::login::ml_dsa::MlDsa;
 
 /// The algorithm a [`VirtualAuthenticator`] signs with.
 #[derive(Clone)]
@@ -20,6 +21,8 @@ enum Key {
     Es256(p256::ecdsa::SigningKey),
     EdDsa(ed25519_dalek::SigningKey),
     Rs256(Box<rsa::PrivateKey>),
+    /// An ML-DSA parameter set, and the seed its key pair comes from.
+    MlDsa(MlDsa, [u8; 32]),
 }
 
 impl Key {
@@ -33,6 +36,7 @@ impl Key {
             Self::Es256(_) => -7,
             Self::EdDsa(_) => -8,
             Self::Rs256(_) => -257,
+            Self::MlDsa(set, _) => set.cose(),
         }
     }
 
@@ -54,6 +58,12 @@ impl Key {
                     .sign(data)
                     .to_vec()
             }
+            // Pure ML-DSA, with an empty context.
+            Self::MlDsa(set, seed) => match set {
+                MlDsa::MlDsa44 => ml_dsa_sign::<ml_dsa::MlDsa44>(seed, data),
+                MlDsa::MlDsa65 => ml_dsa_sign::<ml_dsa::MlDsa65>(seed, data),
+                MlDsa::MlDsa87 => ml_dsa_sign::<ml_dsa::MlDsa87>(seed, data),
+            },
         }
     }
 
@@ -87,6 +97,17 @@ impl Key {
                 key.insert(Cbor::Integer(3), Cbor::Integer(-257));
                 key.insert(Cbor::Integer(-1), Cbor::Bytes(public.n_bytes().to_vec()));
                 key.insert(Cbor::Integer(-2), Cbor::Bytes(public.e_bytes().to_vec()));
+            }
+            // An AKP key: its public key, FIPS 204 encoded, is `pub` (-1).
+            Self::MlDsa(set, seed) => {
+                let public = match set {
+                    MlDsa::MlDsa44 => ml_dsa_public::<ml_dsa::MlDsa44>(seed),
+                    MlDsa::MlDsa65 => ml_dsa_public::<ml_dsa::MlDsa65>(seed),
+                    MlDsa::MlDsa87 => ml_dsa_public::<ml_dsa::MlDsa87>(seed),
+                };
+                key.insert(Cbor::Integer(1), Cbor::Integer(7));
+                key.insert(Cbor::Integer(3), Cbor::Integer(set.cose()));
+                key.insert(Cbor::Integer(-1), Cbor::Bytes(public));
             }
         }
 
@@ -224,6 +245,22 @@ impl VirtualAuthenticator {
         let key = rsa::PrivateKey::new(&mut getrandom_sys::SysRng, bits).expect("an RSA key pair");
 
         Self::with(Key::Rs256(Box::new(key)))
+    }
+
+    /// A key that signs with ML-DSA (FIPS 204), the post-quantum
+    /// signature, at `level` 44, 65 or 87: ML-DSA-44, ML-DSA-65 or
+    /// ML-DSA-87. Keyring only accepts one once `webauthn.algorithms` lists
+    /// its algorithm.
+    ///
+    /// # Panics
+    ///
+    /// When `level` is none of those.
+    #[track_caller]
+    pub fn ml_dsa(level: u32) -> Self {
+        let set = MlDsa::named(&format!("ML-DSA-{level}"))
+            .unwrap_or_else(|| panic!("ML-DSA comes at level 44, 65 or 87, not {level}"));
+
+        Self::with(Key::MlDsa(set, random()))
     }
 
     fn with(key: Key) -> Self {
@@ -754,6 +791,27 @@ fn default_origin() -> String {
     url::Url::parse(&listed)
         .map(|url| url.origin().ascii_serialization())
         .unwrap_or(listed)
+}
+
+/// An ML-DSA signature, pure and with an empty context, by the key pair
+/// from `seed`.
+fn ml_dsa_sign<P: ml_dsa::MlDsaParams>(seed: &[u8; 32], data: &[u8]) -> Vec<u8> {
+    use ml_dsa::Signer as _;
+
+    ml_dsa::SigningKey::<P>::from_seed(&(*seed).into())
+        .sign(data)
+        .encode()
+        .to_vec()
+}
+
+/// The FIPS 204 encoded public key of the ML-DSA key pair from `seed`.
+fn ml_dsa_public<P: ml_dsa::MlDsaParams>(seed: &[u8; 32]) -> Vec<u8> {
+    use ml_dsa::{KeyExport as _, Keypair as _};
+
+    ml_dsa::SigningKey::<P>::from_seed(&(*seed).into())
+        .verifying_key()
+        .to_bytes()
+        .to_vec()
 }
 
 /// A P-256 key pair.

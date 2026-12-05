@@ -25,6 +25,7 @@
     - [Keys](#keys)
     - [Algorithms](#algorithms)
     - [Random Values](#random-values)
+    - [Post-Quantum](#post-quantum)
     - [Changing an Algorithm](#changing-an-algorithm)
     - [Peppering Passwords](#peppering-passwords)
 - [What a Request Costs](#what-a-request-costs)
@@ -96,7 +97,7 @@ As in the PHP package, except that Laravel for Rust has no model events: `passwo
 
 ### Links and Headers
 
-As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from `http::SecurityHeaders`. Signing out sends `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
+As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from `http::SecurityHeaders`. Signing out sends `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full. Unlike the PHP package, an Inertia `GET` to one of Keyring's routes that's refused with a `403` or a `404`, such as someone else's verification link followed once signed in, or a link that ran out, loads that URL in full (`409` with `X-Inertia-Location`), so the browser shows the error page rather than Inertia's modal. The form on an emailed link's page, refused that way, loads the link's page in full when that's the page it was sent from (the `Referer`, or else the page the session last showed, on this site, for the same link). That page checks the link as the form does, so it shows the error too. Otherwise the form keeps its `403` or `404`, and so does every emailed link's form while the browser is impersonating, since the verification button is refused then and its page isn't. Any other Inertia form keeps its error too. JSON clients and page loads still get the `403` or `404`, an Inertia page of your own with that status (one that sends `X-Inertia`) is left as it is, and Keyring's routes registered without `SecurityHeaders` aren't covered. The refused visit and the page load that follows it are each checked, so a refusal both of them log is on record twice for one click: a verification or "this wasn't me" link's signature (`link_refused`), and someone else's verification link (`access_refused`). An email change's link that doesn't exist is on record once, from its form: its page's `404` logs nothing. See [the security log](security-log-and-emails.md).
 
 #### Emailed Links
 
@@ -148,6 +149,23 @@ laravel::Application::configure().with_middleware(|middleware, _| {
 
 `trust_proxies` panics on a value that isn't an IP address or network. For a list read from the environment, use `try_trust_proxies`.
 
+`trust_proxies` reads `X-Forwarded-For`. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP` or Cloudflare's `CF-Connecting-IP`, needs `client_ip_using`, a plain function of the request that returns the address Keyring goes by everywhere: the limits keyed by address, the security log, the emails, the sessions and the devices:
+
+```rust
+use std::net::IpAddr;
+
+config.section_mut::<laravel_keyring::KeyringConfig>().client_ip_using = Some(|request| {
+    request
+        .header("fly-client-ip")
+        .and_then(|ip| ip.parse::<IpAddr>().ok())
+        .unwrap_or_else(|| request.ip())
+});
+```
+
+Only read a header your host sets on every request, replacing any a client sent. Whoever can set it chooses their address: they get a fresh per-IP limit with each one, and write what they like as the address in the security log, the sessions list, the devices and the emails. Cloudflare's `CF-Connecting-IP` is only safe to read when your origin accepts requests from Cloudflare's addresses alone, so check the peer, `request.ip()`, is one of them before believing it. The function runs on every request Keyring reads an address on, so one that panics breaks them all: fall back to `request.ip()` rather than unwrap.
+
+`laravel_keyring::client_ip(&request)` gives the address Keyring goes by, for your own limits. The PHP package has no such setting, since a PHP application has Laravel's trusted proxies read the header instead (see its [Trusted Proxies](../security.md#trusted-proxies)). See [Differences From PHP](differences.md#what-laravel-for-rust-would-need).
+
 ### Secure Cookies
 
 Set `SESSION_SECURE_COOKIE=true` and an `https://` `APP_URL` in production. Keyring's cookies are `Secure` and `__Host-` or `__Secure-` prefixed over HTTPS, as in the PHP package. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
@@ -193,12 +211,17 @@ Use the PHP side's `APP_KEY` when the two share a database.
 | SHA-256 | Device tokens, `sso` credential IDs. |
 | bcrypt, through Laravel for Rust | Passwords, reset tokens. |
 | ES256, RS256 (webauthn-rs-core) | Passkeys and security keys. |
+| ML-DSA-44, ML-DSA-65, ML-DSA-87 (`ml-dsa`, off by default) | Passkeys and security keys, when [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum) lists them. |
 | RS256, PS256, ES256, EdDSA (`rsa`, `p256`, `ed25519-dalek`) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
 
 ### Random Values
 
 Every random value comes from the operating system's generator, through the `getrandom` crate or Laravel for Rust's `str::random()`.
+
+### Post-Quantum
+
+As the [PHP docs](../security.md#post-quantum) say: turn on a hybrid key exchange (`X25519MLKEM768`) in your web server, load balancer or CDN, as Keyring never sees the connection; passkeys can use ML-DSA once [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum) lists it; the keyed hashes, tokens and codes already hold up; and single sign-on stays classical, as identity providers don't sign with ML-DSA yet.
 
 ### Changing an Algorithm
 
@@ -210,7 +233,7 @@ Not available, as in the PHP package, for the reasons its [docs](../security.md#
 
 ## What a Request Costs
 
-As in the PHP package's [table](../security.md#what-a-request-costs): bcrypt on a sign in, a reset and a password change, Have I Been Pwned on a new password in production and with `BreachedPassword`, and an identity provider's endpoints on single sign-on, each behind a rate limit. The account-locked email is sent in the background, off the refused sign in's answer.
+As in the PHP package's [table](../security.md#what-a-request-costs): bcrypt on a sign in, a reset and a password change, Have I Been Pwned on a new password in production and with `BreachedPassword`, and an identity provider's endpoints on single sign-on, each behind a rate limit. The password actions run with a deadline inside the user's lock, and the breach checks fit within it. The account-locked email is sent in the background, off the refused sign in's answer.
 
 ## Standards
 

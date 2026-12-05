@@ -287,9 +287,10 @@ fn is_record(record: &Map<String, Value>) -> bool {
 /// What to tell the operator about passkeys that were imported but won't
 /// be accepted, and whose they are: laravel/passkeys offers RS256, which
 /// Keyring only takes when the app lists it. The PHP package's wording,
-/// naming `KeyringConfig` where it names `config/keyring.php`. This crate
-/// can't check EdDSA whatever the list says, so listing it isn't offered
-/// as the fix.
+/// naming `KeyringConfig` where it names `config/keyring.php`. An ML-DSA
+/// key is taken once the app lists its algorithm, as ES256 and RS256 are.
+/// This crate can't check EdDSA whatever the list says, so listing it isn't
+/// offered as the fix.
 pub(super) fn refusal(config: &KeyringConfig, algorithm: &str, users: &[i64]) -> String {
     let count = users.len();
     let passkeys = format!(
@@ -304,7 +305,10 @@ pub(super) fn refusal(config: &KeyringConfig, algorithm: &str, users: &[i64]) ->
 
     let why = if listed && algorithm == "RS256" {
         "the RSA key is shorter than webauthn.minimum_rsa_bits in KeyringConfig allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey".to_owned()
-    } else if !listed && matches!(algorithm, "ES256" | "RS256") {
+    } else if !listed
+        && (matches!(algorithm, "ES256" | "RS256")
+            || crate::login::ml_dsa::MlDsa::named(algorithm).is_some())
+    {
         format!(
             "{algorithm} isn't in webauthn.algorithms. Add \"{algorithm}\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey"
         )
@@ -432,6 +436,14 @@ mod tests {
                 "1 imported passkey signing with EdDSA will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 4."
             );
         }
+    }
+
+    #[test]
+    fn an_ml_dsa_key_is_sent_to_the_list() {
+        assert_eq!(
+            refusal(&KeyringConfig::default(), "ML-DSA-65", &[7]),
+            "1 imported passkey signing with ML-DSA-65 will be refused at sign in: ML-DSA-65 isn't in webauthn.algorithms. Add \"ML-DSA-65\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey. User 7."
+        );
     }
 
     #[test]

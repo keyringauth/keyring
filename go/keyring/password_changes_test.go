@@ -295,12 +295,15 @@ func TestTheCurrentPasswordIsAskedForAndChecked(t *testing.T) {
 			"missing": "The current password field is required.", "empty": "The current password field is required.",
 			"not text": "The current password field must be a string.",
 		}[name]
+		// A wrong one is a wrong proof, as a wrong password to add a
+		// sign-in method is; field validation says nothing of why.
+		res := here.PutJSON("/user/password", form).AssertUnprocessable()
 		if want == "" {
-			want = "The password is incorrect."
+			res.AssertJSONPath("errors.current_password", []any{"The password is incorrect."}).AssertJSONPath("reason", "invalid_proof")
+
+			continue
 		}
-		here.PutJSON("/user/password", form).
-			AssertUnprocessable().
-			AssertJSONPath("errors.current_password", []any{want})
+		res.AssertJSONPath("errors.current_password", []any{want}).AssertJSONMissingPath("reason")
 	}
 
 	if !signedIn(t, here) {
@@ -413,7 +416,7 @@ func TestAChangeIsRefusedOnceTheSessionHasEndedOrThePasswordChangedMeanwhile(t *
 			if name == "the session ended" {
 				res.AssertUnauthorized()
 			} else {
-				res.AssertUnprocessable().AssertJSONPath("errors.current_password", []any{"The password is incorrect."})
+				res.AssertUnprocessable().AssertJSONPath("errors.current_password", []any{"The password is incorrect."}).AssertJSONPath("reason", "invalid_proof")
 			}
 			if matchesStored(t, client, fresh) {
 				t.Error("the change was saved")
