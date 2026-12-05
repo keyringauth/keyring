@@ -65,6 +65,7 @@ pub const TYPES: &[&str] = &[
     "email_change_reverted",
     "password_changed",
     "password_reset",
+    "password_outcome_unknown",
     "protection_bypassed",
     "clone_suspected",
     "risk_step_up",
@@ -112,6 +113,7 @@ impl Severity {
             | "email_changed"
             | "password_changed"
             | "password_reset"
+            | "password_outcome_unknown"
             | "risk_step_up"
             | "risk_reauthenticate"
             | "risk_notified"
@@ -1072,6 +1074,7 @@ where
         .listen(session_resumed::<U>)
         .listen(password_changed::<U>)
         .listen(password_reset::<U>)
+        .listen(password_outcome_unknown::<U>)
         .listen(clone_suspected::<U>)
         .listen(risk_assessed::<U>)
         .listen(access_refused::<U>)
@@ -1462,6 +1465,20 @@ where
     .await;
 }
 
+/// With which flow it was in `meta.via`.
+async fn password_outcome_unknown<U>(event: Event<events::PasswordOutcomeUnknown<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(
+        Entry::new("password_outcome_unknown")
+            .user(&event.user)
+            .meta("via", event.via.clone()),
+    )
+    .await;
+}
+
 /// Under the strongest thing the action did, with where it was assessed,
 /// the score and the reasons.
 async fn risk_assessed<U>(event: Event<events::RiskAssessed<U>>)
@@ -1616,7 +1633,11 @@ mod tests {
         assert_eq!(Severity::of("second_factor_failed"), Severity::Warning);
         assert_eq!(Severity::of("clone_suspected"), Severity::Critical);
         assert_eq!(Severity::of("acme.exported"), Severity::Info);
-        assert_eq!(TYPES.len(), 43);
+        assert_eq!(Severity::of("password_outcome_unknown"), Severity::Notice);
+        // The PHP package's 43, and `password_outcome_unknown`, which only
+        // the ports write: the PHP package has no deadline to stop a
+        // password action at.
+        assert_eq!(TYPES.len(), 44);
     }
 
     #[test]

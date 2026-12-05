@@ -413,6 +413,17 @@ where
                 return Ok(None);
             };
 
+            // Auth::validate stores a new hash of a password that needs one:
+            // the same password, not a change, so a mark on the account
+            // follows it ([`unsettled::rehashed`](crate::passwords::unsettled::rehashed)).
+            let hash = |user: &P::User| user.auth_password().map(|hash| hash.as_str().to_owned());
+            if let (Some(found), Some(account), Some(to)) = (&identified, &account, hash(&user))
+                && let Some(from) = hash(found).filter(|from| *from != to)
+                && let Err(error) = crate::passwords::unsettled::rehashed(account, &from, &to).await
+            {
+                laravel::report(error);
+            }
+
             // Right, said where the PHP package's pipeline says it: before
             // the steps after the proof, which may still refuse the sign in.
             let proof = Proof::new(Factor::Password).proved_now();
@@ -627,6 +638,10 @@ where
             &Refusal::Credentials,
         ));
     }
+
+    // A reset or change stopped early may have saved since: what the old
+    // password started goes before this session starts.
+    crate::passwords::unsettled::settle_user(user).await;
 
     let previous = session.get::<String>(sessions::KEY);
     let assurance = assurance(proved);

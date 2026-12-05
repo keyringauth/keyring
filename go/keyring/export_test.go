@@ -183,6 +183,14 @@ func WaitForOwnerForTest(cleanup func(func()), wait time.Duration) {
 	cleanup(func() { waitForOwner = previous })
 }
 
+// ActionDeadlineForTest gives the password actions run under the owner's
+// lock this long, until the test ends.
+func ActionDeadlineForTest(cleanup func(func()), deadline time.Duration) {
+	previous := actionLeeway
+	actionLeeway = holdOwnerFor - deadline
+	cleanup(func() { actionLeeway = previous })
+}
+
 // HoldOwnerForTest takes the lock on user's sessions, as another request
 // changing them holds it, and returns what lets it go.
 func HoldOwnerForTest[U any](ctx context.Context, user *U) (func(), error) {
@@ -305,6 +313,10 @@ var ErrNoticeMailForTest = errNoticeMail
 // ErrNoticePanickedForTest is errNoticePanicked, for the tests to find
 // among the errors reported.
 var ErrNoticePanickedForTest = errNoticePanicked
+
+// ErrUnknownTimezoneForTest is reported when TimezoneUsing gives a
+// timezone that doesn't exist.
+var ErrUnknownTimezoneForTest = errUnknownTimezone
 
 // SpendChallengeForTest spends a challenge's options as an answer to them
 // does, and reports whether this was the first.

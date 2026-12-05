@@ -630,10 +630,47 @@ pub struct PasswordChanged<U> {
 }
 
 /// The password was reset from a reset link. Laravel for Rust has no
-/// `PasswordReset` of Laravel's own to dispatch beside it.
+/// `PasswordReset` of Laravel's own to dispatch beside it. Made with
+/// [`new`](Self::new).
 #[derive(Clone)]
 pub struct PasswordReset<U> {
     pub user: U,
+    /// Whether the account still has the address the link went to, so the
+    /// reset proves it: not when Keyring says a reset stopped early only
+    /// once the account had moved to another address.
+    pub(crate) address_proven: bool,
+}
+
+impl<U> PasswordReset<U> {
+    /// A reset of `user`'s password, from a link sent to the address they
+    /// have.
+    pub fn new(user: U) -> Self {
+        Self {
+            user,
+            address_proven: true,
+        }
+    }
+
+    /// A reset whose link went to an address the account no longer has.
+    pub(crate) fn unproven(user: U) -> Self {
+        Self {
+            user,
+            address_proven: false,
+        }
+    }
+}
+
+/// A password reset's or change's action was stopped early, at its deadline
+/// or because the client went away, so it may still save the new password:
+/// Keyring has taken away what a saved password would, and the reset or
+/// change failed. `via` is `reset` or `change`. If the password turns out to
+/// have changed, [`PasswordReset`] or [`PasswordChanged`] follows once
+/// Keyring next loads the user and sees it. The PHP package has no deadline,
+/// and no such event.
+#[derive(Clone)]
+pub struct PasswordOutcomeUnknown<U> {
+    pub user: U,
+    pub via: String,
 }
 
 /// A user was held until they choose a new password, with

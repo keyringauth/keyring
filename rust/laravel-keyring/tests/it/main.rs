@@ -32,6 +32,7 @@ mod impersonation_api;
 mod import_passkeys;
 mod keyring_api;
 mod lock;
+mod notice_times;
 mod own_routes;
 mod own_sign_out;
 mod pages;

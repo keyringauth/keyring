@@ -378,6 +378,7 @@ mod tests {
                     kind,
                     when: "Monday".into(),
                     at: Timestamp::UNIX_EPOCH,
+                    timezone: laravel::time::tz::TimeZone::UTC,
                     device: Some("Firefox on Windows".into()),
                     ip: Some("127.0.0.1".into()),
                     name: Some("YubiKey".into()),

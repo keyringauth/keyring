@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Greeting the Reader by Name](#greeting-the-reader-by-name)
     - [Emails a Flow Needs](#emails-a-flow-needs)
@@ -251,6 +252,8 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `impersonation_ended` | info | An impersonation ended. Logged on both accounts, or on the other alone once one is deleted. | `impersonator`, `user`, `role`, `reason` (`stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost`, `signed_out` or `failed`), `returned` |
 | `impersonation_refused` | warning | A start of an [impersonation](impersonation.md#security-log-and-events) was refused. Logged on the impersonator's account. | `reason` (an [`ImpersonationRefusal`](impersonation.md#from-your-own-code) value, such as `not_allowed`, or `not_found` for an ID nobody has), `user` (the ID asked for, cut to 64 characters) |
 
+The [Rust crate](rust/security-log-and-emails.md#entry-types) and the [Go module](go/security-log-and-emails.md#entry-types) also write `password_outcome_unknown` (notice, `meta.via`), for a reset or change whose action they stopped at its deadline. This package runs your action to the end, so it never writes one. Its nearest case is a worker killed between your action's commit and what Keyring does after it, which no package can catch.
+
 A wrong password for an unknown account is logged as `factor_failed`, with no user. Form validation errors aren't logged.
 
 ## "Was This You?" Alerts
@@ -337,11 +340,34 @@ The security notices, each sent to the user. Each notice receives the named cons
 | `email_changed` | An email change was applied. Sent to both addresses. | |
 | `email_change_reverted` | An email change was undone. | |
 
-Every notice also gets `when` (the time as text, in your app's timezone), `at` (the same moment as a date, for formatting in the user's timezone), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
+Every notice also gets `at` (when it happened, as a date), `when` (the same moment as English text, in the same timezone as `at`, the way older releases showed it), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
 
 Most notices tell the user who didn't do it to change their password and check their sign-in methods. `authenticator_added` and `recovery_codes_generated` also say to sign out everywhere, since someone else may be signed in. With `authenticators_url` set, both have a "Review your sign-in methods" button. The link is built from `APP_URL`, carries no token, and does nothing until the owner is signed in on that page.
 
 Values such as `name`, `device` and `reasons` can contain what a user or browser sent. Keyring cuts each to one line of at most 500 characters. Its own emails pass them through `Keyring\Support\MailText::plain`, since Laravel reads mail lines as Markdown, and a name could otherwise add a link. Do the same in your own `MailMessage` lines, and escape them anywhere else you show them.
+
+### Times in Emails
+
+Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and the timezone `at` was made in. Keyring makes `at` with `now()`, so that's PHP's timezone during the request, which Laravel sets from `app.timezone`, the same one `when` has always used. So a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an `en` or `en_US` app in UTC shows `Thu, Dec 3, 2026 7:41 PM`, as older releases did. Regional English follows its region: `en_GB` shows `Thu, 3 Dec 2026 19:41`, and `en_IN` leaves out the weekday. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
+
+The format is the `keyring::keyring.notice_time` translation. It's `llll` by default, Carbon's short date and time for each language. A language with no `notice_time` of its own gets your fallback language's line, or `llll` when that has none either. The month and day names are still the reader's, so a format written for English, such as `MMMM D, YYYY [at] h:mm A`, reaches a Dutch reader as `december 3, 2026 at 7:41 's middags`: give each language you send in its own line. To change it, publish the [translations](configuration.md#messages-and-translations) and set it per language:
+
+```php
+// lang/vendor/keyring/nl/keyring.php
+'notice_time' => 'D MMMM YYYY [om] HH:mm',   // 3 december 2026 om 20:41
+```
+
+To show each user's own timezone, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notifiable, and returns a timezone, or `null` for the one `at` has. A blank string, such as an empty `timezone` column, counts as `null`:
+
+```php
+use Keyring\Notifications\SecurityNotice;
+
+SecurityNotice::timezoneUsing(fn (object $notifiable) => $notifiable->timezone ?? null);
+```
+
+The notices are queued, so the line is built on the queue worker. The callback runs there, which is why it reads the timezone from the notifiable rather than from anything the request set. Without a callback, the line keeps the timezone `at` was made in, which survives the queue, so an app that sets PHP's timezone per request with `date_default_timezone_set()` still gets that one, not the worker's. Laravel picks the locale on the worker too: the notifiable's `HasLocalePreference`, or else the worker's own locale, so a locale your app only set for the request is lost. Implement `HasLocalePreference` on your user model to keep each user's language in queued emails.
+
+The copies sent to an address the account no longer has go to an `AnonymousNotifiable`, which has no `timezone`, so they get the one `at` has. If the callback returns a timezone that doesn't exist, Keyring reports the exception and sends the email in the timezone `at` has. A notice built with no `at`, by your own code say, shows `when` as it was given.
 
 ### A Support Contact
 
@@ -475,7 +501,7 @@ SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (
     ->view('emails.keyring.notice', [
         'greeting' => Keyring::greeting($notifiable) ?? __('Hello!'),
         'intro' => $notice->intro(),
-        'when' => $notice->when,
+        'when' => $notice->whenFor($notifiable),
         'device' => $notice->device,
         'ip' => $notice->ip,
         'actionText' => $notice->action(),
@@ -502,7 +528,7 @@ class PasswordChanged extends KeyringPasswordChanged
     {
         return (new MailMessage)
             ->subject($this->subject())
-            ->view('emails.password-changed', ['when' => $this->when, 'device' => $this->device, 'ip' => $this->ip]);
+            ->view('emails.password-changed', ['when' => $this->whenFor($notifiable), 'device' => $this->device, 'ip' => $this->ip]);
     }
 }
 ```
