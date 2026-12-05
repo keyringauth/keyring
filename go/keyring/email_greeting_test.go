@@ -52,13 +52,13 @@ func byFirstName(_ context.Context, u *user, _ string) string {
 	return first
 }
 
-// greetingFor is the greeting Keyring gives the user.
+// greetingFor is the greeting Keyring gives the user. It needs no
+// application: one app per test, as a second one on PostgreSQL waits on
+// the first's refreshed database.
 func greetingFor(t testing.TB, k *keyring.Keyring[user], u *user, address string) string {
 	t.Helper()
 
-	client := newApp(t, k)
-
-	return keyring.From[user](client.Context()).Greeting(client.Context(), u, address)
+	return k.Greeting(context.Background(), u, address)
 }
 
 func TestEveryEmailHasNoGreetingUntilTheAppGivesAName(t *testing.T) {
@@ -118,22 +118,26 @@ func TestAnEmailedCodeGreetsTheUserItsFor(t *testing.T) {
 	}
 }
 
-func TestAnEmailToABareAddressHasNoGreetingUnlessTheAppHasANameForIt(t *testing.T) {
+// bareAsThere greets a user by the first name, and a bare address as
+// "there", keeping each address it's given.
+func bareAsThere(bare *[]string) func(ctx context.Context, u *user, address string) string {
 	var mu sync.Mutex
-	var bare []string
-	greet := func(ctx context.Context, u *user, address string) string {
+
+	return func(ctx context.Context, u *user, address string) string {
 		if u != nil {
 			return byFirstName(ctx, u, address)
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		bare = append(bare, address)
+		*bare = append(*bare, address)
 
 		return "there"
 	}
+}
 
-	// An email change, with both its emails to bare addresses.
-	client, fake := changingEmails(t, emailChanges().GreetUsing(greet))
+func TestAnEmailChangesEmailsGiveTheGreetingEachBareAddress(t *testing.T) {
+	var bare []string
+	client, fake := changingEmails(t, emailChanges().GreetUsing(bareAsThere(&bare)))
 	createUser(t, client, "taylor@example.test")
 	askFor(t, signedInBrowser(t, client, "Browser 1"), "new@example.test")
 
@@ -142,14 +146,14 @@ func TestAnEmailToABareAddressHasNoGreetingUnlessTheAppHasANameForIt(t *testing.
 			t.Errorf("%s was sent %v", address, sent)
 		}
 	}
-	mu.Lock()
 	if strings.Join(bare, " ") != "new@example.test taylor@example.test" {
 		t.Errorf("the bare addresses greeted were %v", bare)
 	}
-	mu.Unlock()
+}
 
-	// The address someone tried to move another account to.
-	client, fake = changingEmails(t, emailChanges().GreetUsing(greet))
+func TestATakenAddressIsGreetedAsABareAddress(t *testing.T) {
+	var bare []string
+	client, fake := changingEmails(t, emailChanges().GreetUsing(bareAsThere(&bare)))
 	createUser(t, client, "owner@example.test")
 	createUser(t, client, "taylor@example.test")
 	askFor(t, signedInBrowser(t, client, "Browser 1"), "owner@example.test")
@@ -157,19 +161,22 @@ func TestAnEmailToABareAddressHasNoGreetingUnlessTheAppHasANameForIt(t *testing.
 	if sent := sentTo(fake, "owner@example.test"); len(sent) != 1 || !strings.HasPrefix(sent[0].Text, "Hello there,\n\nSomeone tried to change another account") {
 		t.Errorf("the owner was sent %v", sent)
 	}
+}
 
-	// The address someone tried to register with.
+func TestAnAddressRegisteredAgainIsGreetedAsABareAddress(t *testing.T) {
+	var bare []string
 	box := &mailbox{}
-	client = newApp(t, registering(registrar{}).GreetUsing(greet), queuedToTheDatabase(box)...)
+	client := newApp(t, registering(registrar{}).GreetUsing(bareAsThere(&bare)), queuedToTheDatabase(box)...)
 	createUser(t, client, "taylor@example.test")
 	browser(client, "Browser 1").PostJSON("/register", registration("taylor@example.test")).AssertOK()
 
 	if sent := box.to("taylor@example.test"); len(sent) != 1 || !strings.HasPrefix(sent[0].Text, "Hello there,\n\nSomeone tried to create an account") {
 		t.Errorf("the address was sent %v", sent)
 	}
+}
 
-	// Without a name for one, it has none.
-	client, fake = changingEmails(t, emailChanges().GreetUsing(byFirstName))
+func TestAnEmailToABareAddressHasNoGreetingUnlessTheAppHasANameForIt(t *testing.T) {
+	client, fake := changingEmails(t, emailChanges().GreetUsing(byFirstName))
 	createUser(t, client, "taylor@example.test")
 	askFor(t, signedInBrowser(t, client, "Browser 1"), "new@example.test")
 
