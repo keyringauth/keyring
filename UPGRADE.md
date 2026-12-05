@@ -26,6 +26,15 @@ Nothing changes unless you use it, but a few things are new to code that matches
 - `EmailCode` now implements `PrimaryFactor`, for `asSignIn()`. A factor of your own that extends it gets its `startsLogin()`, which is `false` for `asExtraStep()`, so nothing changes for it.
 - The security log has two more types, `password_removed` and `password_removal_refused`, and the emails one more, `password_removed`.
 
+### Passwordless Sign-In in the Rust Crate
+
+Some public structs have new fields, so a struct literal of yours needs them: `signs_in: false` on `events::Verification` and `Proof`, `password_removed` on `Notifications`, `sign_in: false` on `EmailCodes` (or build it from `..EmailCodes::as_extra_step()`), and `signing_in: false, without_password: false` on `VerificationCode`. A removed password is saved as an empty hash through your provider's `update_password`, and an empty `auth_password()` now counts as no password, so make sure your provider stores and returns it as it's given.
+
+### Passwordless Sign-In in the Go Module
+
+`Factors.Password` turns password sign-in on, and the default config sets it. If you assign the whole `Factors` struct, set it too, or nobody can sign in with a password.
+
+### Forced Removal in the Rust Crate
 
 `laravel_keyring::force_remove_authenticators()` no longer takes an `Option`: a `None` passed by mistake removed every sign-in method. It takes the factor itself, and refuses an empty one with an error. To remove every one, call `force_remove_all_authenticators()`:
 
