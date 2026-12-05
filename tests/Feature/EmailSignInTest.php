@@ -362,6 +362,9 @@ describe('signing in with an emailed code', function () {
             ->assertJsonPath('props.authenticator.id', null);
 
         $this->postJson(route('keyring.confirm.send', 'email-code'))->assertOk();
+
+        Notification::assertSentTo($this->user, VerificationCode::class, fn (VerificationCode $notification) => $notification->withoutPassword
+            && ! str_contains(renderedMail($notification->toMail($this->user))['text'], 'change your password'));
         $this->postJson(route('keyring.confirm.verify', 'email-code'), ['code' => emailedSignIn($this->user)['code']])->assertOk();
     });
 

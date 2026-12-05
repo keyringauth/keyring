@@ -17,7 +17,9 @@ use Keyring\Support\MailText;
  * opens a page asking for the code to be typed in the browser that started.
  * $signingIn is true for a code that signs in on its own
  * (EmailCode::asSignIn()), which anyone can ask for with the address: one
- * nobody asked for says nothing about the password.
+ * nobody asked for says nothing about the password. $withoutPassword is
+ * true for a user who has none to change, who is told to sign out their
+ * other sessions instead.
  *
  * The code is in a line of its own text, as one run of digits beside the
  * word "code", in the HTML and the plain-text part alike. That's what mail
@@ -34,6 +36,7 @@ class VerificationCode extends Notification
         public ?string $contact = null,
         #[\SensitiveParameter] public ?string $url = null,
         public bool $signingIn = false,
+        public bool $withoutPassword = false,
     ) {}
 
     /**
@@ -57,8 +60,9 @@ class VerificationCode extends Notification
         }
 
         $message->line(match (true) {
-            $this->enrolling => __('If you didn\'t ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password.'),
             $this->signingIn => __('If you didn\'t try to sign in, you can ignore this email. Nobody can sign in without this code.'),
+            $this->withoutPassword => __('If you didn\'t ask for this code, someone may be signed in to your account. Please sign out of your other sessions and check your sign-in methods.'),
+            $this->enrolling => __('If you didn\'t ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password.'),
             default => __('If you didn\'t try to sign in, someone may know your password. Please change it.'),
         });
 

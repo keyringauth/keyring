@@ -374,7 +374,7 @@ Five emails are part of a flow, not notices, and the flow can't work without the
 
 | Type | Sent To | Passes |
 |---|---|---|
-| `verification_code` | The user, with an [email code](factors.md#email-codes). | `code`, `minutes`, `enrolling` (true when it confirms a new email code sign-in method), `url`, the [sign-in link](factors.md#signing-in-from-the-email), when the factor sends one, and `signingIn`, `true` for a code that [signs in on its own](factors.md#signing-in-with-an-emailed-code), which anyone can ask for with the address, so it shouldn't tell the user to change their password |
+| `verification_code` | The user, with an [email code](factors.md#email-codes). | `code`, `minutes`, `enrolling` (true when it confirms a new email code sign-in method), `url`, the [sign-in link](factors.md#signing-in-from-the-email), when the factor sends one, and `signingIn`, `true` for a code that [signs in on its own](factors.md#signing-in-with-an-emailed-code), which anyone can ask for with the address, so it shouldn't tell the user to change their password, and `withoutPassword`, `true` for a user with no password to change, who is told to sign out of their other sessions instead |
 | `confirm_email_change` | The new address. | `url`, `expiresAt` |
 | `email_change_notice` | The current address. | `email` (the new address, mostly hidden), `revertUrl`, and `confirmUrl` when this address must confirm too |
 | `email_address_in_use` | An address someone tried to change to, when it already has an account. | |

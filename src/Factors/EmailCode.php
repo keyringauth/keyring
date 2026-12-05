@@ -416,6 +416,9 @@ class EmailCode extends CodeFactor implements PrimaryFactor
             // with a $url of its own meaning isn't handed null.
             ...($url === null ? [] : ['url' => $url]),
             ...($signingIn ? ['signingIn' => true] : []),
+            // Only for one with no password, so an app's own notification
+            // without the argument isn't handed it for everyone.
+            ...(Keyring::hasPassword($user) ? [] : ['withoutPassword' => true]),
         ]));
     }
 
