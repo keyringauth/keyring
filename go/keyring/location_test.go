@@ -1,0 +1,243 @@
+package keyring_test
+
+import (
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.laravel.com/db"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+
+	keyring "keyringauth.com/go"
+)
+
+// Locations: where a locator places a request, which a device keeps and
+// the location signals read, as the PHP package's LocatesIps,
+// HeaderLocator and Location have them.
+
+func TestADeviceKeepsWhereTheLocatorPlacesTheSignInAsThePHPPackageWritesIt(t *testing.T) {
+	client := newApp(t, quick(withDevices, locating))
+	createUser(t, client, "taylor@example.test")
+	b := from(browser(client, "Browser 1"), london)
+
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	stored, err := db.Table("keyring_devices").Pluck[string](client.Context(), "location")
+	if err != nil || len(stored) != 1 || stored[0] != `{"country":"GB","city":"London","latitude":51.5072,"longitude":-0.1276}` {
+		t.Fatalf("%q, %v", stored, err)
+	}
+	b.GetJSON("/user/devices").AssertOK().
+		AssertJSONPath("devices.0.location.city", "London").
+		AssertJSONPath("devices.0.location.latitude", 51.5072).
+		AssertJSONPath("devices.0.description", "Unknown device near London")
+	// The log names it as the devices list does.
+	logged := events(t, client)
+	if logged[1].Type != "new_device" || text(logged[1].Meta) != `{"device":"Unknown device near London"}` {
+		t.Errorf("%+v", logged[1])
+	}
+}
+
+func TestASignInTheLocatorCantPlaceKeepsTheLastPlaceItKnew(t *testing.T) {
+	client := newApp(t, quick(withDevices, locating))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	signIn(from(b, london), "taylor@example.test", password).AssertOK()
+	b.PostJSON("/logout", nil).AssertNoContent()
+
+	signIn(b.WithHeader("CF-IPCountry", "XX"), "taylor@example.test", password).AssertOK()
+	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location.city", "London")
+
+	// And somewhere new replaces it.
+	b.PostJSON("/logout", nil).AssertNoContent()
+	signIn(from(b, newYork), "taylor@example.test", password).AssertOK()
+	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location.city", "New York")
+}
+
+// failingLocator fails, or panics.
+type failingLocator struct{ panics bool }
+
+var errNowhere = errors.New("the locator is down")
+
+func (l failingLocator) Locate(*web.Request) (keyring.Location, error) {
+	if l.panics {
+		panic("no map")
+	}
+
+	return nil, errNowhere
+}
+
+func TestALocatorThatFailsIsReportedAndPlacesNothing(t *testing.T) {
+	for _, panics := range []bool{false, true} {
+		t.Run(fmt.Sprint("panics ", panics), func(t *testing.T) {
+			client := newApp(t, quick(withDevices, func(cfg *keyring.Config) { cfg.Devices.Locator = failingLocator{panics} }))
+			createUser(t, client, "taylor@example.test")
+			b := browser(client, "Browser 1")
+
+			signIn(b, "taylor@example.test", password).AssertOK()
+			b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
+
+			if panics {
+				client.AssertReported(keyring.ErrLocatorPanickedForTest)
+			} else {
+				client.AssertReported(errNowhere)
+			}
+		})
+	}
+}
+
+func TestALocationJSONCantHoldIsUnknown(t *testing.T) {
+	client := newApp(t, quick(withDevices, locating))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	// Text that isn't UTF-8, which json_encode() refuses, and a latitude
+	// past what a float holds.
+	signIn(b.WithHeader("CF-IPCity", "Z\xfcrich"), "taylor@example.test", password).AssertOK()
+	b.PostJSON("/logout", nil).AssertNoContent()
+	signIn(b.WithHeader("CF-IPLatitude", "1e999"), "taylor@example.test", password).AssertOK()
+
+	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
+}
+
+// countingLocator counts how often it's asked.
+type countingLocator struct{ asked *atomic.Int32 }
+
+func (l countingLocator) Locate(r *web.Request) (keyring.Location, error) {
+	l.asked.Add(1)
+
+	return keyring.CloudflareLocator().Locate(r)
+}
+
+func TestTheLocatorIsAskedOncePerRequest(t *testing.T) {
+	var asked atomic.Int32
+	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) { cfg.Devices.Locator = countingLocator{&asked} }).
+		RiskSignals(keyring.NewCountry{}, keyring.ImpossibleTravel{}))
+	createUser(t, client, "taylor@example.test")
+
+	// Both signals, and the device, read it.
+	signIn(from(browser(client, "Browser 1"), london), "taylor@example.test", password).AssertOK()
+
+	if got := asked.Load(); got != 1 {
+		t.Errorf("asked %d times", got)
+	}
+}
+
+func TestHeaderLocatorsReadTheHeadersTheyreGiven(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("X-Country-Code", "NZ")
+	req.Header.Set("X-Lat", " -41.29abc")
+	req.Header.Add("X-Lat", "0")
+	req.Header.Set("CF-IPCountry", "GB")
+
+	located, err := keyring.HeaderLocator{Headers: []keyring.LocationHeader{
+		{Field: "latitude", Header: "X-Lat"}, {Field: "country", Header: "X-Country-Code"}, {Field: "city", Header: "X-City"},
+	}}.Locate(&web.Request{Request: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// In the order given, the first value, the latitude as PHP's (float)
+	// reads it, and nothing for a header that isn't there.
+	if len(located) != 2 || located[0].Key != "latitude" || located[0].Value != -41.29 || located[1].Key != "country" || located[1].Value != "NZ" {
+		t.Errorf("%+v", located)
+	}
+
+	none, err := keyring.CloudflareLocator().Locate(&web.Request{Request: httptest.NewRequest("GET", "/", nil)})
+	if err != nil || none != nil {
+		t.Errorf("%+v, %v", none, err)
+	}
+}
+
+func TestCoordinatesAreNumbersOrTextPHPTakesForThem(t *testing.T) {
+	for _, c := range []struct {
+		location keyring.Location
+		ok       bool
+	}{
+		{keyring.Location{{Key: "latitude", Value: 1.5}, {Key: "longitude", Value: "2"}}, true},
+		{keyring.Location{{Key: "latitude", Value: int64(1)}, {Key: "longitude", Value: " 2.5 "}}, true},
+		{keyring.Location{{Key: "latitude", Value: 1.5}}, false},
+		{keyring.Location{{Key: "latitude", Value: "north"}, {Key: "longitude", Value: 2}}, false},
+		{keyring.Location{{Key: "latitude", Value: nil}, {Key: "longitude", Value: 2}}, false},
+		{nil, false},
+	} {
+		if _, _, ok := c.location.Coordinates(); ok != c.ok {
+			t.Errorf("%+v: %v", c.location, ok)
+		}
+	}
+
+	// A field given twice keeps its last value, as a PHP array does.
+	twice := keyring.Location{{Key: "country", Value: "GB"}, {Key: "country", Value: "FR"}}
+	if got, _ := twice.Get("country"); got != "FR" {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestTheSecurityLogCountsAUsersEntries(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	taylor := createUser(t, client, "taylor@example.test")
+	other := createUser(t, client, "other@example.test")
+	k := keyring.From[user](client.Context())
+	ctx := client.Context()
+
+	logFor(t, client, taylor, "factor_failed", 2)
+	logFor(t, client, taylor, "signed_in", 1)
+	logFor(t, client, taylor, "factor_failed", 3)
+	logFor(t, client, other, "factor_failed", 1)
+
+	if got := k.CountEntries(ctx, &user{ID: taylor}, "factor_failed", time.Hour, ""); got != 5 {
+		t.Errorf("all %d", got)
+	}
+	if got := k.CountEntries(ctx, &user{ID: taylor}, "factor_failed", time.Hour, "signed_in"); got != 3 {
+		t.Errorf("since signing in %d", got)
+	}
+	client.Travel(2 * time.Hour)
+	if got := k.CountEntries(ctx, &user{ID: taylor}, "factor_failed", time.Hour, ""); got != 0 {
+		t.Errorf("an hour on %d", got)
+	}
+}
+
+// accountsFromHere is a route answering how many accounts failed a factor
+// from the request's address in the last hour, all of them and all but the
+// user's the query names.
+func accountsFromHere(route *routing.Router) {
+	route.Get("/accounts-from-here", func(r *web.Request) *web.Response {
+		k := keyring.From[user](r)
+
+		return web.JSON(map[string]int{
+			"all":    k.AccountsFrom(r, "factor_failed", time.Hour, nil),
+			"others": k.AccountsFrom(r, "factor_failed", time.Hour, &user{ID: int64(must(strconv.Atoi(r.URL.Query().Get("except"))))}),
+		})
+	})
+}
+
+func TestTheSecurityLogCountsTheAccountsThatFailedFromAnAddress(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(accountsFromHere))
+	taylor := createUser(t, client, "taylor@example.test")
+	createUser(t, client, "other@example.test")
+	here := browser(client, "Browser 1").WithIP("203.0.113.7")
+	asking := fmt.Sprint("/accounts-from-here?except=", taylor)
+
+	for _, email := range []string{"taylor@example.test", "taylor@example.test", "other@example.test", "nobody@example.test", "nobody-else@example.test"} {
+		signIn(here, email, wrong).AssertStatus(422)
+	}
+	signIn(browser(client, "Browser 2").WithIP("198.51.100.1"), "other@example.test", wrong).AssertStatus(422)
+
+	// Taylor, the other user, and the names nobody has as one.
+	here.GetJSON(asking).AssertOK().AssertExactJSON(map[string]any{"all": 3, "others": 2})
+	browser(client, "Browser 3").WithIP("192.0.2.200").GetJSON(asking).AssertExactJSON(map[string]any{"all": 0, "others": 0})
+}
+
+// must is a value whose error can't happen in a test.
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+
+	return value
+}

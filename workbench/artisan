@@ -1,0 +1,20 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Artisan for the contract app, such as `php workbench/artisan migrate`.
+ */
+
+use Illuminate\Contracts\Console\Kernel;
+use Symfony\Component\Console\Input\ArgvInput;
+use Symfony\Component\Console\Output\ConsoleOutput;
+
+$app = require __DIR__.'/bootstrap.php';
+
+$kernel = $app->make(Kernel::class);
+$status = $kernel->handle($input = new ArgvInput, new ConsoleOutput);
+$kernel->terminate($input, $status);
+
+exit($status);

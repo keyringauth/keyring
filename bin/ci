@@ -4,12 +4,14 @@
 # GitHub can't run it, or before pushing.
 #
 #   bin/ci              every job
-#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js
+#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust,
+#                       rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases
 #
 # PostgreSQL is whichever server these point at (the workflow's own values
 # unless set): PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. The database
-# has to exist. MySQL is started in Docker for the run, on MYSQL_PORT (3307),
-# bound to this machine only.
+# has to exist, and so do keyring_rust_test on the same server for
+# rust-databases and keyring_go_test for go-databases. MySQL is started in Docker for the run, on MYSQL_PORT
+# (3307), bound to this machine only.
 #
 # One run at a time: the installer's tests publish into the test app every
 # run shares, so two at once fail each other.
@@ -18,7 +20,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js)
+[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-lint rust-checks rust-contract rust-databases go go-databases)
 
 failed=()
 
@@ -66,24 +68,34 @@ pgsql() {
         DB_USERNAME=${PGUSER:-postgres} DB_PASSWORD=${PGPASSWORD-password} database
 }
 
-mysql() {
-    local name=keyring-ci-mysql port=${MYSQL_PORT:-3307}
+mysql_name=keyring-ci-mysql
+mysql_port=${MYSQL_PORT:-3307}
 
-    docker run -d --rm --name "$name" -e MYSQL_DATABASE=keyring -e MYSQL_ROOT_PASSWORD=password \
-        -p "127.0.0.1:$port:3306" mysql:8.4 >/dev/null || return 1
+# MySQL in Docker, with an empty database by this name.
+start_mysql() {
+    docker run -d --rm --name "$mysql_name" -e MYSQL_DATABASE="$1" -e MYSQL_ROOT_PASSWORD=password \
+        -p "127.0.0.1:$mysql_port:3306" mysql:8.4 >/dev/null || return 1
 
     # It answers a ping before it takes connections, so ask it a question,
     # and over TCP: while it sets itself up it runs a first server that only
     # listens on its socket, then stops it and starts the real one.
     for _ in $(seq 60); do
-        docker exec "$name" mysql --protocol=tcp -h127.0.0.1 -ppassword -e 'select 1' keyring >/dev/null 2>&1 && break
+        docker exec "$mysql_name" mysql --protocol=tcp -h127.0.0.1 -ppassword -e 'select 1' "$1" >/dev/null 2>&1 && break
         sleep 2
     done
+}
 
-    DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_PORT=$port DB_DATABASE=keyring DB_USERNAME=root DB_PASSWORD=password database
+stop_mysql() {
+    docker stop "$mysql_name" >/dev/null
+}
+
+mysql() {
+    start_mysql keyring || return 1
+
+    DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_PORT=$mysql_port DB_DATABASE=keyring DB_USERNAME=root DB_PASSWORD=password database
     local status=$?
 
-    docker stop "$name" >/dev/null
+    stop_mysql
 
     return $status
 }
@@ -94,18 +106,144 @@ js() {
         step bun install --frozen-lockfile &&
         step bun audit &&
         step bun run typecheck &&
-        step bun test --randomize --coverage
+        step bun test --randomize --coverage &&
+        step bun run build
+    ) &&
+    (
+        cd rust/starter-kit &&
+        step bun install --frozen-lockfile &&
+        step bun audit &&
+        step bun run types &&
+        step bun run build
+    ) &&
+    (
+        cd go/starter-kit &&
+        step bun install --frozen-lockfile &&
+        step bun audit &&
+        step bun run types &&
+        step bun run build
     )
+}
+
+contract() {
+    (
+        cd contract &&
+        step bun install --frozen-lockfile &&
+        step bun audit &&
+        step bun run typecheck
+    ) &&
+    step contract/bin/run-php --randomize
+}
+
+# The Rust crate in rust/: its tests, then formatting and Clippy, the builds
+# an application and crates.io get, and the contract files it passes (the
+# list is in contract/bin/run-rust).
+rust() {
+    (cd rust && step cargo test --locked)
+}
+
+rust-lint() {
+    (
+        cd rust &&
+        step cargo fmt --check &&
+        step cargo clippy --all-targets --locked -- -D warnings
+    )
+}
+
+rust-checks() {
+    (
+        cd rust &&
+        step cargo check -p laravel-keyring --all-targets --locked &&
+        step cargo check -p laravel-keyring --all-targets --features inertia --locked &&
+        step cargo check -p keyring-starter-kit --locked &&
+        step cargo publish -p laravel-keyring --features sqlite --locked --dry-run
+    )
+}
+
+rust-contract() {
+    (cd contract && step bun install --frozen-lockfile) &&
+    step contract/bin/run-rust --randomize
+}
+
+# A value escaped for a URL's user or password.
+urlencode() {
+    local LC_ALL=C value=$1 encoded= char i
+
+    for ((i = 0; i < ${#value}; i++)); do
+        char=${value:i:1}
+
+        case $char in
+            [a-zA-Z0-9.~_-]) encoded+=$char ;;
+            *) encoded+=$(printf '%%%02X' "'$char") ;;
+        esac
+    done
+
+    printf '%s' "$encoded"
+}
+
+# The crate's tests again on PostgreSQL and MySQL, where requests race on
+# connections of their own. They make numbered copies of keyring_rust_test
+# for themselves, and race on keyring_rust_test itself.
+rust-databases() {
+    local pgsql="postgres://${PGUSER:-postgres}:$(urlencode "${PGPASSWORD-password}")@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_rust_test"
+    local status=0
+
+    (cd rust && KEYRING_TEST_DATABASE_URL=$pgsql step cargo test --locked --lib --bins --tests) || status=1
+
+    # MySQL runs even when PostgreSQL failed, as CI's matrix does, and both
+    # results are reported.
+    if start_mysql keyring_rust_test; then
+        (cd rust && KEYRING_TEST_DATABASE_URL="mysql://root:$(urlencode password)@127.0.0.1:$mysql_port/keyring_rust_test" step cargo test --locked --lib --bins --tests) || status=1
+
+        stop_mysql
+    else
+        status=1
+    fi
+
+    return $status
+}
+
+# The Go port in go/, and the contract files it passes (the list is in
+# contract/bin/run-go).
+go() {
+    local unformatted
+    unformatted=$(command gofmt -l go) || return 1
+    if [ -n "$unformatted" ]; then
+        printf 'Not gofmt-formatted:\n%s\n' "$unformatted" >&2
+        return 1
+    fi
+
+    # go mod tidy -diff fails when tidy would change go.mod or go.sum.
+    (cd go/keyring && step command go mod tidy -diff) &&
+    (cd go/contract-app && step command go mod tidy -diff) &&
+    (cd go/starter-kit && step command go mod tidy -diff) &&
+    # The race detector finds everything the plain run does, and the data
+    # races besides.
+    (cd go/keyring && step command go vet ./... && step command go test -race ./...) &&
+    # ML-DSA left out for real, against the FIPS module that has none.
+    (cd go/keyring && step env GOFIPS140=v1.0.0 KEYRING_EXPECT_NO_MLDSA=1 go test ./webauthn/ -run '^TestMLDSAOnThisBuild$' -count=1) &&
+    (cd go/contract-app && step command go vet ./... && step command go test ./...) &&
+    (cd go/starter-kit && step command go vet ./... && step command go test ./...) &&
+    (cd contract && step bun install --frozen-lockfile) &&
+    step contract/bin/run-go --randomize
+}
+
+# The Go port's tests again on PostgreSQL, in schemas of their own in
+# keyring_go_test. MySQL isn't checked for the Go port yet.
+go-databases() {
+    local pgsql="postgres://${PGUSER:-postgres}:$(urlencode "${PGPASSWORD-password}")@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_go_test?sslmode=disable"
+
+    (cd go/keyring && KEYRING_TEST_DATABASE_URL=$pgsql step command go test ./...)
 }
 
 for job in "${jobs[@]}"; do
     case $job in
-        tests | lowest | pgsql | mysql | js)
+        tests | lowest | pgsql | mysql | js | contract | rust | rust-lint | rust-checks | rust-contract | rust-databases | go | go-databases)
             printf '\n\033[1;34m━━ %s ━━\033[0m\n' "$job"
             $job || failed+=("$job")
             ;;
         *)
-            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js." >&2
+            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases." >&2
             exit 2
             ;;
     esac

@@ -173,7 +173,7 @@ A change that can no longer apply, because an address has moved or the new one i
 
 | Field | |
 |---|---|
-| `current_password` | Required when the user has a password. Keyring checks it itself with the `Keyring\Rules\CurrentPassword` rule, whatever your action does (OWASP ASVS 5.0.0, 6.2.3). A passkey or code proves who's signed in, not that they know the password. |
+| `current_password` | Required when the user has a password. Keyring checks it itself with the `Keyring\Rules\CurrentPassword` rule, whatever your action does (OWASP ASVS 5.0.0, 6.2.3). A passkey or code proves who's signed in, not that they know the password. A wrong one is a `422` on it with the [`reason`](headless.md#why-a-request-was-refused) `invalid_proof`. |
 | `password`, `password_confirmation` | The new password, checked against the [password rules](#password-rules) by the published action. |
 | `sign_out_others` | Optional boolean, `true` by default. |
 
@@ -221,6 +221,7 @@ While a user is held:
 - They can still sign in, but on signed-in requests in the `web` group they're sent to `password_change_url` with the `change-password` status. JSON requests get a `403` with that status and the URL as `redirect`. Without `password_change_url`, every page is a plain `403`, so set it before you turn holds on.
 - Only the change-password page, `PUT /user/password`, the [confirm page](step-up.md#the-confirm-flow) and the identity provider sign-in it offers, signing out, and email verification get through. Anything else is held, linking an identity provider included, unless you name its route in `password_change_except`.
 - Unnamed routes are always held. Name only routes that are safe while the password is compromised, such as read-only endpoints a [headless frontend](headless.md) calls.
+- `password_change_url` gets past [`keyring.enrolled`](policies.md#requiring-a-second-factor) while they're held, so a user without a second factor isn't sent back and forth between it and the enrollment page. Once the hold ends, the page asks for a second factor again. Serve only the change-password page at that path. Routes in `password_change_except` don't get past `keyring.enrolled`.
 - The hold ends when the password changes through `PUT /user/password` or a [password reset](#resetting-the-password). The new password must differ from the current one. `PUT /user/password` refuses the current password for everyone.
 - A reset to the same password goes through like any other, but leaves the hold in place, so the form doesn't reveal that the guess was right.
 - The hold remembers the password it was placed over. Changing back to that password through `PUT /user/password` is refused with the `password_held` message, for a year after the hold is lifted (`PasswordHold::KEEP_LIFTED_FOR`, 365 days). A password reset to it goes through, puts the hold back in force, and dispatches `PasswordChangeRequired` again.

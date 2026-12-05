@@ -12,6 +12,7 @@ use Cose\Algorithm\Manager;
 use Cose\Algorithm\Signature\ECDSA\ES256;
 use Cose\Algorithm\Signature\EdDSA\Ed25519;
 use Cose\Algorithm\Signature\RSA\RS256;
+use Cose\Key\Ec2Key;
 use Cose\Key\Key;
 use Cose\Key\RsaKey;
 use Cose\Key\RsaKeyValidator;
@@ -21,6 +22,10 @@ use Illuminate\Database\Eloquent\Model;
 use Keyring\KeyringManager;
 use Keyring\Support\Duration;
 use Keyring\Support\KeyedHash;
+use Keyring\WebAuthn\Cose\AkpKey;
+use Keyring\WebAuthn\Cose\MLDSA44;
+use Keyring\WebAuthn\Cose\MLDSA65;
+use Keyring\WebAuthn\Cose\MLDSA87;
 use LogicException;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use stdClass;
@@ -197,7 +202,11 @@ class Ceremonies
             $credential = $this->fromJson($credential, PublicKeyCredential::class);
             $options = $this->fromJson($options, PublicKeyCredentialRequestOptions::class);
 
-            if (! $credential->response instanceof AuthenticatorAssertionResponse) {
+            // Refuses a stored key coseKey() can't read: one that's neither
+            // a COSE key naming its algorithm in the CBOR types COSE gives
+            // them nor a bare U2F point. The library would try some of
+            // those, and take an ML-DSA one with its numbers written as text.
+            if (! $credential->response instanceof AuthenticatorAssertionResponse || $this->coseKey($record) === null) {
                 return null;
             }
 
@@ -349,19 +358,45 @@ class Ceremonies
      * RS256 is off unless the app lists it: OWASP ASVS doesn't approve its
      * padding (PKCS #1 v1.5), and the keys that need it are 2048 bit RSA,
      * short of the 128 bits of strength ASVS asks for.
+     *
+     * ML-DSA (post-quantum) is off unless the app lists it too, as few
+     * authenticators make such keys yet. One this server can't check, like
+     * EdDSA without sodium, is left out.
      */
     public function algorithms(): Manager
     {
         $algorithms = array_filter(array_map(fn (mixed $name) => match ($name) {
-            'ES256' => ES256::create(),
-            'EdDSA' => Ed25519::isSupported() ? Ed25519::create() : null,
-            'RS256' => RS256::create($this->rsaKeys()),
-            default => throw new LogicException('Keyring only knows the WebAuthn algorithms ES256, EdDSA and RS256. Check keyring.webauthn.algorithms.'),
+            'ES256' => $this->supports('ES256') ? ES256::create() : null,
+            'EdDSA' => $this->supports('EdDSA') ? Ed25519::create() : null,
+            'RS256' => $this->supports('RS256') ? RS256::create($this->rsaKeys()) : null,
+            'ML-DSA-44' => $this->supports('ML-DSA-44') ? MLDSA44::create() : null,
+            'ML-DSA-65' => $this->supports('ML-DSA-65') ? MLDSA65::create() : null,
+            'ML-DSA-87' => $this->supports('ML-DSA-87') ? MLDSA87::create() : null,
+            default => throw new LogicException('Keyring only knows the WebAuthn algorithms ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87. Check keyring.webauthn.algorithms.'),
         }, $this->algorithmNames()));
 
-        throw_if($algorithms === [], LogicException::class, 'Keyring has no algorithm to check WebAuthn signatures with. List at least one this server supports in keyring.webauthn.algorithms: EdDSA on its own needs PHP\'s sodium extension.');
+        throw_if($algorithms === [], LogicException::class, 'Keyring has no algorithm to check WebAuthn signatures with. List at least one this server supports in keyring.webauthn.algorithms: EdDSA on its own needs PHP\'s sodium extension, and ML-DSA needs OpenSSL 3.5 or newer.');
 
         return Manager::create()->add(...$algorithms);
+    }
+
+    /**
+     * Whether this server can check signatures made with an algorithm, as
+     * "webauthn.algorithms" names it: ES256 and RS256 always, EdDSA with
+     * PHP's sodium extension, and ML-DSA with OpenSSL 3.5 or newer. False
+     * for a name it doesn't know. The one place that decides it: both
+     * algorithms() and the import command ask here.
+     */
+    public function supports(string $name): bool
+    {
+        return match ($name) {
+            'ES256', 'RS256' => true,
+            'EdDSA' => Ed25519::isSupported(),
+            'ML-DSA-44' => MLDSA44::isSupported(),
+            'ML-DSA-65' => MLDSA65::isSupported(),
+            'ML-DSA-87' => MLDSA87::isSupported(),
+            default => false,
+        };
     }
 
     /**
@@ -388,6 +423,9 @@ class Ceremonies
             ES256::ID => 'ES256',
             Ed25519::ID => 'EdDSA',
             RS256::ID => 'RS256',
+            MLDSA44::ID => 'ML-DSA-44',
+            MLDSA65::ID => 'ML-DSA-65',
+            MLDSA87::ID => 'ML-DSA-87',
             default => 'COSE algorithm '.$algorithm,
         };
     }
@@ -422,19 +460,55 @@ class Ceremonies
     }
 
     /**
+     * Whether a key is stored as FIDO U2F stores one: a bare uncompressed
+     * P-256 point, 65 bytes starting 0x04, rather than a COSE key. Read as
+     * ES256, it only signs in through the appid extension, which Keyring
+     * doesn't send: without it the browser signs over the relying party ID's
+     * hash, where the library looks for the origin's. Registration never
+     * stores one; only an import can bring one in.
+     */
+    public function storedAsU2F(CredentialRecord $record): bool
+    {
+        return strlen($record->credentialPublicKey) === 65 && $record->credentialPublicKey[0] === "\x04";
+    }
+
+    /**
      * A key's public half as the COSE key it's stored as, or null when it
-     * can't be read as one that names its algorithm.
+     * can't be read as one that names its algorithm. A FIDO U2F key, stored
+     * as a bare uncompressed P-256 point (65 bytes starting 0x04), is read
+     * as the ES256 key it is, as the library reads it to check a signature
+     * (see storedAsU2F()). An ML-DSA key whose public key isn't the length its
+     * algorithm's are can't be, nor one whose key type, algorithm or public
+     * key isn't written as the CBOR type COSE gives it (see
+     * AkpKey::fromCbor()).
      */
     protected function coseKey(CredentialRecord $record): ?Key
     {
         try {
-            $decoded = Decoder::create()->decode(StringStream::create($record->credentialPublicKey));
+            $publicKey = $record->credentialPublicKey;
+
+            if ($this->storedAsU2F($record)) {
+                return Key::create([
+                    Key::TYPE => Key::TYPE_EC2,
+                    Key::ALG => ES256::ID,
+                    Ec2Key::DATA_CURVE => Ec2Key::CURVE_P256,
+                    Ec2Key::DATA_X => substr($publicKey, 1, 32),
+                    Ec2Key::DATA_Y => substr($publicKey, 33, 32),
+                ]);
+            }
+
+            $decoded = Decoder::create()->decode(StringStream::create($publicKey));
             $data = $decoded instanceof Normalizable ? $decoded->normalize() : null;
             $key = is_array($data) ? Key::create($data) : null;
 
-            // The algorithm is asked for here, and an RSA key read as one,
-            // so a key that can't answer is unreadable now and not later.
-            return $key?->alg() === RS256::ID ? RsaKey::create($key->getData()) : $key;
+            // The algorithm is asked for here, and an RSA or ML-DSA key read
+            // as one, so a key that can't answer is unreadable now and not
+            // later.
+            return match ($key?->alg()) {
+                RS256::ID => RsaKey::create($key->getData()),
+                MLDSA44::ID, MLDSA65::ID, MLDSA87::ID => AkpKey::fromCbor($decoded),
+                default => $key,
+            };
         } catch (Throwable $e) {
             report_if(! $this->isRejection($e), $e);
 

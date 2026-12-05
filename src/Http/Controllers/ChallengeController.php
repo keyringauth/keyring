@@ -10,6 +10,7 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Keyring\Contracts\SendsCodes;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\RefusalReason;
 use Keyring\Events\FactorChallenged;
 use Keyring\Features;
 use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
@@ -76,7 +77,7 @@ class ChallengeController
             // back once the account can meet what the confirm asks.
             return $purpose === Purpose::Confirm
                 ? $this->stepUp->enrollFirst($request, $current === null ? null : $this->confirmingFor($request), $attempt->requirement)
-                : $this->expired($request, $purpose, __('keyring::keyring.unavailable'));
+                : $this->expired($request, $purpose, __('keyring::keyring.unavailable'), RefusalReason::Unavailable);
         }
 
         $authenticator = $this->choose($attempt, $options, $factor, $request->query('authenticator'));
@@ -154,7 +155,7 @@ class ChallengeController
 
         $authenticator = $this->authenticatorFor($request, $attempt, $factor->key()) ?? abort(404);
 
-        $this->throttle->sending($factor->key(), $attempt->user());
+        $this->throttle->sending($factor->key(), $attempt->user(), $request, signedIn: $purpose === Purpose::Confirm);
 
         $factor->send($attempt, $authenticator);
 
@@ -239,25 +240,25 @@ class ChallengeController
     {
         $this->attempts->forget($purpose);
 
-        return $this->expired($request, $purpose, __('keyring::keyring.too_many_codes'));
+        return $this->expired($request, $purpose, __('keyring::keyring.too_many_codes'), RefusalReason::TooManyCodes);
     }
 
     /**
      * Back to the start, with the reason on a field that page has: the
      * username on the login page, and whatever the confirm page asks for next.
      */
-    protected function expired(Request $request, Purpose $purpose, ?string $message = null): Response
+    protected function expired(Request $request, Purpose $purpose, ?string $message = null, RefusalReason $reason = RefusalReason::Expired): Response
     {
         $message ??= __('keyring::keyring.expired');
 
         if ($purpose === Purpose::Login) {
-            return $this->startAgain($request, 'login', [$this->keyring->username() => $message]);
+            return $this->startAgain($request, 'login', [$this->keyring->username() => $message], $reason);
         }
 
         $attempt = $this->confirming($request);
         $next = $this->choose($attempt, $attempt->options(), null, null);
 
-        return $this->startAgain($request, 'keyring.confirm.challenge', [$next?->factor()->errorKey() ?? $this->keyring->username() => $message]);
+        return $this->startAgain($request, 'keyring.confirm.challenge', [$next?->factor()->errorKey() ?? $this->keyring->username() => $message], $reason);
     }
 
     /**
@@ -268,7 +269,7 @@ class ChallengeController
      *
      * @param  array<string, string>  $errors
      */
-    protected function startAgain(Request $request, string $route, array $errors): Response
+    protected function startAgain(Request $request, string $route, array $errors, RefusalReason $reason): Response
     {
         if (! $this->wantsJson($request)) {
             return to_route($route)->withErrors($errors);
@@ -279,6 +280,7 @@ class ChallengeController
             'errors' => array_map(fn (string $message) => [$message], $errors),
             'page' => $route === 'login' ? 'login' : 'confirm',
             'redirect' => route($route),
+            'reason' => $reason->value,
         ], 422);
     }
 

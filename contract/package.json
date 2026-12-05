@@ -1,0 +1,18 @@
+{
+  "name": "@keyringjs/contract",
+  "private": true,
+  "description": "Black-box HTTP contract tests for any Keyring implementation.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test --timeout=30000",
+    "test:php": "bin/run-php",
+    "test:rust": "bin/run-rust",
+    "test:go": "bin/run-go"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.0",
+    "typescript": "^5.9.0"
+  }
+}

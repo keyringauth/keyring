@@ -19,6 +19,10 @@ Keyring is a frontend agnostic authentication backend for Laravel. It registers 
 
 Every way a user can prove who they are is a **factor**. Users may hold as many **authenticators** as they like, and your **policy** decides what they need to prove. You're free to write factors of your own, too.
 
+Keyring also runs on [Laravel for Rust](docs/rust/README.md): the early `laravel-keyring` crate in `rust/` shares the PHP package's tables and HTTP contract, and there's a [starter kit](rust/starter-kit/README.md) with Inertia and React to start from.
+
+It runs on [Laravel for Go](docs/go/README.md) too: the early `keyringauth.com/go` package in `go/` shares the same tables and HTTP contract, and there's a [starter kit](go/starter-kit/README.md) with Inertia and React to start from.
+
 > [!NOTE]
 > Keyring is new and hasn't been production-tested yet. Until 1.0, a minor release may change the public API. See [What's Stable](#whats-stable) for details.
 
@@ -38,7 +42,7 @@ Every way a user can prove who they are is a **factor**. Users may hold as many 
 
 ## Installation
 
-Keyring requires PHP 8.5+ and Laravel 13.43+. Inertia v3 is optional. Without it, Keyring renders Blade views that you provide.
+The PHP package requires PHP 8.5+ and Laravel 13.44.1+. Inertia v3 is optional. Without it, Keyring renders Blade views that you provide.
 
 To get started, install Keyring using the Composer package manager, then run the `keyring:install` Artisan command and your migrations:
 
@@ -92,8 +96,9 @@ The [Adding Features](docs/quick-start.md#adding-features) documentation covers 
 - **Getting Started:** [Quick Start](docs/quick-start.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Upgrading From Fortify](docs/upgrading-from-fortify.md)
 - **Signing In:** [Factors](docs/factors.md) · [Policies](docs/policies.md) · [The Sign In Flow](docs/sign-in-flow.md) · [Step-Up](docs/step-up.md) · [Passkeys & Security Keys](docs/passkeys.md) · [Single Sign-On](docs/sso.md) · [More Identity Providers](docs/sso-providers.md)
 - **Account Security:** [Managing Authenticators](docs/authenticators.md) · [Devices & Sessions](docs/devices-and-sessions.md) · [Protected Changes](docs/protected-changes.md) · [Impersonation](docs/impersonation.md) · [Risk](docs/risk.md) · [Security Log & Emails](docs/security-log-and-emails.md) · [Events](docs/events.md)
-- **Building Your Application:** [Frontend](docs/frontend.md) · [Headless Frontends](docs/headless.md) · [Extending Keyring](docs/extending.md) · [Recipes](docs/recipes.md) · [Testing](docs/testing.md) · [Example Application](https://github.com/keyringphp/example)
+- **Building Your Application:** [Frontend](docs/frontend.md) · [Headless Frontends](docs/headless.md) · [Extending Keyring](docs/extending.md) · [Recipes](docs/recipes.md) · [Testing](docs/testing.md) · [Example Application](https://github.com/keyringauth/example)
 - **Security:** [Security](docs/security.md) · [OWASP ASVS and NIST SP 800-63B](docs/owasp-asvs.md)
+- **Other Platforms:** [Keyring for Rust](docs/rust/README.md) · [Keyring for Go](docs/go/README.md)
 
 The [changelog](CHANGELOG.md) lists what changed in each release, and the [upgrade guide](UPGRADE.md) covers anything you need to do when updating.
 

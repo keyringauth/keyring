@@ -6,6 +6,17 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
+### A Reason in Refusals
+
+Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, or a wrong current password to change the password, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).
+
+- A client or test that matches the whole body, such as Pest's `assertExactJson()`, needs the new key.
+- `@keyringjs/keyring`'s headless `Answer` has a new `reason` field. Code of yours that builds an `Answer` itself, such as a mock, needs it, `null` where there's none.
+
+These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationException`, and the route limiters' as `Keyring\Exceptions\Throttled`, a `ThrottleRequestsException`. Each answers a request your exception handler would answer with JSON itself, through its own `render()` method, which Laravel calls before the `render()` callbacks in `bootstrap/app.php`. So a callback of yours for `ValidationException`, `ThrottleRequestsException`, `HttpException` or every `Throwable` no longer sees them for those requests. Callbacks given to `$exceptions->respond()` still see their responses, and a page visit is answered as before. To change what a sign in's refusal answers, swap [`FailedResponse` or `LockoutResponse`](docs/sign-in-flow.md#responses). For the rest, change the response in `$exceptions->respond()`, or define Keyring's limiters again with a response of your own.
+
+A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
+
 ### Published Config
 
 If you published `config/keyring.php`, you may add the `last_login_method` section. Leaving it out is the same.
@@ -17,6 +28,53 @@ If you published `config/keyring.php`, you may add the `last_login_method` secti
     'http_only' => false,
 ],
 ```
+
+## From 0.5.0 to 0.5.1
+
+### Laravel 13.44.1
+
+Keyring now requires Laravel 13.44.1 or later, for the fix to CVE-2026-142610 in numeric validation. Run `composer update -W keyring/keyring` if Composer refuses to install.
+
+## From 0.4 to 0.5
+
+### Sign-In Steps Sent to an Address of Their Own
+
+A code factor of your own whose `categories()` return `[Category::Address]`, such as one that texts a number given at enrollment, is now guarded as a factor is, because whoever adds one chooses where its codes go. This reverses what 0.4 said of steps like an emailed code for these factors. `EmailCode` itself is unchanged. A subclass of `EmailCode` is treated like your own factor, since it may send its codes somewhere else.
+
+- On an account with an established password and no established second factor, beginning one at `POST /user/authenticators/{factor}` now needs `password`, as a first second factor does. A frontend that offers such a factor should send it. Without it the answer is a `422` on `password`, and `EnrollmentRefused` is dispatched with the reason `password`.
+- Your own code that calls `AuthenticatorChanges::add()` for one on such an account gets `PasswordRequired`, and nothing is saved, unless you pass `passwordConfirmed: true`. `needsPassword()` now answers `true` for it there.
+- One added in the 7 days before you upgrade (`authenticator_changes.established_after`) is no longer established, so the account is frozen until then. One added without the password being checked isn't asked for at sign-in until it's 7 days old.
+- While the account is frozen, an established one can't be removed, renamed or replaced, and removing or replacing one starts the freeze again.
+
+See [Writing a Code Factor](docs/factors.md#writing-a-code-factor).
+
+### How `limits.codes` Is Counted
+
+`limits.codes` (three every 10 minutes) used to be one count per factor and account, shared by sign-ins, step-ups and enrollments. Someone who knew the password but couldn't read the inbox could use it up, and the owner couldn't be sent a code to finish signing in. Each factor and account now has three counts of `limits.codes`, so an account can be sent up to three times as many codes as before:
+
+- Sign-ins from browsers that can't show they signed in to the account before, which is the count that was there, under the same key.
+- Sign-ins from browsers that can: one of the account's devices, or with devices off, the new `known_browser` cookie a finished sign-in gives the browser, encrypted with the app's key. Either counts only if it signed in after the account's browsers were last forgotten, as a password reset, a password change or a sign-out everywhere does, and now adding any sign-in method other than recovery codes too. Adding one doesn't end device trust, as before. The mark of when the browsers were forgotten is kept in `cache.limiter`, so keep that store persistent: clearing it makes forgotten browsers count as known again.
+- Step-ups and enrollments, from any browser.
+
+If a firewall or proxy of yours lists the cookies it lets through, add `known_browser` (`__Host-known_browser` over HTTPS). See [Rate Limiting](docs/security.md#rate-limiting).
+
+`Throttle::sending()` takes two new optional arguments, the request and whether the user is signed in, and now counts a send before checking it. A subclass that overrides `sending()` with the old signature no longer loads: add the arguments. With devices on, `Throttle::knownBrowser()` now also decides which count a sign-in's code goes in, so an override of it applies to sends too.
+
+### Sign-In Link Routes
+
+Two new routes, `keyring.login.link` (`GET /login/challenge/email-code/link`) and `keyring.login.link.store` (`POST /login/challenge/email-code/link`), serve the [sign-in link](docs/factors.md#signing-in-from-the-email) that `EmailCode::asExtraStep()->withLink()` adds to the email code's email. Both answer `404` until you turn it on, so nothing changes for you until then. When you do, add a `sign-in-link` page, as [The Pages Emailed Links Open](docs/frontend.md#the-pages-emailed-links-open) shows. A frontend Laravel doesn't serve needs one at that path, and a CORS list that names Keyring's paths one by one already covers it with `login/*`.
+
+If you copied `routes/keyring.php` into your app, copy both routes into it too, with their names and the `RequireSignInLinks` middleware, before you turn the link on. Without `keyring.login.link`, sending the code fails while building the link, and the user gets an error at the email code step.
+
+If you extend `EmailCode` and override `deliver()`, that still sends every code until you turn the link on. With it on, a sign-in email goes out through `deliverFor()`, which has the sign in the link is for, so override `deliverFor()` too. See [Writing a Code Factor](docs/factors.md#writing-a-code-factor).
+
+### The Email Code Email
+
+The `verification_code` email's first line changed, so a mail app can find the code: it's `Your verification code is :code`, with the code as one run of digits, where it was `Your verification code is:` followed by the code in groups of four. If you translated `Your verification code is:` in a `lang/*.json` file, translate `Your verification code is :code` instead, keeping `:code` as it is. The subject is unchanged. A notification of your own is left alone.
+
+### Known-Browser Counts
+
+What Keyring counts in the cache for an account's known browsers is kept under new keys, so a name typed to look like one of them can't share their counts: the failures in a row under a typed username, and the per-minute counts, locks and lockouts. Those start over once when you upgrade, and the old ones are left to run out. Nothing needs changing. The counts from other browsers and from IP addresses, and each authenticator's failures in a row in the database, are kept.
 
 ## From 0.3 to 0.4
 

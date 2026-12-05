@@ -169,7 +169,9 @@ Once an attempt reaches a factor's guess limit (five by default), verifying fail
 
 ### Sending Codes
 
-Code factors send a code only when asked, by posting to `POST /login/challenge/email-code/send`. Viewing or prefetching the page sends nothing. An account can be sent three codes per factor every 10 minutes ([`limits.codes` and `limits.codes_per`](configuration.md#pending-logins-timebox-and-rate-limits)), counted across sign-ins, step-ups and enrollments. A fourth request gets a `429` on `code`. A new code replaces the last, and a code only verifies the authenticator it was sent to. The response is a `code-sent` [status response](#status-responses).
+Code factors send a code only when asked, by posting to `POST /login/challenge/email-code/send`. Viewing or prefetching the page sends nothing. An account can be sent three codes per factor every 10 minutes ([`limits.codes` and `limits.codes_per`](configuration.md#pending-logins-timebox-and-rate-limits)), in each of three buckets: sign-ins from browsers that never signed in to the account, sign-ins from browsers that did, and step-ups and enrollments. So sign-ins started from unknown browsers can't use up the owner's, and the account is sent at most nine per factor in that time ([Rate Limiting](security.md#rate-limiting)). A fourth request in a bucket gets a `429` on `code`. A new code replaces the last, and a code only verifies the authenticator it was sent to. The response is a `code-sent` [status response](#status-responses).
+
+With [`EmailCode::asExtraStep()->withLink()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. Opened in the browser that started the sign in, its page posts the code to `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would. Opened anywhere else, the page asks for the code from the email to be typed where the sign in started, without showing it.
 
 ## Finishing the Login
 
@@ -336,8 +338,8 @@ Each outcome is answered by a response class, bound to a contract in `Keyring\Co
 |---|---|---|
 | `AuthenticatedResponse` | Login or confirmation is complete. | Redirects to the intended URL or `home`. JSON: `{"status": "authenticated", "redirect": "...", "alerts": [...]}`, without `alerts` after a confirm. A response of your own reads them from `$request->attributes->get('keyring.alerts')`. |
 | `ChallengeResponse` | Another factor is needed. | Redirects to the challenge page. JSON: `202` with `{"status": "challenge", "page": "challenge", "redirect": "..."}`. `page` is `confirm` for step-up. |
-| `FailedResponse` | The proof was wrong, or the user wasn't found. | `auth.failed` on the username field for a password login (a passkey sign-in has no username field, so it goes on `credential`), otherwise `keyring::keyring.invalid` on the factor's field. |
-| `LockoutResponse` | Too many attempts. | A `429` with `auth.throttle`, `keyring::keyring.locked` when a password reset is the way back in, or `keyring::keyring.factor_locked` for a factor that must be set up again. |
+| `FailedResponse` | The proof was wrong, the user wasn't found, or the account was kept out as it signed in. | `auth.failed` on the username field for a password login (a passkey sign-in has no username field, so it goes on `credential`), otherwise `keyring::keyring.invalid` on the factor's field. JSON also has `reason`: `invalid_credentials`, `invalid_proof`, or `too_many_codes` once a code's guesses are used up. |
+| `LockoutResponse` | Too many attempts. | A `429` with `auth.throttle`, `keyring::keyring.locked` when a password reset is the way back in, or `keyring::keyring.factor_locked` for a factor that must be set up again. JSON also has `reason`: `throttled`, `account_locked` or `factor_locked`. |
 | `LogoutResponse` | The user signed out. | Redirects to `/`. JSON: `204`. |
 | `RegisterResponse` | A new user is signed in by [`registration.reveal_taken`](#saying-when-an-address-is-taken). | As `AuthenticatedResponse`. |
 | `StatusResponse` | Every other action. | See [Status Responses](#status-responses). |
@@ -350,16 +352,19 @@ Each outcome is answered by a response class, bound to a contract in `Keyring\Co
 
 "JSON" means the request expects JSON and isn't an Inertia request. When a JSON answer redirects to one of Keyring's [pages](#pages), it also names it as `page`, so a [frontend of your own](headless.md) needn't parse the URL.
 
-A sign in or step-up that ran out, or used up its guesses, sends a JSON request a `422` in Laravel's validation shape, with `page` and `redirect` added:
+A sign in or step-up that ran out, or used up its guesses, sends a JSON request a `422` in Laravel's validation shape, with `page`, `redirect` and `reason` (`expired`, `too_many_codes` or `unavailable`) added:
 
 ```json
 {
   "message": "Your sign in timed out. Please start again.",
   "errors": { "email": ["Your sign in timed out. Please start again."] },
   "page": "login",
-  "redirect": "https://example.com/login"
+  "redirect": "https://example.com/login",
+  "reason": "expired"
 }
 ```
+
+Refusals of a sign in, a step, a code or an enrollment say why in `reason`. See [Why a Request Was Refused](headless.md#why-a-request-was-refused) for the list. To keep it in a `FailedResponse` or `LockoutResponse` of your own, throw `Keyring\Exceptions\Refused::because()` with a `Keyring\Enums\RefusalReason`, the errors by field, and the status. `FailedResponse` also answers a right proof for an account refused as it signs in, one your app [keeps out](#who-may-sign-in) or a change meanwhile ended, where `$context->keptOut` is `true`. Answer it as you answer a wrong proof: anything different tells whoever sent it that the proof was right. `Refused` answers a JSON request itself, ahead of your exception handler's `render()` callbacks, as an exception with its own `render()` method does.
 
 Swap any response with `Keyring::respondWith`, passing a class name or a closure:
 
@@ -427,6 +432,7 @@ Keyring renders these pages:
 | `email-verification` | `email`, `url`, and `expires` and `signature` (posted in the body). See [Email Verification](protected-changes.md#email-verification). |
 | `email-change` | `action` (`confirm` or `revert`), `url`, and `token` (posted in the body). See [Protected Changes](protected-changes.md#the-emailed-links). |
 | `device-report` | `device`, `url`, and `expires` and `signature` (posted in the body). See [The "This Wasn't Me" Link](devices-and-sessions.md#the-this-wasnt-me-link). |
+| `sign-in-link` | `code`, `sameBrowser`, `url` and `expiresAt`. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 With Inertia, each page renders `auth/{name}`, such as `auth/login`. Without it, Keyring renders the Blade view `auth.{name}`, and Keyring doesn't ship views, so until you write one the page throws `Keyring\Exceptions\MissingPage`. Inertia only finds a missing component in the browser, unless `pages.ensure_pages_exist` in `config/inertia.php` is on.
 
@@ -453,7 +459,7 @@ Keyring::page('login', fn (array $props) => response()->view('marketing.login', 
 
 ## Routes
 
-The login and registration routes are for guests only, and `/logout` requires `auth:{guard}`.
+The login and registration routes are for guests only, apart from the sign-in link's page, and `/logout` requires `auth:{guard}`.
 
 | Method | URI | Name | Purpose |
 |---|---|---|---|
@@ -467,6 +473,8 @@ The login and registration routes are for guests only, and `/logout` requires `a
 | `GET` | `/login/challenge/{factor?}` | `keyring.login.challenge` | The challenge page. |
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | `keyring.login.send` | Sends a code. |
+| `GET` | `/login/challenge/email-code/link` | `keyring.login.link` | The page an email code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. `404` until `withLink()` is on. |
+| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign in. |
 | `GET` | `/register` | `register` | The registration page. |
 | `POST` | `/register` | `register.store` | Creates an account. |
 | `POST` | `/logout` | `logout` | Signs out. |

@@ -13,8 +13,14 @@
     - [Single Sign-On](#single-sign-on)
     - [Local Development](#local-development)
 - [One Origin](#one-origin)
+    - [The Proxy](#the-proxy)
+    - [Forwarded Headers](#forwarded-headers)
+    - [With Next.js](#with-nextjs)
+    - [What Changes](#what-changes)
+    - [Troubleshooting](#troubleshooting)
 - [Pages as JSON](#pages-as-json)
 - [Where Each Answer Goes](#where-each-answer-goes)
+- [Why a Request Was Refused](#why-a-request-was-refused)
 - [Building the Frontend With Nuxt](#building-the-frontend-with-nuxt)
     - [Calling Laravel](#calling-laravel)
     - [Signing In](#signing-in)
@@ -33,7 +39,7 @@ The browser signs in with Laravel's session cookie, as Sanctum's single-page app
 - A page route answers with the page's name and props, so your frontend can [render the page](#pages-as-json) itself.
 - Whenever an answer sends the browser to one of Keyring's pages, it [names that page](#where-each-answer-goes), so your frontend can go to its own page of that name.
 
-The examples use Nuxt, but any frontend that can send cookies works the same way.
+The examples use Nuxt, but any frontend that can send cookies works the same way. The configuration below is for the PHP package. The [Rust crate](rust/headless.md) answers the same JSON, configured in Rust rather than `config/keyring.php`, where `pages.enabled = false` is the same as `'pages' => false`.
 
 ## Choosing a Layout
 
@@ -178,6 +184,7 @@ Only the root changes. The paths stay Keyring's, so the frontend serves a page a
 | Email verification | `/auth/email/verify/{id}/{hash}?expires=...&signature=...` | `email-verification` |
 | Email change, confirm or undo | `/auth/email-changes/{change}/confirm/{token}`, `/auth/email-changes/{change}/revert/{token}` | `email-change` |
 | "This wasn't me" | `/auth/devices/{device}/report?expires=...&signature=...` | `device-report` |
+| Sign in, from an email code's email with [`withLink()`](factors.md#signing-in-from-the-email) | `/auth/login/challenge/email-code/link?token=...` | `sign-in-link` |
 
 Some emails also link to `/auth/login` and `/auth/forgot-password`. The emails about a new sign-in method and new recovery codes link to your settings page when you set [`authenticators_url`](configuration.md#account-changes-and-enrollment). A path there goes after the same root.
 
@@ -205,48 +212,174 @@ Keep `SESSION_SECURE_COOKIE` off over plain HTTP. Chrome and Firefox accept a `S
 
 ## One Origin
 
-The frontend can also serve Laravel from its own origin, under a path of its own. Keyring's pages stay on the frontend, at `/auth/...`, and Laravel lives under `/backend`:
+The frontend can also serve Laravel from its own origin, under a path of its own, so the browser only ever talks to the site. Keyring's pages stay on the frontend, at `/auth/...`, and a server route of the frontend passes everything under `/backend` on to Laravel:
 
 | The Browser Asks For | Served By |
 |---|---|
-| `https://example.com/auth/login` | Nuxt, the `login` page |
+| `https://example.com/auth/login` | The frontend, the `login` page |
 | `https://example.com/backend/auth/login` | Laravel, `/auth/login` |
 | `https://example.com/backend/api/user` | Laravel, `/api/user` |
 
-Don't pass `/auth/*` itself to Laravel. A proxy picks by path, not by `Accept`, so a full page load of `/auth/login`, or an emailed link to `/auth/reset-password/{token}`, would reach Laravel as a page visit, which is a `404` with `pages` off.
+Any path of the frontend's own works in place of `/backend`, as long as it isn't where Keyring's pages are. Don't pass `/auth/*` itself to Laravel. A proxy picks by path, not by `Accept`, so a full page load of `/auth/login`, or an emailed link to `/auth/reset-password/{token}`, would reach Laravel as a page visit, which is a `404` with `pages` off.
+
+Set `APP_URL` to the site, `https://example.com`, not to the address the proxy reaches Laravel at. Keyring takes the relying party ID and allowed origin for passkeys, where emailed links start, and whether its own cookies are `Secure` and prefixed from `APP_URL`, never from the request.
+
+### The Proxy
+
+A proxy that passes requests on looks simple, but each of these rules prevents a failure that's hard to trace back to it:
+
+- **Pass `Accept` and `X-Requested-With` on.** Keyring answers JSON when the request expects it: an `Accept` that names JSON first, or `X-Requested-With: XMLHttpRequest` with an `Accept` of `*/*` or none. The browser package sends both. Without them, signing out, the challenge, step-up, a status, a validation error and the rest answer with a redirect, as they would to a page visit. h3's `proxyRequest()` leaves `Accept` out of what it passes on, so give it back yourself.
+- **Don't follow redirects.** h3's `proxyRequest()` and `fetch()` both follow them unless told not to. Pass a `3xx` on to the browser as it is, with its `Location` and its `Set-Cookie` headers, and let the browser follow it. A proxy whose `fetch()` follows the redirect itself drops the cookies the redirect set. Signing in and signing out both give the session a new ID, and both answer with a redirect when the request doesn't expect JSON, so the browser is left holding the ID they replaced. For the first 10 seconds after that answer, nothing its requests put in the session is kept: the passkey options the login page asks for as it loads are lost, and the passkey sign in that follows fails with a `422`, which looks like a fault in passkeys. After that the browser gets a fresh, empty session. Either way it's signed out. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in).
+- **Pass cookies both ways.** Send the browser's `Cookie` header on, and every `Set-Cookie` back as a header of its own. A `Set-Cookie` read with `headers.get()` comes back as one comma-joined string, which the browser takes for a single cookie, so read them with `getSetCookie()`. Laravel and Keyring can give the browser a new session cookie, a new `XSRF-TOKEN` and new [device and "remember me" cookies](devices-and-sessions.md#keyrings-cookies) on any request, and a dropped one leaves the browser holding one that's been replaced or used up (see [A Cookie Used Twice](devices-and-sessions.md#a-cookie-used-twice)).
+- **Pass the CSRF headers on.** Laravel lets a state-changing request through on `Sec-Fetch-Site: same-origin`, or on an `X-XSRF-TOKEN` header that matches the session. Pass both on as the browser sent them. Without either, every `POST` gets a `419`.
+- **Leave `SESSION_DOMAIN` empty.** The cookies Laravel sets then belong to the site's host, which is the one the browser sees. A domain naming Laravel's own host makes the browser refuse them.
+- **Don't cache.** Keyring's answers carry `Cache-Control: no-store, private`. Pass that on, and don't let a cache in front of the frontend keep anything under `/backend`.
 
 A Nitro server route does the passing on:
 
 ```ts
 // server/routes/backend/[...path].ts
-import { getRequestHost, getRequestIP, getRequestProtocol, proxyRequest } from 'h3'
+import { getRequestHeader, getRequestIP, proxyRequest } from 'h3'
 
 export default defineEventHandler((event) => {
+  const config = useRuntimeConfig()
+  const site = new URL(config.public.appUrl) // https://example.com
   const path = event.path.replace(/^\/backend/, '')
 
-  return proxyRequest(event, useRuntimeConfig().laravelUrl + path, {
+  return proxyRequest(event, config.laravelUrl + path, {
     headers: {
-      // Replaced, never passed on: the browser can send any X-Forwarded-For.
+      // proxyRequest() leaves Accept out unless it's given here.
+      accept: getRequestHeader(event, 'accept') ?? '*/*',
+
+      // Replaced, never passed on: the browser can send any of these.
       'x-forwarded-for': getRequestIP(event) ?? '',
-      'x-forwarded-host': getRequestHost(event),
-      'x-forwarded-proto': getRequestProtocol(event),
+      'x-forwarded-host': site.host,
+      'x-forwarded-proto': site.protocol.slice(0, -1),
+      'x-forwarded-port': site.port || (site.protocol === 'https:' ? '443' : '80'),
       'x-forwarded-prefix': '/backend',
     },
+    // A redirect goes to the browser, with its cookies.
+    fetchOptions: { redirect: 'manual' },
   })
 })
 ```
 
-Laravel has to [trust the Nuxt server as a proxy](security.md#trusted-proxies), with `$middleware->trustProxies(at: ...)` naming its address, to read the host, scheme, prefix and IP address from those headers. If Nuxt sits behind a load balancer, take the address from the header that load balancer sets.
+`proxyRequest()` passes the browser's other headers on, `Cookie`, `X-Requested-With`, `X-XSRF-TOKEN`, `Sec-Fetch-Site` and `User-Agent` among them, and hands each `Set-Cookie` back on its own.
+
+### Forwarded Headers
+
+Laravel only knows the browser through the headers the proxy sets. [Trust the proxy](security.md#trusted-proxies), and only the proxy, with `$middleware->trustProxies(at: ...)` naming the address Laravel sees it at, such as `127.0.0.1` when both run on one server:
+
+```php
+// bootstrap/app.php
+->withMiddleware(function (Middleware $middleware) {
+    $middleware->trustProxies(at: '127.0.0.1');
+})
+```
+
+Laravel then reads these from the proxy:
+
+| Header | Set It To | Without It |
+|---|---|---|
+| `X-Forwarded-For` | The address the request came from | Keyring's rate limits count every user as one address, and the security log, devices, sessions and risk signals such as `CredentialStuffing` all see the proxy's. |
+| `X-Forwarded-Host` | The site's host | The URLs in Keyring's answers, such as `redirect`, point at the address the proxy reaches Laravel at. |
+| `X-Forwarded-Proto` and `-Port` | The site's scheme and port | Laravel takes the request for plain HTTP, its cookies go out without `Secure` unless `SESSION_SECURE_COOKIE` is set, and URLs start with `http://`. |
+| `X-Forwarded-Prefix` | `/backend` | URLs in Keyring's answers leave the path out, so they open the frontend's pages rather than Laravel's. |
+
+Set each one, replacing whatever the browser sent. Never add to an `X-Forwarded-For` the browser sent: it can put any address in it, and whether Laravel ignores that then depends on exactly which hops it trusts. Laravel trusts `X-Forwarded-Port` by default, so set it too, or a browser can pick the port in your URLs. Take the host and scheme from the site's URL in config, rather than from the request, which is the browser's to fill in.
+
+If a load balancer sits in front of the frontend, `getRequestIP(event)` is the load balancer's address. Take the browser's from the header the load balancer sets, as long as it replaces what the browser sent. The same goes for a [location header](devices-and-sessions.md#locations) such as `CF-IPCountry`: the proxy passes it on as it came, so only use `HeaderLocator` when something in front of the frontend sets it.
+
+The prefix reaches every URL Laravel builds while it answers, `url()`, `route()` and `redirect()`, but not Keyring's emailed links, nor the callback URL it gives identity providers. Those are built from `APP_URL`, or from [`Keyring::linkRootUsing()`](security.md#emailed-links), and nothing in the request. If you set `linkRootUsing()`, return the site's URL from config, never `url('/')` or `request()->root()`: those carry the forwarded prefix, `https://example.com/backend`, and a host the browser can forge. Links of your own that you email from a request, built with `url()` or `route()`, carry the prefix too.
+
+### With Next.js
+
+A route handler does the same in Next.js. It doesn't get the connection's address, so it takes the browser's from the header that the load balancer or host in front of it sets:
+
+```ts
+// app/backend/[...path]/route.ts
+const laravel = process.env.LARAVEL_URL! // where the proxy reaches Laravel
+
+// Set below, the connection's own, or fetch()'s to choose: never passed on
+// from the browser. fetch() then only asks for encodings it can decode.
+const dropped = [
+  'host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'expect', 'content-length', 'accept-encoding',
+  'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-prefix',
+]
+
+async function proxy(request: Request): Promise<Response> {
+  // Read here, not as the module loads: `next build` loads it without the
+  // environment a container only gets when it starts.
+  const site = new URL(process.env.SITE_URL!) // https://example.com
+  const url = new URL(request.url)
+
+  // Accept, X-Requested-With, Cookie, X-XSRF-TOKEN and the rest, as the browser sent them.
+  const headers = new Headers(request.headers)
+
+  for (const name of dropped) {
+    headers.delete(name)
+  }
+
+  headers.set('x-forwarded-for', request.headers.get('x-real-ip') ?? '') // the load balancer's header
+  headers.set('x-forwarded-host', site.host)
+  headers.set('x-forwarded-proto', site.protocol.slice(0, -1))
+  headers.set('x-forwarded-port', site.port || (site.protocol === 'https:' ? '443' : '80'))
+  headers.set('x-forwarded-prefix', '/backend')
+
+  const answer = await fetch(laravel + url.pathname.replace(/^\/backend/, '') + url.search, {
+    method: request.method,
+    headers,
+    body: ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer(),
+    redirect: 'manual', // a redirect goes to the browser, with its cookies
+    cache: 'no-store',
+  })
+
+  // Every Set-Cookie stays a header of its own. fetch() has already decoded
+  // the body, so its encoding and length no longer describe it.
+  const passed = new Headers(answer.headers)
+  passed.delete('content-encoding')
+  passed.delete('content-length')
+
+  return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: passed })
+}
+
+export { proxy as DELETE, proxy as GET, proxy as HEAD, proxy as PATCH, proxy as POST, proxy as PUT }
+```
+
+`x-real-ip` stands in for whatever header your load balancer sets. The browser can send that header itself, so it's only the browser's address when the load balancer replaces whatever the browser sent. Otherwise Laravel's rate limits and security log go by an address the browser chose. Without such a load balancer there's no address to trust, so put one, or a web server, in front that sets it.
+
+A `rewrites()` entry in `next.config.js` that points at Laravel is shorter, and passes `Accept`, cookies and redirects through, but gives you no say over the forwarded headers. It doesn't replace the ones the browser sent: current versions set `X-Forwarded-Host` from the request's `Host`, and pass the browser's `X-Forwarded-For`, `-Proto`, `-Port` and `-Prefix` on exactly as sent, so the browser picks the address and prefix Laravel sees. Use a rewrite only when something in front of Next.js replaces all of those headers, the prefix included.
+
+### What Changes
 
 What changes from the rest of this guide:
 
-- `APP_URL` is `https://example.com`, the frontend's origin. Emailed links start there at Keyring's paths, which are the frontend's pages, so no `linkRootUsing()` is needed.
+- Emailed links start at `APP_URL`, the site, at Keyring's paths, which are the frontend's pages, so no `linkRootUsing()` is needed.
+- The single sign-on callback starts there too, such as `https://example.com/auth/auth/google/callback`, which is the frontend's page in [Signing In](#signing-in). Register that URL with the provider, and don't pass its path to Laravel.
 - The URLs in Keyring's answers, such as `redirect`, are built from the forwarded headers, so they point at `https://example.com/backend/auth/...`. The frontend goes by `page` anyway.
 - After confirming, `redirect` is the page whose request got the `423`, since that can be the frontend's page. The same goes for a sign in that follows Keyring's `signed-out` `401`. Any other sign in still answers `home`.
 - There's no CORS to set up, and `SESSION_DOMAIN` stays empty. Every request is same-origin, and Laravel's CSRF check passes on `Sec-Fetch-Site: same-origin`.
-- The relying party ID and allowed origin default to `APP_URL`'s host and origin, which are the frontend's, so passkeys need no settings.
+- The relying party ID and allowed origin default to `APP_URL`'s host and origin, which are the site's, so passkeys need no settings. They come from `APP_URL` or the `webauthn` settings alone, never from the forwarded headers. See [Relying Party and Origins](passkeys.md#relying-party-and-origins).
 - Sanctum's `sanctum.stateful` already lists `APP_URL`'s host.
-- The browser package's `baseUrl` may include a path, such as `https://example.com/backend`.
+- Set the browser package's `baseUrl` to `https://example.com/backend`. A path the package is handed, such as the `url` prop of the pages emailed links open, or your own `/api/user`, then goes through the proxy.
+- Keyring sends `Clear-Site-Data: "cache", "storage"` for the site with signing out, the `signed-out` `401`, starting or stopping an [impersonation](impersonation.md), and the `409` of an impersonation that ended by itself. Each of those clears what the frontend kept in the browser's storage and cache too, so keep nothing there that has to outlive them.
+
+### Troubleshooting
+
+| Symptom | Likely Cause |
+|---|---|
+| A request answers a redirect or HTML where you expected JSON | Neither `Accept` nor `X-Requested-With` reached Laravel. Either one is enough. |
+| Signing in works, but the next page is signed out | The proxy followed a redirect, or dropped a `Set-Cookie`, so the browser kept the session ID the sign in replaced. |
+| A passkey sign in fails with a `422` just after signing in or out | The same: the browser holds a replaced session ID, so the passkey options weren't kept. |
+| Every `POST` answers `419` | `Cookie`, `X-XSRF-TOKEN` and `Sec-Fetch-Site` weren't passed on, the `XSRF-TOKEN` cookie never reached the browser, or `SESSION_DOMAIN` names Laravel's host. |
+| One user's failures lock out everyone, or the security log only shows one address | Laravel doesn't trust the proxy, or the proxy doesn't set `X-Forwarded-For`. |
+| The security log shows addresses users don't recognise | The proxy passes on the browser's `X-Forwarded-For`, or Laravel trusts more than the proxy. |
+| `redirect` URLs start with `http://`, carry a port, or name Laravel's host | `X-Forwarded-Proto`, `-Port` or `-Host` is missing, or comes from the browser. |
+| The browser refuses to create or use a passkey | `APP_URL`, or `webauthn.relying_party.id`, names Laravel's own host rather than the site. |
+| The passkey prompt works, but Keyring refuses the answer | `webauthn.origins` doesn't list the site's origin. |
+| Emailed links open Laravel's address, or a `404` | `APP_URL` is Laravel's own address, `linkRootUsing()` returns something built from the request, or the proxy passes Keyring's paths to Laravel. |
+| The identity provider refuses the callback URL | The URL registered with the provider isn't `APP_URL`, or the `linkRootUsing()` root, followed by Keyring's prefix and `/auth/{provider}/callback`. |
+| Your own emails link to `/backend/...` | They were built with `url()` or `route()` during a request, which carries the forwarded prefix. Build them from `APP_URL`. |
 
 ## Pages as JSON
 
@@ -286,7 +419,7 @@ Answers carry a `redirect`, a URL on Laravel or from your config. When it's one 
 | `403` `impersonating`, refused while [impersonating](impersonation.md#whats-refused-while-impersonating) the user | | |
 | `409` `not-impersonating`, a stop with nobody impersonated, such as a second one from another tab | | `impersonation.return_url`. Load it in full. |
 | `409` `impersonation-ended`, an impersonation that [ended by itself](impersonation.md#the-time-limit) and went back to the impersonator | | `impersonation.return_url`. Load it in full. |
-| `422` with `page`, a sign in or step-up that ran out or used up its guesses | `login` or `confirm` | That page. The reason is in `errors`. |
+| `422` with `page`, a sign in or step-up that ran out or used up its guesses | `login` or `confirm` | That page. The message is in `errors`, and [`reason`](#why-a-request-was-refused) says which it was. |
 | `422` with `frozen`, a removal, rename or replacement while sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods) | | Stay. `frozen.skip` lists the factors that can make the change now. See [Making a Change With an Established Key](authenticators.md#making-a-change-with-an-established-key). |
 | `422` with `errors.password`, beginning to add a second factor | | Stay. Begin again with the current password as `password`. See [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor). |
 | `200` `email-verified` | | The intended URL, or `home` with `?verified=1` when the link just verified the address. `justNow` says which. |
@@ -296,7 +429,7 @@ Map each page name to a route of your frontend:
 
 | Page | Keyring's Path | A Nuxt Route |
 |---|---|---|
-| `login` | `/auth/login` | `pages/auth/login.vue` |
+| `login` | `/auth/login` | `pages/auth/login/index.vue` |
 | `register` | `/auth/register` | `pages/auth/register.vue` |
 | `forgot-password` | `/auth/forgot-password` | `pages/auth/forgot-password.vue` |
 | `reset-password` | `/auth/reset-password/{token}` | `pages/auth/reset-password/[token].vue` |
@@ -304,7 +437,8 @@ Map each page name to a route of your frontend:
 | `email-verification` | `/auth/email/verify/{id}/{hash}` | `pages/auth/email/verify/[id]/[hash].vue` |
 | `email-change` | `/auth/email-changes/{change}/{action}/{token}` | `pages/auth/email-changes/[change]/[action]/[token].vue` |
 | `device-report` | `/auth/devices/{device}/report` | `pages/auth/devices/[device]/report.vue` |
-| `challenge` | `/auth/login/challenge` | `pages/auth/login/challenge.vue` |
+| `sign-in-link` | `/auth/login/challenge/email-code/link` | `pages/auth/login/challenge/email-code/link.vue` |
+| `challenge` | `/auth/login/challenge` | `pages/auth/login/challenge/index.vue` |
 | `confirm` | `/auth/confirm` | `pages/auth/confirm.vue` |
 
 Mirroring Keyring's paths is only required for the pages emailed links open. The others may live wherever you like.
@@ -314,6 +448,41 @@ Laravel's plain `401` names no page, so send the user to your login page. The br
 Keyring only goes on to a remembered page on your own origins, and never to another site. See [Where They Go Next](sign-in-flow.md#where-they-go-next).
 
 After a JSON sign in or step-up, `redirect` is `home`, unless the frontend's origin is the request's own or `APP_URL`'s. Keep the page the user was going to in the frontend, such as in a `?redirect=` query on your login route, and go there on `authenticated`. Only follow a path that starts with a single `/`, since anyone can send a link with `?redirect=https://elsewhere.example`. `continue` is never set on `authenticator-added` for a JSON client (see [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts)).
+
+## Why a Request Was Refused
+
+When Keyring refuses a sign in, a step, a code or an enrollment, its `422` or `429` JSON carries a `reason` beside `message` and `errors`. The message may be translated, so tell refusals apart by `reason`:
+
+```json
+{
+  "message": "Too many login attempts. Please try again in 60 seconds.",
+  "errors": { "email": ["Too many login attempts. Please try again in 60 seconds."] },
+  "reason": "throttled"
+}
+```
+
+| `reason` | Status | When |
+|---|---|---|
+| `invalid_credentials` | `422` | The username and password, a passkey alone, a linked identity provider or another first factor matched no account. An address nobody has gets the same. |
+| `invalid_proof` | `422` | A wrong answer to a second factor, a step-up or an enrollment, such as a wrong code, a wrong password to add or remove a sign-in method, or a wrong current password to change it. |
+| `too_many_codes` | `422` | Too many wrong codes. A sign in or step-up has to start again, at the `page` the answer names. An enrollment can start again in 15 minutes. |
+| `expired` | `422` | A sign in, step-up, enrollment or link to an identity provider ran out of time. Start again. |
+| `unavailable` | `422` | The account needs a sign-in method your app doesn't have. |
+| `throttled` | `429` | A [rate limit](security.md#rate-limiting) refused it, for a while. The message says how long, and a limiter on Keyring's routes sends `Retry-After`. |
+| `account_locked` | `429` | Too many failures in a row on a factor that signs in, such as the password. A [password reset](security.md#at-the-cap) lets the user in again. |
+| `factor_locked` | `429` | Too many failures in a row on a second factor. The user signs in another way, then removes it and adds it again. |
+
+These say why on the field alone, without `reason`: ordinary validation of the fields, such as a missing password, removing a sign-in method the account can't do without (`last_factor`), a change refused while sign-in methods are frozen (which has `frozen`) or a proof for it that didn't work, a single sign-on callback the provider failed, and a password reset link that's wrong or ran out. A rate limiter on Keyring's routes answers `{ "message": "Too Many Attempts.", "reason": "throttled" }`, with no `errors`. A page visit or an Inertia visit gets the errors back on the form, as before, without the reason.
+
+The browser package gives it as `reason` on a `KeyringRequestError` and on each `Answer`, or `null` when there's none. Its `RefusalReason` type lists these, and takes any other string too, since a newer server may send a reason it doesn't know yet, so treat one you don't know as a plain refusal:
+
+```ts
+const answer = await form.post(routes.login)
+
+if (answer.reason === 'account_locked') {
+  showResetPasswordLink()
+}
+```
 
 ## Building the Frontend With Nuxt
 
@@ -449,7 +618,7 @@ export function localPath(value: unknown): string | undefined {
 The login page posts with the package's `useForm()`, and offers passkeys with `usePasskeyLogin()`:
 
 ```vue
-<!-- pages/auth/login.vue -->
+<!-- pages/auth/login/index.vue -->
 <script setup lang="ts">
 import { routes, useForm, usePasskeyLogin } from '@keyringjs/keyring/vue-headless'
 
@@ -554,7 +723,7 @@ They're flashed to the session too, for apps whose next page reads it. Don't als
 The challenge page loads its props from `GET /auth/login/challenge`, and posts the proof to `POST /auth/login/challenge/{factor}`. Sending a code uses `POST /auth/login/challenge/{factor}/send`. The package's `useChallenge()` does all of that once the page is mounted in the browser. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page):
 
 ```vue
-<!-- pages/auth/login/challenge.vue -->
+<!-- pages/auth/login/challenge/index.vue -->
 <script setup lang="ts">
 import { useChallenge } from '@keyringjs/keyring/vue-headless'
 import factors from '~/keyring/factors'
@@ -626,6 +795,7 @@ export default defineNuxtConfig({
     '/auth/email/verify/**': emailedLink,
     '/auth/email-changes/**': emailedLink,
     '/auth/devices/**': emailedLink,
+    '/auth/login/challenge/email-code/link': emailedLink,
   },
 })
 ```
@@ -636,6 +806,7 @@ Each page posts its secret in the body, to a path without it, as on any Keyring 
 
 - The reset page has the token in its path and the address in its query. It posts `token`, `email`, `password` and `password_confirmation` to `POST /auth/reset-password`.
 - The email change page posts `token` to `POST /auth/email-changes/{change}/confirm` or `/revert`.
+- The sign-in link page posts `code` to its `url` prop, and only has one in the browser that started the sign in. Load it as JSON first: its props say whether this browser holds the sign in (`sameBrowser`), with the `code` to post when it does, and whether the link still works (`expiresAt`, `null` once it has ended). Posting it answers as [verifying](sign-in-flow.md#verifying) does, so `navigate` follows it. See [Signing In From the Email](factors.md#signing-in-from-the-email) for what the page says in each case.
 - The verification and "this wasn't me" pages post `expires` and `signature` to their own path on Laravel. Loading the page as JSON first gets the address being verified or the device's description, and checks the link: a bad or expired signature is a `403`. The verification page needs the user signed in, and answers a `401` when they aren't. Send them to sign in, then back to the link. For a user whose address is already verified, it answers with the `email-verified` status instead.
 
 Where registration [hides who has an account](sign-in-flow.md#without-revealing-who-has-an-account), Keyring remembers the link in the session, and signing in verifies the address. That `401` is the `sign-in-to-verify` status, with its `message`, and `page` set to `login`. Nothing is flashed for a JSON request, so keep the message from the `401` and show it on your login page yourself.
@@ -664,7 +835,33 @@ function report() {
 </script>
 ```
 
-Load these pages in the browser (`server: false`), as the example does. That keeps the link's secret out of the Nuxt server's logs, and the request comes from the user's own IP address, which their [rate limit](security.md#rate-limiting) counts.
+The sign-in link page loads the same way, and posts the code only where the props say this browser holds the sign in:
+
+```vue
+<!-- pages/auth/login/challenge/email-code/link.vue -->
+<script setup lang="ts">
+import { loadPage, useForm } from '@keyringjs/keyring/vue-headless'
+
+const route = useRoute()
+
+const { data } = await useAsyncData(
+  'sign-in-link',
+  () => loadPage<{ code: string | null, sameBrowser: boolean, url: string | null, expiresAt: string | null }>(route.fullPath),
+  { server: false },
+)
+
+// Signed in, or on to the challenge for another factor: navigate follows it.
+const form = useForm({}, { navigate: useKeyringNavigate() })
+
+function signIn() {
+  const { url, code } = data.value!.props!
+
+  form.post(url!, { transform: () => ({ code }) })
+}
+</script>
+```
+
+Load these pages in the browser (`server: false`), as the examples do. That keeps the link's secret out of the Nuxt server's logs, and the request comes from the user's own IP address, which their [rate limit](security.md#rate-limiting) counts.
 
 ### Rendering on the Server
 

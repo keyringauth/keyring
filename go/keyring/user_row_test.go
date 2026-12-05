@@ -1,0 +1,599 @@
+package keyring_test
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/str"
+
+	keyring "keyringauth.com/go"
+)
+
+// The PHP package and Keyring for Go serving the same users on one
+// PostgreSQL database: each side's changes to a user's sessions lock the
+// user's row, so they wait for each other. These tests play the PHP side
+// with SQL of its own on a second connection, so they need what each side
+// writes to be committed: they run on a schema of their own, outside
+// RefreshDatabase's transaction, and only on PostgreSQL (SQLite has no row
+// locks).
+
+// sharedApp returns an application with Keyring installed on a new schema
+// of the PostgreSQL database KEYRING_TEST_DATABASE_URL names, migrated and
+// committed as it goes, and a connection of its own to play the PHP side.
+// It skips the test on SQLite.
+func sharedApp(t *testing.T, k *keyring.Keyring[user]) (*laraveltest.Client, *phpSide) {
+	t.Helper()
+
+	base := os.Getenv("KEYRING_TEST_DATABASE_URL")
+	if base == "" {
+		t.Skip("the PHP side's row lock needs PostgreSQL: set KEYRING_TEST_DATABASE_URL")
+	}
+
+	admin, err := db.Open(db.Config{URL: base}, postgres.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := "keyring_row_" + strings.ToLower(str.Random(12))
+	if _, err := admin.Exec(context.Background(), "create schema "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "drop schema "+schema+" cascade")
+		_ = admin.Close()
+	})
+
+	separator := "?"
+	if strings.Contains(base, "?") {
+		separator = "&"
+	}
+	client := laraveltest.New(t, laravel.Options{
+		Drivers:    []db.Driver{postgres.Driver},
+		Packages:   []laravel.Package{k},
+		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}},
+	}, laraveltest.Env(map[string]string{"DATABASE_URL": base + separator + "search_path=" + schema, "BCRYPT_ROUNDS": "4"}))
+	client.Command("migrate --force").AssertSuccessful()
+
+	conn, err := db.From(client.Context()).Pool().Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	php := &phpSide{t: t, conn: conn, watch: admin.Pool()}
+	if err := conn.QueryRowContext(context.Background(), "select pg_backend_pid()").Scan(&php.pid); err != nil {
+		t.Fatal(err)
+	}
+
+	return client, php
+}
+
+// phpSide is the PHP package on a connection of its own.
+type phpSide struct {
+	t    *testing.T
+	conn *sql.Conn
+	pid  int64
+	// watch is a connection of the test's own, to see who waits on a lock.
+	watch *sql.DB
+}
+
+func (p *phpSide) exec(query string, args ...any) {
+	p.t.Helper()
+
+	if _, err := p.conn.ExecContext(context.Background(), query, args...); err != nil {
+		p.t.Error(err)
+	}
+}
+
+// holdUser begins a transaction that locks the user's row, as the PHP
+// package's RowLock::hold($user).
+func (p *phpSide) holdUser(id int64) {
+	p.t.Helper()
+
+	p.exec("begin")
+	p.exec("select id from users where id = $1 for update", id)
+}
+
+// signIn stores a record for the user, as a PHP sign in does, and returns
+// its ID.
+func (p *phpSide) signIn(id int64, now int64) string {
+	p.t.Helper()
+
+	record := str.Random(40)
+	p.exec(`insert into keyring_sessions (id, user_id, user_type, guard, assurance, authenticated_at, last_activity_at,
+			expires_at, remembered)
+		values ($1, $2, 'pgsql:users', 'web', 1, $3, $3, $4, false)`, record, itoa(id), now, now+3600)
+
+	return record
+}
+
+// signOutEverywhere ends every open record of the user's, as the PHP
+// package's signOutEverywhere() with its database registry: the user's row,
+// then a locking read of their open records in ID order, then the update.
+func (p *phpSide) signOutEverywhere(id int64, now int64) error {
+	ctx := context.Background()
+	tx, err := p.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, "select id from users where id = $1 for update", id); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `select id from keyring_sessions
+		where user_type = 'pgsql:users' and user_id = $1 and revoked_at is null and replaced_by is null
+		order by id for update`, itoa(id))
+	if err != nil {
+		return err
+	}
+	var found []string
+	for rows.Next() {
+		var record string
+		if err := rows.Scan(&record); err != nil {
+			return err
+		}
+		found = append(found, record)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, record := range found {
+		if _, err := tx.ExecContext(ctx, `update keyring_sessions set revoked_at = $1, end_reason = 'signed_out_everywhere'
+			where id = $2 and revoked_at is null and replaced_by is null`, now, record); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// waitingOnALock reports, within a few seconds, whether a connection
+// waits on a lock: the PHP side's when php is true, or any other when it's
+// false. It stops early once done is closed, as the side that would wait
+// has finished.
+func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
+	p.t.Helper()
+
+	query := "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database() and pid <> $1"
+	if php {
+		query = "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and pid = $1"
+	}
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		select {
+		case <-done:
+			return false
+		default:
+		}
+
+		var waiting int
+		if err := p.watch.QueryRowContext(context.Background(), query, p.pid).Scan(&waiting); err != nil {
+			p.t.Error(err)
+
+			return false
+		}
+		if waiting > 0 {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	return false
+}
+
+func TestASignOutEverywhereOnThePHPSideEndsASessionMovingHere(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.GetJSON("/confirm").AssertOK()
+
+	// The PHP side signs out everywhere while the confirm here is part way
+	// through moving the session to a new record: the old one names the
+	// new, which isn't stored yet.
+	signedOut := make(chan error, 1)
+	var started atomic.Bool
+	keyring.OnMovingRecordForTest(t.Cleanup, func(context.Context) {
+		if started.Swap(true) {
+			return
+		}
+		go func() { signedOut <- php.signOutEverywhere(id, client.Now().Unix()) }()
+		if !php.waitingOnALock(true, nil) {
+			t.Error("the PHP side's sign out everywhere didn't wait for the move")
+		}
+	})
+
+	b.PostJSON("/confirm/password", map[string]any{"password": password})
+	select {
+	case err := <-signedOut:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the PHP side's sign out everywhere never finished")
+	}
+
+	// It waited for the user's row, then found the new record and ended it.
+	// Without the row it waits on the old record, skips it once it has
+	// moved, and never sees the new one, which stays open.
+	if open := openRecords(t, client); len(open) != 0 {
+		t.Errorf("records %v are open after signing out everywhere", open)
+	}
+	if signedIn(t, b) {
+		t.Error("the browser is still signed in")
+	}
+}
+
+func TestSigningOutEverywhereWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+
+	// The PHP side signs in, holding the user's row, as its sign in kept to
+	// sessions.max does.
+	php.holdUser(id)
+	theirs := php.signIn(id, client.Now().Unix())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.DeleteJSON("/user/sessions").AssertOK()
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("signing out everywhere didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if reason := endReasonOf(t, client, theirs); reason != "signed_out_everywhere" {
+		t.Errorf("the PHP side's session ended for %q, want signed_out_everywhere", reason)
+	}
+	if !signedIn(t, b) {
+		t.Error("the browser that signed out everywhere else was signed out")
+	}
+}
+
+func TestASignInKeptToTheSessionLimitWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.Max = 1 }))
+	id := createUser(t, client, "taylor@example.test")
+
+	php.holdUser(id)
+	theirs := php.signIn(id, client.Now().Unix())
+
+	b := browser(client, "Browser 1")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		signIn(b, "taylor@example.test", password).AssertOK()
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("the sign in didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	// It counted the PHP side's session, and ended it to keep to one.
+	if reason := endReasonOf(t, client, theirs); reason != "session_limit" {
+		t.Errorf("the PHP side's session ended for %q, want session_limit", reason)
+	}
+	if open := openRecords(t, client); len(open) != 1 {
+		t.Errorf("records %v are open, want the limit of 1", open)
+	}
+}
+
+// The PHP side's email change holds the user's row: a reset waits for it,
+// then finds the address the link went to gone, and is refused rather
+// than proving the new one.
+func TestAResetWaitsForThePHPSidesEmailChangeAndIsRefused(t *testing.T) {
+	client, php := sharedApp(t, passwords(passwordAction{}))
+	id := createUser(t, client, "taylor@example.test")
+	before := passwordHash(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	php.holdUser(id)
+	php.exec("update users set email = 'elsewhere@example.test' where id = $1", id)
+
+	var status int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		status = browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).Status
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("the reset didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if status != 422 {
+		t.Errorf("the reset answered %d, want 422", status)
+	}
+	if passwordHash(t, client, "elsewhere@example.test") != before {
+		t.Error("the password changed")
+	}
+}
+
+func TestAChangeFailsRatherThanGoingOnWithoutTheUsersRow(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	keyring.WaitForUserRowForTest(t.Cleanup, time.Second)
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	signedInBrowser(t, client, "Browser 2")
+
+	php.holdUser(id)
+	t.Cleanup(func() { php.exec("rollback") })
+	started := time.Now()
+	b.DeleteJSON("/user/sessions").AssertStatus(500)
+
+	// It waited a second for the row to sign the others out, and a second
+	// to move this session on, then ended the record it couldn't move
+	// (rotateSession). The other browser's is left as it was.
+	if waited := time.Since(started); waited < 2*time.Second || waited > 5*time.Second {
+		t.Errorf("it waited %s for the row, want a second each time", waited)
+	}
+	if open := openRecords(t, client); len(open) != 1 || open[0] != recordOn(t, client, "Browser 2") {
+		t.Errorf("records %v are open, want the other browser's alone", open)
+	}
+}
+
+func TestAnOpenInsertReferringToTheUserHoldsUpNoSignInOrConfirm(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	keyring.WaitForUserRowForTest(t.Cleanup, time.Second)
+	id := createUser(t, client, "taylor@example.test")
+	php.exec("create table imports (id bigserial primary key, user_id bigint not null references users (id))")
+
+	// A long import of the user's rows, still open: each insert holds a
+	// key share lock on the user's row, as its foreign key needs.
+	php.exec("begin")
+	php.exec("insert into imports (user_id) values ($1)", id)
+	t.Cleanup(func() { php.exec("rollback") })
+
+	// Neither waits for it: the row lock is FOR NO KEY UPDATE. FOR UPDATE
+	// waits out the second, then the sign in fails, and the confirm signs
+	// the browser out, as it ends the record it couldn't move.
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/confirm").AssertOK()
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+	if !signedIn(t, b) {
+		t.Error("the confirm signed the browser out")
+	}
+}
+
+// insertRecord stores an open record of the user's on device, with this
+// ID, as the PHP side signing in on it would.
+func (p *phpSide) insertRecord(id string, user int64, device string, now int64) {
+	p.t.Helper()
+
+	p.exec(`insert into keyring_sessions (id, user_id, user_type, guard, device_id, assurance, authenticated_at,
+			last_activity_at, expires_at, remembered)
+		values ($1, $2, 'pgsql:users', 'web', $3, 1, $4, $4, $5, false)`, id, itoa(user), device, now, now+3600)
+}
+
+func TestEndingSessionsOnADeviceLocksTheRecordsInIDOrder(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	now := client.Now().Unix()
+	// Stored in the other order, so a read without ORDER BY finds b first.
+	b, a := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	php.insertRecord(b, id, "device-1", now)
+	php.insertRecord(a, id, "device-1", now)
+
+	// The PHP side locks both records in ID order, as its revokeFound()
+	// does, and has a so far.
+	php.exec("begin")
+	php.exec("select id from keyring_sessions where id = $1 for update", a)
+
+	done := make(chan error, 1)
+	go func() { done <- keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"}) }()
+	if !php.waitingOnALock(false, nil) {
+		t.Fatal("ending the device's sessions didn't wait for the PHP side")
+	}
+
+	// Waiting on a, it holds neither, so the PHP side gets b. In the other
+	// order it holds b, and the two deadlock.
+	php.exec("select id from keyring_sessions where id = $1 for update", b)
+	php.exec("commit")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if open := openRecords(t, client); len(open) != 0 {
+		t.Errorf("records %v are open on the device", open)
+	}
+}
+
+func TestEndingOneSessionWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	record := recordOn(t, client, "Browser 1")
+
+	php.holdUser(id)
+	done := make(chan struct{})
+	var revoked bool
+	var err error
+	go func() {
+		defer close(done)
+		revoked, err = keyring.RevokeSessionForTest(client.Context(), &user{ID: id}, record)
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("ending the session didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if err != nil || !revoked {
+		t.Errorf("ending the session gave %t, %v", revoked, err)
+	}
+}
+
+func TestEndingSessionsOnADeviceWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	record := strings.Repeat("a", 40)
+	php.insertRecord(record, id, "device-1", client.Now().Unix())
+
+	php.holdUser(id)
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		err = keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"})
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("ending the device's sessions didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := endReasonOf(t, client, record); reason != "device_limit" {
+		t.Errorf("the record ended for %q, want device_limit", reason)
+	}
+}
+
+// lockTimeout is PostgreSQL's lock_timeout on ctx's connection.
+func lockTimeout(t testing.TB, ctx context.Context) string {
+	t.Helper()
+
+	timeout, err := db.SelectOne[string](ctx, "select current_setting('lock_timeout')")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return timeout
+}
+
+// The wait for the row is the row lock's alone: the transaction it runs
+// in is left as it was, a wait of its own included.
+func TestTheWaitForTheUsersRowIsPutBackOnceItIsLocked(t *testing.T) {
+	client, _ := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+
+	var during, after string
+	err := db.Transaction(client.Context(), func(ctx context.Context) error {
+		if _, err := db.Exec(ctx, "select set_config('lock_timeout', '7s', true)"); err != nil {
+			return err
+		}
+		err := keyring.HoldingUserRowForTest(ctx, &user{ID: id}, func(ctx context.Context) error {
+			during = lockTimeout(t, ctx)
+
+			return nil
+		})
+		after = lockTimeout(t, ctx)
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if during != "7s" || after != "7s" {
+		t.Errorf("lock_timeout was %q while holding the row and %q after, want 7s as it was", during, after)
+	}
+}
+
+// A wait that runs out puts it back too. On PostgreSQL the failed lock
+// rolls the setting back with it; on MySQL the setting is the
+// connection's, and Keyring puts it back itself.
+func TestTheWaitForTheUsersRowIsPutBackWhenItRunsOut(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	keyring.WaitForUserRowForTest(t.Cleanup, 200*time.Millisecond)
+	id := createUser(t, client, "taylor@example.test")
+	php.holdUser(id)
+	t.Cleanup(func() { php.exec("rollback") })
+
+	var locked error
+	var after string
+	err := db.Transaction(client.Context(), func(ctx context.Context) error {
+		if _, err := db.Exec(ctx, "select set_config('lock_timeout', '7s', true)"); err != nil {
+			return err
+		}
+		locked = keyring.HoldingUserRowForTest(ctx, &user{ID: id}, func(context.Context) error { return nil })
+		after = lockTimeout(t, ctx)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if locked == nil || !strings.Contains(locked.Error(), "couldn't lock user") {
+		t.Errorf("holding the row gave %v, want it to run out", locked)
+	}
+	if after != "7s" {
+		t.Errorf("lock_timeout was %q after, want 7s as it was", after)
+	}
+}
+
+func TestAContestedMoveWaitsForThePHPSidesRowLockToEndWhereTheRecordWent(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	record := recordOn(t, client, "Browser 1")
+	taylor := &user{ID: id}
+	moved, err := keyring.MoveRecordForTest(client.Context(), taylor, record)
+	if err != nil || moved == "" {
+		t.Fatalf("the first move gave %q, %v", moved, err)
+	}
+
+	// A second move of the same record finds it moved on without it, and
+	// the PHP side takes the user's row before it ends where it went.
+	keyring.OnContestingForTest(t.Cleanup, func(context.Context) { php.holdUser(id) })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err = keyring.MoveRecordForTest(client.Context(), taylor, record)
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("ending where the record went didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := endReasonOf(t, client, moved); reason != "contested" {
+		t.Errorf("the record it went to ended for %q, want contested", reason)
+	}
+}
+
+func TestAPasswordChangeWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, passwords(passwordAction{}))
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	elsewhere := signedInBrowser(t, client, "Browser 2")
+
+	// The PHP side holds the user's row, as its own change does.
+	php.holdUser(id)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("the change didn't wait for the user's row")
+	}
+	if matchesStored(t, client, fresh) {
+		t.Error("the change was saved while the PHP side held the row")
+	}
+	php.exec("commit")
+	<-done
+
+	if !matchesStored(t, client, fresh) {
+		t.Error("the change wasn't saved once the row was let go")
+	}
+	if signedIn(t, elsewhere) {
+		t.Error("the other browser is still signed in")
+	}
+}

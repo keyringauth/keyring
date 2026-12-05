@@ -8,6 +8,8 @@ parameters:
         - tests/Fixtures
         - tests/TestCase.php
         - tests/Feature/ConformanceTest.php
+        # The contract app that serves Keyring to contract/.
+        - workbench
     laravel:
         rules:
             # Keyring's services live for a whole Octane worker.

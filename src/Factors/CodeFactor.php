@@ -13,6 +13,8 @@ use Keyring\Contracts\Enrollable;
 use Keyring\Contracts\SendsCodes;
 use Keyring\Enrollment\Enrollment;
 use Keyring\Enums\Category;
+use Keyring\Enums\RefusalReason;
+use Keyring\Exceptions\Refused;
 use Keyring\Login\Attempt;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
@@ -110,6 +112,15 @@ abstract class CodeFactor extends Factor implements Enrollable, SendsCodes
 
         $this->codes()->replace($owner, $this->issue($code, (string) $authenticator->getKey()));
 
+        $this->deliverFor($attempt, $authenticator, $code);
+    }
+
+    /**
+     * Send a code for a sign in or step-up. Override to send something that
+     * needs the attempt, such as a link to it.
+     */
+    protected function deliverFor(Attempt $attempt, Authenticator $authenticator, #[\SensitiveParameter] string $code): void
+    {
         $this->deliver($attempt->user(), $authenticator, $code);
     }
 
@@ -271,7 +282,12 @@ abstract class CodeFactor extends Factor implements Enrollable, SendsCodes
      */
     protected function attemptCodes(Attempt $attempt): string
     {
-        return 'attempt|'.$this->key().'|'.$attempt->id;
+        return $this->attemptCodesById($attempt->id);
+    }
+
+    protected function attemptCodesById(string $id): string
+    {
+        return 'attempt|'.$this->key().'|'.$id;
     }
 
     /**
@@ -296,7 +312,7 @@ abstract class CodeFactor extends Factor implements Enrollable, SendsCodes
 
     protected function tooManyEnrollmentGuesses(): ValidationException
     {
-        return ValidationException::withMessages([$this->errorKey() => __('keyring::keyring.enrollment_too_many_codes')]);
+        return Refused::because(RefusalReason::TooManyCodes, [$this->errorKey() => __('keyring::keyring.enrollment_too_many_codes')]);
     }
 
     protected function hash(#[\SensitiveParameter] string $code): string

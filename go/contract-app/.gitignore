@@ -1,0 +1,7 @@
+/app
+/keyring-contract-app
+/.env
+/.env.*
+/storage/
+*.sqlite
+*.sqlite-*

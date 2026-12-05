@@ -33,6 +33,8 @@ Keyring is headless. It renders [pages](sign-in-flow.md#pages) with props and an
 npm install @keyringjs/keyring
 ```
 
+The package works with the PHP package. It should work with the [Rust crate](rust/frontend.md) too, since both answer the same JSON and the contract suite simulates its requests.
+
 The package is plain ES modules. Pick the entry point that matches your setup:
 
 | Import | Contains |
@@ -56,11 +58,11 @@ Keyring renders components named `auth/login`, `auth/challenge` and so on. The [
 - **The challenge page**, and `confirm` for step-up, shows whichever factor comes next. [`useChallenge`](#the-challenge-page) does the work.
 - **The login page** can offer [passkeys](#signing-in-with-a-passkey) and [identity providers](#signing-in-with-an-identity-provider) from its `providers` prop.
 
-Settings pages for sign-in methods, sessions, devices and the email address are yours to build too, with the [helpers below](#managing-authenticators). The [example application](https://github.com/keyringphp/example) has every page, in React.
+Settings pages for sign-in methods, sessions, devices and the email address are yours to build too, with the [helpers below](#managing-authenticators). The [example application](https://github.com/keyringauth/example) has every page, in React.
 
 ## The Pages Emailed Links Open
 
-Four pages are where emailed links land: `reset-password`, `email-verification`, `email-change` and `device-report`. The link carries a token or a signature in its URL, and opening the page does nothing. Each page's form posts that secret in the body, to a URL without it:
+Five pages are where emailed links land: `reset-password`, `email-verification`, `email-change`, `device-report`, and `sign-in-link` once email codes [send a link](factors.md#signing-in-from-the-email). The link carries a token or a signature in its URL, and opening the page does nothing. Each page's form posts that secret in the body, to a URL without it:
 
 | Page | Post To | With |
 |---|---|---|
@@ -68,8 +70,9 @@ Four pages are where emailed links land: `reset-password`, `email-verification`,
 | `email-change` | its `url` prop | `token` |
 | `email-verification` | its `url` prop | `expires`, `signature` |
 | `device-report` | its `url` prop | `expires`, `signature` |
+| `sign-in-link` | its `url` prop, in the browser that started the sign in | `code` |
 
-The last three pages each have one button. In React, Inertia's `<Form>` component works:
+The last four pages each have one button. In React, Inertia's `<Form>` component works:
 
 ```tsx
 import { Form } from '@inertiajs/react'
@@ -85,6 +88,33 @@ export default function DeviceReport({ device, url, expires, signature }: { devi
 ```
 
 The `email-verification` page works the same way. The `email-change` page posts `{ token }` and reads `action` (`confirm` or `revert`) to choose its wording. Don't put the token or signature back in the URL you post to. Keyring reads them from the body only.
+
+The `sign-in-link` page has a button only in the browser that started the sign in. Anywhere else it asks for the code from the email to be typed where the sign in started, and once the link has ended it says so:
+
+```vue
+<script setup lang="ts">
+import { useForm } from '@inertiajs/vue3'
+
+const { code, sameBrowser, url, expiresAt } = defineProps<{ code: string | null, sameBrowser: boolean, url: string | null, expiresAt: string | null }>()
+const form = useForm({ code })
+</script>
+
+<template>
+  <!-- A failed post usually ends the link, so show its error in every branch. -->
+  <p v-if="form.errors.code">{{ form.errors.code }}</p>
+
+  <form v-if="sameBrowser" @submit.prevent="form.post(url!)">
+    <button :disabled="form.processing">Sign in</button>
+  </form>
+
+  <template v-else-if="expiresAt">
+    <p>This button only works in the browser where you started signing in. Type the code from the email in that browser instead.</p>
+    <p>If you didn't start signing in, don't type it anywhere, and change your password.</p>
+  </template>
+
+  <p v-else>This link has expired or has been used. Go back to where you started signing in, and send a new code from there.</p>
+</template>
+```
 
 These pages are sent with `Referrer-Policy: no-referrer`, since their address holds the secret. After a successful form, Keyring has Inertia load the next page in full, so the rest of your app sends a referrer again.
 
@@ -202,6 +232,8 @@ const { challenge } = defineProps<{ challenge: Challenge }>()
   </form>
 </template>
 ```
+
+`autocomplete="one-time-code"` lets the browser offer a code it has seen arrive, such as one from an email or a text message, and `inputmode="numeric"` brings up a number pad on phones. Whether a code is offered is up to the browser and the mail app, so the field must work without it. A recovery code has letters, so give the `recovery` factor a field without `inputmode`.
 
 A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. Under React's StrictMode, guard the call with a ref so the prompt opens only once.
 
@@ -444,7 +476,7 @@ const { pending } = await json('GET', '/user/email')
 await json('PUT', '/user/password', { current_password, password, password_confirmation })
 ```
 
-On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors) and `data` (the whole body). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
+On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), `reason` (why Keyring refused, such as `throttled` or `account_locked`, or `null`; see [Why a Request Was Refused](headless.md#why-a-request-was-refused)) and `data` (the whole body). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
 
 ## WebAuthn Helpers
 
@@ -544,7 +576,7 @@ Passing an option as `undefined` puts it back to its default. An option the pack
 
 `routes` still holds paths, so `routes.login` is `/login`, and `json()` adds `baseUrl` when it sends one. `configureRoutes()` still sets the `prefix`, and the base URL goes in front of it. A path you write yourself, such as `/api/user`, goes to `baseUrl` exactly as written.
 
-If the frontend reaches Laravel through a proxy on its own origin, such as `app.example.com/backend`, the requests are same-origin and need no `baseUrl`. Put the proxy's path in the prefix instead, with `configureRoutes({ prefix: 'backend/auth' })` when Keyring's prefix is `auth`.
+If the frontend reaches Laravel through a proxy on its own origin, such as `app.example.com/backend`, the requests are same-origin and need no CORS. Set `baseUrl` to the proxy's path, `https://app.example.com/backend`, rather than adding it to the prefix: a path the package is handed as it is, such as the `url` prop of the pages emailed links open, gets the `baseUrl` but not the prefix. See [One Origin](headless.md#one-origin).
 
 ### Cookies and CSRF
 
@@ -578,7 +610,7 @@ Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no pag
 
 A failure with no field errors and nowhere to go, such as a `419` or a network error, puts its message in `error`, until the next submit.
 
-Each request resolves to an `Answer`: `ok`, `data`, `errors`, `message`, `error` (the `KeyringRequestError`, or `null`) and `to` (the `Destination`, or `null`). A request that got no answer, such as a network failure, resolves with `ok: false`, `error: null` and the reason in `message`. It doesn't reject.
+Each request resolves to an `Answer`: `ok`, `data`, `errors`, `message`, `reason` (why Keyring refused, or `null`), `error` (the `KeyringRequestError`, or `null`) and `to` (the `Destination`, or `null`). A request that got no answer, such as a network failure, resolves with `ok: false`, `error: null` and the reason in `message`. It doesn't reject.
 
 | Form member | Does |
 |---|---|

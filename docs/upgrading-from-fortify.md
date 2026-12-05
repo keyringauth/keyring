@@ -64,7 +64,7 @@ Your users keep their passwords, authenticator apps, recovery codes and `laravel
 
 ## Replacing Fortify in a Starter Kit
 
-Laravel's starter kits come with Fortify wired in. A new app from a kit is still an upgrade, just one with no users to import. Follow the [steps](#steps) and skip the import. The tables are a checklist, based on the React starter kit that the [example application](https://github.com/keyringphp/example) started from. Other kits differ in places.
+Laravel's starter kits come with Fortify wired in. A new app from a kit is still an upgrade, just one with no users to import. Follow the [steps](#steps) and skip the import. The tables are a checklist, based on the React starter kit that the [example application](https://github.com/keyringauth/example) started from. Other kits differ in places.
 
 **Remove**
 
@@ -117,6 +117,7 @@ Before you run it:
 - **Re-running.** It's safe to run more than once. It never changes Fortify's columns or the `passkeys` table. Drop them once the import is clean.
 - **Factors.** Imported passkeys need `WebAuthn::passkeys()` in your [factors](factors.md). Imported codes need `Totp` and `RecoveryCodes`.
 - **RS256.** `laravel/passkeys` accepts RS256 keys, but Keyring doesn't by default. A Windows Hello passkey may import and then be refused at sign-in. The command still imports it, since it may be the user's only method, and the passkey works once the application accepts its algorithm. The command warns how many passkeys will be refused, and whose. Add `RS256` to [`webauthn.algorithms`](passkeys.md#rs256-and-windows-hello) to keep them working, or those users need a new passkey. An RSA key shorter than `webauthn.minimum_rsa_bits` gets the same warning. Warnings don't change the exit code.
+- **FIDO U2F keys.** A passkey whose public key is stored as a bare FIDO U2F key (a 65-byte P-256 point, not a COSE key) is imported and read as ES256, but it only signs in through the `appid` extension, which Keyring doesn't send. The command warns how many of these will be refused, and whose. Those users need a new passkey.
 - **Frozen accounts.** An imported app and its codes count as added when Fortify's `two_factor_confirmed_at` says so, and a passkey when its row was made. With Fortify's `confirm` option off there's no confirmed date, so they count as added at the import. Those accounts are [frozen](authenticators.md#frozen-sign-in-methods) for 7 days: they can't remove, rename or replace the app or codes until then, unless they prove an [established](authenticators.md#established-authenticators) passkey.
 - **Recovery codes.** They work as before. Type them as Fortify showed them, capitals included. Spaces and dashes are ignored. Keyring stores each code as a keyed hash. OWASP ASVS 5.0.0 requirement 6.5.2 allows that for codes with 112 random bits or more. Fortify's 20 letters and digits have 119 bits, but only while their case counts, so an imported code must be typed exactly as shown. Codes Keyring generates are case-insensitive. A set holding anything other than Fortify's own format is skipped, and those users generate new codes.
 - **Dry run.** `--dry-run` reports the same outcome and exit code, and writes nothing.

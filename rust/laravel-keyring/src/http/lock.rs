@@ -1,0 +1,176 @@
+//! The middleware that runs ahead of the session: the session lock, and
+//! ending a sign in's record when its session can't be saved.
+
+use std::time::Duration;
+
+use laravel::cache::{self, LockTimeout};
+use laravel::config::session::Driver;
+use laravel::http::{Method, Middleware, Next, Request, Response};
+use serde::Deserialize;
+
+use super::BLOCKING;
+use crate::login::{SignInRecord, unix_now};
+use crate::sessions::{self, EndReason};
+
+/// How long the lock is held at most, and how long a request waits for it:
+/// Laravel's `block()` defaults, `session.block_lock_seconds` and
+/// `session.block_wait_seconds`.
+const LOCK_FOR: Duration = Duration::from_secs(10);
+const WAIT_FOR: Duration = Duration::from_secs(10);
+
+/// How often a waiting request tries the lock again, as Laravel's
+/// `StartSession` does.
+const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
+
+/// The PHP package's `->block()`: the routes Keyring lists, and the
+/// application's own in `sessions.block`, take a lock on
+/// the session, keyed on the session cookie, so two requests with one
+/// session ID run one after the other. Without it, two requests could each
+/// spend the same state, or one write back a stale copy over the other's.
+///
+/// It runs ahead of `StartSession`, so the second request reads the session
+/// only once the first has saved it. [`KeyringServiceProvider`](crate::KeyringServiceProvider)
+/// puts it there, in the `web` group. The lock lives in the default cache
+/// store, which has to support locks; the `memory` store is one process's
+/// alone.
+///
+/// It's keyed on the session's ID on every driver, as Laravel's is. The
+/// `cookie` driver keeps the ID inside the session cookie, with the data, so
+/// it's read from there. Two requests sent with the same cookie then take
+/// turns, but each still carries its own copy of the data, so the second
+/// doesn't see what the first wrote: the record each moves to is what stops
+/// a copy carrying on.
+///
+/// A request that can't take the lock within 10 seconds fails with a server
+/// error, as the PHP package's does unless the app renders Laravel's
+/// `LockTimeoutException` itself. Laravel for Rust would answer its own
+/// `LockTimeout` with a `423`, which a Keyring client reads as a step-up
+/// the request needs, so it's turned into a plain error here.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BlockSession;
+
+impl Middleware for BlockSession {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        // A HEAD request runs the GET route's handler, so it reads the same
+        // state and takes the same lock.
+        let method = match request.method() {
+            &Method::HEAD => &Method::GET,
+            method => method,
+        };
+        // A browser with no session yet gets one with a new random ID, which
+        // nothing else can be using.
+        let config = laravel::config();
+        let own = &config
+            .section::<crate::config::KeyringConfig>()
+            .sessions
+            .block;
+        // Keyring's own are registered under `prefix`, or in a group of the
+        // application's own with a prefix of its own.
+        let prefix = &config.section::<crate::config::KeyringConfig>().prefix;
+        let blocks = request.current_route().is_some_and(|route| {
+            BLOCKING.iter().any(|(blocking, uri)| {
+                method == blocking
+                    && crate::urls::is_route(
+                        route.uri(),
+                        route.handler(),
+                        &crate::urls::path_in(prefix, uri),
+                    )
+            }) || own
+                .iter()
+                .any(|(blocking, uri)| method == blocking && route.uri() == uri)
+        });
+        let Some(id) = request
+            .cookie(&config.session.cookie)
+            .and_then(|cookie| session_id(&config.session.driver, cookie))
+            .filter(|_| blocks)
+        else {
+            return Ok(next.run(request).await);
+        };
+
+        let lock =
+            cache::lock(&format!("session:{id}"), LOCK_FOR)?.between_attempts(BETWEEN_ATTEMPTS);
+
+        // The lock is released when the request ends, or when it's dropped
+        // before it does, as by a client that hangs up.
+        let locked = lock
+            .block(WAIT_FOR)
+            .get(|| async move { Ok(next.run(request).await) })
+            .await;
+
+        match locked {
+            Err(error) if error.is::<LockTimeout>() => Err(laravel::Error::msg(format!(
+                "the session lock wasn't free within {} seconds",
+                WAIT_FOR.as_secs()
+            ))),
+            locked => locked,
+        }
+    }
+}
+
+/// The session's ID from its cookie, as `StartSession` reads it: the cookie
+/// itself, or with the `cookie` driver, the `id` in the session it holds.
+/// `None` for anything that isn't a session ID.
+fn session_id(driver: &Driver, cookie: String) -> Option<String> {
+    #[derive(Deserialize)]
+    struct CookieSession {
+        id: String,
+    }
+
+    let id = match driver {
+        Driver::Cookie => serde_json::from_str::<CookieSession>(&cookie).ok()?.id,
+        _ => cookie,
+    };
+
+    (id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(id)
+}
+
+/// Ends a sign in's record when the request fails after it was written, as
+/// when the session can't be saved. The session is saved after the handler
+/// returns, and a session that wasn't saved never reaches the browser, so
+/// the record would otherwise be left listed with nobody on it. It runs
+/// ahead of `StartSession` to see that, next to [`BlockSession`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EndUnsavedSignIns;
+
+impl Middleware for EndUnsavedSignIns {
+    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+        let record = SignInRecord::default();
+        request.extensions_mut().insert(record.clone());
+
+        let response = next.run(request).await;
+
+        if response.status().is_server_error()
+            && let Some(id) = record.take()
+        {
+            sessions::end(&id, EndReason::Revoked, unix_now()).await?;
+        }
+
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_is_keyed_on_the_session_id_whichever_driver_keeps_it() {
+        let id = "a".repeat(40);
+
+        assert_eq!(session_id(&Driver::Memory, id.clone()), Some(id.clone()));
+        assert_eq!(
+            session_id(
+                &Driver::Cookie,
+                format!(r#"{{"id":"{id}","data":{{}},"expires":1}}"#)
+            ),
+            Some(id.clone())
+        );
+        // What another driver's cookie holds isn't a session in a cookie.
+        assert_eq!(session_id(&Driver::Cookie, id), None);
+        assert_eq!(session_id(&Driver::Database, "short".to_owned()), None);
+        assert_eq!(
+            session_id(&Driver::Cookie, r#"{"id":"../../etc"}"#.to_owned()),
+            None
+        );
+    }
+}

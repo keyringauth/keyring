@@ -18,7 +18,9 @@ use Keyring\Contracts\Responses\StatusResponse;
 use Keyring\Contracts\SendsCodes;
 use Keyring\Enrollment\Enrollment;
 use Keyring\Enrollment\EnrollmentStore;
+use Keyring\Enums\RefusalReason;
 use Keyring\Events\EnrollmentRefused;
+use Keyring\Exceptions\Refused;
 use Keyring\Exceptions\SignInChangesFrozen;
 use Keyring\Factors\Factor;
 use Keyring\Factors\RecoveryCodes;
@@ -101,7 +103,7 @@ class AuthenticatorController
 
         // Enrolling a code factor sends a code, wherever the user asks for it to go.
         if ($factor instanceof SendsCodes) {
-            $this->throttle->sending($factor->key(), $this->keyring->user());
+            $this->throttle->sending($factor->key(), $this->keyring->user(), $request, signedIn: true);
         }
 
         $enrollment = $factor->beginEnrollment($this->keyring->user(), $request);
@@ -123,7 +125,7 @@ class AuthenticatorController
 
         // Only one this user began: what it remembers was given by them.
         $enrollment = $this->enrollments->get($factor->key(), $this->keyring->user())
-            ?? throw ValidationException::withMessages([$factor->errorKey() => __('keyring::keyring.enrollment_expired')]);
+            ?? throw Refused::because(RefusalReason::Expired, [$factor->errorKey() => __('keyring::keyring.enrollment_expired')]);
 
         Input::validate($request, [...$factor->enrollmentRules(), 'sign_out_others' => ['sometimes', 'boolean']]);
 
@@ -132,7 +134,7 @@ class AuthenticatorController
         // Each enrollment adds its authenticator once, whichever copy of the
         // session it comes back in.
         if (! $this->enrollments->claim($enrollment)) {
-            throw ValidationException::withMessages([$factor->errorKey() => __('keyring::keyring.enrollment_expired')]);
+            throw Refused::because(RefusalReason::Expired, [$factor->errorKey() => __('keyring::keyring.enrollment_expired')]);
         }
 
         try {
@@ -325,7 +327,7 @@ class AuthenticatorController
     {
         try {
             return $factor->confirmEnrollment($this->keyring->user(), $enrollment, $request)
-                ?? throw ValidationException::withMessages([$factor->errorKey() => __('keyring::keyring.invalid')]);
+                ?? throw Refused::because(RefusalReason::InvalidProof, [$factor->errorKey() => __('keyring::keyring.invalid')]);
         } catch (ValidationException $e) {
             EnrollmentRefused::dispatch($this->keyring->user(), $factor->key(), 'invalid');
 

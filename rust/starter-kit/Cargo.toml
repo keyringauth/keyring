@@ -1,0 +1,29 @@
+[package]
+name = "keyring-starter-kit"
+version = "0.0.0"
+description = "A Laravel for Rust starter kit with Inertia, React and Keyring"
+# Written out rather than taken from the workspace, so the starter kit still
+# builds once it's copied out of this repository.
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "app"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned exactly, as Laravel for Rust pins its own crates: 0.x makes no promise
+# between patch releases. Inertia and MiniJinja (for the root view) are
+# `laravel-rust`'s default features; SQLite is the database.
+laravel-rust = { version = "=0.2.0", default-features = false, features = ["inertia", "minijinja", "database-sqlite"] }
+# Keyring's pages as Inertia components. Outside this repository, point it
+# at the repository instead: see the README.
+laravel-keyring = { path = "../laravel-keyring", features = ["inertia"] }
+serde_json = "1"
+
+[dev-dependencies]
+# Keyring's helpers for an application's tests, for an authenticator app's
+# codes.
+laravel-keyring = { path = "../laravel-keyring", features = ["inertia", "testing"] }

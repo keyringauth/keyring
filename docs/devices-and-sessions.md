@@ -537,13 +537,13 @@ Either way, your server has to run Laravel's scheduler (`* * * * * php artisan s
 
 ## Keyring's Cookies
 
-Keyring sets two cookies of its own. The device cookie identifies the browser. The "remember me" cookie ties a remembered browser to its session. Their names depend on how your app is served:
+Keyring sets cookies of its own. The device cookie identifies the browser. The "remember me" cookie ties a remembered browser to its session. With devices off, a finished sign-in gives the browser a third, the known-browser cookie: the account and when, encrypted with your app's key, which only decides which [count of codes](security.md#rate-limiting) a later sign-in's code goes in. Their names depend on how your app is served:
 
-| Your App | Device Cookie | "Remember Me" Cookie |
-|---|---|---|
-| Served over HTTPS | `__Host-known_device` | `__Host-remembered_session` |
-| Served over HTTPS, with `session.domain` set or `session.path` other than `/` | `__Secure-known_device` | `__Secure-remembered_session` |
-| Served over plain HTTP, as on `http://localhost` | `known_device` | `remembered_session` |
+| Your App | Device Cookie | "Remember Me" Cookie | Known-Browser Cookie |
+|---|---|---|---|
+| Served over HTTPS | `__Host-known_device` | `__Host-remembered_session` | `__Host-known_browser` |
+| Served over HTTPS, with `session.domain` set or `session.path` other than `/` | `__Secure-known_device` | `__Secure-remembered_session` | `__Secure-known_browser` |
+| Served over plain HTTP, as on `http://localhost` | `known_device` | `remembered_session` | `known_browser` |
 
 With [`Features::lastLoginMethod()`](last-login-method.md) on, Keyring sets a third cookie, `last_login_method`, with the same prefixes. Unlike the other two, JavaScript can read it unless you turn on `last_login_method.http_only`, and it isn't encrypted. It only holds the name of a sign-in method.
 
@@ -551,7 +551,7 @@ The names say what the cookies are for, not what sets them. OWASP's Session Mana
 
 Keyring treats your app as served over HTTPS when `APP_URL` starts with `https://`, or when `session.secure` is `true`, not by the request. Behind a proxy your app doesn't [trust](security.md#trusted-proxies), every request looks like plain HTTP.
 
-Over HTTPS both cookies are always `Secure`. Keyring uses the `__Host-` prefix wherever it can, since no other subdomain can set or replace that cookie. A cookie shared with subdomains can't have that prefix, so it gets `__Secure-`.
+Over HTTPS they're always `Secure`. Keyring uses the `__Host-` prefix wherever it can, since no other subdomain can set or replace that cookie. A cookie shared with subdomains can't have that prefix, so it gets `__Secure-`.
 
 To use names of your own, set `devices.cookie` or `sessions.remember_cookie`. Keyring uses the name exactly as you set it, and still makes it `Secure` over HTTPS. Adding a prefix is up to you.
 

@@ -1,5 +1,5 @@
 import { keyPrompt, errorMessage, passkeyLoginWith, type PasskeyLoginOptions, type PasskeyLoginState } from './challenge.js'
-import { json, KeyringRequestError } from './http.js'
+import { json, KeyringRequestError, type RefusalReason } from './http.js'
 import { routes, type Purpose } from './routes.js'
 import type { AuthenticatorSummary, ChallengeProps } from './types.js'
 
@@ -13,6 +13,7 @@ export { challengeFields, errorMessage, keyCredential, keyPrompt, type PasskeyLo
 export { passkeyCredential } from './login.js'
 export { isLastLoginMethod, lastLoginMethod, type LastLoginMethodOptions } from './last-login-method.js'
 export { isAbort } from './webauthn.js'
+export type { RefusalReason } from './http.js'
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
@@ -66,16 +67,19 @@ export function destination(value: unknown): Destination | null {
 /**
  * What a request came back with, whether it worked or not. `errors` holds
  * the first message for each field of a validation error, as Inertia's
- * forms do, and `message` the answer's own. `error` is the thrown
- * KeyringRequestError, for a request that didn't work. A form's request
- * that got no answer at all, such as a network failure, has `ok` false,
- * `error` null and the reason in `message`.
+ * forms do, and `message` the answer's own. `reason` is why Keyring
+ * refused, such as "throttled" or "account_locked", for telling refusals
+ * apart without reading `message`, and null when the answer doesn't say.
+ * `error` is the thrown KeyringRequestError, for a request that didn't
+ * work. A form's request that got no answer at all, such as a network
+ * failure, has `ok` false, `error` null and what went wrong in `message`.
  */
 export interface Answer<T = Record<string, any>> {
   ok: boolean
   data: T
   errors: Record<string, string>
   message: string | null
+  reason: RefusalReason | null
   error: KeyringRequestError | null
   to: Destination | null
 }
@@ -129,13 +133,13 @@ export async function request<T = Record<string, any>>(method: Method, url: stri
   try {
     const data = method === 'GET' ? await json<T>(method, withQuery(url, body)) : await json<T>(method, url, body)
 
-    return { ok: true, data, errors: {}, message: null, error: null, to: destination(data) }
+    return { ok: true, data, errors: {}, message: null, reason: null, error: null, to: destination(data) }
   } catch (error) {
     if (!(error instanceof KeyringRequestError)) {
       throw error
     }
 
-    return { ok: false, data: error.data, errors: fieldErrors(error.errors), message: error.message, error, to: destination(error) }
+    return { ok: false, data: error.data, errors: fieldErrors(error.errors), message: error.message, reason: error.reason, error, to: destination(error) }
   }
 }
 
@@ -211,7 +215,7 @@ export async function submitForm(
         throw error
       }
 
-      answer = { ok: false, data: {}, errors: {}, message: error.message, error: null, to: null }
+      answer = { ok: false, data: {}, errors: {}, message: error.message, reason: null, error: null, to: null }
     }
 
     if (answer.ok) {

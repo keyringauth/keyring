@@ -312,7 +312,7 @@ it('does not save a password change over another that finished while its current
         'current_password' => 'password',
         'password' => 'a passphrase sent a moment later',
         'password_confirmation' => 'a passphrase sent a moment later',
-    ])->assertUnprocessable()->assertJsonValidationErrors('current_password');
+    ])->assertUnprocessable()->assertJsonValidationErrors('current_password')->assertJsonPath('reason', 'invalid_proof');
 
     expect(Hash::check('a-brand-new-long-password-1', $user->fresh()->password))->toBeTrue();
     $this->assertAuthenticated();

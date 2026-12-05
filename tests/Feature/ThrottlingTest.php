@@ -468,7 +468,7 @@ describe('a shared address', function () {
 
         $limits = Keyring::factor('totp')->limits(Request::create('/', 'POST', cookies: ['known_device' => $token]), Attempt::start(Purpose::Login, $user));
 
-        expect(collect($limits)->pluck('key')->implode(' '))->not->toContain('|known');
+        expect(collect($limits)->pluck('key')->implode(' '))->not->toContain('known');
     });
 
     // The limits are worked out before the timebox opens, so what they
@@ -496,7 +496,7 @@ describe('a shared address', function () {
 
         $limits = Keyring::factor('password')->limits(Request::create('/login', 'POST', ['email' => 'taylor@example.com'], ['known_device' => $token]), null);
 
-        expect(collect($limits)->pluck('key')->implode(' '))->toContain('|known');
+        expect(collect($limits)->pluck('key')->implode(' '))->toContain('|account-known|');
     });
 
     it('treats a device cookie like any other browser when devices are off', function () {
@@ -1149,6 +1149,36 @@ describe('the account\'s device cookies in someone else\'s hands', function () {
 
         // Three passwords looked at, the cap, however many cookies there are.
         Hash::shouldHaveReceived('check')->times(3);
+    });
+
+    // A known browser's failures under a name are counted apart from
+    // everyone else's, in a key a typed name can't spell.
+    it('keeps a name\'s count from its known browsers apart from a name typed to look like it', function () {
+        config(['keyring.limits.consecutive_elsewhere' => null]);
+        $cookie = deviceCookieFor('taylor@example.com');
+
+        foreach (range(1, 3) as $guess) {
+            $this->postJson('/login', ['email' => 'taylor@example.com|known', 'password' => 'nope'])->assertStatus(422);
+        }
+
+        $this->withCredentials()->withCookie('known_device', $cookie)
+            ->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'nope'])
+            ->assertStatus(422)
+            ->assertJsonPath('errors.email.0', __('auth.failed'));
+    });
+
+    it('keeps a name\'s per-minute count from its known browsers apart from a name typed to look like it', function () {
+        config(['keyring.limits.per_account' => 5, 'keyring.limits.consecutive' => 100]);
+        $cookie = deviceCookieFor('taylor@example.com');
+
+        foreach (range(1, 5) as $guess) {
+            $this->postJson('/login', ['email' => 'taylor@example.com|known', 'password' => 'nope']);
+        }
+
+        $this->withCredentials()->withCookie('known_device', $cookie)
+            ->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'nope'])
+            ->assertStatus(422)
+            ->assertJsonPath('errors.email.0', __('auth.failed'));
     });
 
     it('still keeps part of the allowance for the known browsers', function () {

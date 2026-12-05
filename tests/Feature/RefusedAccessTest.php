@@ -99,7 +99,7 @@ it('records a sign-in method that was not added because its proof was wrong', fu
 
     $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => '000000'])
         ->assertUnprocessable()
-        ->assertExactJson(['message' => __('keyring::keyring.invalid'), 'errors' => ['code' => [__('keyring::keyring.invalid')]]]);
+        ->assertExactJson(['message' => __('keyring::keyring.invalid'), 'errors' => ['code' => [__('keyring::keyring.invalid')]], 'reason' => 'invalid_proof']);
 
     Event::assertDispatched(fn (EnrollmentRefused $event) => $event->user->is($this->user) && $event->factor === 'totp' && $event->reason === 'invalid');
 });

@@ -38,8 +38,13 @@ Keyring handles the authentication side of a Laravel application: signing in, re
 ## Building Your Application
 
 - [Frontend](frontend.md): the Inertia pages, and the `@keyringjs/keyring` package.
-- [Headless Frontends](headless.md): a frontend Laravel doesn't serve, such as Nuxt on another subdomain.
-- [Example Application](https://github.com/keyringphp/example): every page, written in React.
+- [Headless Frontends](headless.md): a frontend Laravel doesn't serve, such as Nuxt on another subdomain, or a Nuxt or Next.js app that passes requests on to Laravel from its own origin.
+- [Example Application](https://github.com/keyringauth/example): every page, written in React.
 - [Extending Keyring](extending.md): every option and hook in one place.
 - [Recipes](recipes.md): worked examples with real packages.
 - [Testing](testing.md): test helpers, fakes, factories and the conformance suite.
+
+## Other Platforms
+
+- [Keyring for Rust](rust/README.md): the early Rust crate for Laravel for Rust, with a page for each of these, and [what it does differently](rust/differences.md).
+- [Keyring for Go](go/README.md): the early Go package for Laravel for Go, with a page for each of these, and [what it does differently](go/differences.md).

@@ -132,10 +132,12 @@ return [
     | certificates, or paths to PEM files.
     |
     | "algorithms" are the signatures keys may use, in order of preference:
-    | ES256, EdDSA and RS256. RS256 is all some Windows Hello setups sign
-    | with, and is left out because OWASP ASVS doesn't approve it. With it
-    | on, an RSA key shorter than "minimum_rsa_bits" is refused (2048 at
-    | the least).
+    | ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87. RS256 is all
+    | some Windows Hello setups sign with, and is left out because OWASP
+    | ASVS doesn't approve it. With it on, an RSA key shorter than
+    | "minimum_rsa_bits" is refused (2048 at the least). The ML-DSA ones are
+    | post-quantum, and left out until more authenticators make them: list
+    | them first to prefer them. They need PHP's OpenSSL 3.5 or newer.
     |
     */
 
@@ -246,6 +248,8 @@ return [
     |
     | "enrollment_except" names more routes they can still reach meanwhile,
     | besides that page and Keyring's own: route names, with * as a wildcard.
+    | A user who has to choose a new password also reaches
+    | "password_change_url" until they have.
     |
     */
 
@@ -661,9 +665,12 @@ return [
     | in the database, so every name's own failures are counted in the cache
     | as well, for "remember_names_for", and a sign in doesn't clear them.
     | "codes" is how many codes an account can be sent for one factor every
-    | "codes_per", and "notices" how many security notices of one kind, or
-    | email change requests, an account or an address can be sent every
-    | "notices_per". Registration mails an address that often too.
+    | "codes_per" in each of three buckets: sign ins from browsers that never
+    | signed in to it, sign ins from browsers that did, and step-ups and
+    | enrollments. So it's sent three times that at most. "notices" is how
+    | many security notices of one kind, or email change requests, an account
+    | or an address can be sent every "notices_per". Registration mails an
+    | address that often too.
     |
     */
 

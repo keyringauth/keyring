@@ -1,0 +1,60 @@
+name: rust release
+
+# Publishes laravel-keyring to crates.io when its tag is pushed, such as
+# rust/laravel-keyring/v0.2.0. The tag has to name the version in
+# rust/laravel-keyring/Cargo.toml.
+on:
+  push:
+    tags: ['rust/laravel-keyring/v*']
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+# One release at a time, and never one cut short by the next.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The crates.io Trusted Publisher is bound to this environment, whose
+    # deployment rules limit it to the release tags.
+    environment: crates-io
+    permissions:
+      contents: read
+      # crates.io's Trusted Publishing: the job's OIDC token is exchanged for
+      # a publish token that lasts 30 minutes, so no token is stored here.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup comes with the runner, so no third-party action is needed for
+      # the toolchain. Stable is at least the crate's rust-version.
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Check the tag names the crate's version
+        working-directory: rust
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --format-version 1 --no-deps --locked \
+            | jq -r '.packages[] | select(.name == "laravel-keyring") | .version')
+          if [ "$TAG" != "rust/laravel-keyring/v$version" ]; then
+            echo "::error::The tag $TAG doesn't match laravel-keyring's version $version"
+            exit 1
+          fi
+      # The crate leaves the database driver to the application, and builds
+      # with none on its own, so it's checked with SQLite, as docs.rs builds it.
+      - run: cargo publish -p laravel-keyring --features sqlite --locked --dry-run
+        working-directory: rust
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      # The dry run above built this same tree, so it isn't built again here,
+      # where dependencies' build scripts would run with the token around.
+      - run: cargo publish -p laravel-keyring --features sqlite --locked --no-verify
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

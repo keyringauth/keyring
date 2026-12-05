@@ -17,12 +17,14 @@ use Keyring\Contracts\PrimaryFactor;
 use Keyring\Enums\Category;
 use Keyring\Enums\FreezeReason;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\RefusalReason;
 use Keyring\Events\AuthenticatorAdded;
 use Keyring\Events\AuthenticatorRemovalRefused;
 use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Events\EnrollmentRefused;
 use Keyring\Events\RecoveryCodesGenerated;
 use Keyring\Exceptions\PasswordRequired;
+use Keyring\Exceptions\Refused;
 use Keyring\Exceptions\SignInChangesFrozen;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
@@ -31,10 +33,12 @@ use Keyring\Login\Attempt;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SignInChange;
 use Keyring\Sessions\Sessions;
+use Keyring\Support\AddressStep;
 use Keyring\Support\Duration;
 use Keyring\Support\FactorCheck;
 use Keyring\Support\PasswordRules;
 use Keyring\Support\RowLock;
+use Keyring\Support\Throttle;
 use Keyring\UserKeyring;
 
 /**
@@ -72,7 +76,8 @@ class AuthenticatorChanges
      * change (see FreezeSkips), never a user's say-so.
      *
      * A factor added to an account that has no established second factor
-     * needs the password, typed for this enrollment: see needsPassword().
+     * needs the password, typed for this enrollment, and so does a step to
+     * an address of its own: see needsPassword().
      * $passwordConfirmed says it was, as the enrollment routes check with
      * confirmPassword() when it begins. Your own code passes it once it has
      * made sure who it's adding for some other way. A factor saved without
@@ -110,7 +115,7 @@ class AuthenticatorChanges
             // Checked again here, where no other change can come between: a
             // factor that was established when the enrollment began may have
             // gone since.
-            if (! $passwordConfirmed && $this->isFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
+            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
                 throw $this->passwordRequired();
             }
 
@@ -122,11 +127,17 @@ class AuthenticatorChanges
             $replaced->each->delete();
 
             // New recovery codes are upkeep, not a change of sign-in method.
+            // Any other new one may be asked for at sign in, so browsers
+            // that signed in without it stop counting as known for the rate
+            // limits, and get no codes of their own, until they sign in
+            // again. Devices stay trusted unless something was replaced.
             if (! $isRecovery && $replaced->isNotEmpty()) {
                 $this->sessions->distrustDevices($user);
+            } elseif (! $isRecovery) {
+                app(Throttle::class)->forgetBrowsers($user);
             }
 
-            if (! $passwordConfirmed && $this->isFactor($factor, $authenticator)) {
+            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator)) {
                 $authenticator->withMeta(self::ADDED_WITHOUT_PASSWORD, true);
             }
 
@@ -197,7 +208,9 @@ class AuthenticatorChanges
      * in without the password at all. A password reset wouldn't undo it.
      *
      * So it's needed when the factor is one (not recovery codes or an
-     * emailed code) and the account has no established second factor:
+     * emailed code), or a step to an address of its own, like a code by
+     * text message to a number given now (AddressStep::bringsItsOwnAddress()),
+     * and the account has no established second factor:
      * only a password, or factors that are as new as one a session could
      * have added first. A recent verification doesn't count, since whoever
      * copied the session has that too.
@@ -216,7 +229,7 @@ class AuthenticatorChanges
     {
         $authenticator = new ($this->keyring->authenticatorModel())(['factor' => $factor->key()]);
 
-        return $this->isFactor($factor, $authenticator) && $this->needsPasswordFor($user, $this->keyring->for($user));
+        return $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $this->keyring->for($user));
     }
 
     /**
@@ -248,7 +261,7 @@ class AuthenticatorChanges
         if ($checked === null) {
             EnrollmentRefused::dispatch($user, $factor->key(), 'password');
 
-            throw ValidationException::withMessages(['password' => __('validation.current_password')]);
+            throw Refused::because(RefusalReason::InvalidProof, ['password' => __('validation.current_password')]);
         }
     }
 
@@ -257,6 +270,16 @@ class AuthenticatorChanges
         $established = $keyring->established();
 
         return $established->of(Password::KEY)->isNotEmpty() && ! $established->hasSecondFactor();
+    }
+
+    /**
+     * Whether adding the authenticator is guarded as adding a factor is:
+     * it's a factor, or a step to an address of its own, which whoever adds
+     * it chooses (AddressStep::bringsItsOwnAddress()).
+     */
+    protected function addsLikeAFactor(Enrollable $factor, Authenticator $authenticator): bool
+    {
+        return $this->isFactor($factor, $authenticator) || AddressStep::bringsItsOwnAddress($factor, $authenticator);
     }
 
     /**
@@ -325,13 +348,19 @@ class AuthenticatorChanges
 
     /**
      * Whether the account counts on it: a factor, or recovery codes with
-     * some left, that it has had for "authenticator_changes.established_after".
-     * Not an emailed code, which isn't a factor.
+     * some left, that it has had for "authenticator_changes.established_after",
+     * or a step to an address of its own it has had that long
+     * (AddressStep::bringsItsOwnAddress()), which the owner's sign ins go
+     * through as they would a factor. Not an emailed code, which isn't a
+     * factor and goes to the account's own address.
      */
     protected function countedOn(UserKeyring $keyring, Authenticator $authenticator): bool
     {
+        $factor = $authenticator->factor();
+
         return $keyring->isEstablished($authenticator)
-            && array_any($authenticator->factor()->categories($authenticator), fn (Category $category) => $category->authenticates());
+            && (array_any($factor->categories($authenticator), fn (Category $category) => $category->authenticates())
+                || AddressStep::bringsItsOwnAddress($factor, $authenticator));
     }
 
     /**
@@ -363,15 +392,22 @@ class AuthenticatorChanges
         $user = $authenticator->user();
 
         RowLock::hold($user, function () use ($user, $authenticator, $changes, $ignoreFreeze) {
+            // As it is now, under the lock: a default picked since it was
+            // loaded would otherwise leave setting it here looking like no
+            // change, and not saved.
+            $authenticator->refresh();
+
             $keyring = $this->keyring->for($user);
 
             if (array_key_exists('name', $changes) && $changes['name'] !== $authenticator->name) {
                 $this->ensureMayLose($user, $keyring, [$authenticator], $ignoreFreeze);
             }
 
+            // Not its own copy: unset there and saved, then set here, it
+            // would look unchanged here and not be saved back.
             if ($changes['default'] ?? false) {
                 $keyring->all()
-                    ->filter(fn (Authenticator $other) => $other->exists && $other->is_default)
+                    ->filter(fn (Authenticator $other) => $other->exists && $other->is_default && $other->isNot($authenticator))
                     ->each(fn (Authenticator $other) => $other->forceFill(['is_default' => false])->save());
             }
 
@@ -442,12 +478,7 @@ class AuthenticatorChanges
                 throw $this->passwordToRemove();
             }
 
-            collect([$authenticator, ...$cascade])->each->delete();
-            $this->sessions->distrustDevices($user);
-
-            if ($destructive) {
-                $this->recordChange($user);
-            }
+            $this->take($user, [$authenticator, ...$cascade], $destructive);
 
             return [$authenticator, true, null];
         });
@@ -473,6 +504,94 @@ class AuthenticatorChanges
         AuthenticatorRemoved::dispatch($user, $authenticator);
 
         return $authenticator;
+    }
+
+    /**
+     * Remove an authenticator whatever the policy, the freeze and the
+     * password would say, as Keyring's own removal does everything else:
+     * its failures in a row and the recovery codes that only backed it up
+     * go with it, the user's devices stop being trusted, the freeze starts
+     * over when it was established, and always for one of a factor the app
+     * doesn't have, and AuthenticatorRemoved is dispatched for it, once,
+     * which writes the security log and emails the user. For your own code
+     * once it knows who it's dealing with, such as after a password reset
+     * that should take away every other sign-in method. Never for a user's
+     * say-so: remove() is for that.
+     *
+     * Returns what was removed, the recovery codes that went with it
+     * included, or nothing for an ID that isn't one of the user's. As after
+     * any change, $user->keyring->refresh() before reading it again in the
+     * same request.
+     *
+     * @return list<Authenticator>
+     */
+    public function forceRemove(Authenticatable&Model $user, string $id): array
+    {
+        $removed = RowLock::hold($user, function () use ($user, $id) {
+            $authenticator = $this->owned($user, $id);
+
+            if ($authenticator === null) {
+                return [];
+            }
+
+            $keyring = $this->keyring->for($user);
+            // One of a factor the app doesn't have can't say whether it was
+            // counted on, so it's taken to be, as the freeze fails closed.
+            $destructive = ! $this->keyring->hasFactor($authenticator->factor)
+                || $this->ensureMayLose($user, $keyring, [$authenticator], ignoreFreeze: true);
+            [, $cascade] = $this->leftAfter($keyring, $authenticator);
+
+            return $this->take($user, [$authenticator, ...$cascade], $destructive);
+        });
+
+        // Announced once, as any removal is: the recovery codes that went
+        // with it go unannounced, as they do when the user removes it.
+        if ($removed !== []) {
+            AuthenticatorRemoved::dispatch($user, $removed[0]);
+        }
+
+        return $removed;
+    }
+
+    /**
+     * Remove every one of the user's authenticators, or every one of a
+     * factor, such as "sso" for the accounts linked at identity providers,
+     * as forceRemove() removes each: one at a time, each in its own lock.
+     *
+     * @return list<Authenticator>
+     */
+    public function forceRemoveAll(Authenticatable&Model $user, ?string $factor = null): array
+    {
+        // Recovery codes last, so they go with the last factor they back
+        // up, as they would if the user removed it, rather than on their own.
+        $ids = $this->keyring->authenticatorModel()::query()
+            ->ownedBy($user)
+            ->when($factor !== null, fn ($query) => $query->where('factor', $factor))
+            ->orderByRaw('factor = ?', [RecoveryCodes::KEY])
+            ->orderBy('id')
+            ->pluck('id');
+
+        return $ids->flatMap(fn (string $id) => $this->forceRemove($user, $id))->values()->all();
+    }
+
+    /**
+     * Delete what's lost, stop trusting the user's devices, and start the
+     * freeze over when the account counted on any of it. Under the user's
+     * row lock.
+     *
+     * @param  list<Authenticator>  $gone
+     * @return list<Authenticator>
+     */
+    protected function take(Authenticatable&Model $user, array $gone, bool $destructive): array
+    {
+        collect($gone)->each->delete();
+        $this->sessions->distrustDevices($user);
+
+        if ($destructive) {
+            $this->recordChange($user);
+        }
+
+        return $gone;
     }
 
     /**
@@ -525,7 +644,7 @@ class AuthenticatorChanges
         );
 
         if ($checked === null) {
-            throw $this->passwordToRemove();
+            throw Refused::because(RefusalReason::InvalidProof, ['password' => __('keyring::keyring.password_to_remove_last_factor')]);
         }
 
         $min = PasswordRules::min();
