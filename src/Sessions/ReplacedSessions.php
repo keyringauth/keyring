@@ -99,6 +99,14 @@ class ReplacedSessions
     public const string SKIPPED = 'keyring.replaced_sessions.skipped';
 
     /**
+     * The request attribute that says the request left its session to
+     * another of the browser's, which hands the browser the session it goes
+     * on with: an impersonation another request ended first. It's neither
+     * saved nor sent back, whatever ID it has now.
+     */
+    public const string LEFT = 'keyring.replaced_sessions.left';
+
+    /**
      * The request attribute that holds the IDs this request has remembered,
      * each with whether it was the first to, and what it wrote.
      */

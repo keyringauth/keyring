@@ -86,6 +86,7 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 			cfg.Limits.CodesPer = time.Millisecond
 		}},
 		{"Sessions.ContinueAsGuest", "Sessions.ContinueAsGuest", func(cfg *keyring.Config) { cfg.Sessions.ContinueAsGuest = []string{"docs.*", " "} }},
+		{"Impersonation.SignOutRoutes", "Impersonation.SignOutRoutes", func(cfg *keyring.Config) { cfg.Impersonation.SignOutRoutes = []string{"account.sign-out", ""} }},
 		{"Passwords.Max under the minimum", "Passwords.Max", func(cfg *keyring.Config) { cfg.Passwords.Max = 14 }},
 		{"Passwords.Max under the minimum with a second factor", "Passwords.Max", func(cfg *keyring.Config) {
 			cfg.Passwords.MinWithoutMFA, cfg.Passwords.MinWithMFA, cfg.Passwords.Max = 8, 12, 10

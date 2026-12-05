@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use laravel::cache::{self, LockTimeout};
 use laravel::config::session::Driver;
-use laravel::http::{Method, Middleware, Next, Request, Response};
+use laravel::http::{Method, Middleware, Next, Request, Response, header};
 use serde::Deserialize;
 
 use super::BLOCKING;
+use crate::impersonation::LeftToAnother;
 use crate::login::{SignInRecord, unix_now};
 use crate::sessions::{self, EndReason};
 
@@ -136,8 +137,10 @@ impl Middleware for EndUnsavedSignIns {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         let record = SignInRecord::default();
         request.extensions_mut().insert(record.clone());
+        let left = LeftToAnother::arrived();
+        request.extensions_mut().insert(left.clone());
 
-        let response = next.run(request).await;
+        let mut response = next.run(request).await;
 
         if response.status().is_server_error()
             && let Some(id) = record.take()
@@ -145,7 +148,39 @@ impl Middleware for EndUnsavedSignIns {
             sessions::end(&id, EndReason::Revoked, unix_now()).await?;
         }
 
+        if left.left() {
+            take_off_session_cookies(&mut response);
+        }
+
         Ok(response)
+    }
+}
+
+/// Take the session's cookie and its XSRF token off the answer to a request
+/// that left the browser's session to another ([`LeftToAnother`]), as the
+/// PHP package's `SkipsReplacedSessions::removeCookies()`. `StartSession`
+/// saved the new, empty session it was given, which nothing will send for.
+fn take_off_session_cookies(response: &mut Response) {
+    let session = &laravel::config().session.cookie;
+    let headers = response.headers_mut();
+    let kept: Vec<_> = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|value| {
+            let name = value
+                .to_str()
+                .ok()
+                .and_then(|cookie| cookie.split_once('='))
+                .map(|(name, _)| name.trim());
+
+            name != Some(session.as_str()) && name != Some("XSRF-TOKEN")
+        })
+        .cloned()
+        .collect();
+
+    headers.remove(header::SET_COOKIE);
+    for value in kept {
+        headers.append(header::SET_COOKIE, value);
     }
 }
 

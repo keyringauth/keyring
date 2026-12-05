@@ -469,6 +469,14 @@ where
                 );
             }
         }
+        for entry in &config.impersonation.sign_out_routes {
+            if !entry.starts_with('/') {
+                tracing::warn!(
+                    target: "keyring",
+                    "Keyring's impersonation.sign_out_routes lists {entry:?}, which isn't a path starting with /. It never matches.",
+                );
+            }
+        }
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
         crate::primary::check_settings(&self.primaries)?;

@@ -303,6 +303,12 @@ type Impersonation struct {
 	// running out, goes back to: Home when empty.
 	RedirectURL string
 	ReturnURL   string
+	// SignOutRoutes names routes of the application's own that sign out,
+	// as web.Request.RouteIs takes them ("account.sign-out", say), as the
+	// PHP package's impersonation.sign_out_routes. Keyring's POST /logout,
+	// and these, always sign the browser out, even when the impersonation
+	// is over by the time they arrive: they never go back.
+	SignOutRoutes []string
 }
 
 // Factors are the settings of Keyring's own second factors, as the PHP
@@ -1214,6 +1220,13 @@ func (c Config) check() error {
 	for _, route := range c.Sessions.ContinueAsGuest {
 		if strings.TrimSpace(route) == "" {
 			refuse("Sessions.ContinueAsGuest is %q, but a route's name can't be empty: list the names of the pages that also serve guests, such as \"docs.*\"", c.Sessions.ContinueAsGuest)
+
+			break
+		}
+	}
+	for _, route := range c.Impersonation.SignOutRoutes {
+		if strings.TrimSpace(route) == "" {
+			refuse("Impersonation.SignOutRoutes is %q, but a route's name can't be empty: list the names of your own routes that sign out", c.Impersonation.SignOutRoutes)
 
 			break
 		}

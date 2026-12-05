@@ -432,6 +432,11 @@ return [
     | Starting goes to "redirect_url". Stopping, or running out, goes back to
     | "return_url". Either is "home" when null.
     |
+    | Keyring's POST /logout always signs the browser out, even when the
+    | impersonation is over by the time it arrives: it never goes back. List
+    | routes of your own that sign out in "sign_out_routes" (names as
+    | routeIs() takes them) for the same.
+    |
     */
 
     'impersonation' => [
@@ -441,6 +446,7 @@ return [
         'middleware' => ['keyring:aal2', 'keyring.fresh:15m'],
         'redirect_url' => null,
         'return_url' => null,
+        'sign_out_routes' => [],
     ],
 
     /*
