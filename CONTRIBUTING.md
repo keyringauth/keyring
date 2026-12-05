@@ -15,6 +15,10 @@ composer check     # the PHP checks CI runs: Rector (dry run), Pint, PHPStan, an
 
 Run `composer check` before opening a pull request. It doesn't cover the contract suite or the JavaScript package, which `composer contract` and `bin/ci` run.
 
+## Every Port Changes Together
+
+Keyring is one library in four languages: the PHP package, the JavaScript package in `js/`, the Rust crate in `rust/` and the Go module in `go/`. They share one version and release together, so a change to how Keyring behaves lands in every port it applies to in the same pull request: the same feature, the same refusals and the same emails, under the same names where each language allows. That covers fixes and security hardening too, not only features. The contract suite checks what each port answers over HTTP; anything it can't see, such as an email's wording or an API for your own code, gets a test in each port instead. If a change truly only makes sense in one language, the pull request and the CHANGELOG entry say so and why.
+
 The ML-DSA (post-quantum passkey) tests need PHP built with OpenSSL 3.5 or newer, and are skipped on an older one.
 
 CI also requires every line of `src/` and `js/src/` to be covered by a test. That needs a coverage driver, pcov or Xdebug, and PHP runs with assertions on so the `assert()` calls count too. `bin/ci tests js` checks coverage the same way CI does. If a line really can't be reached by a test, such as one that only runs when two requests race each other, give it a `@codeCoverageIgnore` comment that says why.
