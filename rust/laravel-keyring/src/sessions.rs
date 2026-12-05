@@ -1372,6 +1372,51 @@ pub(crate) async fn revoke_others(
     .await
 }
 
+/// End the owner's sessions that signed in before `before`, in seconds
+/// since the epoch, for `reason`, and keep the rest, as the PHP package's
+/// `Sessions::signOutStartedBefore()`. On the database, the ones written for
+/// the user under another `session_user_type` end too. Returns how many
+/// ended.
+pub(crate) async fn end_started_before(
+    account: &Account,
+    before: i64,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<u64> {
+    let owner = account.session_owner();
+    let registry = registry::current()?;
+
+    holding(account, || async {
+        end_while_found(
+            &registry,
+            || async {
+                let records = match &registry {
+                    Registry::Database(database) => {
+                        let mut records = database.active(&owner, now).await?;
+                        records.extend(strays(database, &owner).await?);
+                        records
+                    }
+                    Registry::Other(other) => other.for_user(&owner, now).await?,
+                };
+
+                Ok(records
+                    .into_iter()
+                    .filter(|record| {
+                        record.revoked_at.is_none()
+                            && record.replaced_by.is_none()
+                            && record.authenticated_at < before
+                    })
+                    .map(|record| record.id)
+                    .collect())
+            },
+            reason,
+            now,
+        )
+        .await
+    })
+    .await
+}
+
 /// End the owner's sessions on these devices, for `reason`: a device past
 /// `devices.limit` is signed out everywhere. On the database, the ones
 /// written for the user under another `session_user_type` end too.

@@ -112,7 +112,8 @@ pub(crate) enum Handled {
 /// again. A user who deleted their account there is signed out and
 /// unlinked, even when the link was their only way in, and logged as
 /// `provider_unlinked`. Neither touches a link made, or signed in with,
-/// after the event happened, which a late copy could otherwise end. A
+/// after the event happened, which a late copy could otherwise end: then
+/// only the sessions that started before the event end. A
 /// relay address that stopped or started forwarding is kept on the link as
 /// `email_forwarding`. Each dispatches
 /// [`ProviderNotified`](events::ProviderNotified). One for an account
@@ -193,7 +194,7 @@ where
     };
 
     if notification.signs_out() && predates(notification, &link) {
-        return Ok(());
+        return sign_out_earlier(&user, &Account::of(&user, keyring)?, notification).await;
     }
 
     let id = &link.id;
@@ -260,6 +261,38 @@ where
                 .meta("reason", json!(notification.kind)),
         )
         .await;
+    }
+
+    Ok(())
+}
+
+/// For a sign-out older than the link's latest sign in, as the PHP
+/// package's `ProviderNotifications::signOutEarlier()`: end only the
+/// sessions that started before it happened, give or take
+/// [`LEEWAY`](super::LEEWAY), which the provider's sign-out was about. The
+/// ones the user has signed in to since, the link and its new refresh token
+/// stay.
+async fn sign_out_earlier<U: Authenticatable>(
+    user: &U,
+    account: &Account,
+    notification: &ProviderNotification,
+) -> laravel::Result<()> {
+    // `predates` only says yes to a notification that says when.
+    let before = notification.time.unwrap_or(0) - super::LEEWAY;
+    let count = crate::sessions::end_started_before(
+        account,
+        before,
+        EndReason::ProviderSignedOut,
+        unix_now(),
+    )
+    .await?;
+
+    if count > 0 {
+        events::dispatch(events::SessionsRevoked {
+            user: user.clone(),
+            count,
+        })
+        .await?;
     }
 
     Ok(())

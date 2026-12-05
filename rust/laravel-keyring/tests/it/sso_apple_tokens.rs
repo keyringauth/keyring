@@ -571,6 +571,55 @@ async fn a_user_who_signed_in_with_apple_again_since_stays_signed_in_however_lat
 }
 
 #[laravel::test(app = app)]
+async fn a_late_revocation_ends_the_sessions_from_before_it_and_keeps_the_one_signed_in_since(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.late-partial";
+    let email = format!("{subject}@example.test");
+    let id = support::user(&email).await?;
+    AuthenticatorFactory::sso("apple", subject, Apple::ISSUER, None)
+        .established()
+        .create_for(id)
+        .await?;
+    apple.sign_in(json!({ "sub": subject }));
+
+    // Signed in with the password, then twenty minutes on, after they
+    // stopped using Apple ten minutes ago, with Apple again.
+    let mut before = Browser::new(&app, "Before");
+    before.sign_in(&email, PASSWORD).await.assert_ok();
+    app.travel(std::time::Duration::from_secs(20 * 60));
+    let revoked = laravel::now().timestamp().as_second() - 600;
+    let mut since = Browser::new(&app, "Since");
+    signed_in_at_apple(&mut since, &app, &apple)
+        .await
+        .assert_ok();
+    let token = stored_secret(subject).await?.1;
+
+    notify(
+        &app,
+        apple.notification(
+            ProviderNotification::CONSENT_REVOKED,
+            json!({ "event_time": revoked * 1000 }),
+            json!({}),
+        ),
+    )
+    .await
+    .assert_ok();
+
+    before.get("/user/sessions").await.assert_status(401);
+    since.get("/user/sessions").await.assert_ok();
+    assert_eq!(stored_secret(subject).await?.1, token);
+    assert!(token.is_some());
+    assert!(notified_about(subject).is_empty());
+    let mut reasons = end_reasons(subject).await?;
+    reasons.sort();
+    assert_eq!(reasons, [None, Some("provider_signed_out".to_owned())]);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn a_minute_of_clock_drift_either_side_of_the_latest_sign_in_is_allowed(
     app: Application,
 ) -> laravel::Result<()> {
