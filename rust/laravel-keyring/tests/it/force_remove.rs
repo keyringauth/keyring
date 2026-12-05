@@ -207,24 +207,23 @@ async fn the_users_devices_stop_being_trusted(_app: Application) -> laravel::Res
         laravel::str::ulid().to_string().to_lowercase(),
         laravel::now(),
     );
-    let until = now.timestamp().as_second() + 86_400;
     db::query!(
         "INSERT INTO keyring_devices
             (id, authenticatable_type, authenticatable_id, token_hash, trusted_until, created_at, updated_at)
-        VALUES ({device}, {MORPH_CLASS}, {id}, 'hash', {until}, {now}, {now})"
+        VALUES ({device}, {MORPH_CLASS}, {id}, 'hash', {now}, {now}, {now})"
     )
     .insert()
     .await?;
+    let trusted = async || {
+        db::query!("SELECT COUNT(*) FROM keyring_devices WHERE trusted_until IS NOT NULL")
+            .scalar::<i64>()
+            .await
+    };
+    assert_eq!(trusted().await?, Some(1));
 
     force_remove_authenticator(&user, &app_id).await?;
 
-    assert!(
-        db::query!("SELECT trusted_until FROM keyring_devices WHERE id = {device}")
-            .scalar::<Option<i64>>()
-            .await?
-            .flatten()
-            .is_none()
-    );
+    assert_eq!(trusted().await?, Some(0));
 
     Ok(())
 }
