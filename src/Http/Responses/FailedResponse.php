@@ -21,12 +21,10 @@ class FailedResponse implements FailedResponseContract
      */
     public function toResponse($request)
     {
-        [$reason, $message] = match (true) {
-            $this->context->identifying => [RefusalReason::InvalidCredentials, __('auth.failed')],
-            $this->context->attempt?->exhausted === true => [RefusalReason::TooManyCodes, __('keyring::keyring.too_many_codes')],
-            default => [RefusalReason::InvalidProof, __('keyring::keyring.invalid')],
+        throw match (true) {
+            $this->context->identifying => Refused::because(RefusalReason::InvalidCredentials, [$this->context->errorKey() => __('auth.failed')]),
+            $this->context->attempt?->exhausted === true => Refused::because(RefusalReason::TooManyCodes, [$this->context->errorKey() => __('keyring::keyring.too_many_codes')]),
+            default => Refused::because(RefusalReason::InvalidProof, [$this->context->errorKey() => __('keyring::keyring.invalid')]),
         };
-
-        throw Refused::because($reason, [$this->context->errorKey() => $message]);
     }
 }
