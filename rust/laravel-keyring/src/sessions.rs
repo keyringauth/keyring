@@ -815,6 +815,11 @@ pub enum EndReason {
     /// ([`user_deleted`](crate::user_deleted),
     /// [`user_soft_deleted`](crate::user_soft_deleted)).
     AccountDeleted,
+    /// An identity provider told the application the user stopped using it
+    /// with the application, or deleted their account there (Apple's
+    /// `consent-revoked` and `account-delete`), and every session of
+    /// theirs ended.
+    ProviderSignedOut,
     Idle,
     Expired,
     OtherUser,
@@ -854,6 +859,7 @@ impl EndReason {
             Self::DeviceLimit => "device_limit",
             Self::SessionLimit => "session_limit",
             Self::AccountDeleted => "account_deleted",
+            Self::ProviderSignedOut => "provider_signed_out",
             Self::Idle => "idle",
             Self::Expired => "expired",
             Self::OtherUser => "other_user",
