@@ -54,6 +54,10 @@ type Keyring[U any] struct {
 	// impersonationGate is who may impersonate whom, as the application
 	// decides it (AllowImpersonationWhen), or nil for nobody.
 	impersonationGate func(ctx context.Context, impersonator, user *U) bool
+	// lastLoginMethodGate is whether to remember how a browser signed in,
+	// as the application decides it (RememberLastLoginMethodWhen), or nil
+	// for every sign in.
+	lastLoginMethodGate func(r *web.Request, user *U, method string) bool
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
@@ -150,7 +154,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		cfg.primaryFactors = append(cfg.primaryFactors, factor.settings())
 	}
 	steps, refused := k.buildSteps()
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), refused); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
 		return err
 	}
 	// Known by their keys for the process, as the Rust crate classifies

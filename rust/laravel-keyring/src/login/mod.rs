@@ -760,6 +760,10 @@ where
     // verifies the address, as the PHP package's listener on `Authenticated`.
     crate::verification::signed_in(user, session).await?;
 
+    // What started it, for the login page's "Last used" hint, as the PHP
+    // package's listener on `Authenticated`. It never fails the sign in.
+    crate::last_login_method::signed_in(request, config, user, proved).await;
+
     // "Was this you?" for anything suspicious since they last signed in. A
     // browser the account hasn't used before could be whoever caused them,
     // so they wait for one it has: one the account had already used when

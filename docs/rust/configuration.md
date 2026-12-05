@@ -14,6 +14,7 @@
 - [Devices](#devices)
 - [Sessions](#sessions)
 - [Impersonation](#impersonation)
+- [Last Login Method](#last-login-method)
 - [Protected Attributes and Email Changes](#protected-attributes-and-email-changes)
 - [Passwords](#passwords)
 - [Risk](#risk)
@@ -75,6 +76,7 @@ features.devices = true;
 features.email_changes = true;
 features.sso = true;
 features.impersonation = true;
+features.last_login_method = true;
 ```
 
 Signing in and out, challenges and step-up are always on. Everything else is a `bool` in `features`, which adds its routes only once it's on. **Every feature starts off**, unlike the PHP package, whose config turns on registration, password resets, email verification and password changes, since each of those runs code of yours. Turn one on and give the provider its action:
@@ -88,6 +90,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `email_changes` | `change_emails_using()`, a `ChangesEmails`. |
 | `sso` | At least one provider in `sso.providers`. |
 | `impersonation` | `allow_impersonation_when()`. Until then nobody may. |
+| `last_login_method` | Nothing, but its cookie in `EncryptCookies::except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 
 A feature that's on without what it needs stops the application booting. The security log isn't a feature here: it's `security_log.enabled`, on by default. See [Security Log](#security-log).
 
@@ -242,6 +245,16 @@ There's no `sessions.overlapping_requests`: see [Requests That Overlap a Sign In
 
 See [Impersonation](impersonation.md).
 
+## Last Login Method
+
+| Setting | Default | Notes |
+|---|---|---|
+| `last_login_method.cookie` | `None` | The cookie's name. `None` is `last_login_method`, prefixed over HTTPS like the device cookie. One another cookie has stops the application booting while the feature is on. |
+| `last_login_method.cookie_lifetime` | 30 days | How long the browser keeps it after each sign in. Under a minute stops the application booting while `features.last_login_method` is on. |
+| `last_login_method.http_only` | `false` | Whether to keep the cookie from JavaScript. |
+
+Whether a sign in is remembered is the provider's `remember_last_login_method_when()`. See [Last Login Method](last-login-method.md).
+
 ## Protected Attributes and Email Changes
 
 | Setting | Default | Notes |
@@ -344,6 +357,7 @@ There's no facade. What you set in code goes on the provider or in the config, a
 | `Keyring::unlock($user, $factor = null)` | `unlock(&user)` and `unlock_factor(&user, factor)`. `clear_account(&user)` starts the account's sign-in limits over. |
 | `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()` | The provider's `allow_sign_in_when()`, `allow_enrollment_when()` and `allow_impersonation_when()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `impersonation::impersonate()` and `impersonation::stop_impersonating()`. |
+| `Keyring::rememberLastLoginMethodWhen()`, `lastLoginMethod()`, `forgetLastLoginMethod()` | The provider's `remember_last_login_method_when()`, `last_login_method::of()` and `last_login_method::forget()`. |
 | `Keyring::linkRootUsing()` | The provider's `link_root_using()`. |
 | `Keyring::sso()` | `sso.extend()` in the config, and `sso::start()`, `sso::complete()`, `sso::providers()`, `sso::provider()`, `sso::has()`, `sso::names()` and `sso::freshness()`. |
 | `Keyring::recordIpsUsing()` | `record_ips_using` in the config. |

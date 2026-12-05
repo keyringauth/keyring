@@ -29,7 +29,7 @@ const alertsKey = "keyring.alerts"
 
 // showLogin answers GET /login with the login page.
 func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
-	return k.render(r, "login", map[string]any{
+	props := map[string]any{
 		"canResetPassword": urls.Has(r, "password.request"),
 		"canRegister":      urls.Has(r, "register"),
 		// A status flashed before, such as a sign out's, as its message.
@@ -37,7 +37,16 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 		// The identity providers to offer buttons for, once single sign-on
 		// is on.
 		"providers": k.ssoProviders(r),
-	})
+	}
+	// How this browser last signed in, only with the feature on.
+	if k.config.Features.LastLoginMethod {
+		props["lastLoginMethod"] = nil
+		if method := k.LastLoginMethod(r); method != "" {
+			props["lastLoginMethod"] = method
+		}
+	}
+
+	return k.render(r, "login", props)
 }
 
 // login answers POST /login: a sign in with a password, through the rate
@@ -523,6 +532,9 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	if err := k.verifyOnSignIn(r, user); err != nil {
 		return nil, err
 	}
+	// What started it, for the login page's "Last used" hint, as the PHP
+	// package's listener on Authenticated. It never fails the sign in.
+	k.rememberLastLoginMethod(r, user, proved)
 
 	// "Was this you?" for anything suspicious since the user last signed
 	// in. Flashed for the next page, JSON requests included, as the PHP

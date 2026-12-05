@@ -26,7 +26,7 @@ use crate::user::IntegerId;
 
 /// The cookie's name without a prefix, as the PHP package names it: for
 /// what it does, so it doesn't tell anyone what the app runs.
-const COOKIE: &str = "known_device";
+pub(crate) const COOKIE: &str = "known_device";
 
 /// The cookie's name: the app's own when it set one, or `known_device` with
 /// the prefix the app's setup allows, as the PHP package's `Cookies::name()`
@@ -339,13 +339,14 @@ fn queue_cookie(
         &cookie_name(config),
         token,
         config.devices.cookie_lifetime,
+        true,
     );
 }
 
 /// The cookie's name without a prefix that, with devices off, says the
 /// browser finished a sign in to an account, as the PHP package's
 /// `DeviceManager::browserCookie()` names it.
-const BROWSER_COOKIE: &str = "known_browser";
+pub(crate) const BROWSER_COOKIE: &str = "known_browser";
 
 /// What the browser is given as a sign in to an account finishes, with
 /// devices off: the account and when, encrypted with the application's key,
@@ -375,6 +376,7 @@ fn remember_browser(
         &cookies::name(None, BROWSER_COOKIE),
         laravel::crypt::encrypt_string(&proof)?,
         config.devices.cookie_lifetime,
+        true,
     );
 
     Ok(())
@@ -446,6 +448,7 @@ fn make(
         &name_for(config, app),
         token,
         config.devices.cookie_lifetime,
+        true,
         app,
     )
 }

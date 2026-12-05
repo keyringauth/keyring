@@ -646,16 +646,18 @@ async fn create<U: Authenticatable>(
 
     // The identity providers to offer buttons for, once single sign-on is
     // on.
-    page(
-        &request,
-        "login",
-        json!({
-            "canResetPassword": config.features.reset_passwords,
-            "canRegister": config.features.registration,
-            "status": status_message_of(&session),
-            "providers": crate::sso::buttons(&config),
-        }),
-    )
+    let mut props = json!({
+        "canResetPassword": config.features.reset_passwords,
+        "canRegister": config.features.registration,
+        "status": status_message_of(&session),
+        "providers": crate::sso::buttons(&config),
+    });
+    // How this browser last signed in, only with the feature on.
+    if config.features.last_login_method {
+        props["lastLoginMethod"] = json!(crate::last_login_method::of(&request));
+    }
+
+    page(&request, "login", props)
 }
 
 /// `POST /login`: a password sign in.
