@@ -9,6 +9,7 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\HtmlString;
+use Illuminate\Support\Str;
 use Keyring\Facades\Keyring;
 use Keyring\KeyringManager;
 use Keyring\Notifications\PasswordChanged;
@@ -113,6 +114,13 @@ it('keeps the name to one plain line in every email, so it can\'t add a link or 
         ->and($mail['html'])->not->toContain('href="https://evil.example"')->not->toContain('src="https://evil.example/x.png"')->not->toContain('<b>now')
         ->toContain('Hello Taylor [Reset your password](https://evil.example) &lt;b&gt;now&lt;/b&gt;')
         ->and($mail['text'])->toContain("Hello {$line},");
+
+    // Control and format characters go, such as a bidi override that would
+    // make the line read backwards, but not the joiners names and emoji need.
+    Keyring::greetUsing(fn (object $notifiable) => "Tay\u{202E}lor\0 \u{200B}Smith \u{1F469}\u{200D}\u{1F4BB}");
+
+    expect(Keyring::greeting($this->user))->toBe("Hello Taylor Smith \u{1F469}\u{200D}\u{1F4BB},")
+        ->and(greetedMail($type, $this->user)['text'])->toContain("Hello Taylor Smith \u{1F469}\u{200D}\u{1F4BB},");
 })->with(KeyringManager::NOTIFICATIONS);
 
 it('cuts a name to 100 characters', function () {
@@ -143,6 +151,22 @@ it('takes a name the callback gives as a stringable', function () {
     expect(Keyring::greeting($this->user))->toBeNull();
 });
 
+it('sends the email with laravel\'s greeting when the app\'s stringable throws', function () {
+    Exceptions::fake();
+    Keyring::greetUsing(fn (object $notifiable) => new class implements Stringable
+    {
+        public function __toString(): string
+        {
+            throw new RuntimeException('No name here.');
+        }
+    });
+
+    expect(Keyring::greeting($this->user))->toBeNull()
+        ->and(greetedMail('password_changed', $this->user)['text'])->toContain('Hello!');
+
+    Exceptions::assertReported(RuntimeException::class);
+});
+
 it('sends the email with laravel\'s greeting when the app\'s callback throws', function () {
     Exceptions::fake();
     // An AnonymousNotifiable has no name, so reading one throws.
@@ -154,8 +178,11 @@ it('sends the email with laravel\'s greeting when the app\'s callback throws', f
 });
 
 // The snippet in "Greeting the Reader by Name", as it's written there.
-it('greets the reader of laravel\'s reset and verification emails through their own callbacks', function () {
-    greetByFirstName();
+it('greets the reader of laravel\'s reset email through its own callback, and only once the address is verified', function () {
+    // The callback in "Greeting the Reader by Name", as it's written there.
+    Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User && $notifiable->hasVerifiedEmail()
+        ? Str::before($notifiable->name, ' ')
+        : null);
 
     ResetPassword::toMailUsing(fn (object $notifiable, string $token) => MailText::message($notifiable)
         ->subject(__('Reset your password'))
@@ -164,23 +191,20 @@ it('greets the reader of laravel\'s reset and verification emails through their 
         ->line(__('This password reset link will expire in :count minutes.', ['count' => config('auth.passwords.'.config('auth.defaults.passwords').'.expire')]))
         ->line(__('If you did not request a password reset, no further action is required.')));
 
-    VerifyEmail::toMailUsing(fn (object $notifiable, string $url) => MailText::message($notifiable)
-        ->subject(__('Verify your email address'))
-        ->line(__('Please click the button below to verify your email address.'))
-        ->action(__('Verify Email Address'), $url)
-        ->line(__('If you did not create an account, no further action is required.')));
-
     try {
         $reset = new ResetPassword('a-token')->toMail($this->user);
-        $verify = new VerifyEmail()->toMail($this->user);
 
         expect(renderedMail($reset)['text'])->toContain('Hello Taylor,')->toContain('expire in 60 minutes')
-            ->and($reset->actionUrl)->toBe((ResetPassword::$createUrlCallback)($this->user, 'a-token'))->toContain('a-token')
-            ->and(renderedMail($verify)['text'])->toContain('Hello Taylor,')
-            ->and($verify->actionUrl)->toContain('/email/verify/'.$this->user->getKey());
+            ->and($reset->actionUrl)->toBe((ResetPassword::$createUrlCallback)($this->user, 'a-token'))->toContain('a-token');
+
+        // Anyone can register with someone else's address, and a name of
+        // their own, so an address nobody verified isn't greeted by it.
+        $unverified = taylor(['name' => 'Urgent, verify at evil.example', 'email' => 'new@example.com', 'email_verified_at' => null]);
+
+        expect(renderedMail(new ResetPassword('a-token')->toMail($unverified))['text'])->toContain('Hello!')->not->toContain('evil.example')
+            ->and(renderedMail(new VerifyEmail()->toMail($unverified))['text'])->toContain('Hello!')->not->toContain('evil.example');
     } finally {
         ResetPassword::toMailUsing(null);
-        VerifyEmail::toMailUsing(null);
     }
 });
 
