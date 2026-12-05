@@ -47,7 +47,7 @@ No event carries a password, code or token, but for the registry IDs in the `Han
 | `FactorChallenged[U]` | The challenge or confirm page showed a factor. | `User`, `Purpose`, `Factor`, `AuthenticatorID` |
 | `FactorVerified[U]` | A factor's proof was right. | `User`, `Factor` |
 | `ProviderIdentityAccepted[U]` | An [identity provider](sso.md#hearing-about-accepted-identities) account was accepted as the user's link. | `User`, `AuthenticatorID`, `Identity`, `Purpose` |
-| `ProviderNotified[U]` | A provider's [server-to-server notification](sso-providers.md#apples-notifications) signed the user out (and forgot the link's refresh token, or unlinked them for a deleted account), or said whether their relay address forwards mail. | `User`, `AuthenticatorID`, `Name`, `Notification` |
+| `ProviderNotified[U]` | A provider's [server-to-server notification](sso-providers.md#apples-notifications) signed the user out (and forgot the link's refresh token, or, for a deleted account, is about to delete the link), or said whether their relay address forwards mail. | `User`, `AuthenticatorID`, `Name`, `Notification` |
 | `FactorFailed[U]` | A factor's proof was wrong, or the user wasn't found. | `User` (nil when not found), `Factor`, `Username` (what was typed), `Purpose`, `AuthenticatorID`, `FirstFactor`, `Identifying` |
 | `Lockout` | A rate limit refused a sign in. It fires for every refused request. | `Factor`, `RetryAfter` |
 | `AccountLocked[U]` | Failed attempts got a sign-in factor refused until a reset or `Keyring.Unlock`. | `User`, `Factor` |

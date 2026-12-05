@@ -84,7 +84,8 @@ func (n ProviderNotification) HappenedBefore(unix int64) bool {
 // application about a user's link, server to server, and Keyring acted on
 // it, as the PHP package's event: for consent-revoked, the user is signed
 // out and the link's refresh token forgotten, for account-delete, they're
-// signed out and the link is already gone (logged as provider_unlinked),
+// signed out and the link is deleted once the event's listeners are done
+// (logged as provider_unlinked),
 // and for email-disabled and email-enabled, the link's meta says whether
 // the relay address forwards mail (email_forwarding). Listen for the email
 // ones to ask the user for an address that reaches them.
@@ -166,11 +167,16 @@ func (k *Keyring[U]) handleNotification(ctx context.Context, notification Provid
 	return nil
 }
 
-// actOnNotification makes the notification's changes to the link and
-// dispatches ProviderNotified in one transaction, so a listener that fails
-// leaves the link as it was for the next try. The sessions it ends stay
-// ended where the session store isn't the database, which the next try
-// does again anyway.
+// actOnNotification makes the notification's changes to the link, signs
+// the user out and dispatches ProviderNotified, outside any transaction,
+// as the Rust crate does: an ordinary listener (laravel.Listen) inside one
+// would run after the commit, where its error is only reported, and the
+// notification would be remembered as acted on. So a listener that fails
+// fails the request, and its ID is forgotten for the provider's next try.
+// What was done before it stays done, and is done again by that try: the
+// token stays forgotten, the sessions ended and the meta set. The link of
+// a deleted account goes after the event, so a listener sees it still
+// there, and one that fails leaves it for the next try.
 func (k *Keyring[U]) actOnNotification(ctx context.Context, notification ProviderNotification) error {
 	email := notification.Type == NotificationEmailDisabled || notification.Type == NotificationEmailEnabled
 	if !notification.SignsOut() && !email {
@@ -189,38 +195,39 @@ func (k *Keyring[U]) actOnNotification(ctx context.Context, notification Provide
 		return err
 	}
 
-	return db.Transaction(ctx, func(ctx context.Context) error {
-		switch {
-		case notification.Unlinks():
-			if err := k.unlinkNotified(ctx, user, *link, notification); err != nil {
-				return err
-			}
-		case notification.SignsOut():
+	switch {
+	case notification.SignsOut():
+		if !notification.Unlinks() {
+			// The provider already let the token go: forgotten, not revoked.
 			if _, err := db.Table("keyring_authenticators").Where("id", "=", link.ID).Update(ctx, db.Values{"secret": nil}); err != nil {
 				return err
 			}
-		default:
-			meta, err := withMeta(link.Meta, "email_forwarding", notification.Type == NotificationEmailEnabled)
-			if err != nil {
-				return err
-			}
-			if err := saveLinkMeta(ctx, link.authenticator, meta, false); err != nil {
-				return err
-			}
 		}
-
-		if notification.SignsOut() {
-			count, err := k.signOutEverywhere(ctx, user, "", reasonProviderSignedOut)
-			if err != nil {
-				return err
-			}
-			if err := event.Dispatch(ctx, SessionsRevoked[U]{User: user, Count: count}); err != nil {
-				return err
-			}
+		count, err := k.signOutEverywhere(ctx, user, "", reasonProviderSignedOut)
+		if err != nil {
+			return err
 		}
+		if err := event.Dispatch(ctx, SessionsRevoked[U]{User: user, Count: count}); err != nil {
+			return err
+		}
+	default:
+		meta, err := withMeta(link.Meta, "email_forwarding", notification.Type == NotificationEmailEnabled)
+		if err != nil {
+			return err
+		}
+		if err := saveLinkMeta(ctx, link.authenticator, meta, false); err != nil {
+			return err
+		}
+	}
 
-		return event.Dispatch(ctx, ProviderNotified[U]{User: user, AuthenticatorID: link.ID, Name: link.Name, Notification: notification})
-	})
+	if err := event.Dispatch(ctx, ProviderNotified[U]{User: user, AuthenticatorID: link.ID, Name: link.Name, Notification: notification}); err != nil {
+		return err
+	}
+	if notification.Unlinks() {
+		return k.unlinkNotified(ctx, user, *link, notification)
+	}
+
+	return nil
 }
 
 // unlinkNotified deletes the link without revoking its token, which the

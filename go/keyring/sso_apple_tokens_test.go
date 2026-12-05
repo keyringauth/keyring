@@ -345,30 +345,40 @@ func TestAppleNotifications(t *testing.T) {
 		}
 	})
 	t.Run("acting on one whose work failed when Apple sends it again", func(t *testing.T) {
-		calls := 0
-		apple := keyringtest.AppleIdentityProvider()
-		client := newApp(t, quick(apple.Register("apple")), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
-			options.Listeners = append(options.Listeners, laravel.ListenAtDispatch(func(_ context.Context, e keyring.ProviderNotified[user]) error {
-				calls++
-				if calls == 1 {
-					return errors.New("the listener failed")
-				}
-
-				return nil
-			}))
-		}))
-		apple.Serve(t, client)
-		appleLink(t, client, createUser(t, client, "taylor@example.test"))
-		body := apple.Notification(keyring.NotificationAccountDeleted, nil, nil)
-
-		notify(client, body).AssertStatus(http.StatusInternalServerError)
-		if len(ssoRows(t, client)) != 1 {
-			t.Fatalf("rows %v", ssoRows(t, client))
+		// An ordinary listener runs once it's done, and one at dispatch
+		// while it's under way: either failing sends Apple a 500.
+		listeners := map[string]func(handle func(context.Context, keyring.ProviderNotified[user]) error) laravel.Listener{
+			"Listen":           laravel.Listen[keyring.ProviderNotified[user]],
+			"ListenAtDispatch": laravel.ListenAtDispatch[keyring.ProviderNotified[user]],
 		}
-		notify(client, body).AssertOK()
+		for name, listen := range listeners {
+			t.Run(name, func(t *testing.T) {
+				calls := 0
+				apple := keyringtest.AppleIdentityProvider()
+				client := newApp(t, quick(apple.Register("apple")), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+					options.Listeners = append(options.Listeners, listen(func(_ context.Context, e keyring.ProviderNotified[user]) error {
+						calls++
+						if calls == 1 {
+							return errors.New("the listener failed")
+						}
 
-		if len(ssoRows(t, client)) != 0 || calls != 2 {
-			t.Errorf("rows %v, calls %d", ssoRows(t, client), calls)
+						return nil
+					}))
+				}))
+				apple.Serve(t, client)
+				appleLink(t, client, createUser(t, client, "taylor@example.test"))
+				body := apple.Notification(keyring.NotificationAccountDeleted, nil, nil)
+
+				notify(client, body).AssertStatus(http.StatusInternalServerError)
+				if len(ssoRows(t, client)) != 1 {
+					t.Fatalf("rows %v", ssoRows(t, client))
+				}
+				notify(client, body).AssertOK()
+
+				if len(ssoRows(t, client)) != 0 || calls != 2 {
+					t.Errorf("rows %v, calls %d", ssoRows(t, client), calls)
+				}
+			})
 		}
 	})
 	t.Run("taking one for one of the notification audiences, such as the primary App ID", func(t *testing.T) {
