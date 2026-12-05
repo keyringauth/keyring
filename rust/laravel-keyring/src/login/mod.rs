@@ -621,9 +621,10 @@ where
     // As the PHP package's `SignIn::complete()`: someone who may not sign in
     // here, whatever they proved, is refused as a wrong password would be.
     if !crate::verification::allows_sign_in(user, Some(session)).await? {
-        return Err(laravel::validation::InvalidInput::new()
-            .with(&config.username, Refusal::Credentials.message())
-            .into());
+        return Err(crate::http::refused(
+            &config.username,
+            &Refusal::Credentials,
+        ));
     }
 
     let previous = session.get::<String>(sessions::KEY);
@@ -710,9 +711,10 @@ where
             distrusted?;
             signed_out?;
 
-            return Err(laravel::validation::InvalidInput::new()
-                .with(&config.username, Refusal::Credentials.message())
-                .into());
+            return Err(crate::http::refused(
+                &config.username,
+                &Refusal::Credentials,
+            ));
         }
         Ok((device, _, false)) => device,
         Err(error) => {

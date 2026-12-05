@@ -796,10 +796,7 @@ where
                 .cloned())
         }
         Answered::Failed => Ok(None),
-        Answered::Refused(refusal) => Err(crate::http::invalid(
-            refusal.status(),
-            InvalidInput::new().with(field, refusal.message()),
-        )),
+        Answered::Refused(refusal) => Err(crate::http::refused(field, &refusal)),
     }
 }
 
