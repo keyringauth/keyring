@@ -18,7 +18,7 @@
     - [Facebook](#facebook)
     - [LinkedIn](#linkedin)
     - [Writing Your Own](#writing-your-own)
-- [Not Supported](#not-supported)
+- [Not Available Yet](#not-available-yet)
     - [Sign in with Apple](#sign-in-with-apple)
 
 ## Introduction
@@ -38,7 +38,7 @@ What each provider needs registered with it, its issuer and its freshness are th
 | [Amazon Cognito](#amazon-cognito) | `oidc` | `Reauthenticate` with managed login, `Never` with the classic hosted UI |
 | [Salesforce](#salesforce) | `oidc` | `Never` |
 | [Discord](#discord), [Bitbucket](#bitbucket), [Facebook](#facebook), [LinkedIn](#linkedin) | a driver | `Never` |
-| [Apple](#sign-in-with-apple) | not supported | |
+| [Apple](#sign-in-with-apple) | not in the Go port yet | |
 
 ## Picking a Freshness
 
@@ -303,8 +303,8 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 
 `CallbackQuery` is the callback's query string, so the provider has to send the user back with a `GET`.
 
-## Not Supported
+## Not Available Yet
 
 ### Sign in with Apple
 
-Not supported, for the reasons the [PHP docs](../sso-providers.md#sign-in-with-apple) give: Apple sends the user back with a cross-site `POST` when it's asked for the name or email, which the `SameSite=Lax` session cookie doesn't come with, and its client secret is a JWT your server has to sign and refresh.
+The PHP package and the Rust crate sign in with Apple, and the Go port doesn't yet. Apple sends the user back with a cross-site `POST` when it's asked for the name or email, which the `SameSite=Lax` session cookie doesn't come with, so it needs the PHP package's [binding cookie and `POST` callback](../sso-providers.md#how-the-callback-comes-back), and a client secret signed with your Sign in with Apple key. See [Differences From PHP](differences.md#not-available-yet).
