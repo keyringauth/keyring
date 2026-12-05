@@ -218,6 +218,9 @@ describe('apple\'s notifications', () => {
     apple.keysDown = true
     try {
       expect((await notify(body)).status).toBe(503)
+      // Within the minute the keys aren't read again for a key they lack
+      // (as on a second run of the suite), so it still can't be checked.
+      expect((await notify(body)).status).toBe(503)
     } finally {
       apple.keysDown = false
     }
