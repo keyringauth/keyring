@@ -971,7 +971,14 @@ async fn asking_for_login_options_too_often_is_a_429(app: Application) -> larave
             "message": "Too Many Attempts.",
             "reason": "throttled",
         }));
-    assert!(refused.headers().contains_key("retry-after"));
+    for header in [
+        "retry-after",
+        "x-ratelimit-limit",
+        "x-ratelimit-remaining",
+        "x-ratelimit-reset",
+    ] {
+        assert!(refused.headers().contains_key(header), "no {header}");
+    }
 
     // A page visit gets the framework's own page.
     let page = browser

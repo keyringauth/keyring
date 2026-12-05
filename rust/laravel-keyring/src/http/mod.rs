@@ -901,8 +901,6 @@ fn signed_out_of_this_browser(request: &Request) -> laravel::Result<Response> {
     respond(request, &KeyringResponse::Logout)
 }
 
-/// The seconds a refused request is told to wait, as its `Retry-After`
-/// header says: whole seconds, rounded up, at least one.
 /// A rate limiter on Keyring's routes refused: Laravel's `429`, whose JSON
 /// also says why (`reason` `throttled`).
 fn throttled(refused: laravel::rate_limit::TooManyAttempts) -> laravel::Error {
@@ -911,6 +909,8 @@ fn throttled(refused: laravel::rate_limit::TooManyAttempts) -> laravel::Error {
     refused.into()
 }
 
+/// The seconds a refused request is told to wait, as its `Retry-After`
+/// header says: whole seconds, rounded up, at least one.
 fn retry_after(refused: &laravel::rate_limit::TooManyAttempts) -> u64 {
     let wait: std::time::Duration = *refused.retry_after();
 

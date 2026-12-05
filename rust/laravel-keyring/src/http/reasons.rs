@@ -10,7 +10,7 @@
 //! application's own renderers for those types still come first.
 
 use laravel::errors::Errors;
-use laravel::http::{IntoResponse, Json, Request, StatusCode};
+use laravel::http::{IntoResponse, Json, Request};
 use laravel::rate_limit::TooManyAttempts;
 use laravel::validation::InvalidInput;
 use serde::{Deserialize, Serialize};
@@ -111,29 +111,17 @@ pub(crate) fn render(errors: &mut Errors) {
                 .into_response(),
         )
     });
-    errors.render(|refused: &TooManyAttempts, request: &Request, _| {
+    // The framework adds the rate limit's headers to whatever answers it.
+    errors.render(|refused: &TooManyAttempts, request: &Request, status| {
         let message = refused.to_string();
         let reason = noted(&message).filter(|_| request.expects_json())?;
-        let wait: std::time::Duration = *refused.retry_after();
-        let seconds = u64::try_from(wait.as_millis().div_ceil(1_000))
-            .unwrap_or(u64::MAX)
-            .max(1);
-        let reset = u64::try_from(laravel::now().timestamp().as_second())
-            .unwrap_or_default()
-            .saturating_add(seconds);
 
         Some(
             (
-                StatusCode::TOO_MANY_REQUESTS,
+                status,
                 Json(json!({ "message": message, "reason": reason })),
             )
-                .into_response()
-                .with_headers([
-                    ("retry-after", seconds.to_string()),
-                    ("x-ratelimit-limit", refused.limit().to_string()),
-                    ("x-ratelimit-remaining", "0".to_owned()),
-                    ("x-ratelimit-reset", reset.to_string()),
-                ]),
+                .into_response(),
         )
     });
 }
