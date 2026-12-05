@@ -533,7 +533,8 @@ func appleIdentityOf(t testing.TB, apple *keyringtest.FakeIdentityProvider, conf
 func TestWhoAppleSaysSignedIn(t *testing.T) {
 	t.Run("the subject, the address and, the first time only, the name", func(t *testing.T) {
 		apple := keyringtest.AppleIdentityProvider()
-		first, _ := appleIdentityOf(t, apple)
+		var first, second map[string]any
+		t.Run("first", func(t *testing.T) { first, _ = appleIdentityOf(t, apple) })
 		if first["issuer"] != "https://appleid.apple.com" || first["subject"] != appleSubject || first["email"] != "taylor@example.com" ||
 			first["emailVerified"] != true || first["name"] != "Taylor Otwell" || first["verifiedClaim"] != true || first["private"] != false ||
 			first["authTime"] != nil {
@@ -544,7 +545,7 @@ func TestWhoAppleSaysSignedIn(t *testing.T) {
 			t.Errorf("user %s", user)
 		}
 
-		second, _ := appleIdentityOf(t, apple)
+		t.Run("second", func(t *testing.T) { second, _ = appleIdentityOf(t, apple) })
 		if second["subject"] != appleSubject || second["name"] != "" || second["hasUser"] != false {
 			t.Errorf("second %v", second)
 		}
@@ -559,29 +560,37 @@ func TestWhoAppleSaysSignedIn(t *testing.T) {
 			{keyringtest.AppleIdentityProvider().Named("", ""), ""},
 			{keyringtest.AppleIdentityProvider().PostsUser("{}"), ""},
 		} {
-			got, _ := appleIdentityOf(t, c.apple)
-			if got["name"] != c.want {
-				t.Errorf("name %q, want %q", got["name"], c.want)
+			t.Run(c.want, func(t *testing.T) {
+				got, _ := appleIdentityOf(t, c.apple)
+				if got["name"] != c.want {
+					t.Errorf("name %q, want %q", got["name"], c.want)
+				}
+			})
+		}
+		t.Run("empty", func(t *testing.T) {
+			if got, _ := appleIdentityOf(t, keyringtest.AppleIdentityProvider().PostsUser("{}")); got["hasUser"] != false {
+				t.Errorf("an empty user is kept: %v", got)
 			}
-		}
-		if got, _ := appleIdentityOf(t, keyringtest.AppleIdentityProvider().PostsUser("{}")); got["hasUser"] != false {
-			t.Errorf("an empty user is kept: %v", got)
-		}
+		})
 	})
 	t.Run("a private relay address as verified and private", func(t *testing.T) {
 		for _, private := range []any{"true", true, nil} {
-			got, _ := appleIdentityOf(t, keyringtest.AppleIdentityProvider().SignIn(map[string]any{"email": "x7kq2m9p4d@privaterelay.appleid.com", "is_private_email": private}))
-			if got["emailVerified"] != true || got["private"] != true {
-				t.Errorf("%v: %v", private, got)
-			}
+			t.Run("", func(t *testing.T) {
+				got, _ := appleIdentityOf(t, keyringtest.AppleIdentityProvider().SignIn(map[string]any{"email": "x7kq2m9p4d@privaterelay.appleid.com", "is_private_email": private}))
+				if got["emailVerified"] != true || got["private"] != true {
+					t.Errorf("%v: %v", private, got)
+				}
+			})
 		}
 	})
 	t.Run("email_verified as a boolean or a string of one", func(t *testing.T) {
 		for verified, want := range map[any]bool{true: true, "true": true, false: false, "false": false} {
-			got, _ := appleIdentityOf(t, keyringtest.AppleIdentityProvider().SignIn(map[string]any{"email_verified": verified}))
-			if got["emailVerified"] != want {
-				t.Errorf("%v: %v", verified, got)
-			}
+			t.Run("", func(t *testing.T) {
+				got, _ := appleIdentityOf(t, keyringtest.AppleIdentityProvider().SignIn(map[string]any{"email_verified": verified}))
+				if got["emailVerified"] != want {
+					t.Errorf("%v: %v", verified, got)
+				}
+			})
 		}
 	})
 	t.Run("refusing ID tokens that fail a check", func(t *testing.T) {
@@ -594,11 +603,12 @@ func TestWhoAppleSaysSignedIn(t *testing.T) {
 			"expired":          func(p *keyringtest.FakeIdentityProvider) { p.WithClaims(map[string]any{"exp": 1_000_000_000}) },
 			"unpublished key":  func(p *keyringtest.FakeIdentityProvider) { p.SignedWithUnpublishedKey() },
 		} {
-			apple := keyringtest.AppleIdentityProvider()
-			tamper(apple)
-			_, res := appleIdentityOf(t, apple)
-			res.AssertStatus(422).AssertJSONPath("reason", "invalid_token")
-			_ = name
+			t.Run(name, func(t *testing.T) {
+				apple := keyringtest.AppleIdentityProvider()
+				tamper(apple)
+				_, res := appleIdentityOf(t, apple)
+				res.AssertStatus(422).AssertJSONPath("reason", "invalid_token")
+			})
 		}
 	})
 	t.Run("a secret signed with another key, which Apple won't take", func(t *testing.T) {
@@ -613,13 +623,17 @@ func TestWhoAppleSaysSignedIn(t *testing.T) {
 		if err := os.WriteFile(path, []byte(apple.PrivateKey()), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := appleIdentityOf(t, apple, func(cfg *keyring.Config) { cfg.SSO.Providers[0].PrivateKey = path }); got["subject"] != appleSubject {
-			t.Errorf("path: %v", got)
-		}
+		t.Run("path", func(t *testing.T) {
+			if got, _ := appleIdentityOf(t, apple, func(cfg *keyring.Config) { cfg.SSO.Providers[0].PrivateKey = path }); got["subject"] != appleSubject {
+				t.Errorf("path: %v", got)
+			}
+		})
 		escaped := strings.ReplaceAll(apple.PrivateKey(), "\n", `\n`)
-		if got, _ := appleIdentityOf(t, apple, func(cfg *keyring.Config) { cfg.SSO.Providers[0].PrivateKey = escaped }); got["subject"] != appleSubject {
-			t.Errorf("escaped: %v", got)
-		}
+		t.Run("escaped", func(t *testing.T) {
+			if got, _ := appleIdentityOf(t, apple, func(cfg *keyring.Config) { cfg.SSO.Providers[0].PrivateKey = escaped }); got["subject"] != appleSubject {
+				t.Errorf("escaped: %v", got)
+			}
+		})
 	})
 }
 
@@ -649,23 +663,22 @@ func TestApplesClientSecretIsSignedForEachCode(t *testing.T) {
 }
 
 func TestConfiguringApple(t *testing.T) {
-	t.Run("never fresh, and refusing reauthenticate but taking a round trip", func(t *testing.T) {
-		client, _, _ := appleApp(t)
-		res := client.WithHeader("Accept", "application/json").Get("/login").AssertOK()
-		providers := res.JSON[map[string]any]()["props"].(map[string]any)["providers"].([]any)
-		if len(providers) != 1 || providers[0].(map[string]any)["label"] != "Apple" {
-			t.Errorf("providers %v", providers)
-		}
-
-		bad, _, _ := appleApp(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.Reauthenticate })
-		if providers := bad.WithHeader("Accept", "application/json").Get("/login").AssertOK().JSON[map[string]any]()["props"].(map[string]any)["providers"].([]any); len(providers) != 0 {
-			t.Errorf("reauthenticate taken: %v", providers)
-		}
-		round, _, _ := appleApp(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.RoundTrip })
-		if providers := round.WithHeader("Accept", "application/json").Get("/login").AssertOK().JSON[map[string]any]()["props"].(map[string]any)["providers"].([]any); len(providers) != 1 {
-			t.Errorf("round trip refused: %v", providers)
-		}
-	})
+	for name, c := range map[string]struct {
+		freshness keyring.SSOFreshness
+		offered   bool
+	}{
+		"never fresh by default":  {"", true},
+		"refusing reauthenticate": {keyring.Reauthenticate, false},
+		"taking a round trip":     {keyring.RoundTrip, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, _, _ := appleApp(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = c.freshness })
+			providers := client.WithHeader("Accept", "application/json").Get("/login").AssertOK().JSON[map[string]any]()["props"].(map[string]any)["providers"].([]any)
+			if offered := len(providers) == 1 && providers[0].(map[string]any)["label"] == "Apple"; offered != c.offered {
+				t.Errorf("providers %v", providers)
+			}
+		})
+	}
 	t.Run("needing the team, the key and its ID, and a key that's Apple's", func(t *testing.T) {
 		for name, change := range map[string]func(p *keyring.SSOProvider){
 			"team":   func(p *keyring.SSOProvider) { p.TeamID = "" },
@@ -676,9 +689,10 @@ func TestConfiguringApple(t *testing.T) {
 			},
 			"no file": func(p *keyring.SSOProvider) { p.PrivateKey = "/nowhere/AuthKey_ABC123.p8" },
 		} {
-			client, _, _ := appleApp(t, func(cfg *keyring.Config) { change(&cfg.SSO.Providers[0]) })
-			client.GetJSON("/auth/apple/redirect").AssertStatus(500)
-			_ = name
+			t.Run(name, func(t *testing.T) {
+				client, _, _ := appleApp(t, func(cfg *keyring.Config) { change(&cfg.SSO.Providers[0]) })
+				client.GetJSON("/auth/apple/redirect").AssertStatus(500)
+			})
 		}
 	})
 	t.Run("taking scopes of its own, without openid", func(t *testing.T) {

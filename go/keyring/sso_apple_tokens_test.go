@@ -102,18 +102,22 @@ func TestAppleRefreshTokensAreKeptAndRevoked(t *testing.T) {
 				}
 			},
 		} {
-			client, apple, _ := appleApp(t)
-			id := createUser(t, client, "taylor@example.test")
-			link := appleLink(t, client, id)
-			b := browser(client, "Apple")
-			signIn(b, "taylor@example.test", password).AssertOK()
-			signInAtApple(t, client, apple, browser(client, "Apple too")).AssertOK()
+			// Each in an application of its own, which ends its database
+			// transaction before the next begins.
+			t.Run("", func(t *testing.T) {
+				client, apple, _ := appleApp(t)
+				id := createUser(t, client, "taylor@example.test")
+				link := appleLink(t, client, id)
+				b := browser(client, "Apple")
+				signIn(b, "taylor@example.test", password).AssertOK()
+				signInAtApple(t, client, apple, browser(client, "Apple too")).AssertOK()
 
-			remove(t, client, b, id, link)
+				remove(t, client, b, id, link)
 
-			if revoked := apple.Revoked(); !slices.Equal(revoked, apple.RefreshTokens()) || len(ssoRows(t, client)) != 0 {
-				t.Errorf("revoked %v of %v", revoked, apple.RefreshTokens())
-			}
+				if revoked := apple.Revoked(); !slices.Equal(revoked, apple.RefreshTokens()) || len(ssoRows(t, client)) != 0 {
+					t.Errorf("revoked %v of %v", revoked, apple.RefreshTokens())
+				}
+			})
 		}
 	})
 	t.Run("revoked from the queue, encrypted, tried five times further apart", func(t *testing.T) {
@@ -218,18 +222,20 @@ func TestAppleNotifications(t *testing.T) {
 
 	t.Run("unlinking a user who left, without revoking", func(t *testing.T) {
 		for _, kind := range []string{keyring.NotificationConsentRevoked, keyring.NotificationAccountDeleted} {
-			client, apple, link, notified := setUp(t)
+			t.Run(kind, func(t *testing.T) {
+				client, apple, link, notified := setUp(t)
 
-			notify(client, apple.Notification(kind, nil, nil)).AssertOK()
+				notify(client, apple.Notification(kind, nil, nil)).AssertOK()
 
-			logged := loggedOf(t, client, "provider_unlinked")
-			if len(ssoRows(t, client)) != 0 || len(apple.Revoked()) != 0 || len(logged) != 1 || logged[0].Severity != "notice" ||
-				*logged[0].Meta != `{"name":"Apple (taylor@example.com)","provider":"apple","reason":"`+kind+`"}` {
-				t.Errorf("%s: rows %v, revoked %v, logged %+v", kind, ssoRows(t, client), apple.Revoked(), logged)
-			}
-			if len(*notified) != 1 || (*notified)[0].AuthenticatorID != link || !(*notified)[0].Notification.Unlinks() {
-				t.Errorf("%s: notified %+v", kind, *notified)
-			}
+				logged := loggedOf(t, client, "provider_unlinked")
+				if len(ssoRows(t, client)) != 0 || len(apple.Revoked()) != 0 || len(logged) != 1 || logged[0].Severity != "notice" ||
+					*logged[0].Meta != `{"name":"Apple (taylor@example.com)","provider":"apple","reason":"`+kind+`"}` {
+					t.Errorf("%s: rows %v, revoked %v, logged %+v", kind, ssoRows(t, client), apple.Revoked(), logged)
+				}
+				if len(*notified) != 1 || (*notified)[0].AuthenticatorID != link || !(*notified)[0].Notification.Unlinks() {
+					t.Errorf("%s: notified %+v", kind, *notified)
+				}
+			})
 		}
 	})
 	t.Run("keeping whether a relay address forwards mail on the link", func(t *testing.T) {
@@ -305,13 +311,15 @@ func TestAppleNotifications(t *testing.T) {
 				return apple.Notification(keyring.NotificationConsentRevoked, map[string]any{"sub": ""}, nil)
 			},
 		} {
-			client, apple, _, notified := setUp(t)
+			t.Run(name, func(t *testing.T) {
+				client, apple, _, notified := setUp(t)
 
-			notify(client, body(apple, client)).AssertStatus(http.StatusBadRequest)
+				notify(client, body(apple, client)).AssertStatus(http.StatusBadRequest)
 
-			if len(ssoRows(t, client)) != 1 || len(*notified) != 0 {
-				t.Errorf("%s: rows %v, notified %v", name, ssoRows(t, client), *notified)
-			}
+				if len(ssoRows(t, client)) != 1 || len(*notified) != 0 {
+					t.Errorf("%s: rows %v, notified %v", name, ssoRows(t, client), *notified)
+				}
+			})
 		}
 	})
 	t.Run("taken without the session, under the limit on one address", func(t *testing.T) {
