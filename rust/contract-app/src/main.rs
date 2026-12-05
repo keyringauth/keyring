@@ -29,7 +29,7 @@ use std::process::ExitCode;
 
 use laravel::Application;
 use laravel_keyring::http::RequireEnrollment;
-use laravel_keyring::sso::SsoProvider;
+use laravel_keyring::sso::{Oidc, SsoProvider};
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
@@ -204,14 +204,28 @@ fn main() -> ExitCode {
 
             // The fake identity provider the suite serves
             // (contract/src/idp.ts), as an OpenID Connect provider named
-            // "contract", as the PHP app has it.
+            // "contract", and again as "contract-post", which posts the user
+            // back as Apple does, as the PHP app has them.
             keyring.features.sso = true;
             if let Some(idp) = idp.clone() {
                 keyring.sso.providers.push(SsoProvider {
                     label: Some("Contract".to_owned()),
                     ..SsoProvider::oidc(
                         "contract",
-                        idp,
+                        idp.clone(),
+                        "keyring-contract",
+                        Some("contract-secret".to_owned()),
+                    )
+                });
+                keyring.sso.extend("contract-form-post", |provider| {
+                    Ok(Oidc::new(provider)?.form_post())
+                });
+                keyring.sso.providers.push(SsoProvider {
+                    label: Some("Contract (post)".to_owned()),
+                    issuer: Some(idp),
+                    ..SsoProvider::custom(
+                        "contract-post",
+                        "contract-form-post",
                         "keyring-contract",
                         Some("contract-secret".to_owned()),
                     )
