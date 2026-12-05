@@ -11,6 +11,7 @@
 
 pub(crate) mod attempts;
 pub(crate) mod authenticators;
+pub(crate) mod cbor;
 pub(crate) mod challenge;
 pub(crate) mod factor;
 pub(crate) mod key_factors;

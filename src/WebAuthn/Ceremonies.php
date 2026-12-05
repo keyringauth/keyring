@@ -168,6 +168,13 @@ class Ceremonies
                 return null;
             }
 
+            // Nested deeper than the Go module and the Rust crate read.
+            $attestation = $credential->response->attestationObject;
+
+            if (CborDepth::exceeded($attestation->rawAttestationObject) || CborDepth::exceededInAuthenticatorData($attestation->authData->authData)) {
+                return null;
+            }
+
             if ($attested && ! $this->vouchedFor($credential->response->attestationObject, $profile)) {
                 return null;
             }
@@ -207,6 +214,10 @@ class Ceremonies
             // them nor a bare U2F point. The library would try some of
             // those, and take an ML-DSA one with its numbers written as text.
             if (! $credential->response instanceof AuthenticatorAssertionResponse || $this->coseKey($record) === null) {
+                return null;
+            }
+
+            if (CborDepth::exceededInAuthenticatorData($credential->response->authenticatorData->authData)) {
                 return null;
             }
 
@@ -495,6 +506,10 @@ class Ceremonies
                     Ec2Key::DATA_X => substr($publicKey, 1, 32),
                     Ec2Key::DATA_Y => substr($publicKey, 33, 32),
                 ]);
+            }
+
+            if (CborDepth::exceeded($publicKey)) {
+                return null;
             }
 
             $decoded = Decoder::create()->decode(StringStream::create($publicKey));

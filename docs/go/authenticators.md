@@ -16,6 +16,7 @@
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
     - [Getting Past the Freeze](#getting-past-the-freeze)
 - [Signing Out Other Sessions](#signing-out-other-sessions)
+- [Accounts Without a Password](#accounts-without-a-password)
 - [From JavaScript](#from-javascript)
 - [From Go](#from-go)
 - [Routes](#routes)
@@ -94,11 +95,11 @@ Making the default the default again keeps it. The PHP package unsets it there, 
 
 ## Removing Authenticators
 
-`DELETE /user/authenticators/{authenticator}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `IfEnrolled()` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`Passwords.MinWithoutMFA`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went. If the devices can't be distrusted, nothing is removed and nothing is announced.
+`DELETE /user/authenticators/{authenticator}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `IfEnrolled()` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`Passwords.MinWithoutMFA`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went. An unconfirmed one (`confirmed_at` empty), which nothing asks for or counts, can be renamed or removed too, as in PHP. If the devices can't be distrusted, nothing is removed and nothing is announced.
 
 ### Removing From Your Own Code
 
-`ForceRemoveAuthenticator`, `ForceRemoveAllAuthenticators` and `ForceRemoveAuthenticators` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+`ForceRemoveAuthenticator`, `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` are the PHP package's [`forceRemove()`, `forceRemoveFactor()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one of a factor, or every one, whatever the policy, the freeze and the password would say, and do everything else a removal does:
 
 ```go
 k := keyring.From[models.User](r)
@@ -108,7 +109,7 @@ removed, err = k.ForceRemoveAuthenticators(r, user, "sso") // every account link
 removed, err = k.ForceRemoveAllAuthenticators(r, user)     // every sign-in method but the password
 ```
 
-Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `ForceRemoveAuthenticators` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
+Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. An unconfirmed one goes too, as in PHP. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `ForceRemoveAuthenticators` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
 
 To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself with the `ctx` it was given. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it. Make each call from the action itself, one after another: removals run at once in goroutines aren't kept apart from each other, and one still running once the action has returned, or once the lock has lapsed (an action that ignores `ctx` past its deadline), takes the lock again.
 
@@ -134,6 +135,22 @@ As in the [PHP docs](../authenticators.md#getting-past-the-freeze): wait it out,
 ## Signing Out Other Sessions
 
 Confirming an enrollment and removing an authenticator both take `sign_out_others`. When it's `true` and the change goes through, Keyring signs the user out everywhere else, as [`DELETE /user/sessions`](devices-and-sessions.md#listing-and-ending-sessions) does.
+
+## Accounts Without a Password
+
+As in the [PHP docs](../authenticators.md#accounts-without-a-password), a user doesn't need a password. One whose `Password` is `""` or a nil `*string` signs in with a passkey or through [single sign-on](sso.md), and manages their sign-in methods through the same routes. Make `Password` a `*string`, as [Installation](installation.md) does, so the column can be `NULL`.
+
+- **Creating one.** [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password and signs it in, fresh enough to add a passkey straight away. [Registration](sign-in-flow.md#registration) is built around a password, as in the PHP package, and there's no sign-up with a passkey alone.
+- **Signing in and confirming.** A passkey reaches [AAL2](policies.md#assurance-levels) alone. A provider sign-in is one proof, like a password. A [fresh verification](step-up.md#fresh-verification) takes a passkey, or a link at a provider whose sign-ins can be fresh, never a recovery code alone. A user whose only way in is a link that's never fresh gets `enroll-first` (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
+- **Adding and removing.** A first second factor needs the fresh verification alone, and removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `IfEnrolled()` needs, is still refused with `last_factor`. Under [`IfEnrolled()`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
+- **Adding a password later.** `PUT /user/password` sets a first password with the fresh verification alone, without `current_password`. It isn't established for 7 days and freezes the account until then, as in the PHP package. See [Changing the Password](protected-changes.md#changing-the-password).
+- **Removing a password.** A user can't. The password isn't an authenticator, so `DELETE /user/authenticators/password` is a `404`, and there's no other route for it yet.
+- **Getting back in.** With `Features.ResetPasswords` on, a [reset](protected-changes.md#resetting-the-password) gives the user a password, unlinks every identity provider and keeps second factors.
+- **Holds.** `RequirePasswordChange` reports `false` and does nothing for them, and `BreachedPassword` never holds them.
+
+A copy of a session that has just signed in can add a sign-in method or set a password on such an account, since there's no password to ask for. See [Other Limits](security.md#other-limits).
+
+The password factor is always on in Keyring for Go, so an app can't turn password sign-in off as a PHP app can by leaving `Password` out of its factors. A user without a password who tries `POST /login` is refused as for a wrong password. Apps without passwords, and letting a user turn theirs off, are tracked in [issue #194](https://github.com/keyringauth/keyring/issues/194).
 
 ## From JavaScript
 

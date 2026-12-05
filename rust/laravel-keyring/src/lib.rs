@@ -100,7 +100,8 @@ pub use self::api::{
     UserKeyring, client_ip, describe_device, has_factor, registered_factors,
 };
 pub use self::changes::{
-    SignInMethods, force_remove_authenticator, force_remove_authenticators, sign_in_methods,
+    SignInMethods, force_remove_all_authenticators, force_remove_authenticator,
+    force_remove_authenticators, sign_in_methods,
 };
 pub use self::codes::Category;
 pub use self::config::KeyringConfig;

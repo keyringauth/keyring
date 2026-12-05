@@ -51,6 +51,10 @@ it('checks a signature against the key that made it, over exactly what was signe
     'ML-DSA-87' => [MLDSA87::class, 4627],
 ])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
+it('has ml-dsa wherever KEYRING_REQUIRE_MLDSA asks for it', function () {
+    expect(MLDSA65::isSupported())->toBeTrue('KEYRING_REQUIRE_MLDSA is set, but PHP\'s OpenSSL ('.OPENSSL_VERSION_TEXT.') has no ML-DSA: it needs 3.5 or newer.');
+})->skip(fn () => ! getenv('KEYRING_REQUIRE_MLDSA'), 'Only where KEYRING_REQUIRE_MLDSA is set, as in CI.');
+
 it('has the cose numbers the registry gives ml-dsa', function () {
     expect([MLDSA44::identifier(), MLDSA65::identifier(), MLDSA87::identifier()])->toBe([-48, -49, -50]);
 });
