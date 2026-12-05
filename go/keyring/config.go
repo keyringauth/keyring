@@ -198,6 +198,9 @@ type Config struct {
 	// Impersonation is how signing in as another user goes, for
 	// Features.Impersonation.
 	Impersonation Impersonation
+	// LastLoginMethod is the cookie that remembers how each browser last
+	// signed in, for Features.LastLoginMethod.
+	LastLoginMethod LastLoginMethod
 	// Protected are the user's attributes, besides the password and the
 	// address, that only Keyring's flows may change, as the PHP package's
 	// keyring.protected: see [Keyring.GuardChanges]. The password is
@@ -245,6 +248,27 @@ type EmailChanges struct {
 	// addresses, encrypted. Zero is 30 days, so an EmailChanges set whole
 	// doesn't delete every change. Register refuses a negative one.
 	KeepEndedFor time.Duration
+}
+
+// LastLoginMethod are the settings of the cookie that remembers how each
+// browser last signed in, as the PHP package's keyring.last_login_method.
+// Set them one at a time: assigning the whole struct leaves CookieLifetime
+// at zero, which Register refuses while Features.LastLoginMethod is on.
+type LastLoginMethod struct {
+	// Cookie is the cookie's name: empty names it last_login_method over
+	// plain HTTP, and prefixes it over HTTPS as the device cookie is:
+	// __Host-last_login_method, or __Secure-last_login_method when the
+	// session cookie is shared with subdomains or kept to a path. The cookie
+	// is never encrypted, so leave it out of EncryptCookies (see
+	// [Keyring.UnencryptedCookies]).
+	Cookie string
+	// CookieLifetime is how long the browser keeps it after each sign in:
+	// 30 days. Register refuses anything under a minute while the feature
+	// is on.
+	CookieLifetime time.Duration
+	// HTTPOnly keeps the cookie from the page's scripts, leaving only the
+	// login page's prop with it. Off, so they can read it.
+	HTTPOnly bool
 }
 
 // Impersonation are the settings of signing in as another user, as the
@@ -843,6 +867,12 @@ type Features struct {
 	// [Keyring.AllowImpersonationWhen] lets, as the PHP package's
 	// Features::impersonation(). Off, as in the PHP package's config.
 	Impersonation bool
+	// LastLoginMethod remembers in a cookie how each browser last signed
+	// in, for a "Last used" hint on the login page, which gets it as the
+	// lastLoginMethod prop, as the PHP package's
+	// Features::lastLoginMethod(). [Keyring.RememberLastLoginMethodWhen]
+	// can ask for consent first. Off, as in the PHP package's config.
+	LastLoginMethod bool
 	// ManageAuthenticators is adding, renaming, choosing the default of and
 	// removing sign-in methods under /user/authenticators: authenticator
 	// apps, passkeys (with Factors.Passkeys) and recovery codes, as the PHP
@@ -958,6 +988,9 @@ func configFromEnv(env *config.Env) Config {
 		Impersonation: Impersonation{
 			Lifetime: time.Hour,
 		},
+		LastLoginMethod: LastLoginMethod{
+			CookieLifetime: 30 * 24 * time.Hour,
+		},
 		EmailChanges: EmailChanges{
 			ConfirmableFor:   24 * time.Hour,
 			RevertableFor:    7 * 24 * time.Hour,
@@ -1060,6 +1093,9 @@ func (c Config) check() error {
 	}
 	if c.Features.Impersonation && c.Impersonation.Lifetime < time.Second {
 		refuse("Impersonation.Lifetime is %s, which would end every impersonation as it began: set how long one lasts, such as an hour", c.Impersonation.Lifetime)
+	}
+	if c.Features.LastLoginMethod && c.LastLoginMethod.CookieLifetime < time.Minute {
+		refuse("LastLoginMethod.CookieLifetime is %s, which would be gone before the next sign in: set it to a minute or more, such as 30 days", c.LastLoginMethod.CookieLifetime)
 	}
 	if c.Features.EmailVerification && c.VerificationLinkFor < time.Second {
 		refuse("VerificationLinkFor is %s, which would send verification links that never work: set how long one works, such as an hour", c.VerificationLinkFor)

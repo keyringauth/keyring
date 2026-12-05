@@ -54,6 +54,10 @@ type Keyring[U any] struct {
 	// impersonationGate is who may impersonate whom, as the application
 	// decides it (AllowImpersonationWhen), or nil for nobody.
 	impersonationGate func(ctx context.Context, impersonator, user *U) bool
+	// lastLoginMethodGate is whether to remember how a browser signed in,
+	// as the application decides it (RememberLastLoginMethodWhen), or nil
+	// for every sign in.
+	lastLoginMethodGate func(r *web.Request, user *U, method string) bool
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty

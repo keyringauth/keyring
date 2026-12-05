@@ -8,6 +8,7 @@ package bootstrap
 
 import (
 	"context"
+	"slices"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -44,10 +45,11 @@ func Settings(env *config.Env) StarterKit {
 // Options returns the application's configuration.
 func Options() laravel.Options {
 	var settings StarterKit
+	k := NewKeyring()
 
 	return laravel.Options{
 		Drivers:  []db.Driver{sqlite.Driver},
-		Packages: []laravel.Package{NewKeyring()},
+		Packages: []laravel.Package{k},
 		Views:    resources.Views,
 		Configure: func(_ *config.Config, env *config.Env) {
 			settings = Settings(env)
@@ -55,8 +57,9 @@ func Options() laravel.Options {
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
 			// The appearance and sidebar cookies are written by the
 			// browser, so they're left unencrypted, as in the Laravel
-			// starter kit.
-			m.Web.Replace(middleware.EncryptCookies{Except: PlainCookies})
+			// starter kit, and so is Keyring's last login method cookie,
+			// once that's on, for the login page's scripts to read.
+			m.Web.Replace(middleware.EncryptCookies{Except: append(slices.Clone(PlainCookies), k.UnencryptedCookies()...)})
 
 			// Keyring adds the session guard itself (AuthenticateSession),
 			// before these.
