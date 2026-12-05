@@ -73,18 +73,18 @@ fn lookup_hash_with(key: &[u8], address: &str) -> String {
 }
 
 /// A change as the PHP package stores one.
-struct PhpChange<'a> {
-    owner: i64,
-    from: &'a str,
-    to: &'a str,
+pub(crate) struct PhpChange<'a> {
+    pub(crate) owner: i64,
+    pub(crate) from: &'a str,
+    pub(crate) to: &'a str,
     /// Its tokens are `confirm-{n}`, `current-{n}` and `revert-{n}`, and its
     /// ID goes up with `n`, as ULIDs made later do.
-    n: u64,
-    needs_current: bool,
+    pub(crate) n: u64,
+    pub(crate) needs_current: bool,
     /// When it applied, if it has, that many seconds ago.
-    applied_ago: Option<i64>,
-    created_ago: i64,
-    signed_in_ago: Option<i64>,
+    pub(crate) applied_ago: Option<i64>,
+    pub(crate) created_ago: i64,
+    pub(crate) signed_in_ago: Option<i64>,
 }
 
 impl PhpChange<'_> {
@@ -94,7 +94,7 @@ impl PhpChange<'_> {
             .to_lowercase()
     }
 
-    async fn store(&self) -> laravel::Result<String> {
+    pub(crate) async fn store(&self) -> laravel::Result<String> {
         let (id, n, owner) = (self.id(), self.n, self.owner);
         let value = laravel::crypt::encrypt_string(self.to)?;
         let previous = laravel::crypt::encrypt_string(self.from)?;

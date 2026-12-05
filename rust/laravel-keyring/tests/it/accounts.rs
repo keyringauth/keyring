@@ -842,3 +842,91 @@ async fn a_change_whose_client_goes_away_still_ends_the_other_sessions(
 
     Ok(())
 }
+
+static SETTLE_LANDS: Notify = Notify::const_new();
+
+fn saving_late_to_settle() -> Application {
+    let app = support::configure_with(
+        |keyring| {
+            keyring.features.reset_passwords = true;
+            keyring.features.email_changes = true;
+        },
+        |provider| provider.reset_user_passwords_using(SavesLate(&SETTLE_LANDS)),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// Signed out at the deadline, whoever knew the old password can sign in
+// with it again until the late write lands. What they start meanwhile goes
+// on the first request once it has, theirs included.
+#[laravel::test(app = saving_late_to_settle)]
+async fn what_the_old_password_starts_after_a_reset_stopped_early_goes_once_the_write_lands(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    let mut late = Browser::new(&app, "Browser 2");
+    late.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ('linked', {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    let until =
+        laravel::time::Timestamp::from_second(now.timestamp().as_second() + 86_400).unwrap();
+    crate::email_changes::PhpChange {
+        owner: id,
+        from: EMAIL,
+        to: "intruder@example.test",
+        n: 1,
+        needs_current: false,
+        applied_ago: None,
+        created_ago: 0,
+        signed_in_ago: Some(0),
+    }
+    .store()
+    .await?;
+    db::query!(
+        "INSERT INTO keyring_devices
+            (id, authenticatable_type, authenticatable_id, token_hash, trusted_until, created_at, updated_at)
+        VALUES ('device', {kind}, {id}, 'hash', {until}, {now}, {now})"
+    )
+    .update()
+    .await?;
+
+    land(&SETTLE_LANDS, id).await?;
+    assert!(!late.signed_in().await);
+
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(0));
+    assert!(
+        laravel_keyring::pending_email_change(&the_user().await?)
+            .await?
+            .is_none()
+    );
+    let trusted =
+        db::query!("SELECT COUNT(*) FROM keyring_devices WHERE trusted_until IS NOT NULL")
+            .scalar::<i64>()
+            .await?;
+    assert_eq!(trusted, Some(0));
+    assert!(
+        db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL")
+            .scalar::<i64>()
+            .await?
+            == Some(0)
+    );
+
+    Ok(())
+}
