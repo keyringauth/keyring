@@ -55,6 +55,7 @@ These have nothing in the way, and aren't done yet:
 - **`Keyring::unlock($user, $factor)`**, which clears one second factor's limits. `Keyring.Unlock` takes the user alone.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
+- **Turning the password off.** The password factor is always on, where a PHP application can leave `Password` out of its factors so `POST /login` answers `404`. See [Accounts Without a Password](authenticators.md#accounts-without-a-password).
 - **Second factors of your own** other than code factors. See [Factors of Your Own](#factors-of-your-own).
 - **The PHP package's `fixIncorrectEdDSAKey`** for registrations.
 - **Reading and ending sessions from your own code**: `Sessions::signOutEverywhere()`, `stillSignedIn()` and the rest of `Sessions` and `SessionRegistry`. Run `keyring:sign-out`, or answer `false` from `AllowSignInWhen`. See [Services for Your Own Code](#services-for-your-own-code).
@@ -344,6 +345,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Factory states** are values given to `kt.Add(&user, ...)`. `RecoveryCodes()` is a new set Keyring made, returned with its codes, rather than the PHP factory's fixed ones, and there's no `securityKey()` or `attested()`, as Keyring for Go has no security keys or attestation.
 - **`VirtualAuthenticator`** registers with a `none` attestation only, and there's no `VirtualManufacturer`.
 - **`FakeIdentityProvider`** goes in Keyring's settings with `Register(name)` and is `Serve`d in the test, through `httpclienttest`.
+- **`FakeLocator`** is `keyring.FakeLocator`, beside `HeaderLocator`, so a local application doesn't need `keyringtest`. `keyring.NewFakeLocator(...)` and `keyring.FakeLocatorFromString(text)` return an error wrapping `ErrInvalidFakeLocation` rather than throwing. It goes in `Devices.Locator` itself, so outside `local` and `testing`, where the PHP package asks the locator `devices.locator` names, it fails with `ErrFakeLocatorInProduction` as the PHP package does when that's a fake too: the error is reported, and every location is unknown.
 - **`Conformance`** is a struct whose `Run(t)` runs each check as a subtest on an application of its own, rather than a trait of test methods. It acknowledges dangerous steps and unchecked routes with `AcknowledgedDangerousSteps` and `AcknowledgedUncheckedRoutes`, checks the email and password are protected through `model.Update` (or its `Update`, for an application with `GuardChangesManually`), and doesn't check that a registry returns what it revokes or keeps a session's handle when it moves (Keyring for Go has one registry), nor bcrypt's half of the 64-character password check (Laravel for Go only hashes with bcrypt).
 
 ## What Laravel for Go Would Need

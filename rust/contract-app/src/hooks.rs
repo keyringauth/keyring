@@ -200,11 +200,25 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
 
 /// `POST /_keyring-test/email-code`: an emailed code as a sign-in method,
 /// confirmed, as if the user had added it: one row with no secret, as the
-/// PHP package stores it.
+/// PHP package stores it. With `unconfirmed`, the row is left unconfirmed,
+/// as an application's own code might leave one.
 async fn add_email_code(request: Request) -> laravel::Result<Response> {
     let id = match owner(&request).await? {
         Ok(id) => id,
         Err(response) => return Ok(response),
+    };
+    let input: Map<String, Value> = request.parse().unwrap_or_default();
+    let unconfirmed = match input.get("unconfirmed") {
+        None => false,
+        Some(Value::Bool(unconfirmed)) => *unconfirmed,
+        Some(_) => {
+            return Err(InvalidInput::new()
+                .with(
+                    "unconfirmed",
+                    "The unconfirmed field must be true or false.",
+                )
+                .into());
+        }
     };
 
     let row = laravel::str::ulid().to_string().to_lowercase();
@@ -214,12 +228,14 @@ async fn add_email_code(request: Request) -> laravel::Result<Response> {
         .clone();
     let is_default = false;
     let now = added_at(&request)?;
+    let confirmed_at = (!unconfirmed).then(|| now.clone());
 
     db::query!(
         "INSERT INTO keyring_authenticators
             (id, authenticatable_type, authenticatable_id, factor, name, is_default,
                 confirmed_at, created_at, updated_at)
-        VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {is_default}, {now}, {now}, {now})"
+        VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {is_default}, {confirmed_at}, {now},
+            {now})"
     )
     .insert()
     .await?;

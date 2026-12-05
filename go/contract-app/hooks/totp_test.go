@@ -134,3 +134,18 @@ func TestTheEmailCodeHookGivesTheUserAConfirmedEmailedCodeWithNoSecret(t *testin
 	}
 	client.PostJSON("/_keyring-test/email-code", map[string]any{"email": "nobody@example.test"}).AssertNotFound()
 }
+
+func TestTheEmailCodeHookLeavesTheRowUnconfirmedWhenAsked(t *testing.T) {
+	client := newApp(t)
+	client.PostJSON("/_keyring-test/users", map[string]any{"email": "taylor@example.test"}).AssertCreated()
+
+	client.PostJSON("/_keyring-test/email-code", map[string]any{"email": "taylor@example.test", "unconfirmed": true}).AssertCreated()
+
+	unconfirmed, err := db.Table("keyring_authenticators").WhereNull("confirmed_at").Count(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unconfirmed != 1 {
+		t.Errorf("%d rows are unconfirmed", unconfirmed)
+	}
+}

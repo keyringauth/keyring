@@ -449,7 +449,11 @@ func (k *Keyring[U]) ownedOrRefused(r *web.Request, user *U, id string) (authent
 	if err != nil {
 		return authenticator{}, err
 	}
-	if found, ok := find(all, id); ok {
+	found, ok, err := k.ownedAmong(r, accountOf(k.config, user), all, id)
+	if err != nil {
+		return authenticator{}, err
+	}
+	if ok {
 		return found, nil
 	}
 	if err := event.Dispatch(r, AccessRefused[U]{User: user, Resource: "authenticator", ID: id}); err != nil {

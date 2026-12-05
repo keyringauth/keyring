@@ -26,6 +26,22 @@ Starting and stopping an impersonation, and the `409` of one that ended by itsel
 - Keyring's `POST /logout` now always signs out, even when the impersonation is over by the time it arrives, where it went back to the impersonator before. A sign-out route of your own gets the same once it's listed in the new `impersonation.sign_out_routes` (route names). If you published `config/keyring.php`, you may add it; leaving it out is the same as an empty list.
 - What the browser cached of your app's own answers is no longer cleared when an impersonation starts or stops. Send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`, so the browser never shows one account's copy to the other. Laravel's default `no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
 
+### Forced Removal in the Rust Crate
+
+`laravel_keyring::force_remove_authenticators()` no longer takes an `Option`: a `None` passed by mistake removed every sign-in method. It takes the factor itself, and refuses an empty one with an error. To remove every one, call `force_remove_all_authenticators()`:
+
+```rust
+// Before (0.2.1)
+force_remove_authenticators(&user, Some("sso")).await?;
+force_remove_authenticators(&user, None).await?;
+
+// After
+force_remove_authenticators(&user, "sso").await?;
+force_remove_all_authenticators(&user).await?;
+```
+
+The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. So do their `PATCH` and `DELETE /user/authenticators/{authenticator}`, which answered `404` for one before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1

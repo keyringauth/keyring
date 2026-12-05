@@ -180,6 +180,25 @@ pub(crate) async fn load(
     id: i64,
     has_password: bool,
 ) -> laravel::Result<Vec<Authenticator>> {
+    load_rows(config, id, has_password, true).await
+}
+
+/// The user's unconfirmed authenticators, which nothing signs in with or
+/// counts, read as [`load`] reads the confirmed ones, for a forced removal
+/// to take away too.
+pub(crate) async fn load_unconfirmed(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<Vec<Authenticator>> {
+    load_rows(config, id, false, false).await
+}
+
+async fn load_rows(
+    config: &KeyringConfig,
+    id: i64,
+    has_password: bool,
+    confirmed: bool,
+) -> laravel::Result<Vec<Authenticator>> {
     let kind = &config.authenticatable_type;
 
     let rows = db::query!(
@@ -227,7 +246,7 @@ pub(crate) async fn load(
             )));
         }
 
-        if row.try_get::<i64>("confirmed")? != 1 {
+        if (row.try_get::<i64>("confirmed")? == 1) != confirmed {
             continue;
         }
 
