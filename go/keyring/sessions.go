@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.laravel.com/cache"
@@ -298,15 +299,29 @@ func underOwnerLock(ctx context.Context, taken time.Time) (context.Context, cont
 // it (holdingUserRow). It needs what the session lock needs already, a
 // cache store with locks every server shares. What the change ended is
 // announced once the lock has gone, so no listener runs while it's held.
+//
+// A change made inside another for the same owner, with the context the
+// outer one was given, as an application's password action that calls
+// ForceRemoveAllAuthenticators while a reset holds the lock, runs under the
+// lock that's held rather than waiting on it: the cache lock isn't
+// re-entrant, so it would wait on itself. What it ends is announced when the
+// outer change lets go.
 func holding(ctx context.Context, owner account, change func(ctx context.Context, ended *[]endedRecord) error) error {
-	lock := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
+	name := ownerLockName(owner)
+	if held, ok := ctx.Value(heldOwnerLock{name}).(*heldLock); ok && !held.released.Load() {
+		return change(ctx, held.ended)
+	}
+
+	lock := cache.Lock(ctx, name, holdOwnerFor)
 
 	var ended []endedRecord
 	var changed error
 	ran := false
 	err := lock.BlockRun(ctx, waitForOwner, func(ctx context.Context) error {
 		ran = true
-		changed = change(ctx, &ended)
+		held := &heldLock{ended: &ended}
+		changed = change(context.WithValue(ctx, heldOwnerLock{name}, held), &ended)
+		held.released.Store(true)
 
 		return nil
 	})
@@ -332,6 +347,18 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 	}
 
 	return err
+}
+
+// heldOwnerLock is the context key holding marks the owner's lock with, by
+// its name, for what the change it holds the lock for runs.
+type heldOwnerLock struct{ name string }
+
+// heldLock is the owner's lock a change holds, and what it has ended so far.
+// It's released once the change returns, so a goroutine the change left
+// running with its context takes the lock again.
+type heldLock struct {
+	ended    *[]endedRecord
+	released atomic.Bool
 }
 
 // ownerLockName is the name of the lock on the owner's sessions.

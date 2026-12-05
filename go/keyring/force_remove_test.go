@@ -1,11 +1,13 @@
 package keyring_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/mailtest"
@@ -133,6 +135,42 @@ func TestForcingOffEveryOneOfNoFactorIsRefusedRatherThanRemovingEveryOne(t *test
 		t.Errorf("it removed %+v (%v), want it refused", removed, err)
 	}
 	if left := factorsOf(t, client, id); !slices.Equal(left, []string{"totp"}) {
+		t.Errorf("the user has %v left", left)
+	}
+}
+
+// The reset runs its action under the lock on the user, which removing
+// takes as well: inside it, removing runs under the lock that's held
+// rather than waiting for itself until the action's deadline.
+func TestForcingOffFromTheApplicationsResetActionDoesntWaitOnTheResetsLock(t *testing.T) {
+	var removed []keyring.AuthenticatorRemoved[user]
+	var removing error
+	client := newApp(t, passwords(passwordAction{after: func(ctx context.Context) {
+		u, err := auth.ModelUsers[user]{}.FindForLogin(ctx, "taylor@example.test")
+		if err != nil {
+			removing = err
+
+			return
+		}
+		removed, removing = keyring.From[user](ctx).ForceRemoveAllAuthenticators(ctx, u)
+	}}))
+	client.FreezeSecond()
+	mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	addTotp(t, client, id, 0)
+	addRecoveryCodes(t, client, id)
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	started := time.Now()
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertOK()
+
+	if took := time.Since(started); took > 5*time.Second {
+		t.Errorf("the reset took %s", took)
+	}
+	if removing != nil || len(removed) != 2 {
+		t.Errorf("it removed %+v (%v), want the app and its recovery codes", removed, removing)
+	}
+	if left := factorsOf(t, client, id); len(left) != 0 {
 		t.Errorf("the user has %v left", left)
 	}
 }

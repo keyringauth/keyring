@@ -110,6 +110,8 @@ removed, err = k.ForceRemoveAllAuthenticators(r, user)     // every sign-in meth
 
 Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `ForceRemoveAuthenticators` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
 
+To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself with the `ctx` it was given. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it.
+
 ## Frozen Sign-In Methods
 
 The freeze is the PHP package's: for `EstablishedAfter` (7 days) after a factor that isn't established yet was added, or after something established was removed or replaced, removing, replacing or renaming an established authenticator, or recovery codes with codes left, is refused with a `422` on `authenticator` saying how long is left, and `frozen` `{ "reason": "new-authenticator" | "recent-change", "until", "skip" }`. New ones can always go. The changes are kept in `keyring_sign_in_changes`. See the [PHP docs](../authenticators.md#frozen-sign-in-methods) for why.

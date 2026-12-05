@@ -961,9 +961,12 @@ func (k *Keyring[U]) take(ctx context.Context, owner account, gone []authenticat
 // too.
 //
 // It's for your own code once it knows who it's dealing with, such as
-// after a password reset that should take away every other sign-in method.
-// Never for a user's say-so: DELETE /user/authenticators/{authenticator}
-// is for that.
+// after a password reset that should take away every other sign-in method:
+// from a PasswordReset listener, or from your ResetsUserPasswords action
+// itself, with the context it was given. Keyring runs that action under the
+// lock on the user, and a removal inside it runs under that lock rather than
+// waiting for it. Never for a user's say-so: DELETE
+// /user/authenticators/{authenticator} is for that.
 //
 // It returns what was removed, recovery codes that went with it included,
 // each as the AuthenticatorRemoved that names it, of which only the first
