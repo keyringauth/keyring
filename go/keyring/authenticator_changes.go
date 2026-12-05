@@ -424,8 +424,9 @@ func deleteAuthenticators(ctx context.Context, owner account, gone []authenticat
 		return nil
 	}
 
-	// A link's refresh token is revoked at its provider, from the queue.
-	revokeLinkTokens(ctx, ids)
+	// A link's refresh token is revoked at its provider, from the queue,
+	// once the link is gone.
+	revocations := linkRevocations(ctx, ids)
 	_, err := db.Table("keyring_authenticators").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
@@ -434,6 +435,7 @@ func deleteAuthenticators(ctx context.Context, owner account, gone []authenticat
 	if err != nil {
 		return err
 	}
+	revokeLinkTokens(ctx, revocations)
 	_, err = db.Table("keyring_failure_counts").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).

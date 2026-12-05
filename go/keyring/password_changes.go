@@ -559,11 +559,12 @@ func (k *Keyring[U]) unlinkIdentityProviders(ctx context.Context, user *U) error
 	}
 
 	for _, found := range links {
-		revokeLinkTokens(ctx, []string{found.ID})
+		revocations := linkRevocations(ctx, []string{found.ID})
 		removed, err := db.Table("keyring_authenticators").Where("id", "=", found.ID).Delete(ctx)
 		if err != nil {
 			return err
 		}
+		revokeLinkTokens(ctx, revocations)
 		_, err = db.Table("keyring_failure_counts").
 			Where("authenticatable_type", "=", owner.kind).
 			Where("authenticatable_id", "=", owner.id).

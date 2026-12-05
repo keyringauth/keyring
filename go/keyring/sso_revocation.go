@@ -20,6 +20,11 @@ import (
 // (revokeProviderToken), still encrypted, so removing a link never waits
 // on, or fails with, the provider. A link a provider's own notification
 // removes isn't revoked: the provider has already let go.
+//
+// Revoking a refresh token ends everything the user authorized the
+// application to have (Apple's revocation does), so a token whose account
+// the user has linked again since isn't revoked: that would end the new
+// link's grant too, and a retry can come hours after the link went.
 
 // ssoSettings is the single sign-on settings of the application's
 // Keyring, for what has no user type to find it by, such as a queued job.
@@ -42,6 +47,9 @@ type revokeProviderToken struct {
 	Provider string
 	// Token is the refresh token, encrypted with the application's key.
 	Token string
+	// CredentialID is the credential ID of the link it came from, which
+	// names the account at the provider, or "" when it isn't known.
+	CredentialID string
 }
 
 // JobName keeps the job's name the same wherever the type moves.
@@ -57,8 +65,22 @@ func (revokeProviderToken) JobOptions() queue.Options {
 	}
 }
 
-// Handle revokes the token.
+// Handle revokes the token, unless the account it was for is linked
+// again: the link it came from is gone, so any link to it is newer.
 func (j revokeProviderToken) Handle(ctx context.Context) error {
+	if j.CredentialID != "" {
+		linked, err := db.Table("keyring_authenticators").
+			Where("factor", "=", "sso").
+			Where("credential_id", "=", j.CredentialID).
+			Exists(ctx)
+		if err != nil {
+			return err
+		}
+		if linked {
+			return nil
+		}
+	}
+
 	built, err := laravel.ServicesOf[ssoSettings](ctx).ssoConfig().provider(j.Provider)
 	if err != nil {
 		return nil
@@ -116,22 +138,23 @@ func (k *Keyring[U]) refreshTokenFor(identity *Identity) *string {
 	return &token
 }
 
-// revokeLinkTokens queues the revocation of the refresh tokens the links
-// among ids kept, before they're deleted. Inside a transaction, the jobs
-// are only queued once it commits. Nothing here stops the deletion: a
-// failure is reported.
-func revokeLinkTokens(ctx context.Context, ids []string) {
+// linkRevocations are the revocations of the refresh tokens the links
+// among ids kept, read before they're deleted, for revokeLinkTokens to
+// queue once they are. Nothing here stops the deletion: a failure is
+// reported.
+func linkRevocations(ctx context.Context, ids []string) []revokeProviderToken {
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 
 	type link struct {
-		ID     string  `db:"id"`
-		Meta   *string `db:"meta"`
-		Secret *string `db:"secret"`
+		ID           string  `db:"id"`
+		Meta         *string `db:"meta"`
+		Secret       *string `db:"secret"`
+		CredentialID *string `db:"credential_id"`
 	}
 	links, err := db.Table("keyring_authenticators").
-		Select("id", "meta", "secret").
+		Select("id", "meta", "secret", "credential_id").
 		Where("factor", "=", "sso").
 		WhereNotNull("secret").
 		WhereIn("id", ids).
@@ -139,15 +162,32 @@ func revokeLinkTokens(ctx context.Context, ids []string) {
 	if err != nil {
 		laravel.Report(ctx, err)
 
-		return
+		return nil
 	}
 
+	var jobs []revokeProviderToken
 	for _, found := range links {
 		provider, _ := metaValue(found.Meta, "provider").(string)
 		if provider == "" || found.Secret == nil || *found.Secret == "" {
 			continue
 		}
-		if _, err := queue.Dispatch(ctx, revokeProviderToken{Provider: provider, Token: *found.Secret}); err != nil {
+		job := revokeProviderToken{Provider: provider, Token: *found.Secret}
+		if found.CredentialID != nil {
+			job.CredentialID = *found.CredentialID
+		}
+		jobs = append(jobs, job)
+	}
+
+	return jobs
+}
+
+// revokeLinkTokens queues the revocations linkRevocations read, once the
+// links are deleted. queue.Dispatch waits for the outermost transaction to
+// commit and drops the job if it rolls back, so a link whose deletion
+// rolls back keeps working. A failure to queue is reported.
+func revokeLinkTokens(ctx context.Context, jobs []revokeProviderToken) {
+	for _, job := range jobs {
+		if _, err := queue.Dispatch(ctx, job); err != nil {
 			laravel.Report(ctx, err)
 		}
 	}
