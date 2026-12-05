@@ -899,23 +899,7 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 			return invalidOn("password", passwordToRemoveMessage)
 		}
 
-		// Distrusting the devices is part of the removal, as in the PHP
-		// package's transaction: when it fails, nothing is removed, and
-		// nothing is said to have been.
-		err = db.Transaction(ctx, func(ctx context.Context) error {
-			if err := deleteAuthenticators(ctx, owner, append([]authenticator{found}, cascade...)); err != nil {
-				return err
-			}
-			if err := k.distrustDevices(ctx, owner, nil); err != nil {
-				return err
-			}
-			if destructive {
-				return recordChange(ctx, owner)
-			}
-
-			return nil
-		})
-		if err != nil {
+		if err := k.take(ctx, owner, append([]authenticator{found}, cascade...), destructive); err != nil {
 			return err
 		}
 		outcome = removed
@@ -942,6 +926,111 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 	}
 
 	return event.Dispatch(r, AuthenticatorRemoved[U]{User: user, ID: gone.ID, Factor: gone.Factor, Name: gone.Name})
+}
+
+// take deletes what a removal loses, with the failures in a row counted
+// against it, stops trusting the user's devices, and starts the freeze over
+// when the account counted on any of it. Distrusting the devices is part of
+// the removal, as in the PHP package's transaction: when it fails, nothing
+// is removed, and nothing is said to have been.
+func (k *Keyring[U]) take(ctx context.Context, owner account, gone []authenticator, destructive bool) error {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		if err := deleteAuthenticators(ctx, owner, gone); err != nil {
+			return err
+		}
+		if err := k.distrustDevices(ctx, owner, nil); err != nil {
+			return err
+		}
+		if destructive {
+			return recordChange(ctx, owner)
+		}
+
+		return nil
+	})
+}
+
+// ForceRemoveAuthenticator removes one of the user's authenticators
+// whatever the policy, the freeze and the password would say, as the PHP
+// package's AuthenticatorChanges::forceRemove(), doing everything else
+// Keyring's own removal does: its failures in a row and the recovery codes
+// that only backed it up go with it, the user's devices stop being
+// trusted, the freeze starts over when it was established, and
+// AuthenticatorRemoved is dispatched for each, which writes the security
+// log and emails the user. One of a factor Keyring for Go can't check goes
+// too.
+//
+// It's for your own code once it knows who it's dealing with, such as
+// after a password reset that should take away every other sign-in method.
+// Never for a user's say-so: DELETE /user/authenticators/{authenticator}
+// is for that.
+//
+// It returns what was removed, as the events it dispatched, the recovery
+// codes that went with it included, or none for an ID that isn't one of
+// the user's.
+func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id string) ([]AuthenticatorRemoved[U], error) {
+	owner := accountOf(k.config, user)
+
+	var gone []authenticator
+	err := changing(ctx, owner, func(ctx context.Context) error {
+		all, err := loadAuthenticators(ctx, k.config, owner, passwordOf(user) != "")
+		if err != nil {
+			return err
+		}
+		found, ok := find(all, id)
+		if !ok {
+			return nil
+		}
+
+		// Ignoring the freeze, it only says whether this starts it over.
+		destructive, err := k.ensureMayLose(ctx, owner, all, []authenticator{found}, true)
+		if err != nil {
+			return err
+		}
+		_, cascade := leftAfter(all, found)
+		gone = append([]authenticator{found}, cascade...)
+
+		return k.take(ctx, owner, gone, destructive)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Announced once the lock's transaction is over, as any removal.
+	removed := []AuthenticatorRemoved[U]{}
+	for _, a := range gone {
+		removal := AuthenticatorRemoved[U]{User: user, ID: a.ID, Factor: a.Factor, Name: a.Name}
+		if err := event.Dispatch(ctx, removal); err != nil {
+			return removed, err
+		}
+		removed = append(removed, removal)
+	}
+
+	return removed, nil
+}
+
+// ForceRemoveAuthenticators removes every one of the user's authenticators,
+// or every one of a factor, such as "sso" for the accounts linked at
+// identity providers, as ForceRemoveAuthenticator removes each: one at a
+// time, each under the lock on its own. An empty factor is every one.
+func (k *Keyring[U]) ForceRemoveAuthenticators(ctx context.Context, user *U, factor string) ([]AuthenticatorRemoved[U], error) {
+	all, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), false)
+	if err != nil {
+		return nil, err
+	}
+
+	removed := []AuthenticatorRemoved[U]{}
+	for _, a := range all {
+		if a.virtual || factor != "" && a.Factor != factor {
+			continue
+		}
+		gone, err := k.ForceRemoveAuthenticator(ctx, user, a.ID)
+		removed = append(removed, gone...)
+		if err != nil {
+			return removed, err
+		}
+	}
+
+	return removed, nil
 }
 
 // passwordStandsAlone checks the password typed to remove the last second
