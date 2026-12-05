@@ -975,7 +975,8 @@ func TestASessionKeyringEndsSaysWhyForEveryReason(t *testing.T) {
 			client.Travel(46 * time.Minute)
 		}},
 		{"other_user", func(t *testing.T, client *laraveltest.Client, record string) {
-			if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": "999"}); err != nil {
+			other := createUser(t, client, "other@example.test")
+			if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": fmt.Sprint(other)}); err != nil {
 				t.Fatal(err)
 			}
 		}},
