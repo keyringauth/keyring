@@ -631,9 +631,6 @@ where
     U: Authenticatable,
 {
     let (kind, id) = (&account.kind, account.id);
-
-    // A link at a provider that revokes has its refresh token revoked once
-    // it's gone, as the PHP package's model's `deleted` hook does.
     let links = crate::sso::revocation::kept_by_account(kind, id).await;
 
     let rows = laravel::db::query!(
@@ -650,6 +647,14 @@ where
         let removed = laravel::db::query!("DELETE FROM keyring_authenticators WHERE id = {row_id}")
             .delete()
             .await?;
+
+        // A link at a provider that revokes has its refresh token revoked
+        // as soon as it's gone, as the PHP package's model's `deleted` hook
+        // does, so an error from what follows can't leave it unrevoked.
+        if removed > 0 {
+            let gone: Vec<_> = links.iter().filter(|link| link.id == row_id).collect();
+            crate::sso::revocation::revoke(&gone).await;
+        }
 
         // Its failures in a row go with it, as the PHP package's model's
         // `deleted` hook forgets them.
@@ -673,7 +678,142 @@ where
         }
     }
 
-    crate::sso::revocation::revoke(&links.iter().collect::<Vec<_>>()).await;
-
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::Application;
+    use laravel::db;
+
+    use super::*;
+    use crate::sso::Apple;
+    use crate::sso::revocation::RevokeProviderToken;
+    use crate::test_support;
+    use crate::testing::{AuthenticatorFactory, FakeIdentityProvider};
+
+    #[derive(Clone)]
+    struct User;
+
+    impl Authenticatable for User {
+        type Id = i64;
+
+        fn auth_id(&self) -> i64 {
+            1
+        }
+
+        fn auth_password(&self) -> Option<&PasswordHash> {
+            None
+        }
+
+        fn remember_token(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    fn app() -> Application {
+        configure().create()
+    }
+
+    /// With a listener for the removal that fails.
+    fn failing_listener() -> Application {
+        async fn fails(
+            _: laravel::event::Event<events::AuthenticatorRemoved<User>>,
+        ) -> laravel::Result<()> {
+            Err(laravel::Error::msg("the listener is down"))
+        }
+
+        configure()
+            .with_events(|events, _| {
+                events.listen(fails);
+            })
+            .create()
+    }
+
+    fn configure() -> laravel::foundation::ApplicationBuilder {
+        let apple = FakeIdentityProvider::apple().provider("apple");
+
+        Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_migrations(crate::provider::migrations())
+            .with_config(move |config, _| {
+                let mut keyring = KeyringConfig::default();
+                keyring.features.sso = true;
+                keyring.sso.providers.push(apple);
+                config.set(keyring);
+            })
+            .with_envs(test_support::database::refreshed())
+            .refresh_database()
+    }
+
+    /// User 1's link to Apple, with a refresh token kept on it.
+    async fn linked() -> laravel::Result<Account> {
+        AuthenticatorFactory::sso("apple", "apple.reset", Apple::ISSUER, None)
+            .create_for(1)
+            .await?;
+        let secret = laravel::crypt::encrypt_string("fake-refresh-kept")?;
+        db::query!("UPDATE keyring_authenticators SET secret = {secret}")
+            .update()
+            .await?;
+
+        Account::of(&User, laravel::config().section::<KeyringConfig>())
+    }
+
+    async fn links() -> laravel::Result<usize> {
+        Ok(db::query!("SELECT id FROM keyring_authenticators")
+            .select()
+            .await?
+            .len())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_resets_unlink_revokes_only_once_its_transaction_commits(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let account = linked().await?;
+        let queue = laravel::queue::fake();
+
+        let rolled_back = db::transaction(async |_| {
+            unlink_identity_providers(&User, &account).await?;
+
+            laravel::Result::<()>::Err(laravel::Error::msg("rolled back"))
+        })
+        .await;
+
+        assert!(rolled_back.is_err());
+        queue.assert_nothing_pushed();
+        assert_eq!(links().await?, 1);
+
+        db::transaction(async |_| {
+            unlink_identity_providers(&User, &account).await?;
+            queue.assert_nothing_pushed();
+
+            Ok(())
+        })
+        .await?;
+
+        queue.assert_pushed_where::<RevokeProviderToken>(|job| job.provider == "apple");
+        assert_eq!(links().await?, 0);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = failing_listener)]
+    async fn a_link_a_reset_removed_is_revoked_even_when_a_listener_fails(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let account = linked().await?;
+        let queue = laravel::queue::fake();
+
+        assert!(unlink_identity_providers(&User, &account).await.is_err());
+
+        assert_eq!(links().await?, 0);
+        queue.assert_pushed_where::<RevokeProviderToken>(|job| {
+            job.provider == "apple"
+                && laravel::crypt::decrypt_string(&job.token).ok().as_deref()
+                    == Some("fake-refresh-kept")
+        });
+
+        Ok(())
+    }
 }
