@@ -603,7 +603,7 @@ A large enough quantum computer would break ECDSA, Ed25519 and RSA, and the key 
 - **TLS comes first, and it's your web server's job.** Someone can record your traffic today and decrypt it once a quantum computer exists ("harvest now, decrypt later"). Passwords, codes and session cookies in that traffic would be readable then. A hybrid key exchange, `X25519MLKEM768`, stops this. Current browsers offer it, so turn it on in your web server, load balancer or CDN. Keyring never sees the connection and can't do it for you.
 - **Passkeys can use ML-DSA.** Keyring checks ML-DSA-44, ML-DSA-65 and ML-DSA-87 passkeys (FIPS 204). They're off by default, since few authenticators make them yet. List them in [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum), first if you want authenticators to prefer them. A passkey signature can't be harvested and broken later to sign in: each answers a challenge that's already spent. What matters is that a key is still safe while it's in use.
 - **Keyed hashes, tokens and codes are already fine.** HMAC-SHA-256, SHA-256, HKDF, TOTP and recovery codes rest on hashes and secret keys, which quantum computers only weaken by about half their bits. 256-bit keys keep 128.
-- **Single sign-on stays classical.** ID tokens are signed by the identity provider with RS256, ES256 or similar. Keyring can only check what providers sign with, and neither they nor the JOSE specs offer ML-DSA yet.
+- **Single sign-on stays classical.** ID tokens are signed by the identity provider with RS256, ES256 or similar. Keyring can only check what providers sign with, and they don't sign with ML-DSA yet.
 
 ## What a Request Costs
 
