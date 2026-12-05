@@ -476,12 +476,7 @@ class AuthenticatorChanges
                 throw $this->passwordToRemove();
             }
 
-            collect([$authenticator, ...$cascade])->each->delete();
-            $this->sessions->distrustDevices($user);
-
-            if ($destructive) {
-                $this->recordChange($user);
-            }
+            $this->take($user, [$authenticator, ...$cascade], $destructive);
 
             return [$authenticator, true, null];
         });
@@ -507,6 +502,84 @@ class AuthenticatorChanges
         AuthenticatorRemoved::dispatch($user, $authenticator);
 
         return $authenticator;
+    }
+
+    /**
+     * Remove an authenticator whatever the policy, the freeze and the
+     * password would say, as Keyring's own removal does everything else:
+     * its failures in a row and the recovery codes that only backed it up
+     * go with it, the user's devices stop being trusted, the freeze starts
+     * over when it was established, and AuthenticatorRemoved is dispatched
+     * for each, which writes the security log and emails the user. For
+     * your own code once it knows who it's dealing with, such as after a
+     * password reset that should take away every other sign-in method.
+     * Never for a user's say-so: remove() is for that.
+     *
+     * Returns what was removed, the recovery codes that went with it
+     * included, or nothing for an ID that isn't one of the user's. As after
+     * any change, $user->keyring->refresh() before reading it again in the
+     * same request.
+     *
+     * @return list<Authenticator>
+     */
+    public function forceRemove(Authenticatable&Model $user, string $id): array
+    {
+        $removed = RowLock::hold($user, function () use ($user, $id) {
+            $authenticator = $this->owned($user, $id);
+
+            if ($authenticator === null) {
+                return [];
+            }
+
+            $keyring = $this->keyring->for($user);
+            $destructive = $this->ensureMayLose($user, $keyring, [$authenticator], ignoreFreeze: true);
+            [, $cascade] = $this->leftAfter($keyring, $authenticator);
+
+            return $this->take($user, [$authenticator, ...$cascade], $destructive);
+        });
+
+        foreach ($removed as $authenticator) {
+            AuthenticatorRemoved::dispatch($user, $authenticator);
+        }
+
+        return $removed;
+    }
+
+    /**
+     * Remove every one of the user's authenticators, or every one of a
+     * factor, such as "sso" for the accounts linked at identity providers,
+     * as forceRemove() removes each: one at a time, each in its own lock.
+     *
+     * @return list<Authenticator>
+     */
+    public function forceRemoveAll(Authenticatable&Model $user, ?string $factor = null): array
+    {
+        $ids = $this->keyring->authenticatorModel()::query()
+            ->ownedBy($user)
+            ->when($factor !== null, fn ($query) => $query->where('factor', $factor))
+            ->pluck('id');
+
+        return $ids->flatMap(fn (string $id) => $this->forceRemove($user, $id))->values()->all();
+    }
+
+    /**
+     * Delete what's lost, stop trusting the user's devices, and start the
+     * freeze over when the account counted on any of it. Under the user's
+     * row lock.
+     *
+     * @param  list<Authenticator>  $gone
+     * @return list<Authenticator>
+     */
+    protected function take(Authenticatable&Model $user, array $gone, bool $destructive): array
+    {
+        collect($gone)->each->delete();
+        $this->sessions->distrustDevices($user);
+
+        if ($destructive) {
+            $this->recordChange($user);
+        }
+
+        return $gone;
     }
 
     /**
