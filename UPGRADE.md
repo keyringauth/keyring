@@ -4,6 +4,14 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Drivers Built on `OAuth2Provider`
+
+`OAuth2Provider` has three new protected methods a driver can override: `responseMode()` (public, `'query'` or `'form_post'`), `usesPkce(): bool` and `clientSecret(): ?string`. A driver of your own that already has a method by one of those names, such as an Apple driver that signs its own `clientSecret()`, has to match the new signature, or PHP refuses to load it. Keyring now ships an [Apple driver](docs/sso-providers.md#sign-in-with-apple), so a driver of your own for Apple can go. Its links stay valid, as long as its issuer was `https://appleid.apple.com`.
+
+The exchange now asks `clientSecret()` for the secret rather than reading the config's `client_secret` itself, so an override of `exchange()` that read it directly still works, and one of `clientSecret()` is what the default exchange sends.
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1
