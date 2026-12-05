@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Http\Request;
+use Keyring\Exceptions\Refused;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
@@ -97,4 +100,27 @@ it('sends a page visit back to the form with the errors alone', function () {
         ->post('/login', ['email' => 'taylor@example.com', 'password' => 'wrong'])
         ->assertRedirect('/login')
         ->assertSessionHasErrors(['email' => __('auth.failed')]);
+});
+
+it('answers json where the app\'s exception handler says to, and leaves the rest to it', function () {
+    app(ExceptionHandler::class)->shouldRenderJsonWhen(fn (Request $request) => $request->is('login'));
+
+    // A form post the app answers with JSON.
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'wrong'])
+        ->assertUnprocessable()
+        ->assertJsonPath('reason', 'invalid_credentials');
+
+    app(ExceptionHandler::class)->shouldRenderJsonWhen(fn () => false);
+
+    // And a JSON request it doesn't.
+    $this->from('/login')
+        ->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'wrong'])
+        ->assertRedirect('/login');
+});
+
+it('has no reason to give unless it was given one', function () {
+    $refused = Refused::withMessages(['email' => 'Nope.']);
+
+    expect($refused->reason)->toBeNull()
+        ->and($refused->render(Request::create('/', 'POST', server: ['HTTP_ACCEPT' => 'application/json'])))->toBeNull();
 });
