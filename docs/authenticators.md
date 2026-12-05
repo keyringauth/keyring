@@ -356,7 +356,7 @@ In an [app without passwords](#apps-without-passwords), `POST /register` creates
 
 ### What They Can Do
 
-- **Sign in.** A passkey verifies the user, so it reaches [AAL2](policies.md#assurance-levels) alone. A security key is only ever a second factor, so it can't sign in on its own. A provider sign-in or an emailed code is one proof, like a password, so it's AAL1 until the user proves a second factor.
+- **Sign in.** A passkey verifies the user, so it reaches [AAL2](policies.md#assurance-levels) alone. A security key is only ever a second factor, so it can't sign in on its own. A provider sign-in is one proof, like a password, so it's AAL1 until the user proves a second factor. An emailed code is AAL1 too, but isn't a factor: with one second factor after it the session is still AAL1, so these users need a passkey for AAL2.
 - **Confirm a change.** A [fresh verification](step-up.md#fresh-verification) or step-up takes a passkey, an emailed code with `EmailCode::asSignIn()`, or a link at a provider whose sign-ins can be fresh. A recovery code never stands in alone.
 - **Add sign-in methods.** There's no password to type, so a [first second factor](#the-password-for-a-first-second-factor) needs the fresh verification alone. Recovery codes come with the first passkey or authenticator app, as for anyone.
 - **Remove sign-in methods.** Removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `ifEnrolled()` needs, is still refused with `last_factor`.

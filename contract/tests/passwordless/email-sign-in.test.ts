@@ -186,7 +186,7 @@ describe.skipIf(!passwordless)('signing in with an emailed code', () => {
     expect(await mailTo(user.email)).toEqual([])
   })
 
-  test('the policy still asks for a second factor after it', async () => {
+  test('the policy still asks for a second factor after it, which alone counts', async () => {
     const user = await createUser()
     const { secret } = await addTotp(user, { addedDaysAgo: 8 })
     const browser = new Browser()
@@ -202,6 +202,9 @@ describe.skipIf(!passwordless)('signing in with an emailed code', () => {
     const done = await browser.post('/login/challenge/totp', { code: await codeFor(browser, secret) })
     expect(done.status).toBe(200)
     expect(done.body.status).toBe('authenticated')
+
+    // The code isn't a factor, so the app's code is the only one: AAL1.
+    expect((await browser.get('/contract/aal2')).status).not.toBe(200)
   })
 
   test('the email carries a link that signs in from the browser that asked', async () => {

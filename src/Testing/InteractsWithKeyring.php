@@ -119,7 +119,7 @@ trait InteractsWithKeyring
             ...array_map(function (Authenticator $authenticator) use ($at) {
                 $verification = Verification::of($authenticator);
 
-                return new Verification($verification->factor, $verification->authenticator, $verification->categories, $verification->phishingResistant, $at, $verification->deviceBound, $verification->attested);
+                return new Verification($verification->factor, $verification->authenticator, $verification->categories, $verification->phishingResistant, $at, $verification->deviceBound, $verification->attested, signsIn: $verification->signsIn);
             }, $this->keyringVerifiedWith),
         ] : match ($this->keyringAssurance) {
             Assurance::None => [],
