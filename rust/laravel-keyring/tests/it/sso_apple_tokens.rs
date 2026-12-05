@@ -130,8 +130,8 @@ async fn the_refresh_token_is_kept_on_the_link_encrypted_and_never_shown(
         .select()
         .await?;
     for event in events {
-        let meta: Option<String> = event.try_get("meta")?;
-        assert!(meta.is_none_or(|meta| !meta.contains(&token)));
+        let meta: Option<Value> = event.try_get("meta")?;
+        assert!(meta.is_none_or(|meta| !meta.to_string().contains(&token)));
     }
     let sessions = browser.get("/user/sessions").await.text();
     assert!(!sessions.contains(&token));
@@ -394,8 +394,7 @@ async fn a_user_who_left_apple_is_unlinked_without_revoking(
             .await?;
     assert_eq!(entries.len(), 2);
     for entry in entries {
-        let meta: String = entry.try_get("meta")?;
-        let meta: Value = serde_json::from_str(&meta)?;
+        let meta: Value = entry.try_get("meta")?;
         let severity: String = entry.try_get("severity")?;
 
         assert_eq!(severity, "notice");
@@ -426,9 +425,9 @@ async fn whether_a_relay_address_forwards_mail_is_kept_on_the_link(
         .select()
         .await
         .expect("the link");
-        let meta: String = rows[0].try_get("meta").expect("meta");
+        let meta: Value = rows[0].try_get("meta").expect("meta");
 
-        serde_json::from_str::<Value>(&meta).expect("JSON")["email_forwarding"].clone()
+        meta["email_forwarding"].clone()
     };
 
     notify(
