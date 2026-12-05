@@ -512,7 +512,7 @@ class AuthenticatorChanges
      * its failures in a row and the recovery codes that only backed it up
      * go with it, the user's devices stop being trusted, the freeze starts
      * over when it was established, and AuthenticatorRemoved is dispatched
-     * for each, which writes the security log and emails the user. For
+     * for it, once, which writes the security log and emails the user. For
      * your own code once it knows who it's dealing with, such as after a
      * password reset that should take away every other sign-in method.
      * Never for a user's say-so: remove() is for that.
@@ -543,8 +543,10 @@ class AuthenticatorChanges
             return $this->take($user, [$authenticator, ...$cascade], $destructive);
         });
 
-        foreach ($removed as $authenticator) {
-            AuthenticatorRemoved::dispatch($user, $authenticator);
+        // Announced once, as any removal is: the recovery codes that went
+        // with it go unannounced, as they do when the user removes it.
+        if ($removed !== []) {
+            AuthenticatorRemoved::dispatch($user, $removed[0]);
         }
 
         return $removed;
@@ -559,9 +561,13 @@ class AuthenticatorChanges
      */
     public function forceRemoveAll(Authenticatable&Model $user, ?string $factor = null): array
     {
+        // Recovery codes last, so they go with the last factor they back
+        // up, as they would if the user removed it, rather than on their own.
         $ids = $this->keyring->authenticatorModel()::query()
             ->ownedBy($user)
             ->when($factor !== null, fn ($query) => $query->where('factor', $factor))
+            ->orderByRaw('factor = ?', [RecoveryCodes::KEY])
+            ->orderBy('id')
             ->pluck('id');
 
         return $ids->flatMap(fn (string $id) => $this->forceRemove($user, $id))->values()->all();

@@ -48,7 +48,18 @@ it('removes the last second factor without the password, and its recovery codes 
 
     expect(array_map(fn (Authenticator $authenticator) => $authenticator->id, $removed))->toBe([$totp->id, $codes->id])
         ->and(Authenticator::query()->count())->toBe(0)
-        ->and(loggedTypes())->toBe(['authenticator_removed', 'authenticator_removed']);
+        // Announced once, as the user's own removal of it is.
+        ->and(loggedTypes())->toBe(['authenticator_removed']);
+    Notification::assertSentToTimes($this->user, AuthenticatorRemovedNotice::class, 1);
+});
+
+it('stops trusting the user\'s devices', function () {
+    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $device = $this->user->devices()->forceCreate(['token_hash' => hash('sha256', 'trusted'), 'trusted_until' => now()->addDay()]);
+
+    app(AuthenticatorChanges::class)->forceRemove($this->user, $totp->id);
+
+    expect($device->refresh()->trusted_until)->toBeNull();
 });
 
 it('removes an established authenticator while the account is frozen', function () {
@@ -83,7 +94,8 @@ it('removes every authenticator of one factor, or every one the user has', funct
 
     expect(collect($rest)->pluck('id')->sort()->values()->all())->toBe(collect([$totp->id, $codes->id])->sort()->values()->all())
         ->and(Authenticator::query()->pluck('id')->all())->toBe([$theirs->id])
-        ->and(loggedTypes())->toHaveCount(4);
+        // One for each link and one for the app, whose recovery codes went with it.
+        ->and(loggedTypes())->toHaveCount(3);
 });
 
 it('removes one of a factor the app doesn\'t have, as one it counts on', function () {
