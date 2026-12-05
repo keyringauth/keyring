@@ -1304,7 +1304,11 @@ where
     };
 
     if !check_password(user, passwords, password, request, config).await? {
-        return Err(invalid("password", PASSWORD_TO_REMOVE));
+        return Err(invalid_because(
+            crate::http::Reason::InvalidProof,
+            "password",
+            PASSWORD_TO_REMOVE,
+        ));
     }
 
     let min = config.passwords.min_without_mfa;
@@ -1381,7 +1385,11 @@ where
         Ok(false) => {
             refuse_enrollment(user, factor, "password").await?;
 
-            Err(invalid("password", "The password is incorrect."))
+            Err(invalid_because(
+                crate::http::Reason::InvalidProof,
+                "password",
+                "The password is incorrect.",
+            ))
         }
         // A lockout, or anything else that stopped the check, is answered as
         // it is: the password wasn't refused, as the PHP package's check
