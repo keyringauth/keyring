@@ -413,11 +413,13 @@ jobs:
       # Against the FIPS 140-3 Go Cryptographic Module v1.0.0, whose
       # crypto/mldsa refuses every key, so ML-DSA is left out for real and
       # not only through the tests' override. The rest of the suite makes
-      # ML-DSA keys, so only this test runs there.
+      # ML-DSA keys, so only this test runs there. KEYRING_EXPECT_NO_MLDSA
+      # makes it fail if the build has ML-DSA after all.
       - run: go test ./webauthn/ -run '^TestMLDSAOnThisBuild$' -count=1
         working-directory: go/keyring
         env:
           GOFIPS140: v1.0.0
+          KEYRING_EXPECT_NO_MLDSA: '1'
       - run: go test ./...
         working-directory: go/contract-app
       - run: go vet ./... && go test ./...

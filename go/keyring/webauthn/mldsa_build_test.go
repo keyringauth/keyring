@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/fips140"
 	"crypto/mldsa"
+	"os"
 	"testing"
 )
 
@@ -12,9 +13,16 @@ import (
 // build, where crypto/mldsa refuses every key, as well as in the normal
 // one. So it makes no key where ML-DSA isn't there, and reads one from
 // fixed bytes (any 1312 bytes are an ML-DSA-44 public key's encoding).
+// That run sets KEYRING_EXPECT_NO_MLDSA=1 too, so it fails rather than
+// passing as a normal build would if the setting stopped taking effect.
 func TestMLDSAOnThisBuild(t *testing.T) {
+	if os.Getenv("KEYRING_EXPECT_NO_MLDSA") == "1" && MLDSAAvailable() {
+		t.Fatalf("KEYRING_EXPECT_NO_MLDSA is set, but this build has ML-DSA, with the FIPS module at %s", fips140.Version())
+	}
+
 	// Only the FIPS 140-3 Go Cryptographic Module v1.0.0, which
-	// GOFIPS140=v1.0.0 and certified select, has no ML-DSA.
+	// GOFIPS140=v1.0.0 selects (and certified, as of Go 1.27), has no
+	// ML-DSA.
 	if want := fips140.Version() != "v1.0.0"; MLDSAAvailable() != want {
 		t.Fatalf("MLDSAAvailable() is %v with the FIPS module at %s", MLDSAAvailable(), fips140.Version())
 	}
