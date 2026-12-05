@@ -19,6 +19,7 @@ describe('pages as json', () => {
         canRegister: expect.any(Boolean),
         status: null,
         providers: expect.any(Array),
+        lastLoginMethod: null,
       },
     })
   })

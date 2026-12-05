@@ -177,6 +177,9 @@ class ContractServiceProvider extends ServiceProvider
         // Someone whose name starts with "Admin" may sign in as anyone whose
         // name doesn't, as the Rust app has it.
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
+        // Nobody whose name starts with "Private" has their sign in
+        // remembered, as a consent record saying no would.
+        Keyring::rememberLastLoginMethodWhen(fn (Request $request, User $user) => ! str_starts_with($user->name, 'Private'));
         // A policy only users with certain names notice: "Trusting" signs in
         // with the password alone on a device they trust, and "Wary" with
         // the password alone unless the new_device signal found something.

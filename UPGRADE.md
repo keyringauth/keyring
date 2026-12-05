@@ -46,6 +46,18 @@ force_remove_all_authenticators(&user).await?;
 
 The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. So do their `PATCH` and `DELETE /user/authenticators/{authenticator}`, which answered `404` for one before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
 
+### Published Config
+
+If you published `config/keyring.php`, you may add the `last_login_method` section. Leaving it out is the same.
+
+```php
+'last_login_method' => [
+    'cookie' => null,
+    'cookie_lifetime' => '30d',
+    'http_only' => false,
+],
+```
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1

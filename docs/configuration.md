@@ -14,6 +14,7 @@
 - [Devices](#devices)
 - [Sessions](#sessions)
 - [Impersonation](#impersonation)
+- [Last Login Method](#last-login-method)
 - [Protected Attributes and Email Changes](#protected-attributes-and-email-changes)
 - [Passwords](#passwords)
 - [Risk](#risk)
@@ -64,6 +65,7 @@ use Keyring\Features;
     // Features::devices(),
     // Features::emailChanges(),
     // Features::impersonation(),
+    // Features::lastLoginMethod(),
 ],
 ```
 
@@ -302,6 +304,24 @@ These only matter with `Features::impersonation()` on and [`Keyring::allowImpers
 | `redirect_url` | Where starting goes. `null` is `home`. |
 | `return_url` | Where stopping, or running out, goes. `null` is `home`. |
 
+## Last Login Method
+
+```php
+'last_login_method' => [
+    'cookie' => null,
+    'cookie_lifetime' => '30d',
+    'http_only' => false,
+],
+```
+
+These only matter with `Features::lastLoginMethod()` on. See [Last Login Method](last-login-method.md).
+
+| Key | Meaning |
+|---|---|
+| `cookie` | The cookie's name. `null` is `last_login_method`, with the same prefix over HTTPS as the [device cookie](#devices): `__Host-last_login_method`, or `__Secure-last_login_method` when `session.domain` is set or `session.path` isn't `/`. A name you set is used as you wrote it. With the feature on, one that another cookie has, the session cookie or Keyring's device, "remember me" or known-browser cookie, plain or prefixed, throws an `InvalidArgumentException` when the app boots, since it would be sent unencrypted. |
+| `cookie_lifetime` | How long the browser keeps the cookie after a sign in. `null` is 30 days. With the feature on, one that isn't a duration, or is under a minute, throws an `InvalidArgumentException` naming the option when the app boots. |
+| `http_only` | Whether to keep the cookie from JavaScript. With `false`, the default, the browser package's `lastLoginMethod()` can read it. With `true`, only the `login` page's prop has it. See [When the Cookie Is httpOnly](last-login-method.md#when-the-cookie-is-httponly). |
+
 ## Protected Attributes and Email Changes
 
 ```php
@@ -508,6 +528,7 @@ The `Keyring\Facades\Keyring` facade is the entry point for what you set in code
 | `Keyring::allowSignInWhen($callback)` | Decides who may be signed in at all, such as accounts that aren't banned. See [Who May Sign In](sign-in-flow.md#who-may-sign-in). |
 | `Keyring::allowEnrollmentWhen($callback)` | Decides who may add a sign-in method, in place of the verified email rule. See [Who May Enroll](authenticators.md#who-may-enroll). |
 | `Keyring::allowImpersonationWhen($callback)` | Decides who may sign in as whom. Nobody may until it's called. See [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom). |
+| `Keyring::rememberLastLoginMethodWhen($callback)` | Decides whether a sign in sets the last login method cookie, such as only with consent. `Keyring::lastLoginMethod($request)` reads it, and `Keyring::forgetLastLoginMethod($request)` takes it back. See [Last Login Method](last-login-method.md#asking-for-consent). |
 | `Keyring::impersonate($request, $user)` | Signs in as another user from your own controller. `Keyring::stopImpersonating($request)` goes back. See [From Your Own Code](impersonation.md#from-your-own-code). |
 | `Keyring::linkRootUsing($callback)` | Where emailed links start, in place of `APP_URL`. See [Emailed Links](security.md#emailed-links). |
 | `Keyring::sso()` | The providers in `sso.providers`. `extend($driver, $resolver)` adds a [driver](sso.md#custom-drivers). `start()` and `complete()` sign in [from your own routes](sso.md#signing-up-with-a-provider). |
