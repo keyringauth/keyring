@@ -19,6 +19,7 @@ mod own_routes;
 mod passkey;
 mod passwords;
 mod primary;
+mod reasons;
 mod register;
 mod respond;
 mod session;
@@ -795,12 +796,22 @@ fn credentials_from(
     }
 }
 
+pub(crate) use self::reasons::{Reason, render as render_reasons};
+
 /// A refusal as its answer: the message on the field, with the refusal's
-/// status.
+/// status and reason.
 pub(crate) fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
     let errors = InvalidInput::new().with(field, refusal.message());
 
-    invalid(refusal.status(), errors)
+    refusal_because(refusal.reason(), refusal.status(), errors)
+}
+
+/// A refusal Keyring decided, as [`invalid`] answers it, whose JSON also
+/// says why (`reason`).
+pub(crate) fn refusal_because(reason: Reason, status: u16, errors: InvalidInput) -> laravel::Error {
+    reasons::note(reason, &errors.to_string());
+
+    invalid(status, errors)
 }
 
 /// A refusal with its errors on fields and a status of its own, such as a
@@ -887,6 +898,14 @@ fn signed_out_of_this_browser(request: &Request) -> laravel::Result<Response> {
 
 /// The seconds a refused request is told to wait, as its `Retry-After`
 /// header says: whole seconds, rounded up, at least one.
+/// A rate limiter on Keyring's routes refused: Laravel's `429`, whose JSON
+/// also says why (`reason` `throttled`).
+fn throttled(refused: laravel::rate_limit::TooManyAttempts) -> laravel::Error {
+    reasons::note(Reason::Throttled, &refused.to_string());
+
+    refused.into()
+}
+
 fn retry_after(refused: &laravel::rate_limit::TooManyAttempts) -> u64 {
     let wait: std::time::Duration = *refused.retry_after();
 

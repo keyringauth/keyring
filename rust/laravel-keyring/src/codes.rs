@@ -1031,11 +1031,9 @@ pub(crate) async fn sending(
 
     if sent > u64::from(config.limits.codes) {
         let wait = rate::available_in(&key).await?;
-        let message = Refusal::Throttled(Duration::from_secs(wait)).message();
-
-        return Err(crate::http::invalid(
-            429,
-            InvalidInput::new().with("code", message),
+        return Err(crate::http::refused(
+            "code",
+            &Refusal::Throttled(Duration::from_secs(wait)),
         ));
     }
 
@@ -1296,7 +1294,11 @@ pub(crate) async fn verify(
 
 /// The enrollment's refusal once it has run out of guesses.
 fn too_many_enrollment_guesses() -> laravel::Error {
-    InvalidInput::new().with("code", ENROLLMENT_TOO_MANY).into()
+    crate::http::refusal_because(
+        crate::http::Reason::TooManyCodes,
+        422,
+        InvalidInput::new().with("code", ENROLLMENT_TOO_MANY),
+    )
 }
 
 /// Begin enrolling a code factor, as the PHP package's

@@ -170,6 +170,16 @@ impl Refusal {
         }
     }
 
+    /// Why, as its JSON says.
+    pub(crate) fn reason(&self) -> crate::http::Reason {
+        match self {
+            Self::Credentials => crate::http::Reason::InvalidCredentials,
+            Self::Throttled(_) => crate::http::Reason::Throttled,
+            Self::Locked => crate::http::Reason::AccountLocked,
+            Self::FactorLocked => crate::http::Reason::FactorLocked,
+        }
+    }
+
     /// The message on the username field.
     pub fn message(&self) -> String {
         match self {
@@ -509,12 +519,14 @@ pub(crate) async fn known_browser(
 /// The refusal for a user with an authenticator of a factor Keyring can't
 /// check: a 422 on `field`, as the PHP package's `unavailable` message.
 pub(crate) fn unavailable(field: &str) -> laravel::Error {
-    laravel::validation::InvalidInput::new()
-        .with(
+    crate::http::refusal_because(
+        crate::http::Reason::Unavailable,
+        422,
+        laravel::validation::InvalidInput::new().with(
             field,
             "Your account needs a sign-in method that isn't set up. Please contact support.",
-        )
-        .into()
+        ),
+    )
 }
 
 /// The time as the tables keep it: whole seconds since the epoch.

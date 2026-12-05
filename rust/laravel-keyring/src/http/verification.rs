@@ -10,7 +10,6 @@
 use laravel::auth::{Auth, Authenticatable, Authenticated};
 use laravel::http::{Request, Response};
 use laravel::session::Session;
-use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
@@ -187,10 +186,7 @@ where
 fn throttled(config: &KeyringConfig, seconds: u64) -> laravel::Error {
     let refusal = crate::login::Refusal::Throttled(std::time::Duration::from_secs(seconds));
 
-    super::invalid(
-        refusal.status(),
-        InvalidInput::new().with(&config.email, refusal.message()),
-    )
+    super::refused(&config.email, &refusal)
 }
 
 fn now() -> i64 {

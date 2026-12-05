@@ -54,10 +54,9 @@ async fn the_sixth_attempt_in_a_minute_is_refused_even_with_the_right_password(
     let mut browser = Browser::new(&app, "Browser 1");
 
     for _ in 0..5 {
-        browser
-            .sign_in("taylor@example.test", WRONG)
-            .await
-            .assert_unprocessable();
+        let wrong = browser.sign_in("taylor@example.test", WRONG).await;
+        wrong.assert_unprocessable();
+        assert_eq!(wrong.json()["reason"], "invalid_credentials");
     }
 
     let answer = browser.sign_in("taylor@example.test", PASSWORD).await;
@@ -67,6 +66,7 @@ async fn the_sixth_attempt_in_a_minute_is_refused_even_with_the_right_password(
         message(answer),
         "Too many login attempts. Please try again in 60 seconds."
     );
+    assert_eq!(answer.json()["reason"], "throttled");
     assert!(!browser.signed_in().await);
 
     Ok(())
@@ -214,6 +214,7 @@ async fn failures_in_a_row_up_to_the_cap_refuse_the_password_until_cleared(
         message(answer),
         "Too many failed attempts. Reset your password to sign in again."
     );
+    assert_eq!(answer.json()["reason"], "account_locked");
     assert!(!browser.signed_in().await);
 
     Ok(())

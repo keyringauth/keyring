@@ -85,7 +85,7 @@ async fn run<U: Authenticatable>(
         })
         .await?;
 
-        return Err(refused.into());
+        return Err(super::throttled(refused));
     }
 
     rate_limit::hit(&key, limit).await?;
@@ -117,7 +117,7 @@ pub(super) async fn limit_login_options<U: Authenticatable>(
         })
         .await?;
 
-        return Err(refused.into());
+        return Err(super::throttled(refused));
     }
 
     Ok(())

@@ -117,6 +117,15 @@ pub(crate) fn invalid(field: &str, message: &str) -> laravel::Error {
     InvalidInput::new().with(field, message).into()
 }
 
+/// The same, for a refusal Keyring decided, whose JSON also says why.
+pub(crate) fn invalid_because(
+    reason: crate::http::Reason,
+    field: &str,
+    message: &str,
+) -> laravel::Error {
+    crate::http::refusal_because(reason, 422, InvalidInput::new().with(field, message))
+}
+
 /// The password, typed for adding a first second factor, wasn't given or
 /// didn't stand: the PHP package's `PasswordRequired`.
 pub(crate) const PASSWORD_TO_ADD: &str = "Enter your password to add this sign-in method.";

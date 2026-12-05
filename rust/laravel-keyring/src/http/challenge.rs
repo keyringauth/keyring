@@ -15,7 +15,7 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
 
-use super::{KeyringResponse, config, home, iso8601, page, refused, respond, wants_json};
+use super::{KeyringResponse, Reason, config, home, iso8601, page, refused, respond, wants_json};
 use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
@@ -144,13 +144,22 @@ where
             )?,
             user.clone(),
         ),
-        (None, Who::Guest) => return expired(request, session, &config, &who, EXPIRED).await,
+        (None, Who::Guest) => {
+            return expired(request, session, &config, &who, (Reason::Expired, EXPIRED)).await;
+        }
     };
 
     if attempt.exhausted {
         attempts::forget_for(session, purpose);
 
-        return expired(request, session, &config, &who, TOO_MANY_CODES).await;
+        return expired(
+            request,
+            session,
+            &config,
+            &who,
+            (Reason::TooManyCodes, TOO_MANY_CODES),
+        )
+        .await;
     }
 
     let authenticators =
@@ -167,7 +176,7 @@ where
                 request,
                 Purpose::Login,
                 &config.username,
-                UNAVAILABLE,
+                (Reason::Unavailable, UNAVAILABLE),
             )),
             // Once enrolled, they carry on to the page the confirm was for,
             // if they were sent here for one: on a visit of their own,
@@ -426,7 +435,7 @@ where
     let Some((mut attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
-        return expired(request, session, &config, &who, EXPIRED).await;
+        return expired(request, session, &config, &who, (Reason::Expired, EXPIRED)).await;
     };
 
     let factor = match factor {
@@ -579,13 +588,14 @@ where
             attempts::save(session, attempt)?;
             timebox.wait().await;
 
-            let message = if attempt.exhausted {
-                TOO_MANY_CODES
+            let (reason, message) = if attempt.exhausted {
+                (Reason::TooManyCodes, TOO_MANY_CODES)
             } else {
-                INVALID
+                (Reason::InvalidProof, INVALID)
             };
 
-            refused_with(super::invalid(
+            refused_with(super::refusal_because(
+                reason,
                 422,
                 InvalidInput::new().with(field, message),
             ))
@@ -665,13 +675,20 @@ where
     let Some((attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
-        return expired(request, session, &config, &who, EXPIRED).await;
+        return expired(request, session, &config, &who, (Reason::Expired, EXPIRED)).await;
     };
 
     if attempt.exhausted {
         attempts::forget_for(session, purpose);
 
-        return expired(request, session, &config, &who, TOO_MANY_CODES).await;
+        return expired(
+            request,
+            session,
+            &config,
+            &who,
+            (Reason::TooManyCodes, TOO_MANY_CODES),
+        )
+        .await;
     }
 
     let factor = registered(request)?;
@@ -734,7 +751,14 @@ where
     if !sent {
         attempts::forget_for(session, purpose);
 
-        return expired(request, session, &config, &who, TOO_MANY_CODES).await;
+        return expired(
+            request,
+            session,
+            &config,
+            &who,
+            (Reason::TooManyCodes, TOO_MANY_CODES),
+        )
+        .await;
     }
 
     attempts::save(session, &attempt)?;
@@ -777,19 +801,14 @@ async fn expired<U>(
     session: &Session,
     config: &KeyringConfig,
     who: &Who<U>,
-    message: &str,
+    why: (Reason, &str),
 ) -> laravel::Result<Response>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
     let Who::User(user) = who else {
-        return Ok(start_again(
-            request,
-            Purpose::Login,
-            &config.username,
-            message,
-        ));
+        return Ok(start_again(request, Purpose::Login, &config.username, why));
     };
 
     let attempt = step_up::start(
@@ -805,14 +824,19 @@ where
         next.factor.field(&config.username)
     });
 
-    Ok(start_again(request, Purpose::Confirm, field, message))
+    Ok(start_again(request, Purpose::Confirm, field, why))
 }
 
 /// Back to a page with the reason on one of its fields, as the PHP package's
 /// `startAgain()`: for JSON, the error as a validation error puts it, with
-/// the page to go to by name, and for a browser, a redirect there with the
-/// error.
-fn start_again(request: &Request, purpose: Purpose, field: &str, message: &str) -> Response {
+/// the page to go to by name and the reason, and for a browser, a redirect
+/// there with the error.
+fn start_again(
+    request: &Request,
+    purpose: Purpose,
+    field: &str,
+    (reason, message): (Reason, &str),
+) -> Response {
     let (name, url) = match purpose {
         Purpose::Login => ("login", "/login"),
         Purpose::Confirm => ("confirm", CONFIRM_PAGE),
@@ -829,6 +853,7 @@ fn start_again(request: &Request, purpose: Purpose, field: &str, message: &str) 
         "errors": { field: [message] },
         "page": name,
         "redirect": crate::urls::url(url),
+        "reason": reason,
     })))
     .with_status(StatusCode::UNPROCESSABLE_ENTITY)
 }

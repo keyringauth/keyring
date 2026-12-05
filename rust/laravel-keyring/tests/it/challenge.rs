@@ -444,9 +444,9 @@ async fn failures_in_a_row_on_the_app_refuse_it_until_its_set_up_again(
     password_step(&mut browser, EMAIL).await;
 
     for _ in 0..3 {
-        answer(&mut browser, "totp", "000000")
-            .await
-            .assert_unprocessable();
+        let wrong = answer(&mut browser, "totp", "000000").await;
+        wrong.assert_unprocessable();
+        assert_eq!(wrong.json()["reason"], "invalid_proof");
     }
 
     let row = db::query!(
@@ -464,6 +464,7 @@ async fn failures_in_a_row_on_the_app_refuse_it_until_its_set_up_again(
         message(refused, "code"),
         "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again."
     );
+    assert_eq!(refused.json()["reason"], "factor_locked");
 
     // However long they wait.
     app.travel(Duration::from_secs(60 * 60));
