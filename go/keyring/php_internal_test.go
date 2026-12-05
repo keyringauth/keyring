@@ -100,14 +100,17 @@ func TestEveryTypeOfKeyringsHasThePHPPackagesSeverity(t *testing.T) {
 		"factor_failed": SeverityWarning, "second_factor_failed": SeverityWarning, "locked_out": SeverityWarning,
 		"account_locked": SeverityWarning, "refusals_limited": SeverityWarning,
 		"clone_suspected": SeverityCritical, "verification_refused": SeverityCritical,
-		"acme.exported": SeverityInfo,
+		"password_outcome_unknown": SeverityNotice, "acme.exported": SeverityInfo,
 	} {
 		if got := SeverityOf(entryType); got != want {
 			t.Errorf("SeverityOf(%s) is %s, want %s", entryType, got, want)
 		}
 	}
-	if len(SecurityLogTypes) != 43 || len(slices.Compact(slices.Sorted(slices.Values(SecurityLogTypes)))) != 43 {
-		t.Errorf("there are %d types, want the PHP package's 43", len(SecurityLogTypes))
+	// The PHP package's 43, and password_outcome_unknown, which only the
+	// ports write: the PHP package has no deadline to stop a password
+	// action at.
+	if len(SecurityLogTypes) != 44 || len(slices.Compact(slices.Sorted(slices.Values(SecurityLogTypes)))) != 44 {
+		t.Errorf("there are %d types, want the PHP package's 43 and password_outcome_unknown", len(SecurityLogTypes))
 	}
 }
 

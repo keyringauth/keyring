@@ -371,6 +371,11 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				laravel.Report(ctx, also)
 			}
 		}
+		if stopped {
+			if also := event.Dispatch(ctx, PasswordOutcomeUnknown[U]{User: user, Via: string(viaReset)}); also != nil {
+				laravel.Report(ctx, also)
+			}
+		}
 
 		return nil, err
 	}

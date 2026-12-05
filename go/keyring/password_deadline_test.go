@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mailtest"
 
 	keyring "keyringauth.com/go"
 )
@@ -134,9 +136,6 @@ func assertSignedOutAfterReset(t *testing.T, client *laraveltest.Client, earlier
 	if rows := resetRows(t, client); len(rows) != 0 {
 		t.Error("the link outlived a reset that may have saved")
 	}
-	if len(loggedOf(t, client, "password_reset")) != 0 {
-		t.Error("a reset whose outcome is unknown was logged as done")
-	}
 }
 
 // endedFor counts the session records that ended for reason.
@@ -230,9 +229,6 @@ func TestAChangeStoppedAtItsDeadlineEndsWhatTheOldPasswordStarted(t *testing.T) 
 	if rows := resetRows(t, client); len(rows) != 0 {
 		t.Error("the reset link outlived a change that may have saved")
 	}
-	if len(loggedOf(t, client, "password_changed")) != 0 {
-		t.Error("a change whose outcome is unknown was logged as done")
-	}
 }
 
 // Where the transaction holding the user's row takes the action's write
@@ -303,5 +299,53 @@ func TestWhatTheOldPasswordStartsAfterAResetStoppedEarlyGoesOnceTheWriteLands(t 
 	}
 	if open, _ := db.Table("keyring_sessions").WhereNull("revoked_at").Count(client.Context()); open != 0 {
 		t.Errorf("%d sessions are still open", open)
+	}
+}
+
+// A reset or change stopped early is said as one whose outcome is unknown:
+// logged as password_outcome_unknown and emailed. Once the password turns
+// out to have changed, it's said as a reset, once.
+func TestAResetStoppedEarlyIsSaidAsUnknownAndThenAsAResetOnceItLands(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land})
+	fake := mailtest.New(client)
+	createUser(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+
+	unknown := loggedOf(t, client, "password_outcome_unknown")
+	if len(unknown) != 1 || metaOf(unknown[0]) != `{"via":"reset"}` {
+		t.Errorf("the log has %+v", unknown)
+	}
+	if subjects := subjectsTo(fake, "taylor@example.test"); !slices.Equal(subjects, []string{"Your password may have been changed"}) {
+		t.Errorf("the user was sent %v", subjects)
+	}
+	if len(loggedOf(t, client, "password_reset")) != 0 {
+		t.Error("a reset whose outcome is unknown was logged as done")
+	}
+
+	late := signedInBrowser(t, client, "Browser 2")
+	landLate(t, client, land)
+	signedIn(t, late)
+	signedInWith(t, client, "Browser 3", fresh)
+
+	if reset := loggedOf(t, client, "password_reset"); len(reset) != 1 {
+		t.Errorf("the reset that landed was logged %d times, want once", len(reset))
+	}
+	if subjects := subjectsTo(fake, "taylor@example.test"); !slices.Equal(subjects, []string{"Your password may have been changed", "Your password was changed"}) {
+		t.Errorf("the user was sent %v", subjects)
+	}
+}
+
+// signedInWith signs a new browser in with the password, and checks it's
+// signed in.
+func signedInWith(t *testing.T, client *laraveltest.Client, agent, chosen string) {
+	t.Helper()
+
+	b := browser(client, agent)
+	signIn(b, "taylor@example.test", chosen).AssertOK()
+	if !signedIn(t, b) {
+		t.Errorf("%s isn't signed in", agent)
 	}
 }

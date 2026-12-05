@@ -8,6 +8,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
+	"go.laravel.com/event"
 )
 
 // A password the application's action may still save after Keyring has
@@ -72,6 +73,7 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 	}
 
 	var via unsettledVia
+	var saved *U
 	err = holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
 		mark, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
 		if err != nil || !found {
@@ -84,7 +86,7 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 		if err := cache.Forget(ctx, unsettledKey(owner)); err != nil {
 			return err
 		}
-		via = mark.Via
+		via, saved = mark.Via, stored
 
 		// This request's session ends too: it may be one signed in with the
 		// old password.
@@ -102,6 +104,18 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 
 		return nil
 	})
+	if err != nil || via == "" {
+		return "", err
+	}
+
+	// The password did change: said as the flow that changed it would
+	// have, so its email, log entry and the application's listeners run,
+	// once.
+	if via == viaReset {
+		err = event.Dispatch(ctx, PasswordReset[U]{User: saved})
+	} else {
+		err = event.Dispatch(ctx, PasswordChanged[U]{User: saved})
+	}
 
 	return via, err
 }

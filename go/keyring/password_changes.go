@@ -360,6 +360,17 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 		laravel.Report(r, unreadable)
 	}
 	if written != nil {
+		// Said once what follows has run.
+		if stopped {
+			defer func() {
+				ctx, cancel := detached(r)
+				defer cancel()
+				if also := event.Dispatch(ctx, PasswordOutcomeUnknown[U]{User: stored, Via: string(viaChange)}); also != nil {
+					laravel.Report(ctx, also)
+				}
+			}()
+		}
+
 		// An action that saved and then failed, as something run after its
 		// write can: whoever knew the old password doesn't keep what they
 		// did with it, and this session carries on under the new one.

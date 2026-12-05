@@ -37,9 +37,11 @@ import (
 
 // notificationTypes are every notification the PHP package sends, the
 // security notices first, then the emails a flow needs, as its
-// ManagesNotifications::NOTIFICATIONS lists them.
+// ManagesNotifications::NOTIFICATIONS lists them, and
+// password_outcome_unknown, which only the ports send: the PHP package has
+// no deadline to stop a password action at.
 var notificationTypes = []string{
-	"new_device", "password_changed", "authenticator_added", "authenticator_removed",
+	"new_device", "password_changed", "password_outcome_unknown", "authenticator_added", "authenticator_removed",
 	"second_factor_failed", "recovery_code_used", "recovery_codes_generated", "suspicious_activity",
 	"clone_suspected", "account_locked", "email_changed", "email_change_reverted",
 	"verification_code", "confirm_email_change", "email_change_notice", "email_address_in_use",
@@ -95,6 +97,11 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		subject:  "Your password was changed",
 		intro:    "The password for your account was just changed.",
 		ifNotYou: noticeIfNotYou,
+	},
+	"password_outcome_unknown": {
+		subject:  "Your password may have been changed",
+		intro:    "A change to the password for your account may have gone through, so your other sessions were signed out.",
+		ifNotYou: "If this wasn't you, reset your password and check your sign-in methods straight away.",
 	},
 	"authenticator_removed": {
 		subject:  "A sign-in method was removed",
@@ -495,6 +502,15 @@ func (k *Keyring[U]) noticedPasswordChange(ctx context.Context, e PasswordChange
 // mailbox, and it's told even if nobody verified it before.
 func (k *Keyring[U]) noticedPasswordReset(ctx context.Context, e PasswordReset[U]) error {
 	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: true})
+
+	return nil
+}
+
+// noticedPasswordOutcome tells the user a reset or change of their password
+// may have gone through. One from a reset goes to an address that isn't
+// verified too, as the reset's own notice does: the link went there.
+func (k *Keyring[U]) noticedPasswordOutcome(ctx context.Context, e PasswordOutcomeUnknown[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_outcome_unknown", addressProven: e.Via == string(viaReset)})
 
 	return nil
 }
