@@ -471,6 +471,8 @@ where
                 crate::http::refuse_while_impersonating(request).ok()
             },
         );
+        // Why Keyring refused, in the JSON of its refusals.
+        crate::http::render_reasons(app.errors());
         // Known by their keys from here on, wherever a factor is read. One
         // that's refused stops the application booting, with the reason.
         for factor in &self.codes {

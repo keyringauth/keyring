@@ -3,8 +3,11 @@ package keyring_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +15,8 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 
 	keyring "keyringauth.com/go"
 )
@@ -69,6 +74,7 @@ func TestTheSixthAttemptInAMinuteIsRefusedEvenWithTheRightPassword(t *testing.T)
 	signIn(b, "taylor@example.test", password).
 		AssertStatus(429).
 		AssertExactJSON(map[string]any{
+			"reason":  "throttled",
 			"message": "Too many login attempts. Please try again in 60 seconds.",
 			"errors":  map[string]any{"email": []any{"Too many login attempts. Please try again in 60 seconds."}},
 		})
@@ -611,4 +617,117 @@ func TestAHeldNameNobodyHasIsRefusedWithoutLookingAtThePassword(t *testing.T) {
 	if failed != 3 || lockouts != 1 {
 		t.Errorf("FactorFailed %d and Lockout %d times, want 3 and 1", failed, lockouts)
 	}
+}
+
+// fromFlyClientIP reads the visitor's address from the header Fly sets,
+// as an application whose proxies Laravel for Go can't trust that way does.
+func fromFlyClientIP(cfg *keyring.Config) {
+	cfg.ClientIP = func(r *web.Request) string { return r.Header.Get("Fly-Client-IP") }
+}
+
+func TestTheLimitForAnAddressGoesByTheClientIPTheApplicationWorksOut(t *testing.T) {
+	client := newApp(t, quick(tight, fromFlyClientIP))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	from := func(ip string) *laraveltest.Client {
+		return browser(client, "Browser 1").WithHeader("Fly-Client-IP", ip)
+	}
+
+	for range 3 {
+		signIn(from("198.51.100.7"), "taylor@example.test", wrong).AssertStatus(422)
+	}
+
+	signIn(from("198.51.100.7"), "taylor@example.test", wrong).AssertStatus(429)
+	signIn(from("203.0.113.9"), "taylor@example.test", wrong).AssertStatus(422)
+}
+
+func TestAClientIPThatIsntAnAddressFallsBackToTheRequests(t *testing.T) {
+	client := newApp(t, quick(tight, fromFlyClientIP, func(cfg *keyring.Config) {
+		// Out of the way, so every 429 is the address's limit.
+		cfg.Limits.Consecutive = 100
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	from := func(header string) *laraveltest.Client {
+		return browser(client, "Browser 1").WithHeader("Fly-Client-IP", header)
+	}
+
+	// Junk that differs each time is still one address, the request's,
+	// which the fourth is over the limit of. An address with a zone is
+	// junk too: the zone is whatever the client wrote.
+	junk := []string{
+		"not an address", "1.2.3.4, 5.6.7.8", "999.1.1.1",
+		"<script>", "::1%<script>", "fe80::1%" + strings.Repeat("a", 5000),
+	}
+	for i, header := range junk {
+		want := 422
+		if i >= 3 {
+			want = 429
+		}
+		signIn(from(header), "taylor@example.test", wrong).AssertStatus(want)
+	}
+
+	for _, row := range events(t, client) {
+		if ip, err := netip.ParseAddr(text(row.IP)); err != nil || ip.Zone() != "" {
+			t.Errorf("the %s entry kept %.60q, want the request's address", row.Type, text(row.IP))
+		}
+	}
+}
+
+func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
+	readingWhy := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Errors.Render = func(r *web.Request, err error) *web.Response {
+			if _, ok := errors.AsType[*web.InputError](err); !ok {
+				return nil
+			}
+
+			return web.JSON(map[string]any{"why": keyring.RefusalReasonOf(err)}).WithStatus(http.StatusUnprocessableEntity)
+		}
+	})
+	// A form that doesn't ask for JSON gets a lockout back as errors on
+	// the form, and the renderer still reads why.
+	form := func(b *laraveltest.Client) *laraveltest.Client {
+		return b.WithHeader("Accept", "text/html")
+	}
+	formSignIn := func(b *laraveltest.Client, email, pass string) *webtest.Response {
+		return form(b).Post("/login", url.Values{"email": {email}, "password": {pass}})
+	}
+
+	// Each its own app, as two apps at once wait on each other's
+	// transactions on PostgreSQL.
+	t.Run("a refusal and a throttle", func(t *testing.T) {
+		client := newApp(t, quick(), readingWhy)
+		client.FreezeSecond()
+		createUser(t, client, "taylor@example.test")
+
+		signIn(browser(client, "Browser 1"), "taylor@example.test", wrong).AssertStatus(422).AssertExactJSON(map[string]any{"why": "invalid_credentials"})
+		browser(client, "Browser 1").PostJSON("/login", map[string]any{}).AssertStatus(422).AssertExactJSON(map[string]any{"why": ""})
+
+		for range 4 {
+			formSignIn(browser(client, "Browser 2"), "taylor@example.test", wrong).AssertExactJSON(map[string]any{"why": "invalid_credentials"})
+		}
+		formSignIn(browser(client, "Browser 2"), "taylor@example.test", password).AssertExactJSON(map[string]any{"why": "throttled"})
+	})
+
+	t.Run("lockouts", func(t *testing.T) {
+		client := newApp(t, quick(func(cfg *keyring.Config) {
+			cfg.Limits.PerIP = 0
+			cfg.Limits.PerAccount = 100
+			cfg.Limits.Consecutive = 3
+		}), readingWhy)
+		client.FreezeSecond()
+		createUser(t, client, "taylor@example.test")
+		for range 3 {
+			formSignIn(browser(client, "Browser 1"), "taylor@example.test", wrong).AssertExactJSON(map[string]any{"why": "invalid_credentials"})
+		}
+		formSignIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertExactJSON(map[string]any{"why": "account_locked"})
+
+		userWithApp(t, client, "abigail@example.test")
+		b := browser(client, "Browser 2")
+		passwordStep(t, b, "abigail@example.test")
+		for range 3 {
+			form(b).Post("/login/challenge/totp", url.Values{"code": {"000000"}}).AssertExactJSON(map[string]any{"why": "invalid_proof"})
+		}
+		form(b).Post("/login/challenge/totp", url.Values{"code": {code(client, 0)}}).AssertExactJSON(map[string]any{"why": "factor_locked"})
+	})
 }

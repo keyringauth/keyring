@@ -303,7 +303,7 @@ func (k *Keyring[U]) signInWithPasskey(r *web.Request) (*web.Response, error) {
 	if result.refused != nil {
 		box.wait()
 
-		return nil, k.refusedOn(r, "passkey", "credential", *result.refused, authFailed)
+		return nil, k.refusedOn(r, "passkey", "credential", *result.refused, ReasonInvalidCredentials, authFailed)
 	}
 
 	return k.finishSignIn(r, result, asked)
@@ -323,7 +323,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 	// Only the address's limit counts a passkey alone, as the PHP package's
 	// Throttle::limitsFor() for an attempt that doesn't know its account
 	// yet: nothing is ever refused for the account here.
-	limits := ipLimits(factor, r.IP(), k.config.Limits)
+	limits := ipLimits(factor, clientIP(r), k.config.Limits)
 
 	// Who the key is, once it names someone who can be loaded, and whether
 	// it answered with a count that didn't go up. A failure before then is

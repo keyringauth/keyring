@@ -456,7 +456,7 @@ func (k *Keyring[U]) sendVerification(r *web.Request) *web.Response {
 	if wait != nil {
 		// Throttle::exception()'s countdown, however long is left: there's
 		// no lock here for anything else to end.
-		return web.Fail(throttledOn(r, k.config.Email, countdownMessage(*wait)))
+		return web.Fail(throttledOn(r, k.config.Email, ReasonThrottled, countdownMessage(*wait)))
 	}
 
 	// Sent off the request's goroutine, never waited on for the answer, as

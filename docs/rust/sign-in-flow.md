@@ -293,7 +293,27 @@ config.section_mut::<KeyringConfig>().responses.respond_with(|request, response|
 });
 ```
 
-A refused sign in or step-up is Laravel for Rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with its `Errors::render`. A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back with the errors and the input, whatever status a JSON client gets, a lockout's `429` included.
+A refused sign in or step-up is Laravel for Rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with its `Errors::render`, which comes ahead of Keyring's own renderer. That renderer adds the PHP package's [`reason`](../headless.md#why-a-request-was-refused) to the JSON of each refusal Keyring decided, and of a rate limiter's `429` on its routes, so a renderer of your own leaves it out unless it adds it. `laravel_keyring::http::refusal_reason(&error)` gives it, a `RefusalReason` whose `as_str()` is what the JSON says, or `None` for ordinary validation:
+
+```rust
+use laravel::http::Json;
+use laravel::validation::InvalidInput;
+use laravel_keyring::http::{RefusalReason, refusal_reason};
+use serde_json::json;
+
+errors.render(|error: &InvalidInput, request, status| {
+    // A browser's form gets its errors back as Laravel for Rust gives them.
+    if !request.expects_json() {
+        return None;
+    }
+
+    let reason = refusal_reason(&error).map(RefusalReason::as_str);
+
+    Some((status, Json(json!({ "message": error.to_string(), "errors": error, "reason": reason }))))
+});
+```
+
+A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back with the errors and the input, whatever status a JSON client gets, a lockout's `429` included.
 
 ### Status Responses
 

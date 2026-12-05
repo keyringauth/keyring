@@ -188,10 +188,11 @@ func TestASessionWhoseRecordIsGoneIsSignedOutNotStartedOver(t *testing.T) {
 func TestAnotherUsersRecordIsSignedOut(t *testing.T) {
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
+	other := createUser(t, client, "other@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	record := sessionRows(t, client)[0].ID
 
-	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": "999"}); err != nil {
+	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": strconv.FormatInt(other, 10)}); err != nil {
 		t.Fatal(err)
 	}
 

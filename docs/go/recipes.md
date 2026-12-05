@@ -168,7 +168,7 @@ cfg.LinkRoot = func(ctx context.Context) string {
 
 ## Storing Less About Requests
 
-Not available yet: there's no `recordIpsUsing()`, so the log, the emails, the sessions and the devices keep `r.IP()`. See [What's Stored](security-log-and-emails.md#whats-stored).
+Not available yet: there's no `recordIpsUsing()`, so the log, the emails, the sessions and the devices keep `r.IP()`, or what `ClientIP` gives. See [What's Stored](security-log-and-emails.md#whats-stored).
 
 ## Accounts an Admin Approves
 

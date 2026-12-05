@@ -149,6 +149,23 @@ laravel::Application::configure().with_middleware(|middleware, _| {
 
 `trust_proxies` panics on a value that isn't an IP address or network. For a list read from the environment, use `try_trust_proxies`.
 
+`trust_proxies` reads `X-Forwarded-For`. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP` or Cloudflare's `CF-Connecting-IP`, needs `client_ip_using`, a plain function of the request that returns the address Keyring goes by everywhere: the limits keyed by address, the security log, the emails, the sessions and the devices:
+
+```rust
+use std::net::IpAddr;
+
+config.section_mut::<laravel_keyring::KeyringConfig>().client_ip_using = Some(|request| {
+    request
+        .header("fly-client-ip")
+        .and_then(|ip| ip.parse::<IpAddr>().ok())
+        .unwrap_or_else(|| request.ip())
+});
+```
+
+Only read a header your host sets on every request, replacing any a client sent. Whoever can set it chooses their address: they get a fresh per-IP limit with each one, and write what they like as the address in the security log, the sessions list, the devices and the emails. Cloudflare's `CF-Connecting-IP` is only safe to read when your origin accepts requests from Cloudflare's addresses alone, so check the peer, `request.ip()`, is one of them before believing it. The function runs on every request Keyring reads an address on, so one that panics breaks them all: fall back to `request.ip()` rather than unwrap.
+
+`laravel_keyring::client_ip(&request)` gives the address Keyring goes by, for your own limits. The PHP package has no such setting, since a PHP application has Laravel's trusted proxies read the header instead (see its [Trusted Proxies](../security.md#trusted-proxies)). See [Differences From PHP](differences.md#what-laravel-for-rust-would-need).
+
 ### Secure Cookies
 
 Set `SESSION_SECURE_COOKIE=true` and an `https://` `APP_URL` in production. Keyring's cookies are `Secure` and `__Host-` or `__Secure-` prefixed over HTTPS, as in the PHP package. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
@@ -216,7 +233,7 @@ Not available, as in the PHP package, for the reasons its [docs](../security.md#
 
 ## What a Request Costs
 
-As in the PHP package's [table](../security.md#what-a-request-costs): bcrypt on a sign in, a reset and a password change, Have I Been Pwned on a new password in production and with `BreachedPassword`, and an identity provider's endpoints on single sign-on, each behind a rate limit. The account-locked email is sent in the background, off the refused sign in's answer.
+As in the PHP package's [table](../security.md#what-a-request-costs): bcrypt on a sign in, a reset and a password change, Have I Been Pwned on a new password in production and with `BreachedPassword`, and an identity provider's endpoints on single sign-on, each behind a rate limit. The password actions run with a deadline inside the user's lock, and the breach checks fit within it. The account-locked email is sent in the background, off the refused sign in's answer.
 
 ## Standards
 

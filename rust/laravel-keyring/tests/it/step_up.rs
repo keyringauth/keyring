@@ -424,6 +424,7 @@ async fn a_confirm_that_expired_starts_over_on_the_confirm_page(
         "errors": { "password": ["Your sign in timed out. Please start again."] },
         "page": "confirm",
         "redirect": laravel::url::to("/confirm"),
+        "reason": "expired",
     }));
 
     Ok(())

@@ -61,7 +61,7 @@ describe('email verification', () => {
 
     const limited = await browser.post('/email/verification-notification')
     expect(limited.status).toBe(429)
-    expect(limited.body).toEqual({ message: expect.any(String) })
+    expect(limited.body).toEqual({ message: expect.any(String), reason: 'throttled' })
 
     expect((await securityLog(user)).find(event => event.type === 'rate_limited')).toMatchObject({
       severity: 'warning',

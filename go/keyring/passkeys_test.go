@@ -645,6 +645,7 @@ func TestThePerIPLimitRefusesAPasskeyAloneBeforeItsOptionsAreTaken(t *testing.T)
 	options := loginOptions(t, b)
 	signInWithPasskey(b, key.assert(t, options)).AssertStatus(429).
 		AssertExactJSON(map[string]any{
+			"reason":  "throttled",
 			"message": "Too many login attempts. Please try again in 60 seconds.",
 			"errors":  map[string]any{"credential": []any{"Too many login attempts. Please try again in 60 seconds."}},
 		})

@@ -173,7 +173,7 @@ A change that can no longer apply, because an address has moved or the new one i
 
 | Field | |
 |---|---|
-| `current_password` | Required when the user has a password. Keyring checks it itself with the `Keyring\Rules\CurrentPassword` rule, whatever your action does (OWASP ASVS 5.0.0, 6.2.3). A passkey or code proves who's signed in, not that they know the password. |
+| `current_password` | Required when the user has a password. Keyring checks it itself with the `Keyring\Rules\CurrentPassword` rule, whatever your action does (OWASP ASVS 5.0.0, 6.2.3). A passkey or code proves who's signed in, not that they know the password. A wrong one is a `422` on it with the [`reason`](headless.md#why-a-request-was-refused) `invalid_proof`. |
 | `password`, `password_confirmation` | The new password, checked against the [password rules](#password-rules) by the published action. |
 | `sign_out_others` | Optional boolean, `true` by default. |
 

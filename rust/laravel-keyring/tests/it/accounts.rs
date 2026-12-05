@@ -11,8 +11,8 @@ use laravel::testing::prelude::*;
 
 use self::support::{Browser, PASSWORD, User, Users, user};
 
-const EMAIL: &str = "taylor@example.test";
-const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
+pub(crate) const EMAIL: &str = "taylor@example.test";
+pub(crate) const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
 
 /// A reset token, and its hash as the PHP package's broker stores it:
 /// `password_hash()` with bcrypt, made by PHP.
@@ -41,7 +41,7 @@ fn revealing() -> Application {
 
 /// Store a reset link for the address as the PHP side does, made `ago`
 /// seconds before now.
-async fn php_reset_link(email: &str, ago: i64) -> laravel::Result<()> {
+pub(crate) async fn php_reset_link(email: &str, ago: i64) -> laravel::Result<()> {
     // As a civil time, which binds as the column's own type on every
     // database, and as `Y-m-d H:i:s` on SQLite.
     let made = laravel::time::tz::Offset::UTC.to_datetime(
@@ -58,7 +58,7 @@ async fn php_reset_link(email: &str, ago: i64) -> laravel::Result<()> {
     Ok(())
 }
 
-fn reset_form(password: &str) -> serde_json::Value {
+pub(crate) fn reset_form(password: &str) -> serde_json::Value {
     json!({ "token": TOKEN, "email": EMAIL, "password": password, "password_confirmation": password })
 }
 
@@ -313,6 +313,42 @@ async fn the_current_password_again_is_refused_before_anything_changes(
     assert_eq!(the_user().await?.password, Some(before));
     assert!(browser.signed_in().await);
     assert!(elsewhere.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn a_wrong_current_password_is_an_invalid_proof(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // As a wrong password to add a sign-in method is.
+    browser
+        .put(
+            "/user/password",
+            change_form("not the password", "a much longer passphrase"),
+        )
+        .await
+        .assert_unprocessable()
+        .assert_exact_json(json!({
+            "message": "The password is incorrect.",
+            "errors": { "current_password": ["The password is incorrect."] },
+            "reason": "invalid_proof",
+        }));
+    // One not sent is field validation, which says nothing of why.
+    browser
+        .put(
+            "/user/password",
+            json!({ "password": "a much longer passphrase", "password_confirmation": "a much longer passphrase" }),
+        )
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.current_password.0",
+            "The current password field is required.",
+        )
+        .assert_json_missing_path("reason");
 
     Ok(())
 }

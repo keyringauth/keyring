@@ -89,7 +89,7 @@ describe('ML-DSA passkeys', () => {
     const answer = await browser.post('/login/passkey', { credential })
 
     expect(answer.status).toBe(422)
-    expect(answer.body).toEqual({ message: expect.any(String), errors: { credential: [expect.any(String)] } })
+    expect(answer.body).toEqual({ message: expect.any(String), errors: { credential: [expect.any(String)] }, reason: 'invalid_credentials' })
     expect(await signedIn(browser)).toBe(false)
   })
 })

@@ -161,6 +161,7 @@ func TestAWrongPasswordAndANameNobodyHasGetTheSameAnswerAfterTheSameWait(t *test
 		t.Errorf("a wrong password answers %s, and a name nobody has %s", wrongPassword.Body, nobody.Body)
 	}
 	nobody.AssertExactJSON(map[string]any{
+		"reason":  "invalid_credentials",
 		"message": "These credentials do not match our records.",
 		"errors":  map[string]any{"email": []any{"These credentials do not match our records."}},
 	})

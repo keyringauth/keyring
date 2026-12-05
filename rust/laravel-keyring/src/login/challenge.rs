@@ -773,7 +773,7 @@ where
             factor,
             aimed: candidates.first().map(|candidate| candidate.id.as_str()),
             input,
-            ip: request.ip(),
+            ip: config.client_ip(request),
             encrypter: request.encrypter()?,
             known,
             identity: None,
@@ -796,10 +796,7 @@ where
                 .cloned())
         }
         Answered::Failed => Ok(None),
-        Answered::Refused(refusal) => Err(crate::http::invalid(
-            refusal.status(),
-            InvalidInput::new().with(field, refusal.message()),
-        )),
+        Answered::Refused(refusal) => Err(crate::http::refused(field, &refusal)),
     }
 }
 
