@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,10 +34,22 @@ import (
 // the keys again, but only once a minute for each provider: a stranger
 // making up key IDs can't have Keyring ask the provider for its keys with
 // every request they send.
+//
+// A document or key set that couldn't be read isn't asked for again for
+// ssoFailureFor, so while a provider is down, or has stopped answering,
+// each request that needs it (a stranger's notification, say) fails at
+// once rather than making a request of its own.
 
 // refetchKeysEvery is how often a provider's keys may be read again past
 // the cache, the PHP package's Metadata::REFETCH_EVERY.
 const refetchKeysEvery = 60 * time.Second
+
+// ssoFailureFor is how long a document or key set that couldn't be read is
+// left before it's asked for again, the PHP package's
+// Metadata::FAILURE_FOR: long enough that a provider that's down isn't
+// asked with every request, and short enough that it's read again soon
+// after it's back.
+const ssoFailureFor = 30 * time.Second
 
 // ssoBodyLimit is the most of a provider's answer Keyring reads, 1 MiB: a
 // discovery document, a key set or a token response is a few kilobytes, so
@@ -277,6 +290,10 @@ func (s SSO) cacheGet(ctx context.Context, key string) (string, bool, error) {
 }
 
 func (s SSO) cachePut(ctx context.Context, key, value string, ttl time.Duration) error {
+	return s.cachePutValue(ctx, key, value, ttl)
+}
+
+func (s SSO) cachePutValue(ctx context.Context, key string, value any, ttl time.Duration) error {
 	if store := s.ssoCache(ctx); store != nil {
 		return store.Put(ctx, key, value, ttl)
 	}
@@ -310,11 +327,17 @@ func (s SSO) discover(ctx context.Context, url string, check func(document map[s
 		}
 	}
 
-	raw, document, err := s.fetch(ctx, url)
+	var raw string
+	var document map[string]any
+	err := s.unlessFailed(ctx, url, func() (err error) {
+		raw, document, err = s.fetch(ctx, url)
+		if err != nil {
+			return err
+		}
+
+		return check(document)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if err := check(document); err != nil {
 		return nil, err
 	}
 
@@ -329,7 +352,7 @@ func (s SSO) keys(ctx context.Context, url string) ([]map[string]any, error) {
 		}
 	}
 
-	raw, keys, err := s.fetchKeys(ctx, url)
+	raw, keys, err := s.fetchKeysUnlessFailed(ctx, url)
 	if err != nil {
 		return nil, err
 	}
@@ -345,12 +368,51 @@ func (s SSO) refreshKeys(ctx context.Context, url string) ([]map[string]any, err
 		return nil, err
 	}
 
-	raw, keys, err := s.fetchKeys(ctx, url)
+	raw, keys, err := s.fetchKeysUnlessFailed(ctx, url)
 	if err != nil {
 		return nil, err
 	}
 
 	return keys, s.cachePut(ctx, keysKey(url), raw, s.CacheFor)
+}
+
+// fetchKeysUnlessFailed is fetchKeys, unless reading the URL failed in the
+// last ssoFailureFor.
+func (s SSO) fetchKeysUnlessFailed(ctx context.Context, url string) (raw string, keys []map[string]any, err error) {
+	err = s.unlessFailed(ctx, url, func() (err error) {
+		raw, keys, err = s.fetchKeys(ctx, url)
+
+		return err
+	})
+
+	return raw, keys, err
+}
+
+// unlessFailed runs read, unless reading the URL failed as unavailable in
+// the last ssoFailureFor, which is remembered, so it isn't tried again
+// until then. It's remembered as a key that's there or not, whatever its
+// value, as the PHP package remembers it, so the packages read each
+// other's in a shared store.
+func (s SSO) unlessFailed(ctx context.Context, url string, read func() error) error {
+	key := "keyring:sso:failed:" + sha256Hex(url)
+	var failed bool
+	if store := s.ssoCache(ctx); store != nil {
+		failed, _ = store.Has(ctx, key)
+	} else {
+		failed, _ = cache.Has(ctx, key)
+	}
+	if failed {
+		return ssoFailed(SSOUnavailable, "["+url+"] could not be read in the last "+strconv.Itoa(int(ssoFailureFor.Seconds()))+" seconds, so it isn't asked for again yet.")
+	}
+
+	err := read()
+	if unavailable, ok := errors.AsType[*SSOFailed](err); ok && unavailable.Reason == SSOUnavailable {
+		if err := s.cachePutValue(ctx, key, true, ssoFailureFor); err != nil {
+			laravel.Report(ctx, err)
+		}
+	}
+
+	return err
 }
 
 func keysKey(url string) string {

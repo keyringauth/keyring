@@ -11,6 +11,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
@@ -492,6 +493,30 @@ func TestAppleNotifications(t *testing.T) {
 
 		if len(*notified) != 0 {
 			t.Errorf("notified %v", *notified)
+		}
+	})
+	t.Run("asking Apple once while it can't be read, however many notifications come", func(t *testing.T) {
+		client, apple, _, notified := setUp(t)
+		client.FreezeSecond()
+		if err := cache.Flush(client.Context()); err != nil {
+			t.Fatal(err)
+		}
+		apple.Down()
+		asked := func() int { return apple.DiscoveryFetches() + apple.KeyFetches() }
+
+		for range 3 {
+			notify(client, apple.Notification(keyring.NotificationConsentRevoked, nil, nil)).AssertStatus(http.StatusServiceUnavailable)
+		}
+		if asked() != 1 {
+			t.Errorf("asked %d times", asked())
+		}
+
+		// Half a minute on, it's asked again.
+		client.Travel(31 * time.Second)
+		defer client.TravelBack()
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, nil, nil)).AssertStatus(http.StatusServiceUnavailable)
+		if asked() != 2 || len(*notified) != 0 {
+			t.Errorf("asked %d times, notified %v", asked(), *notified)
 		}
 	})
 	t.Run("answering 503 to one naming a key Apple's keys were read for in the last minute, so Apple sends it again", func(t *testing.T) {
