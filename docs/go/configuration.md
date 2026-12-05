@@ -160,7 +160,7 @@ Keyring renders its [pages](sign-in-flow.md#pages) as the Inertia components `au
 | `WebAuthn.Timeout` | 60 seconds | |
 | `WebAuthn.LoginOptionsFor` | 5 minutes | How long the options for a passkey sign in are kept for the answer, never less than the timeout. |
 | `WebAuthn.RequireUserVerification` | `true` | Whether a passkey on the challenge page has to verify the user. Signing in with a passkey alone always asks for it. |
-| `WebAuthn.Algorithms` | `ES256`, `EdDSA` | The signatures keys may use, in order. `RS256` is taken when listed. Any other name stops `Register`. |
+| `WebAuthn.Algorithms` | `ES256`, `EdDSA` | The signatures keys may use, in order. `RS256`, `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` are taken when listed, ML-DSA except in a `GOFIPS140=v1.0.0` build (or `certified`, which selects v1.0.0 as of Go 1.27), where a list of only ML-DSA stops `Register`. Any other name stops `Register`. See [Signature Algorithms](passkeys.md#signature-algorithms). |
 | `WebAuthn.MinimumRSABits` | 2048 | The shortest RSA key `RS256` takes, never under 2048. |
 
 Attestation, security keys, more key factors, `attestation_roots` and your own `TrustsAuthenticators` aren't ported yet. Keyring takes `none` attestation alone. See [Passkeys & Security Keys](passkeys.md) and [Differences From PHP](differences.md#passkeys-and-attestation).
@@ -297,6 +297,7 @@ The signals and the response are code: `RiskSignals()` adds signals, as `Keyring
 | `Notifications.Mail`, `Notifications.AccountMail` | `nil` | Your own security emails, and your own registration, verification and reset emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `SupportContact` | Empty | Where to get help, which every security email ends with. |
 | `LinkRoot` | `APP_URL` | Where the links in Keyring's emails start, as `Keyring::linkRootUsing()`: a `func(ctx context.Context) string`. |
+| `ClientIP` | `nil` | The visitor's address, for an application that works it out itself, such as from a header its host sets: a `func(r *web.Request) string`. Every limit keyed by address, the log, the emails, the sessions and the devices go by it. `nil`, or an answer that isn't an IP address or has an IPv6 zone, takes `r.IP()`. See [Trusted Proxies](security.md#trusted-proxies). |
 
 There's no `security_log.channel`, `security_log.unlisted` or `recordIpsUsing` yet. See [Security Log & Emails](security-log-and-emails.md).
 

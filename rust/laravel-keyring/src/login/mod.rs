@@ -15,6 +15,7 @@ pub(crate) mod challenge;
 pub(crate) mod factor;
 pub(crate) mod key_factors;
 pub(crate) mod keyring;
+pub(crate) mod ml_dsa;
 pub(crate) mod passkeys;
 pub mod recovery;
 pub(crate) mod registration;
@@ -166,6 +167,16 @@ impl Refusal {
         match self {
             Self::Credentials => 422,
             Self::Throttled(_) | Self::Locked | Self::FactorLocked => 429,
+        }
+    }
+
+    /// Why, as its JSON says.
+    pub(crate) fn reason(&self) -> crate::http::RefusalReason {
+        match self {
+            Self::Credentials => crate::http::RefusalReason::InvalidCredentials,
+            Self::Throttled(_) => crate::http::RefusalReason::Throttled,
+            Self::Locked => crate::http::RefusalReason::AccountLocked,
+            Self::FactorLocked => crate::http::RefusalReason::FactorLocked,
         }
     }
 
@@ -508,12 +519,14 @@ pub(crate) async fn known_browser(
 /// The refusal for a user with an authenticator of a factor Keyring can't
 /// check: a 422 on `field`, as the PHP package's `unavailable` message.
 pub(crate) fn unavailable(field: &str) -> laravel::Error {
-    laravel::validation::InvalidInput::new()
-        .with(
+    crate::http::refusal_because(
+        crate::http::RefusalReason::Unavailable,
+        422,
+        laravel::validation::InvalidInput::new().with(
             field,
             "Your account needs a sign-in method that isn't set up. Please contact support.",
-        )
-        .into()
+        ),
+    )
 }
 
 /// The time as the tables keep it: whole seconds since the epoch.
@@ -608,9 +621,10 @@ where
     // As the PHP package's `SignIn::complete()`: someone who may not sign in
     // here, whatever they proved, is refused as a wrong password would be.
     if !crate::verification::allows_sign_in(user, Some(session)).await? {
-        return Err(laravel::validation::InvalidInput::new()
-            .with(&config.username, Refusal::Credentials.message())
-            .into());
+        return Err(crate::http::refused(
+            &config.username,
+            &Refusal::Credentials,
+        ));
     }
 
     let previous = session.get::<String>(sessions::KEY);
@@ -697,9 +711,10 @@ where
             distrusted?;
             signed_out?;
 
-            return Err(laravel::validation::InvalidInput::new()
-                .with(&config.username, Refusal::Credentials.message())
-                .into());
+            return Err(crate::http::refused(
+                &config.username,
+                &Refusal::Credentials,
+            ));
         }
         Ok((device, _, false)) => device,
         Err(error) => {

@@ -6,6 +6,7 @@
 - [Relying Party and Origins](#relying-party-and-origins)
 - [Signature Algorithms](#signature-algorithms)
     - [RS256 and Windows Hello](#rs256-and-windows-hello)
+    - [ML-DSA (Post-Quantum)](#ml-dsa-post-quantum)
 - [Attestation and AAGUIDs](#attestation-and-aaguids)
     - [Requiring Attestation](#requiring-attestation)
     - [Attestation and AAL3](#attestation-and-aal3)
@@ -99,6 +100,7 @@ WebAuthn only works on `https` and `localhost`, so in development `APP_URL` must
 | `ES256` | ECDSA with P-256 and SHA-256 | Nearly every authenticator supports it. |
 | `EdDSA` | Ed25519 | Only offered when PHP's `sodium` extension is loaded. |
 | `RS256` | RSASSA-PKCS1-v1_5 with SHA-256 | Off by default. See below. |
+| `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | ML-DSA (FIPS 204), post-quantum | Off by default. Only offered when PHP's OpenSSL is 3.5 or newer. See below. |
 
 Keyring only offers and accepts these. A new key signing with another algorithm is refused, and so is a stored key whose algorithm you've since removed, which can lock its owner out. Check what your users have before you remove one. An empty list, or an unknown name, throws.
 
@@ -118,6 +120,20 @@ With RS256 on, Keyring refuses RSA keys under `minimum_rsa_bits` when a key is a
 
 > [!WARNING]
 > Raising `minimum_rsa_bits` to 3072 would give RSA the 128 bits ASVS asks for, but Windows Hello's RSA keys are 2048 bits. That refuses the keys RS256 was enabled for. If you want 128 bits throughout, leave RS256 off.
+
+### ML-DSA (Post-Quantum)
+
+ML-DSA is the signature NIST standardised in FIPS 204 to resist quantum computers. Keyring checks ML-DSA-44, ML-DSA-65 and ML-DSA-87 passkeys (COSE algorithms -48, -49 and -50), using PHP's OpenSSL, which has ML-DSA from 3.5.
+
+They're off by default, since few authenticators make these keys yet. To take them, list them. Put them first if you want authenticators that can make them to prefer them:
+
+```php
+'algorithms' => ['ML-DSA-65', 'ML-DSA-44', 'ML-DSA-87', 'ES256', 'EdDSA'],
+```
+
+An authenticator picks the first algorithm in the list it supports, so keep `ES256` and `EdDSA` for everything else. If the server's OpenSSL is older than 3.5, Keyring leaves ML-DSA out, as it leaves out `EdDSA` without `sodium`. A list with nothing else throws.
+
+Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are, and one whose key type or algorithm isn't written as a CBOR integer, or whose public key isn't a byte string. See [Post-Quantum](security.md#post-quantum) for what else post-quantum protection needs.
 
 ## Attestation and AAGUIDs
 

@@ -471,7 +471,7 @@ const { pending } = await json('GET', '/user/email')
 await json('PUT', '/user/password', { current_password, password, password_confirmation })
 ```
 
-On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors) and `data` (the whole body). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
+On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), `reason` (why Keyring refused, such as `throttled` or `account_locked`, or `null`; see [Why a Request Was Refused](headless.md#why-a-request-was-refused)) and `data` (the whole body). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
 
 ## WebAuthn Helpers
 
@@ -605,7 +605,7 @@ Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no pag
 
 A failure with no field errors and nowhere to go, such as a `419` or a network error, puts its message in `error`, until the next submit.
 
-Each request resolves to an `Answer`: `ok`, `data`, `errors`, `message`, `error` (the `KeyringRequestError`, or `null`) and `to` (the `Destination`, or `null`). A request that got no answer, such as a network failure, resolves with `ok: false`, `error: null` and the reason in `message`. It doesn't reject.
+Each request resolves to an `Answer`: `ok`, `data`, `errors`, `message`, `reason` (why Keyring refused, or `null`), `error` (the `KeyringRequestError`, or `null`) and `to` (the `Destination`, or `null`). A request that got no answer, such as a network failure, resolves with `ok: false`, `error: null` and the reason in `message`. It doesn't reject.
 
 | Form member | Does |
 |---|---|

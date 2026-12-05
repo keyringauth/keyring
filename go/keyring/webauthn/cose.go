@@ -5,11 +5,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"errors"
 	"math/big"
 	"slices"
+	"sync"
 
 	"keyringauth.com/go/internal/edpoint"
 )
@@ -20,11 +22,38 @@ const (
 	ES256 int64 = -7
 	EdDSA int64 = -8
 	RS256 int64 = -257
+	// ML-DSA (FIPS 204), post-quantum, at its three security levels, as
+	// draft-ietf-cose-dilithium numbers them.
+	MLDSA44 int64 = -48
+	MLDSA65 int64 = -49
+	MLDSA87 int64 = -50
 )
 
+// IsMLDSA reports whether the COSE algorithm is ML-DSA-44, ML-DSA-65 or
+// ML-DSA-87.
+func IsMLDSA(algorithm int64) bool {
+	return algorithm == MLDSA44 || algorithm == MLDSA65 || algorithm == MLDSA87
+}
+
+// MLDSAAvailable reports whether this build can check ML-DSA signatures.
+// Go's crypto/mldsa always can, except in a build against the FIPS 140-3
+// Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0, or certified, which
+// selects it as of Go 1.27), which doesn't have ML-DSA and refuses every
+// key. Asked once, by reading a key.
+func MLDSAAvailable() bool {
+	return mlDSAAvailable()
+}
+
+var mlDSAAvailable = sync.OnceValue(func() bool {
+	params := mldsa.MLDSA44()
+	_, err := mldsa.NewPublicKey(params, make([]byte, params.PublicKeySize()))
+
+	return err == nil
+})
+
 // AlgorithmNamed is the COSE number of an algorithm the PHP package names
-// in keyring.webauthn.algorithms (ES256, EdDSA or RS256), and false for any
-// other name.
+// in keyring.webauthn.algorithms (ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65
+// or ML-DSA-87), and false for any other name.
 func AlgorithmNamed(name string) (int64, bool) {
 	switch name {
 	case "ES256":
@@ -33,6 +62,12 @@ func AlgorithmNamed(name string) (int64, bool) {
 		return EdDSA, true
 	case "RS256":
 		return RS256, true
+	case "ML-DSA-44":
+		return MLDSA44, true
+	case "ML-DSA-65":
+		return MLDSA65, true
+	case "ML-DSA-87":
+		return MLDSA87, true
 	}
 
 	return 0, false
@@ -49,6 +84,12 @@ func AlgorithmName(algorithm int64) string {
 		return "EdDSA"
 	case RS256:
 		return "RS256"
+	case MLDSA44:
+		return "ML-DSA-44"
+	case MLDSA65:
+		return "ML-DSA-65"
+	case MLDSA87:
+		return "ML-DSA-87"
 	}
 
 	return "COSE algorithm " + big.NewInt(algorithm).String()
@@ -79,6 +120,16 @@ type PublicKey struct {
 	u2f bool
 }
 
+// U2F reports whether the key was stored as a FIDO U2F key, a raw P-256
+// point, rather than a COSE key. It's read as ES256, but only signs in
+// through the appid extension, which Keyring doesn't send: without it the
+// browser signs over the relying party ID's hash, where a U2F key is
+// checked against the origin's. Registration never stores one; only an
+// import can bring one in.
+func (k PublicKey) U2F() bool {
+	return k.u2f
+}
+
 // ES256Key is a P-256 public key as COSE, from its coordinates, as an
 // authenticator registers one: its type (EC2), its algorithm (ES256), its
 // curve (P-256), then x and y.
@@ -96,8 +147,11 @@ func ES256Key(x, y []byte) []byte {
 // an ES256 key. The key has to name its algorithm, and be a key that
 // algorithm checks: an EC2 key on P-256 for ES256, an OKP key on Ed25519
 // for EdDSA (canonical, and not of small order, as libsodium takes one),
-// an RSA key of at most LongestRSAKey bits for RS256. A key
-// with any other algorithm is read, but can't check anything.
+// an RSA key of at most LongestRSAKey bits for RS256, an AKP key whose pub
+// is the FIPS 204 encoding of a key at that level (1312, 1952 or 2592
+// bytes) for ML-DSA-44, ML-DSA-65 or ML-DSA-87. A key with any other
+// algorithm, or an ML-DSA key where this build can't check ML-DSA, is
+// read, but can't check anything.
 func ParsePublicKey(cose []byte) (PublicKey, error) {
 	if len(cose) == 65 && cose[0] == 0x04 {
 		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), cose)
@@ -144,6 +198,12 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 
 		return ok && n == number
 	}
+	// A number as an integer only, not as text.
+	isInteger := func(value any, number int64) bool {
+		n, ok := value.(int64)
+
+		return ok && n == number
+	}
 	crv, _ := fields.get(-1)
 
 	switch algorithm {
@@ -180,11 +240,42 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 		exponent := int(new(big.Int).SetBytes(e).Int64())
 
 		return PublicKey{Algorithm: algorithm, key: &rsa.PublicKey{N: modulus, E: exponent}}, nil
+	case MLDSA44, MLDSA65, MLDSA87:
+		params := map[int64]mldsa.Parameters{MLDSA44: mldsa.MLDSA44(), MLDSA65: mldsa.MLDSA65(), MLDSA87: mldsa.MLDSA87()}[algorithm]
+		// An AKP key (Algorithm Key Pair, kty 7) has its public key in
+		// pub, label -1, which has to be as long as its level's. As the
+		// PHP package's AkpKey::fromCbor() and the Rust crate read one,
+		// kty and alg have to be integers, and kty, alg and pub under
+		// integer labels, not text ones.
+		atInteger := func(label int64) any {
+			for _, pair := range fields {
+				if key, ok := pair.key.(int64); ok && key == label {
+					return pair.value
+				}
+			}
+
+			return nil
+		}
+		pub, _ := atInteger(-1).([]byte)
+		if !isInteger(atInteger(1), 7) || !isInteger(atInteger(3), algorithm) || len(pub) != params.PublicKeySize() {
+			return PublicKey{}, errKey
+		}
+		// Read but checking nothing where this build has no ML-DSA (see
+		// MLDSAAvailable), as a key of an algorithm nothing here checks.
+		if !MLDSAAvailable() {
+			return PublicKey{Algorithm: algorithm}, nil
+		}
+		key, err := mldsa.NewPublicKey(params, pub)
+		if err != nil {
+			return PublicKey{}, errKey
+		}
+
+		return PublicKey{Algorithm: algorithm, key: key}, nil
 	}
 
-	// A key type the PHP package reads, with an algorithm nothing here
+	// A key type the PHP package reads (including AKP), with an algorithm nothing here
 	// checks: it's known by its number, and verifies nothing.
-	if !is(kty, 1, "OKP") && !is(kty, 2, "EC") && !is(kty, 3, "RSA") && !is(kty, 4, "oct") {
+	if !is(kty, 1, "OKP") && !is(kty, 2, "EC") && !is(kty, 3, "RSA") && !is(kty, 4, "oct") && !isInteger(kty, 7) {
 		return PublicKey{}, errKey
 	}
 
@@ -203,7 +294,8 @@ func (k PublicKey) RSABits() int {
 
 // verify checks a signature over data with the key, as its algorithm does:
 // ES256 takes the signature DER encoded, as WebAuthn sends it, or as r and
-// s side by side, as webauthn-lib's CoseSignatureFixer does.
+// s side by side, as webauthn-lib's CoseSignatureFixer does. ML-DSA is
+// pure ML-DSA over the data itself, with an empty context, not HashML-DSA.
 func (k PublicKey) verify(data, signature []byte) bool {
 	switch key := k.key.(type) {
 	case *ecdsa.PublicKey:
@@ -229,6 +321,12 @@ func (k PublicKey) verify(data, signature []byte) bool {
 		digest := sha256.Sum256(data)
 
 		return rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature) == nil
+	case *mldsa.PublicKey:
+		if len(signature) != key.Parameters().SignatureSize() {
+			return false
+		}
+
+		return mldsa.Verify(key, data, signature, nil) == nil
 	}
 
 	return false

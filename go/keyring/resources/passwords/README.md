@@ -1,6 +1,6 @@
 # Common Passwords
 
-`common.txt` is a copy of the PHP package's [`resources/passwords/common.txt`](../../../../resources/passwords/README.md), the list `PasswordRules` refuses new passwords from: 13,052 entries, trimmed and lowercased, one per line. It's kept here so the module builds on its own. `TestTheCommonPasswordsAreThePHPPackagesOwn` in `passwords_internal_test.go` pins the count, and fails when the copy and the PHP package's file differ, so rebuild the PHP package's list as its README says and copy it here. That README has the source, [SecLists](https://github.com/danielmiessler/SecLists) at tag `2026.2`, and how the list is built.
+`common.txt` is a copy of the PHP package's [`resources/passwords/common.txt`](../../../../resources/passwords/README.md), the list `PasswordRules` refuses new passwords from: 13,052 entries, trimmed and lowercased, one per line. It's kept here so the module builds on its own. `TestTheCommonPasswordsAreThePHPPackagesOwn` in `passwords_internal_test.go` pins the count, and the PHP package's `tests/Unit/PortsTest.php` fails when the copy and its file differ, so rebuild the PHP package's list as its README says and copy it here. That README has the source, [SecLists](https://github.com/danielmiessler/SecLists) at tag `2026.2`, and how the list is built.
 
 ## Licence
 

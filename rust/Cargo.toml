@@ -11,7 +11,7 @@ repository = "https://github.com/keyringauth/keyring"
 [workspace.dependencies]
 # Pinned exactly, as Laravel for Rust pins its own crates: 0.x makes no promise
 # between patch releases.
-laravel-rust = { version = "=0.1.6", default-features = false }
+laravel-rust = { version = "=0.2.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["time", "macros", "rt"] }
@@ -49,6 +49,10 @@ url = "2"
 rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
 ed25519-dalek = { version = "=3.0.0", default-features = false }
+# Passkeys that sign with ML-DSA (FIPS 204), which ring and webauthn-rs-core
+# don't check: pure ML-DSA with an empty context, verifying only, so none of
+# its default features (key generation from the system's randomness, PKCS #8).
+ml-dsa = { version = "=0.1.2", default-features = false }
 # The security log's lines in the application's log, when the table is off
 # or won't take an entry, through the logging Laravel for Rust sets up.
 tracing = "0.1"

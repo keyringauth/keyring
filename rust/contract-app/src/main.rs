@@ -63,6 +63,8 @@ async fn settings_security() -> laravel::http::Json<serde_json::Value> {
     laravel::http::Json(serde_json::json!({ "page": "settings.security" }))
 }
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 fn main() -> ExitCode {
     let mut env = vec![
         // Bound to this machine alone, whatever the environment says.
@@ -186,6 +188,13 @@ fn main() -> ExitCode {
             // browser whose clock was moved on (X-Keyring-Test-Clock) would
             // leave empty for every request after it on the real clock.
             keyring.limits.login_options = None;
+            // Every signature a passkey may use, the post-quantum ML-DSA
+            // levels after ES256, as the PHP app lists them. EdDSA, which the
+            // PHP and Go apps list second, is left out: this crate can't
+            // check it, so it's never offered anyway.
+            keyring.webauthn.algorithms = ["ES256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+                .map(str::to_owned)
+                .to_vec();
             // The partner's callback takes the session lock, as the PHP
             // app's route calls `block()`.
             keyring.sessions.block.push((
@@ -224,7 +233,7 @@ fn main() -> ExitCode {
             // for a user type that derives `MustVerifyEmail`.
             laravel_keyring::http::verification_page::<User>(auth);
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_middleware(|middleware, _| {
             middleware.prepend(MoveClock::default());
             // Inertia, as the PHP app has it, so an Inertia visit gets

@@ -108,7 +108,7 @@ The rows are the PHP page's, with these differences:
 
 ### The Other Chapters
 
-As the [PHP page](../owasp-asvs.md#the-other-chapters) says. The cryptography the Go port uses is in [Cryptography](security.md#cryptography). RS256 for passkeys stays off by default, as in the PHP package.
+As the [PHP page](../owasp-asvs.md#the-other-chapters) says. The cryptography the Go port uses is in [Cryptography](security.md#cryptography). RS256 for passkeys stays off by default, as in the PHP package, and so does the post-quantum ML-DSA.
 
 ## NIST SP 800-63B-4
 

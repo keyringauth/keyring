@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -500,7 +501,8 @@ func TestARecordThatCantBeEndedChangesTheRememberTokenInstead(t *testing.T) {
 	rememberMe(t, b)
 	token := rememberToken(t, client, id)
 	record := sessionRows(t, client)[0].ID
-	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": "999"}); err != nil {
+	other := createUser(t, client, "other@example.test")
+	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": strconv.FormatInt(other, 10)}); err != nil {
 		t.Fatal(err)
 	}
 	refuseEnding(t, client, "new.revoked_at is not null")

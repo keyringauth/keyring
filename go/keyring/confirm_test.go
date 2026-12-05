@@ -29,6 +29,7 @@ func TestTooManyWrongPasswordsOnTheConfirmPageLockItForAMinute(t *testing.T) {
 		b.PostJSON("/confirm/password", map[string]any{"password": password}).
 			AssertTooManyRequests().
 			AssertExactJSON(map[string]any{
+				"reason":  "throttled",
 				"message": "Too many login attempts. Please try again in 60 seconds.",
 				"errors":  map[string]any{"password": []any{"Too many login attempts. Please try again in 60 seconds."}},
 			})
@@ -61,7 +62,8 @@ func TestWrongPasswordsOnTheConfirmPageCountTowardTheSameCapAsSigningIn(t *testi
 	b.PostJSON("/confirm/password", map[string]any{"password": wrong}).AssertUnprocessable()
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).
 		AssertTooManyRequests().
-		AssertJSONPath("errors.password.0", "Too many failed attempts. Reset your password to sign in again.")
+		AssertJSONPath("errors.password.0", "Too many failed attempts. Reset your password to sign in again.").
+		AssertJSONPath("reason", "account_locked")
 
 	// The password is refused for the account, signing in too.
 	other := browser(client, "Browser 2")
@@ -124,7 +126,8 @@ func TestLockAfterHoldsThePasswordOnTheConfirmPage(t *testing.T) {
 	b.GetJSON("/confirm").AssertOK()
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).
 		AssertTooManyRequests().
-		AssertJSONPath("errors.password.0", "Too many failed attempts. Reset your password to sign in again.")
+		AssertJSONPath("errors.password.0", "Too many failed attempts. Reset your password to sign in again.").
+		AssertJSONPath("reason", "account_locked")
 
 	clearAccount(t, client, "taylor@example.test")
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
@@ -330,7 +333,8 @@ func TestAnAuthenticatorKeyringCantCheckRefusesTheConfirmRatherThanSkipIt(t *tes
 	b.GetJSON("/confirm").AssertOK().AssertJSONPath("props.factor", "password")
 
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertUnprocessable().
-		AssertJSONPath("errors.password.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
+		AssertJSONPath("errors.password.0", "Your account needs a sign-in method that isn't set up. Please contact support.").
+		AssertJSONPath("reason", "unavailable")
 }
 
 // addSecurityKey gives the user a confirmed security key, a factor Keyring
@@ -368,6 +372,7 @@ func TestAStepUpFailsClosedForAnAuthenticatorKeyringCantCheck(t *testing.T) {
 	// refuses the account.
 	b.GetJSON("/confirm").AssertOK().AssertJSONPath("props.factor", "password")
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertUnprocessable().
-		AssertJSONPath("errors.password.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
+		AssertJSONPath("errors.password.0", "Your account needs a sign-in method that isn't set up. Please contact support.").
+		AssertJSONPath("reason", "unavailable")
 	b.GetJSON("/aal1").AssertStatus(423)
 }

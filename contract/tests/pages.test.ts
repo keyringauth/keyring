@@ -96,7 +96,7 @@ describe('pages and answers for a browser', () => {
     const answer = await browser.inertia('POST', '/login', { email: user.email, password: user.password }, json)
 
     expect(answer.status).toBe(429)
-    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] } })
+    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] }, reason: 'throttled' })
   })
 
   test('a status goes back with its message for the page to show', async () => {

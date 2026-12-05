@@ -120,6 +120,52 @@ func TestAnRSAKeyRegistersAndSignsInWhereRS256IsListed(t *testing.T) {
 	}
 }
 
+func TestAnMLDSAKeyRegistersAndSignsInAtEachLevelWhereItsListed(t *testing.T) {
+	// Each in an application of its own, which PostgreSQL's
+	// RefreshDatabase only lets one test at a time have.
+	for _, level := range []int{44, 65, 87} {
+		key := keyringtest.NewMLDSAVirtualAuthenticator(level)
+		t.Run(key.Algorithm, func(t *testing.T) {
+			client, _, b, _ := enrolling(t, func(cfg *keyring.Config) {
+				cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
+			})
+
+			if status := register(t, b, key); status != 200 {
+				t.Fatalf("registering answered %d", status)
+			}
+			if other, status := signInWith(t, client, key); status != 200 || !signedIn(t, other) {
+				t.Errorf("signing in with the key answered %d", status)
+			}
+		})
+	}
+}
+
+func TestAnMLDSAKeyIsRefusedWhileTheDefaultsAreTaken(t *testing.T) {
+	_, _, b, _ := enrolling(t)
+
+	if status := register(t, b, keyringtest.NewMLDSAVirtualAuthenticator(44)); status != 422 {
+		t.Errorf("registering an ML-DSA-44 key answered %d", status)
+	}
+}
+
+func TestAnMLDSAKeyIsRefusedWhereOnlyAnotherLevelIsListed(t *testing.T) {
+	_, _, b, _ := enrolling(t, func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ES256", "ML-DSA-65"} })
+
+	if status := register(t, b, keyringtest.NewMLDSAVirtualAuthenticator(87)); status != 422 {
+		t.Errorf("registering an ML-DSA-87 key where only ML-DSA-65 is listed answered %d", status)
+	}
+}
+
+func TestAnMLDSAKeyAddedDirectlyIsRefusedOnceItsLevelIsntListed(t *testing.T) {
+	client, kt, _, taylor := enrolling(t)
+	key := keyringtest.NewMLDSAVirtualAuthenticator(65)
+	key.AddTo(kt, taylor)
+
+	if _, status := signInWith(t, client, key); status != 422 {
+		t.Errorf("signing in with an ML-DSA-65 key that isn't listed answered %d", status)
+	}
+}
+
 func TestAnAnswerFromAnotherOriginIsRefused(t *testing.T) {
 	client, _, b, _ := enrolling(t)
 	key := keyringtest.NewVirtualAuthenticator()

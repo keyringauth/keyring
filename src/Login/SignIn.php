@@ -9,7 +9,6 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 use Keyring\Activity\SecurityLog;
 use Keyring\Changes\FreezeSkips;
 use Keyring\Devices\DeviceManager;
@@ -56,7 +55,7 @@ class SignIn
         $user = $attempt->user();
 
         if (! $this->keyring->belongsToGuard($user) || ! $this->keyring->allowsSignIn($user)) {
-            throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
+            throw KeptOut::as($this->keyring->username());
         }
 
         // Signing in on a session that still holds an impersonation, one
@@ -138,7 +137,7 @@ class SignIn
                 $this->out($request, onlyThisBrowser: true);
             }
 
-            throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
+            throw KeptOut::as($this->keyring->username());
         }
 
         Authenticated::dispatch($user, $attempt, $device);

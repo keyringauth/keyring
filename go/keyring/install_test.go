@@ -16,7 +16,7 @@ import (
 	keyring "keyringauth.com/go"
 )
 
-// keyring:install, as the Rust crate's tests/console.rs has it: it checks
+// keyring:install, as the Rust crate's tests/it/console.rs has it: it checks
 // the sign-in methods and features asked for, and prints the settings that
 // turn them on, with what's left to do.
 

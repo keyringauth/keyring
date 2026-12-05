@@ -21,7 +21,7 @@ import (
 )
 
 // Signing in as another user and coming back, as the Rust crate's
-// tests/impersonation.rs and tests/impersonation_api.rs have it: someone
+// tests/it/impersonation.rs and tests/it/impersonation_api.rs have it: someone
 // whose name starts with "Admin" may impersonate anyone whose name doesn't,
 // as the gate says.
 

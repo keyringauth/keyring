@@ -19,6 +19,7 @@ mod own_routes;
 mod passkey;
 mod passwords;
 mod primary;
+mod reasons;
 mod register;
 mod respond;
 mod session;
@@ -586,6 +587,51 @@ pub(crate) fn home(config: &KeyringConfig) -> Redirect {
     Redirect::to(laravel::url::to(&config.home))
 }
 
+/// A signed-in browser sent on from a guest page to `home`, the status
+/// flashed for the page kept for `home` to show, such as `device-reported`
+/// pressed in a browser that's still signed in.
+fn home_keeping_status(config: &KeyringConfig, session: &Session) -> Response {
+    if session.has("status") {
+        session.keep(["status"]);
+    }
+
+    home(config).into_response()
+}
+
+/// Sign the browser out here when what the request did ended the session
+/// it's on, such as a "this wasn't me" link pressed on the device it signs
+/// out: the status that follows then goes on the session the browser is
+/// left with, rather than the next request finding the session ended and
+/// answering `signed-out` on a new one.
+///
+/// Not while impersonating: the session middleware ends an impersonation
+/// whose record ended and sends the impersonator back, with
+/// `ImpersonationEnded`, where signing out here would empty the session
+/// with the impersonator's parked one in it.
+async fn sign_out_if_ended<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+) -> laravel::Result<()> {
+    if crate::impersonation::active(session) {
+        return Ok(());
+    }
+
+    let Some(id) = session.get::<String>(crate::sessions::KEY) else {
+        return Ok(());
+    };
+
+    let ended = crate::sessions::find(&id)
+        .await?
+        .is_none_or(|record| record.revoked_at.is_some());
+
+    if ended && auth.check().await? {
+        login::sign_out(auth, session, reason).await?;
+    }
+
+    Ok(())
+}
+
 /// `GET /login`.
 async fn create<U: Authenticatable>(
     auth: Auth<U>,
@@ -595,7 +641,7 @@ async fn create<U: Authenticatable>(
     let config = config();
 
     if auth.check().await? {
-        return Ok(home(&config).into_response());
+        return Ok(home_keeping_status(&config, &session));
     }
 
     // The identity providers to offer buttons for, once single sign-on is
@@ -667,7 +713,7 @@ where
         &config,
         &credentials,
         request,
-        request.ip(),
+        config.client_ip(request),
         device.as_deref(),
         session,
     )
@@ -750,12 +796,27 @@ fn credentials_from(
     }
 }
 
+pub(crate) use self::reasons::render as render_reasons;
+pub use self::reasons::{RefusalReason, refusal_reason};
+
 /// A refusal as its answer: the message on the field, with the refusal's
-/// status.
+/// status and reason.
 pub(crate) fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
     let errors = InvalidInput::new().with(field, refusal.message());
 
-    invalid(refusal.status(), errors)
+    refusal_because(refusal.reason(), refusal.status(), errors)
+}
+
+/// A refusal Keyring decided, as [`invalid`] answers it, whose JSON also
+/// says why (`reason`).
+pub(crate) fn refusal_because(
+    reason: RefusalReason,
+    status: u16,
+    errors: InvalidInput,
+) -> laravel::Error {
+    reasons::note(reason, &errors.to_string());
+
+    invalid(status, errors)
 }
 
 /// A refusal with its errors on fields and a status of its own, such as a
@@ -838,6 +899,14 @@ where
 /// and as on any sign out, nothing the session cached stays in the browser.
 fn signed_out_of_this_browser(request: &Request) -> laravel::Result<Response> {
     respond(request, &KeyringResponse::Logout)
+}
+
+/// A rate limiter on Keyring's routes refused: Laravel's `429`, whose JSON
+/// also says why (`reason` `throttled`).
+fn throttled(refused: laravel::rate_limit::TooManyAttempts) -> laravel::Error {
+    reasons::note(RefusalReason::Throttled, &refused.to_string());
+
+    refused.into()
 }
 
 /// The seconds a refused request is told to wait, as its `Retry-After`

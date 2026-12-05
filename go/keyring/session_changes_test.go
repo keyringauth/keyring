@@ -23,7 +23,7 @@ func TestSigningOutEverywhereElseIsLimitedToSixAMinuteASession(t *testing.T) {
 		res.AssertHeader("X-RateLimit-Limit", "6").AssertHeader("X-RateLimit-Remaining", itoa(int64(5-i)))
 	}
 
-	refused := b.DeleteJSON("/user/sessions").AssertStatus(429).AssertExactJSON(map[string]any{"message": "Too Many Attempts."})
+	refused := b.DeleteJSON("/user/sessions").AssertStatus(429).AssertExactJSON(map[string]any{"message": "Too Many Attempts.", "reason": "throttled"})
 	refused.AssertHeader("Retry-After", "60").
 		AssertHeader("X-RateLimit-Limit", "6").
 		AssertHeader("X-RateLimit-Remaining", "0").

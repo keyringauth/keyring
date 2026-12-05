@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Route;
+use Keyring\Contracts\Responses\FailedResponse;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
+use Keyring\Events\FactorVerified;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
@@ -209,3 +212,31 @@ it('still lets an account that may not sign in reset its password, without signi
 
     $this->assertGuest();
 });
+
+// Kept out as the sign in completes, after the password was checked: the
+// app's own answer to a wrong password is the answer, so it can't say the
+// password was right.
+it('answers a right password for an account kept out as it signs in with the app\'s own failed response', function () {
+    Keyring::respondWith(FailedResponse::class, PlainFailedResponse::class);
+
+    $wrong = $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'wrong']);
+    $logged = loggedTypes();
+    Event::listen(FactorVerified::class, fn (FactorVerified $verified) => ban($verified->attempt->user()));
+    $keptOut = $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+
+    expect($keptOut->getStatusCode())->toBe($wrong->getStatusCode())->toBe(401)
+        ->and($keptOut->getContent())->toBe($wrong->getContent())
+        ->and(array_slice(loggedTypes(), count($logged)))->toBe([]);
+    $this->assertGuest();
+});
+
+/**
+ * An app's own answer to a failed sign in, without Keyring's errors.
+ */
+class PlainFailedResponse implements FailedResponse
+{
+    public function toResponse($request)
+    {
+        return response()->json(['message' => 'That didn\'t work.'], 401);
+    }
+}

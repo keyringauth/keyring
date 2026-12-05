@@ -353,7 +353,7 @@ func TestPressingTheButtonsIsLimitedForTheSignedInUser(t *testing.T) {
 		b.PostJSON("/email/verification-notification", map[string]any{}).AssertOK()
 	}
 	b.PostJSON("/email/verification-notification", map[string]any{}).AssertStatus(http.StatusTooManyRequests).
-		AssertExactJSON(map[string]any{"message": "Too Many Attempts."})
+		AssertExactJSON(map[string]any{"message": "Too Many Attempts.", "reason": "throttled"})
 
 	found := false
 	for _, row := range events(t, client) {

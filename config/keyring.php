@@ -132,10 +132,12 @@ return [
     | certificates, or paths to PEM files.
     |
     | "algorithms" are the signatures keys may use, in order of preference:
-    | ES256, EdDSA and RS256. RS256 is all some Windows Hello setups sign
-    | with, and is left out because OWASP ASVS doesn't approve it. With it
-    | on, an RSA key shorter than "minimum_rsa_bits" is refused (2048 at
-    | the least).
+    | ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87. RS256 is all
+    | some Windows Hello setups sign with, and is left out because OWASP
+    | ASVS doesn't approve it. With it on, an RSA key shorter than
+    | "minimum_rsa_bits" is refused (2048 at the least). The ML-DSA ones are
+    | post-quantum, and left out until more authenticators make them: list
+    | them first to prefer them. They need PHP's OpenSSL 3.5 or newer.
     |
     */
 

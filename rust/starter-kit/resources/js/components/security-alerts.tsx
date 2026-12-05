@@ -1,5 +1,8 @@
 import { Link, usePage } from '@inertiajs/react'
+import { ShieldAlert } from 'lucide-react'
 import { useState } from 'react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import { formatDate } from '@/lib/utils'
 import type { KeyringAlert } from '@/types'
 
@@ -19,6 +22,8 @@ function describe(alert: KeyringAlert): string {
   return `${what}${where}, ${formatDate(alert.at)}.`
 }
 
+const linkClasses = 'text-foreground underline decoration-neutral-300 underline-offset-4 hover:decoration-current! dark:decoration-neutral-500'
+
 /**
  * The "was this you?" alerts Keyring flashes after a sign in: what
  * happened to the account that's worth asking the user about. Each comes
@@ -33,16 +38,21 @@ export default function SecurityAlerts() {
   }
 
   return (
-    <div role="alert" className="mb-6 space-y-2 rounded-md border border-danger/30 bg-danger/10 p-4 text-sm">
-      <p className="font-medium">Was this you?</p>
-      <ul className="list-disc space-y-1 pl-5">
-        {keyringAlerts.map(alert => <li key={`${alert.type}:${alert.at}`}>{describe(alert)}</li>)}
-      </ul>
-      <p>
-        If not, <Link href="/settings/password" className="underline">change your password</Link> and check your{' '}
-        <Link href="/settings/sessions" className="underline">sessions</Link>.{' '}
-        <button type="button" className="underline" onClick={() => setDismissed(true)}>It was me</button>
-      </p>
+    <div className="px-4 pt-4">
+      <Alert variant="destructive">
+        <ShieldAlert />
+        <AlertTitle>Was this you?</AlertTitle>
+        <AlertDescription>
+          <ul className="list-inside list-disc">
+            {keyringAlerts.map(alert => <li key={`${alert.type}:${alert.at}`}>{describe(alert)}</li>)}
+          </ul>
+          <p>
+            If not, <Link href="/settings/password" className={linkClasses}>change your password</Link> and check your{' '}
+            <Link href="/settings/sessions" className={linkClasses}>sessions</Link>.
+          </p>
+          <Button variant="outline" size="sm" className="mt-1" onClick={() => setDismissed(true)}>It was me</Button>
+        </AlertDescription>
+      </Alert>
     </div>
   )
 }

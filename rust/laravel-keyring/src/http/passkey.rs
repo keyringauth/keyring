@@ -108,7 +108,7 @@ where
     let ticked = login::Ticked::from_input(&input);
     let timebox = Timebox::start(config.timebox);
     let factor = Factor::Passkey;
-    let limits = throttle::identifying_limits(&config.limits, &factor, request.ip());
+    let limits = throttle::identifying_limits(&config.limits, &factor, config.client_ip(request));
 
     let outcome = async {
         events::dispatch(events::Attempting {

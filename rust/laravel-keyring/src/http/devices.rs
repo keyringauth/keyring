@@ -149,10 +149,13 @@ where
 /// `expires` and `signature` in the body. It signs the device out without
 /// anyone signing in: its sessions end, it stops being trusted, and its
 /// owner's remember token changes. Then on to log in, with the
-/// `device-reported` status.
+/// `device-reported` status. A browser on the device it signs out is
+/// signed out here, as signing out this browser's device is (see
+/// `sign_out_if_ended`).
 pub(super) async fn report<P>(
     auth: Auth<P::User>,
     users: Inject<P>,
+    session: Session,
     request: Request,
 ) -> laravel::Result<Response>
 where
@@ -207,6 +210,8 @@ where
 
         devices::revoke(&*users, owner.as_ref(), &account, &device, true).await?;
     }
+
+    super::sign_out_if_ended(&auth, &session, EndReason::DeviceReported).await?;
 
     status(
         &request,

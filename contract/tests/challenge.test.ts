@@ -75,7 +75,7 @@ describe('a password, then a second factor', () => {
     const wrong = await browser.post('/login/challenge/totp', { code: '000000' })
 
     expect(wrong.status).toBe(422)
-    expect(wrong.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] } })
+    expect(wrong.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] }, reason: 'invalid_proof' })
     expect(await signedIn(browser)).toBe(false)
 
     const right = await browser.post('/login/challenge/totp', { code: await codeFor(browser, secret) })
@@ -129,7 +129,7 @@ describe('a password, then a second factor', () => {
     const again = await second.post('/login/challenge/recovery', { code: codes[0] })
 
     expect(again.status).toBe(422)
-    expect(again.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] } })
+    expect(again.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] }, reason: 'invalid_proof' })
 
     const page = await second.get('/login/challenge/recovery')
 
@@ -142,7 +142,7 @@ describe('a password, then a second factor', () => {
     const page = await browser.get('/login/challenge')
 
     expect(page.status).toBe(422)
-    expect(page.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] }, page: 'login', redirect: expect.any(String) })
+    expect(page.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] }, page: 'login', redirect: expect.any(String), reason: 'expired' })
 
     const answer = await browser.post('/login/challenge/totp', { code: '123456' })
 

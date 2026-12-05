@@ -139,7 +139,7 @@ describe('signing in with an identity provider', () => {
     const answer = await signInThrough(browser, account())
 
     expect(answer.status).toBe(422)
-    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] } })
+    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] }, reason: 'invalid_credentials' })
     expect(await signedIn(browser)).toBe(false)
   })
 

@@ -15,11 +15,13 @@ use Illuminate\Validation\ValidationException;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Enrollment\EnrollmentStore;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\RefusalReason;
 use Keyring\Enums\SsoFailure;
 use Keyring\Events\EnrollmentRefused;
 use Keyring\Events\FactorFailed;
 use Keyring\Events\ProviderIdentityAccepted;
 use Keyring\Exceptions\PasswordRequired;
+use Keyring\Exceptions\Refused;
 use Keyring\Exceptions\SsoFailed;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
@@ -113,7 +115,7 @@ class SingleSignOnController
         $back = route('keyring.confirm.challenge');
 
         if ($attempt === null || $attempt->exhausted) {
-            return $this->failed($request, $back, [$factor->errorKey() => __('keyring::keyring.expired')]);
+            return $this->failed($request, $back, [$factor->errorKey() => __('keyring::keyring.expired')], reason: RefusalReason::Expired);
         }
 
         $options = $attempt->options()->where('factor', '===', $factor->key());
@@ -196,9 +198,9 @@ class SingleSignOnController
         $confirm = route('keyring.confirm.challenge');
 
         return match (true) {
-            $expired?->purpose === SingleSignOn::CONFIRM => $this->failed($request, $confirm, [$factor->errorKey() => __('keyring::keyring.expired')]),
-            $expired?->purpose === SingleSignOn::LINK => $this->failed($request, $this->returnTo($expired), ['provider' => __('keyring::keyring.enrollment_expired')]),
-            $expired === null && $this->attempts->current(Purpose::Confirm) !== null => $this->failed($request, $confirm, [$factor->errorKey() => __('keyring::keyring.expired')]),
+            $expired?->purpose === SingleSignOn::CONFIRM => $this->failed($request, $confirm, [$factor->errorKey() => __('keyring::keyring.expired')], reason: RefusalReason::Expired),
+            $expired?->purpose === SingleSignOn::LINK => $this->failed($request, $this->returnTo($expired), ['provider' => __('keyring::keyring.enrollment_expired')], reason: RefusalReason::Expired),
+            $expired === null && $this->attempts->current(Purpose::Confirm) !== null => $this->failed($request, $confirm, [$factor->errorKey() => __('keyring::keyring.expired')], reason: RefusalReason::Expired),
             default => $this->failed($request, $this->returnTo(null), ['provider' => $factor->failure($provider)]),
         };
     }
@@ -258,7 +260,7 @@ class SingleSignOnController
         if ($attempt === null || $authenticator === null || ! $factor->startedBy($pending, $this->keyring->user())) {
             $this->pending->pull($pending->state);
 
-            return $this->failed($request, $back, [$factor->errorKey() => __('keyring::keyring.expired')]);
+            return $this->failed($request, $back, [$factor->errorKey() => __('keyring::keyring.expired')], reason: RefusalReason::Expired);
         }
 
         try {
@@ -355,7 +357,7 @@ class SingleSignOnController
         $enrollment = $this->enrollments->get($factor->key(), $user);
 
         if ($enrollment === null || $enrollment->id !== ($identity->request->data['enrollment'] ?? null)) {
-            return $this->failed($request, $return, ['provider' => __('keyring::keyring.enrollment_expired')]);
+            return $this->failed($request, $return, ['provider' => __('keyring::keyring.enrollment_expired')], reason: RefusalReason::Expired);
         }
 
         $linked = $factor->linked($identity);
@@ -379,7 +381,7 @@ class SingleSignOnController
         // was already claimed, so only two callbacks of one link racing
         // each other get here twice.
         if (! $this->enrollments->claim($enrollment)) {
-            return $this->failed($request, $return, ['provider' => __('keyring::keyring.enrollment_expired')]); // @codeCoverageIgnore
+            return $this->failed($request, $return, ['provider' => __('keyring::keyring.enrollment_expired')], reason: RefusalReason::Expired); // @codeCoverageIgnore
         }
 
         // The password, where linking takes it, was checked when the link
@@ -488,15 +490,16 @@ class SingleSignOnController
     }
 
     /**
-     * A failure: the errors for a JSON request, as any form's, and for a
-     * browser on its way back from the provider, a redirect with them.
+     * A failure: the errors for a JSON request, as any form's, with the
+     * reason when there is one, and for a browser on its way back from the
+     * provider, a redirect with them.
      *
      * @param  array<string, string|list<string>>  $errors
      */
-    protected function failed(Request $request, string $to, array $errors, ?ValidationException $thrown = null): Response
+    protected function failed(Request $request, string $to, array $errors, ?ValidationException $thrown = null, ?RefusalReason $reason = null): Response
     {
         if ($this->wantsJson($request)) {
-            throw $thrown ?? ValidationException::withMessages($errors);
+            throw $thrown ?? ($reason === null ? ValidationException::withMessages($errors) : Refused::because($reason, $errors));
         }
 
         return redirect($to)->withErrors($errors);

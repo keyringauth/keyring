@@ -6,6 +6,17 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
+### A Reason in Refusals
+
+Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, or a wrong current password to change the password, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).
+
+- A client or test that matches the whole body, such as Pest's `assertExactJson()`, needs the new key.
+- `@keyringjs/keyring`'s headless `Answer` has a new `reason` field. Code of yours that builds an `Answer` itself, such as a mock, needs it, `null` where there's none.
+
+These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationException`, and the route limiters' as `Keyring\Exceptions\Throttled`, a `ThrottleRequestsException`. Each answers a request your exception handler would answer with JSON itself, through its own `render()` method, which Laravel calls before the `render()` callbacks in `bootstrap/app.php`. So a callback of yours for `ValidationException`, `ThrottleRequestsException`, `HttpException` or every `Throwable` no longer sees them for those requests. Callbacks given to `$exceptions->respond()` still see their responses, and a page visit is answered as before. To change what a sign in's refusal answers, swap [`FailedResponse` or `LockoutResponse`](docs/sign-in-flow.md#responses). For the rest, change the response in `$exceptions->respond()`, or define Keyring's limiters again with a response of your own.
+
+A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
+
 ### Times in Security Emails
 
 The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An app in `en` or `en_US` sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. Other English locales get their region's own, such as `Thu, 3 Dec 2026 19:41` in `en_GB` and `Dec 3, 2026 19:41`, with no weekday, in `en_IN`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
