@@ -20,6 +20,7 @@ A `FailedResponse` of your own now also answers a sign in refused as it complete
 ### A Greeting on the Rust Crate's Emails
 
 The values the Rust crate's emails are built from have a new `greeting` field, the line `notifications.greet_using()` gives (see [Greeting the Reader by Name](docs/rust/security-log-and-emails.md#greeting-the-reader-by-name)). Code of yours that builds a `SecurityNotice`, `VerificationCode`, `AlreadyRegistered`, `ConfirmEmailChange`, `EmailChangeNotice` or `EmailAddressInUse` itself, such as a code sender that sends Keyring's `VerificationCode` email, needs it, `None` for no greeting. The Go module's `SecurityNotice`, `AccountEmail` and `VerificationCode` have a `Greeting` field too, which a keyed literal leaves empty.
+
 ### Clear-Site-Data on Impersonation
 
 Starting and stopping an impersonation, and the `409` of one that ended by itself, now send `Clear-Site-Data: "storage"`, without `"cache"`, which held the response and its new session cookie back for seconds in Chromium. Signing out is unchanged.
