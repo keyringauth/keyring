@@ -1,0 +1,163 @@
+//! `force_remove_authenticator()` and `force_remove_authenticators()`, the
+//! PHP package's `AuthenticatorChanges::forceRemove()` and
+//! `forceRemoveAll()`: the application's own code removing sign-in methods
+//! as Keyring's own removal does, whatever the policy, the freeze or the
+//! password would say.
+
+use crate::support;
+
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::auth::UserProvider;
+use laravel::db;
+use laravel::notification;
+use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
+use laravel_keyring::{force_remove_authenticator, force_remove_authenticators};
+
+use self::support::{MORPH_CLASS, User, Users, recovery_codes, totp, user};
+
+fn app() -> Application {
+    let app = support::app();
+    app.freeze_second();
+    app
+}
+
+async fn taylor() -> laravel::Result<(i64, User)> {
+    let id = user("taylor@example.test").await?;
+    let user = Users.find(&id).await?.expect("the user");
+
+    Ok((id, user))
+}
+
+/// A confirmed link to an identity provider.
+async fn link(id: i64, subject: &str) -> laravel::Result<String> {
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'sso', 'Idp', {subject}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
+}
+
+async fn left(id: i64) -> laravel::Result<Vec<String>> {
+    db::query!(
+        "SELECT factor FROM keyring_authenticators WHERE authenticatable_id = {id} ORDER BY factor"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(|row| row.try_get::<String>("factor"))
+    .collect()
+}
+
+async fn logged() -> laravel::Result<Vec<String>> {
+    db::query!("SELECT type FROM keyring_events ORDER BY id")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("type"))
+        .collect()
+}
+
+#[laravel::test(app = app)]
+async fn removing_one_does_what_keyrings_own_removal_does(app: Application) -> laravel::Result<()> {
+    let (id, user) = taylor().await?;
+    let notifications = notification::fake();
+    let app_id = totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    // Established, so taking it starts the freeze over.
+    app.travel(Duration::from_secs(8 * 24 * 60 * 60));
+    let (count, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures,
+                created_at, updated_at)
+        VALUES ({count}, {MORPH_CLASS}, {id}, 'totp', {app_id}, 3, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    // The last second factor, without the password.
+    let removed = force_remove_authenticator(&user, &app_id).await?;
+
+    let factors: Vec<&str> = removed.iter().map(|gone| gone.factor.as_str()).collect();
+    assert_eq!(factors, ["totp", "recovery"]);
+    assert_eq!(removed[0].id.as_deref(), Some(app_id.as_str()));
+    assert!(left(id).await?.is_empty());
+    assert_eq!(
+        db::query!("SELECT COUNT(*) FROM keyring_failure_counts")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    assert_eq!(
+        logged().await?,
+        ["authenticator_removed", "authenticator_removed"]
+    );
+    notifications.assert_sent_where::<SecurityNotice>(|sent| {
+        sent.notification().kind == NoticeKind::AuthenticatorRemoved
+    });
+    assert!(
+        db::query!("SELECT changed_at FROM keyring_sign_in_changes")
+            .scalar::<laravel::time::Timestamp>()
+            .await?
+            .is_some()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn one_that_isnt_the_users_removes_nothing(_app: Application) -> laravel::Result<()> {
+    let (_, user) = taylor().await?;
+    let other = support::user("other@example.test").await?;
+    let theirs = totp(other, MORPH_CLASS).await?;
+
+    assert!(force_remove_authenticator(&user, &theirs).await?.is_empty());
+    assert_eq!(left(other).await?, ["totp"]);
+    assert!(logged().await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn every_one_of_a_factor_goes_or_every_one_the_user_has(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (id, user) = taylor().await?;
+    let _notifications = notification::fake();
+    link(id, "first").await?;
+    link(id, "second").await?;
+    totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    let other = support::user("other@example.test").await?;
+    link(other, "theirs").await?;
+
+    let links = force_remove_authenticators(&user, Some("sso")).await?;
+
+    assert_eq!(links.len(), 2);
+    assert!(links.iter().all(|gone| gone.factor == "sso"));
+    assert_eq!(left(id).await?, ["recovery", "totp"]);
+
+    let rest = force_remove_authenticators(&user, None).await?;
+
+    assert_eq!(rest.len(), 2);
+    assert!(left(id).await?.is_empty());
+    assert_eq!(left(other).await?, ["sso"]);
+    assert_eq!(logged().await?.len(), 4);
+
+    Ok(())
+}

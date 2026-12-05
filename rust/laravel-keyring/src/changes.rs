@@ -1090,18 +1090,7 @@ where
 
             let mut gone = vec![&authenticator];
             gone.extend(cascade);
-
-            db::transaction(async |_| {
-                delete(&account, &gone).await?;
-                crate::devices::distrust(&account, None).await?;
-
-                if destructive {
-                    record_change(&account).await?;
-                }
-
-                Ok(())
-            })
-            .await?;
+            take(&account, &gone, destructive).await?;
 
             Ok(Removal::Removed(authenticator))
         })
@@ -1130,6 +1119,145 @@ where
             Err(invalid("authenticator", LAST_FACTOR).into())
         }
     }
+}
+
+/// Take authenticators off the account, as removing one does: with their
+/// failures in a row, the user's devices no longer trusted, and the freeze
+/// started over when the account counted on what went. Under the account's
+/// lock, in one transaction.
+async fn take(
+    account: &Account,
+    gone: &[&Authenticator],
+    destructive: bool,
+) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        delete(account, gone).await?;
+        crate::devices::distrust(account, None).await?;
+
+        if destructive {
+            record_change(account).await?;
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+/// Remove one of the user's authenticators whatever the policy, the freeze
+/// and the password would say, as the PHP package's
+/// `AuthenticatorChanges::forceRemove()`, doing everything else Keyring's
+/// own removal does: its failures in a row and the recovery codes that only
+/// backed it up go with it, the user's devices stop being trusted, the
+/// freeze starts over when it was established, and
+/// [`AuthenticatorRemoved`](events::AuthenticatorRemoved) is dispatched for
+/// each, which writes the security log and emails the user.
+///
+/// For your own code once it knows who it's dealing with, such as after a
+/// password reset that should take away every other sign-in method. Never
+/// for a user's say-so: Keyring's `DELETE /user/authenticators/{id}` is for
+/// that.
+///
+/// Returns what was removed, the recovery codes that went with it included,
+/// or nothing for an ID that isn't one of the user's.
+///
+/// # Errors
+///
+/// Fails when the database can't be read or written, or a listener fails.
+pub async fn force_remove_authenticator<U>(
+    user: &U,
+    id: &str,
+) -> laravel::Result<Vec<events::Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+
+    force_remove(user, id, &config).await
+}
+
+/// Remove every one of the user's authenticators, or every one of a factor,
+/// such as `sso` for the accounts linked at identity providers, as
+/// [`force_remove_authenticator`] removes each: one at a time, each under
+/// the lock on its own.
+///
+/// # Errors
+///
+/// Fails when the database can't be read or written, or a listener fails.
+/// What was removed before then stays removed.
+pub async fn force_remove_authenticators<U>(
+    user: &U,
+    factor: Option<&str>,
+) -> laravel::Result<Vec<events::Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let ids: Vec<String> = load(user, &config)
+        .await?
+        .into_iter()
+        .filter(|authenticator| {
+            !authenticator.is_virtual()
+                && factor.is_none_or(|factor| authenticator.factor.key() == factor)
+        })
+        .map(|authenticator| authenticator.id)
+        .collect();
+    let mut removed = Vec::new();
+
+    for id in ids {
+        removed.extend(force_remove(user, &id, &config).await?);
+    }
+
+    Ok(removed)
+}
+
+async fn force_remove<U>(
+    user: &U,
+    id: &str,
+    config: &KeyringConfig,
+) -> laravel::Result<Vec<events::Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let account = Account::of(user, config)?;
+
+    let removed = holding(&account, || async {
+        let all = load(user, config).await?;
+        let Some(authenticator) = all
+            .iter()
+            .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
+        else {
+            return Ok(Vec::new());
+        };
+
+        // Ignoring the freeze, it only says whether this starts it over.
+        let destructive = ensure_may_lose(&account, &all, &[authenticator], true, config)
+            .await?
+            .unwrap_or(true);
+        let (_, cascade) = left_after(&all, authenticator);
+        let mut gone = vec![authenticator];
+        gone.extend(cascade);
+        take(&account, &gone, destructive).await?;
+
+        Ok(gone
+            .into_iter()
+            .map(events::Authenticator::from)
+            .collect::<Vec<_>>())
+    })
+    .await?;
+
+    // Announced once the lock is let go, as any removal.
+    for authenticator in &removed {
+        events::dispatch(events::AuthenticatorRemoved {
+            user: user.clone(),
+            authenticator: authenticator.clone(),
+        })
+        .await?;
+    }
+
+    Ok(removed)
 }
 
 /// How a removal went, under the lock.

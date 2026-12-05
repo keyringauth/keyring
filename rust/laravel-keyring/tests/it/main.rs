@@ -25,6 +25,7 @@ mod email_changes;
 mod enrollment;
 mod factors;
 mod flow_emails;
+mod force_remove;
 mod impersonation;
 mod impersonation_api;
 mod import_passkeys;
