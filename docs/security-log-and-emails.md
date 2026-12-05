@@ -250,7 +250,7 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `impersonation_ended` | info | An impersonation ended. Logged on both accounts, or on the other alone once one is deleted. | `impersonator`, `user`, `role`, `reason` (`stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost`, `signed_out` or `failed`), `returned` |
 | `impersonation_refused` | warning | A start of an [impersonation](impersonation.md#security-log-and-events) was refused. Logged on the impersonator's account. | `reason` (an [`ImpersonationRefusal`](impersonation.md#from-your-own-code) value, such as `not_allowed`, or `not_found` for an ID nobody has), `user` (the ID asked for, cut to 64 characters) |
 
-The [Rust crate](rust/security-log-and-emails.md#entry-types) and the [Go module](go/security-log-and-emails.md#entry-types) also write `password_outcome_unknown` (notice, `meta.via`), for a reset or change whose action they stopped at its deadline. This package runs your action to the end, so it never writes one.
+The [Rust crate](rust/security-log-and-emails.md#entry-types) and the [Go module](go/security-log-and-emails.md#entry-types) also write `password_outcome_unknown` (notice, `meta.via`), for a reset or change whose action they stopped at its deadline. This package runs your action to the end, so it never writes one. Its nearest case is a worker killed between your action's commit and what Keyring does after it, which no package can catch.
 
 A wrong password for an unknown account is logged as `factor_failed`, with no user. Form validation errors aren't logged.
 
