@@ -17,7 +17,6 @@ use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\WebAuthn\Ceremonies;
-use Keyring\WebAuthn\Cose\MLDSA;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use Webauthn\CredentialRecord;
 
@@ -344,7 +343,37 @@ it('will not sign in with a stored ml-dsa key whose numbers are written as text'
     signInWithPasskey($key)->assertUnprocessable();
 
     $this->assertGuest();
-})->with(['kty', 'alg', 'labels'])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+})->with(['kty', 'alg', 'labels', 'pub'])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+
+it('signs in with a stored fido u2f key over a hash of the origin, as an es256 key', function () {
+    $key = u2fKey();
+    addPasskey($key)->assertOk();
+
+    // As an import could bring one across: the bare point a U2F library kept.
+    $authenticator = Authenticator::query()->sole();
+    $authenticator->public_key = json_encode([...json_decode($authenticator->public_key, true), 'credentialPublicKey' => Base64UrlSafe::encodeUnpadded($key->u2fPoint())]);
+    $authenticator->save();
+
+    $ceremonies = app(Ceremonies::class);
+    $record = $ceremonies->record($authenticator->public_key);
+
+    expect($ceremonies->canVerify($record))->toBeTrue()
+        ->and($ceremonies->algorithmOf($record))->toBe('ES256');
+
+    // A U2F key hashes the origin where a passkey hashes the relying party.
+    signInWithPasskey($key)->assertUnprocessable();
+    $this->assertGuest();
+
+    $key->overOrigin = true;
+    signInWithPasskey($key)->assertOk();
+    $this->assertAuthenticatedAs($this->user);
+
+    // Taken as ES256, so only while the app takes that.
+    config(['keyring.webauthn.algorithms' => ['EdDSA']]);
+
+    expect($ceremonies->canVerify($record))->toBeFalse()
+        ->and($ceremonies->algorithmOf($record))->toBe('ES256');
+});
 
 it('names the algorithm each key signs with', function (Closure $key, string $name) {
     config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']]);
@@ -366,9 +395,9 @@ it('names the algorithm each key signs with', function (Closure $key, string $na
 it('leaves ml-dsa out on a server whose openssl cannot check it', function () {
     app()->instance(Ceremonies::class, new class(app(KeyringManager::class)) extends Ceremonies
     {
-        protected function mlDsa(string $algorithm): ?MLDSA
+        public function supports(string $name): bool
         {
-            return null;
+            return ! str_starts_with($name, 'ML-DSA') && parent::supports($name);
         }
     });
 

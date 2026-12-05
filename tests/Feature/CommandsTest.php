@@ -39,6 +39,7 @@ use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
+use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PendingChange;
 use Keyring\Models\SecurityEvent;
@@ -55,6 +56,7 @@ use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\SoftDeletingUser;
 use Keyring\Tests\Fixtures\User;
 use Keyring\Tests\Fixtures\WrappedUserProvider;
+use Keyring\WebAuthn\Ceremonies;
 use Keyring\WebAuthn\Cose\MLDSA;
 use Keyring\WebAuthn\Cose\MLDSA65;
 use ParagonIE\ConstantTime\Base64UrlSafe;
@@ -982,6 +984,66 @@ describe('keyring:import fortify', function () {
         'not listed' => [['ES256', 'EdDSA']],
         'listed' => [['ML-DSA-65', 'ES256', 'EdDSA']],
     ])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+
+    it('imports an eddsa passkey on a server without sodium, and does not say to list it', function (array $algorithms) {
+        passkeysTable();
+        config(['keyring.webauthn.algorithms' => ['EdDSA']]);
+        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, VirtualAuthenticator::eddsa())]);
+        config(['keyring.webauthn.algorithms' => $algorithms]);
+
+        app()->instance(Ceremonies::class, new class(app(KeyringManager::class)) extends Ceremonies
+        {
+            public function supports(string $name): bool
+            {
+                return $name !== 'EdDSA' && parent::supports($name);
+            }
+        });
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain("1 imported passkey signing with EdDSA will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User {$this->user->id}.")
+            ->doesntExpectOutputToContain("Add 'EdDSA'")
+            ->assertSuccessful();
+
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+    })->with([
+        'not listed' => [['ES256']],
+        'listed' => [['ES256', 'EdDSA']],
+    ]);
+
+    it('imports a fido u2f passkey stored as a bare point as an es256 key', function () {
+        $key = u2fKey();
+        $other = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password']);
+        $otherKey = u2fKey();
+
+        passkeysTable();
+        $rows = [];
+
+        foreach ([[$this->user, $key], [$other, $otherKey]] as [$user, $u2f]) {
+            $row = passkeyRow($user, $u2f);
+            $row['credential'] = json_encode([...json_decode($row['credential'], true), 'credentialPublicKey' => Base64UrlSafe::encodeUnpadded($u2f->u2fPoint())]);
+            $rows[] = ['user_id' => $user->id, 'name' => 'Security key', ...$row];
+        }
+
+        DB::table('passkeys')->insert($rows[0]);
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->doesntExpectOutputToContain('refused at sign in:')
+            ->assertSuccessful();
+
+        $key->overOrigin = true;
+        $this->post(route('keyring.login.factor', 'passkey'), [
+            'credential' => $key->assert($this->getJson(route('keyring.login.options', 'passkey'))->json('options')),
+        ])->assertRedirect('/dashboard');
+        $this->assertAuthenticatedAs($this->user);
+
+        // Named as the ES256 key it is when the app doesn't take that.
+        DB::table('passkeys')->insert($rows[1]);
+        config(['keyring.webauthn.algorithms' => ['EdDSA']]);
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain("1 imported passkey signing with ES256 will be refused at sign in: ES256 isn't in webauthn.algorithms. Add 'ES256' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey. User {$other->id}.")
+            ->assertSuccessful();
+    });
 
     it('says nothing about refused passkeys when the app takes every algorithm imported', function () {
         passkeysTable();

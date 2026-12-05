@@ -109,6 +109,34 @@ function passkeyRow(User $user, ?VirtualAuthenticator $key = null): array
 }
 
 /**
+ * A P-256 key that can answer as a FIDO U2F key does, once overOrigin is
+ * set: over a hash of the origin where a passkey hashes the relying party
+ * ID. u2fPoint() is its public key as U2F stores one, a bare uncompressed
+ * point.
+ */
+function u2fKey(): VirtualAuthenticator
+{
+    return new class extends VirtualAuthenticator
+    {
+        public bool $overOrigin = false;
+
+        public function u2fPoint(): string
+        {
+            return "\x04".implode('', $this->point());
+        }
+
+        public function assert(array $options, ?string $origin = null): array
+        {
+            if ($this->overOrigin) {
+                $options['rpId'] = $origin ?? $this->origin ?? app(Ceremonies::class)->origins()[0];
+            }
+
+            return parent::assert($options, $origin);
+        }
+    };
+}
+
+/**
  * Whether PHP's OpenSSL can check ML-DSA, which it can from 3.5, for the
  * tests that skip without it.
  */

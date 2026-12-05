@@ -22,7 +22,6 @@ use Keyring\KeyringManager;
 use Keyring\Support\Duration;
 use Keyring\Support\KeyedHash;
 use Keyring\WebAuthn\Cose\AkpKey;
-use Keyring\WebAuthn\Cose\MLDSA;
 use Keyring\WebAuthn\Cose\MLDSA44;
 use Keyring\WebAuthn\Cose\MLDSA65;
 use Keyring\WebAuthn\Cose\MLDSA87;
@@ -58,6 +57,7 @@ use Webauthn\PublicKeyCredentialParameters;
 use Webauthn\PublicKeyCredentialRequestOptions;
 use Webauthn\PublicKeyCredentialRpEntity;
 use Webauthn\PublicKeyCredentialUserEntity;
+use Webauthn\U2FPublicKey;
 
 /**
  * The WebAuthn plumbing: building options, (de)serializing and validating
@@ -202,8 +202,10 @@ class Ceremonies
             $credential = $this->fromJson($credential, PublicKeyCredential::class);
             $options = $this->fromJson($options, PublicKeyCredentialRequestOptions::class);
 
-            // A key Keyring can't read, the library might: an ML-DSA one
-            // with its numbers written as text, which it would take.
+            // Refuses a stored key coseKey() can't read: one that's neither
+            // a COSE key naming its algorithm in the CBOR types COSE gives
+            // them nor a bare U2F point. The library would try some of
+            // those, and take an ML-DSA one with its numbers written as text.
             if (! $credential->response instanceof AuthenticatorAssertionResponse || $this->coseKey($record) === null) {
                 return null;
             }
@@ -365,11 +367,11 @@ class Ceremonies
     {
         $algorithms = array_filter(array_map(fn (mixed $name) => match ($name) {
             'ES256' => ES256::create(),
-            'EdDSA' => Ed25519::isSupported() ? Ed25519::create() : null,
+            'EdDSA' => $this->supports('EdDSA') ? Ed25519::create() : null,
             'RS256' => RS256::create($this->rsaKeys()),
-            'ML-DSA-44' => $this->mlDsa(MLDSA44::class),
-            'ML-DSA-65' => $this->mlDsa(MLDSA65::class),
-            'ML-DSA-87' => $this->mlDsa(MLDSA87::class),
+            'ML-DSA-44' => $this->supports('ML-DSA-44') ? MLDSA44::create() : null,
+            'ML-DSA-65' => $this->supports('ML-DSA-65') ? MLDSA65::create() : null,
+            'ML-DSA-87' => $this->supports('ML-DSA-87') ? MLDSA87::create() : null,
             default => throw new LogicException('Keyring only knows the WebAuthn algorithms ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87. Check keyring.webauthn.algorithms.'),
         }, $this->algorithmNames()));
 
@@ -379,13 +381,20 @@ class Ceremonies
     }
 
     /**
-     * An ML-DSA algorithm, or null when this server's OpenSSL can't check it.
-     *
-     * @param  class-string<MLDSA>  $algorithm
+     * Whether this server can check signatures made with an algorithm, as
+     * "webauthn.algorithms" names it: EdDSA needs PHP's sodium extension,
+     * and ML-DSA OpenSSL 3.5 or newer. False for a name it doesn't know.
      */
-    protected function mlDsa(string $algorithm): ?MLDSA
+    public function supports(string $name): bool
     {
-        return $algorithm::isSupported() ? $algorithm::create() : null;
+        return match ($name) {
+            'ES256', 'RS256' => true,
+            'EdDSA' => Ed25519::isSupported(),
+            'ML-DSA-44' => MLDSA44::isSupported(),
+            'ML-DSA-65' => MLDSA65::isSupported(),
+            'ML-DSA-87' => MLDSA87::isSupported(),
+            default => false,
+        };
     }
 
     /**
@@ -450,7 +459,10 @@ class Ceremonies
 
     /**
      * A key's public half as the COSE key it's stored as, or null when it
-     * can't be read as one that names its algorithm. An ML-DSA key whose
+     * can't be read as one that names its algorithm. A FIDO U2F key, stored
+     * as a bare uncompressed P-256 point (65 bytes starting 0x04), is read
+     * as the ES256 key it is, as the library reads it to check a signature.
+     * An ML-DSA key whose
      * public key isn't the length its algorithm's are can't be, nor one
      * whose key type, algorithm or public key isn't written as the CBOR
      * type COSE gives it (see AkpKey::fromCbor()).
@@ -458,7 +470,13 @@ class Ceremonies
     protected function coseKey(CredentialRecord $record): ?Key
     {
         try {
-            $decoded = Decoder::create()->decode(StringStream::create($record->credentialPublicKey));
+            $publicKey = $record->credentialPublicKey;
+
+            if (strlen($publicKey) === 65 && U2FPublicKey::isU2FKey($publicKey)) {
+                $publicKey = U2FPublicKey::convertToCoseKey($publicKey);
+            }
+
+            $decoded = Decoder::create()->decode(StringStream::create($publicKey));
             $data = $decoded instanceof Normalizable ? $decoded->normalize() : null;
             $key = is_array($data) ? Key::create($data) : null;
 

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Keyring\Console;
 
-use Cose\Algorithm\Signature\EdDSA\Ed25519;
 use ErrorException;
 use Illuminate\Auth\EloquentUserProvider;
 use Illuminate\Console\Attributes\Description;
@@ -21,9 +20,6 @@ use Keyring\Facades\Keyring;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Models\Authenticator;
 use Keyring\WebAuthn\Ceremonies;
-use Keyring\WebAuthn\Cose\MLDSA44;
-use Keyring\WebAuthn\Cose\MLDSA65;
-use Keyring\WebAuthn\Cose\MLDSA87;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use stdClass;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -396,15 +392,9 @@ class ImportCommand extends Command
     protected function refusal(string $algorithm, array $users): string
     {
         $passkeys = count($users).' imported '.Str::plural('passkey', count($users))." signing with {$algorithm} will be refused at sign in";
-        $listed = in_array($algorithm, app(Ceremonies::class)->algorithmNames(), true);
-        $supported = [
-            'ES256' => true,
-            'EdDSA' => Ed25519::isSupported(),
-            'RS256' => true,
-            'ML-DSA-44' => MLDSA44::isSupported(),
-            'ML-DSA-65' => MLDSA65::isSupported(),
-            'ML-DSA-87' => MLDSA87::isSupported(),
-        ][$algorithm] ?? false;
+        $ceremonies = app(Ceremonies::class);
+        $listed = in_array($algorithm, $ceremonies->algorithmNames(), true);
+        $supported = $ceremonies->supports($algorithm);
 
         $why = match (true) {
             $listed && $algorithm === 'RS256' => 'the RSA key is shorter than webauthn.minimum_rsa_bits in config/keyring.php allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey',
