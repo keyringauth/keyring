@@ -156,11 +156,13 @@ const FAKE_FIELDS: [&str; 5] = ["city", "region", "country", "latitude", "longit
 /// ```
 ///
 /// Never use it in production: anyone would be wherever it says, and the
-/// location risk signals would mean nothing. As a safeguard, in the
-/// `production` environment it locates nothing and fails with
-/// [`FakeLocatorInProduction`], which is reported. The PHP package asks
-/// the locator `devices.locator` names there instead, and fails the same
-/// way when that's a fake too, which is where this one always is.
+/// location risk signals would mean nothing. As a safeguard, it only places
+/// requests in the `local` and `testing` environments, in any case. Anywhere
+/// else (production, staging, an `APP_ENV` spelled another way, or outside
+/// an application) it locates nothing and fails with
+/// [`FakeLocatorInProduction`], which is reported. The PHP package asks the
+/// locator `devices.locator` names there instead, and fails the same way
+/// when that's a fake too, which is where this one always is.
 #[derive(Debug)]
 pub struct FakeLocator {
     locations: Vec<Location>,
@@ -259,15 +261,26 @@ impl FakeLocator {
 impl LocatesIps for FakeLocator {
     fn locate<'a>(&'a self, _request: &'a Request) -> Locating<'a> {
         Box::pin(async move {
-            let production = laravel::context::Context::current().is_some()
-                && laravel::config().app.env.is_production();
-
-            if production {
+            if !allowed() {
                 return Err(laravel::Error::from(FakeLocatorInProduction));
             }
 
             Ok(Some(self.next_location()))
         })
+    }
+}
+
+/// Whether a [`FakeLocator`] may place requests here: only in the `local`
+/// and `testing` environments, in any case, so a production spelled `prod`
+/// or `Production` fails closed, and so does code outside an application,
+/// as the testing fake treats it.
+fn allowed() -> bool {
+    laravel::context::Context::current().is_some() && {
+        let config = laravel::config();
+
+        ["local", "testing"]
+            .iter()
+            .any(|allowed| config.app.env.as_str().eq_ignore_ascii_case(allowed))
     }
 }
 
@@ -358,8 +371,9 @@ impl std::fmt::Display for InvalidFakeLocation {
 
 impl std::error::Error for InvalidFakeLocation {}
 
-/// What a [`FakeLocator`] fails with in production, where it would place
-/// anyone wherever it says, as the PHP package's `LogicException`.
+/// What a [`FakeLocator`] fails with outside the `local` and `testing`
+/// environments, such as in production, where it would place anyone
+/// wherever it says, as the PHP package's `LogicException`.
 /// Keyring reports it, and the location is unknown for the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeLocatorInProduction;
@@ -367,8 +381,9 @@ pub struct FakeLocatorInProduction;
 impl std::fmt::Display for FakeLocatorInProduction {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(
-            "A FakeLocator is devices.locator in production, where it is no real locator. Set \
-            devices.locator to one, and don't use FakeLocator in production.",
+            "A FakeLocator is devices.locator outside the local and testing environments, where \
+            it is no real locator. Set devices.locator to one, and only use FakeLocator in local \
+            and testing.",
         )
     }
 }
@@ -503,15 +518,37 @@ mod tests {
         Request::from_http(builder.body(laravel::axum::body::Body::empty()).unwrap())
     }
 
-    fn locate(locator: &FakeLocator) -> Value {
-        Value::Object(
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(locator.locate(&request(&[])))
-                .unwrap()
-                .unwrap(),
-        )
+    /// Ask the locator `times` times, in an application in the environment.
+    fn locate_in(
+        env: &str,
+        locator: &FakeLocator,
+        times: usize,
+    ) -> Vec<laravel::Result<Option<Location>>> {
+        let app = laravel::Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("APP_ENV", env)
+            .create();
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(app.scope(async || {
+                let mut located = Vec::new();
+                for _ in 0..times {
+                    located.push(locator.locate(&request(&[])).await);
+                }
+                located
+            }))
+    }
+
+    /// Where the locator places `times` requests in the `testing`
+    /// environment.
+    fn locate(locator: &FakeLocator, times: usize) -> Vec<Value> {
+        locate_in("testing", locator, times)
+            .into_iter()
+            .map(|located| Value::Object(located.unwrap().unwrap()))
+            .collect()
     }
 
     #[test]
@@ -525,13 +562,11 @@ mod tests {
             .unwrap()
             .randomly();
 
-        assert_eq!([locate(&one), locate(&one)], [leeds.clone(), leeds.clone()]);
-        assert_eq!(
-            [locate(&several), locate(&several), locate(&several)],
-            [leeds.clone(), brazil, leeds]
-        );
-        let mut countries: Vec<Value> = (0..64)
-            .map(|_| locate(&random)["country"].clone())
+        assert_eq!(locate(&one, 2), [leeds.clone(), leeds.clone()]);
+        assert_eq!(locate(&several, 3), [leeds.clone(), brazil, leeds]);
+        let mut countries: Vec<Value> = locate(&random, 64)
+            .into_iter()
+            .map(|location| location["country"].clone())
             .collect();
         countries.sort_by_key(ToString::to_string);
         countries.dedup();
@@ -545,13 +580,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            locate(&locator),
+            locate(&locator, 1)[0],
             serde_json::json!({ "city": "Leeds", "country": "GB", "latitude": 53.8, "longitude": -1.55 })
         );
 
         let locator = FakeLocator::from_string("country=GB;region=Bahia,country=BR").unwrap();
-        locate(&locator);
-        let bahia = locate(&locator);
+        let bahia = locate(&locator, 2).remove(1);
         assert_eq!(
             bahia,
             serde_json::json!({ "region": "Bahia", "country": "BR" })
@@ -561,6 +595,33 @@ mod tests {
             bahia.as_object().unwrap().keys().collect::<Vec<_>>(),
             ["region", "country"]
         );
+    }
+
+    #[test]
+    fn a_fake_locator_only_places_requests_in_local_and_testing() {
+        let locator = FakeLocator::new([serde_json::json!({ "country": "GB" })]).unwrap();
+
+        for env in ["local", "Local", "testing", "TESTING"] {
+            assert!(
+                matches!(locate_in(env, &locator, 1).remove(0), Ok(Some(_))),
+                "{env}"
+            );
+        }
+
+        for env in ["production", "Production", "prod", "staging", "preview"] {
+            let refused = locate_in(env, &locator, 1).remove(0).unwrap_err();
+            assert!(
+                refused.downcast_ref::<FakeLocatorInProduction>().is_some(),
+                "{env}: {refused}"
+            );
+        }
+
+        // Outside an application, as the testing fake treats it.
+        let outside = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(locator.locate(&request(&[])));
+        assert!(outside.is_err());
     }
 
     #[test]
