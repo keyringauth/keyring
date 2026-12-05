@@ -21,6 +21,7 @@ use serde_json::json;
 /// as `"throttled"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RefusalReason {
     /// The username and password, or the first factor, matched no account.
     InvalidCredentials,
