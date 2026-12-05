@@ -483,6 +483,7 @@ where
                 config.last_login_method.cookie_lifetime
             )));
         }
+        crate::last_login_method::check_settings(&config, &laravel::config())?;
 
         self.actions.check(&config)
     }

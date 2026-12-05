@@ -133,6 +133,30 @@ func TestALastLoginMethodCookieLifetimeOfAMinuteStartsAndIsntCheckedWithTheFeatu
 	}
 }
 
+func TestALastLoginMethodCookieAnotherCookieHasStopsTheApplicationStarting(t *testing.T) {
+	for _, name := range []string{"laravel_session", "my_device", "__Host-known_device", "remembered_session", "__Secure-remembered_session", "known_browser"} {
+		k := keyring.New[user](func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.Devices.Cookie = "my_device"
+			cfg.LastLoginMethod.Cookie = name
+		})
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err == nil || !strings.Contains(err.Error(), "which another cookie has") {
+			t.Errorf("%s started with %v", name, err)
+		}
+	}
+	for _, change := range []func(cfg *keyring.Config){
+		func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod.Cookie = "signed_in_with"
+		},
+		func(cfg *keyring.Config) { cfg.LastLoginMethod.Cookie = "known_device" },
+	} {
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](change)}}); err != nil && strings.Contains(err.Error(), "keyring:") {
+			t.Errorf("Keyring refused to start: %v", err)
+		}
+	}
+}
+
 func TestWithDevicesOffTheirSettingsArentChecked(t *testing.T) {
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Features.Devices = false

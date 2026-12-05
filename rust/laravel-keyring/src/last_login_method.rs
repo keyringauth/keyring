@@ -218,6 +218,45 @@ where
         .map(|provider| format!("{}:{provider}", Factor::Sso.key())))
 }
 
+/// Refuse a `last_login_method.cookie` another cookie has, as the PHP
+/// package checks it at boot: the session cookie's, the device cookie's,
+/// "remember me"'s or the known-browser cookie's, under its plain or
+/// prefixed name. Left unencrypted, it would send that cookie unencrypted
+/// too, and set over its value.
+pub(crate) fn check_settings(
+    config: &KeyringConfig,
+    app: &laravel::config::Config,
+) -> laravel::Result<()> {
+    let Some(name) = config
+        .last_login_method
+        .cookie
+        .as_deref()
+        .filter(|_| config.features.last_login_method)
+    else {
+        return Ok(());
+    };
+
+    let taken = [
+        Some(app.session.cookie.as_str()),
+        config.devices.cookie.as_deref(),
+        Some(crate::devices::COOKIE),
+        config.sessions.remember_cookie.as_deref(),
+        Some(crate::remember::COOKIE),
+        Some(crate::devices::BROWSER_COOKIE),
+    ];
+    let collides = taken.into_iter().flatten().any(|taken| {
+        name == taken || name == format!("__Host-{taken}") || name == format!("__Secure-{taken}")
+    });
+
+    if collides {
+        return Err(laravel::Error::msg(format!(
+            "Keyring: last_login_method.cookie is {name:?}, which another cookie has: the session's, the device's or \"remember me\"'s. Set it to a name of its own, or to None for last_login_method."
+        )));
+    }
+
+    Ok(())
+}
+
 /// `last_login_method.cookie`, or `last_login_method` with the prefix the
 /// application's setup allows: `__Host-last_login_method` over HTTPS.
 fn cookie(config: &KeyringConfig) -> String {
@@ -262,6 +301,34 @@ mod tests {
 
         config.last_login_method.cookie = Some("signed_in_with".to_owned());
         assert_eq!(unencrypted_cookies(&config), ["signed_in_with"]);
+    }
+
+    #[test]
+    fn a_cookie_name_another_cookie_has_is_refused() {
+        let mut config = KeyringConfig::default();
+        config.features.last_login_method = true;
+        let mut app = laravel::config::Config::default();
+        app.session.cookie = "app_session".to_owned();
+        config.devices.cookie = Some("my_device".to_owned());
+
+        for name in [
+            "app_session",
+            "my_device",
+            "__Host-known_device",
+            "remembered_session",
+            "__Secure-remembered_session",
+            "known_browser",
+        ] {
+            config.last_login_method.cookie = Some(name.to_owned());
+            assert!(check_settings(&config, &app).is_err(), "{name}");
+        }
+
+        config.last_login_method.cookie = Some("signed_in_with".to_owned());
+        assert!(check_settings(&config, &app).is_ok());
+
+        config.features.last_login_method = false;
+        config.last_login_method.cookie = Some("app_session".to_owned());
+        assert!(check_settings(&config, &app).is_ok());
     }
 
     #[test]

@@ -150,7 +150,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		cfg.primaryFactors = append(cfg.primaryFactors, factor.settings())
 	}
 	steps, refused := k.buildSteps()
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), refused); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
 		return err
 	}
 	// Known by their keys for the process, as the Rust crate classifies

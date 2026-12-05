@@ -217,6 +217,23 @@ it('refuses a last_login_method.cookie_lifetime that isn\'t a duration at boot, 
         ->toThrow(InvalidArgumentException::class, 'Keyring\'s [keyring.last_login_method.cookie_lifetime] option is '.json_encode($lifetime).'.');
 })->with(['a typo' => ['30 days'], 'under a minute' => ['30'], 'nothing' => ['0'], 'not text' => [[3600]]]);
 
+it('refuses a last_login_method.cookie another cookie has at boot, with the feature on', function (string $name) {
+    config(['keyring.features' => [Features::lastLoginMethod()], 'session.cookie' => 'app_session', 'keyring.devices.cookie' => 'my_device', 'keyring.last_login_method.cookie' => $name]);
+
+    expect(fn () => new KeyringServiceProvider($this->app)->boot())
+        ->toThrow(InvalidArgumentException::class, 'Keyring\'s [keyring.last_login_method.cookie] option is '.json_encode($name).', which another cookie has');
+})->with(['the session cookie' => ['app_session'], 'the device cookie the app named' => ['my_device'], 'the device cookie\'s own name' => ['__Host-known_device'], 'the remember cookie' => ['remembered_session'], 'its prefixed form' => ['__Secure-remembered_session'], 'the known-browser cookie' => ['known_browser']]);
+
+it('takes a last_login_method.cookie of its own, and doesn\'t look with the feature off', function () {
+    config(['keyring.features' => [Features::lastLoginMethod()], 'keyring.last_login_method.cookie' => 'signed_in_with']);
+
+    expect(fn () => new KeyringServiceProvider($this->app)->boot())->not->toThrow(InvalidArgumentException::class);
+
+    config(['keyring.features' => [], 'keyring.last_login_method.cookie' => config('session.cookie')]);
+
+    expect(fn () => new KeyringServiceProvider($this->app)->boot())->not->toThrow(InvalidArgumentException::class);
+});
+
 it('takes any duration of a minute or more for last_login_method.cookie_lifetime, or null for 30 days, and doesn\'t look with the feature off', function () {
     foreach (['30d', '1m', 86400, null] as $lifetime) {
         config(['keyring.features' => [Features::lastLoginMethod()], 'keyring.last_login_method.cookie_lifetime' => $lifetime]);

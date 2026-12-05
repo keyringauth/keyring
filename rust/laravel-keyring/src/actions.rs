@@ -529,6 +529,32 @@ impl<U: Sync + 'static, T: RemembersLastLoginMethod<U>> ErasedLastLoginMethod<U>
     }
 }
 
+/// A callback's future that panics, answered as an error: the application's
+/// code runs in the middle of a sign in, which mustn't fail over it.
+struct Unwinding<'a, T>(Boxed<'a, T>);
+
+impl<T> Future for Unwinding<'_, T> {
+    type Output = laravel::Result<T>;
+
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let future = &mut self.0;
+
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(polled) => polled,
+            Err(_) => std::task::Poll::Ready(Err(callback_panicked())),
+        }
+    }
+}
+
+fn callback_panicked() -> laravel::Error {
+    laravel::Error::msg(
+        "Keyring: the callback given to remember_last_login_method_when() panicked, so this sign in isn't remembered.",
+    )
+}
+
 trait ErasedCreate<U>: Send + Sync {
     fn validate(&self, input: Input) -> Boxed<'_, Input>;
     fn create(&self, input: Input) -> Boxed<'_, U>;
@@ -824,7 +850,8 @@ impl<U: Authenticatable> Actions<U> {
 
     /// The application's answer to whether to remember that the user signed
     /// in with `method`: yes without one, as the PHP package's
-    /// `remembersLastLoginMethod()`.
+    /// `remembersLastLoginMethod()`. One that panics is an error, as the PHP
+    /// package's callback that throws is.
     pub(crate) async fn remembers_last_login_method(
         &self,
         request: &laravel::http::Request,
@@ -832,7 +859,13 @@ impl<U: Authenticatable> Actions<U> {
         method: &str,
     ) -> laravel::Result<bool> {
         match &self.last_login_method {
-            Some(when) => when.remembers(request, user, method).await,
+            // A closure runs as its future is made, the rest as it's polled.
+            Some(when) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                when.remembers(request, user, method)
+            })) {
+                Ok(remembers) => Unwinding(remembers).await,
+                Err(_) => Err(callback_panicked()),
+            },
             None => Ok(true),
         }
     }

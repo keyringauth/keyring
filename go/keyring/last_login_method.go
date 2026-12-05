@@ -181,6 +181,27 @@ func (k *Keyring[U]) loginMethodOf(r *web.Request, user *U, proved []verificatio
 	return "", nil
 }
 
+// checkLastLoginMethodCookie refuses a LastLoginMethod.Cookie another
+// cookie has, as the PHP package checks it at boot: the session cookie's
+// (sessionCookie), the device cookie's, "remember me"'s or the
+// known-browser cookie's, under its plain or prefixed name. Left
+// unencrypted, it would send that cookie unencrypted too, and set over its
+// value.
+func checkLastLoginMethodCookie(cfg Config, sessionCookie string) error {
+	name := cfg.LastLoginMethod.Cookie
+	if !cfg.Features.LastLoginMethod || name == "" {
+		return nil
+	}
+
+	for _, taken := range []string{sessionCookie, cfg.Devices.Cookie, deviceCookie, cfg.Sessions.RememberCookie, rememberedCookie, browserCookie} {
+		if taken != "" && (name == taken || name == "__Host-"+taken || name == "__Secure-"+taken) {
+			return fmt.Errorf("keyring: LastLoginMethod.Cookie is %q, which another cookie has: the session's, the device's or \"remember me\"'s. Set it to a name of its own, or leave it empty for last_login_method", name)
+		}
+	}
+
+	return nil
+}
+
 // lastLoginMethodCookie is LastLoginMethod.Cookie, or last_login_method
 // with the prefix the application's setup allows:
 // __Host-last_login_method over HTTPS.
@@ -205,6 +226,8 @@ func (k *Keyring[U]) offersLoginMethod(r *web.Request, method string) bool {
 	}
 
 	switch {
+	// The password always signs in here: Keyring for Go has no setting that
+	// takes it away, and POST /login always answers it.
 	case method == "password":
 		return true
 	case method == "passkey":

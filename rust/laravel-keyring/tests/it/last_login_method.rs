@@ -704,6 +704,34 @@ async fn a_callback_that_fails_counts_as_a_no_is_reported_and_still_signs_in(
     Ok(())
 }
 
+fn panicking() -> Application {
+    reporting(builder(
+        |_| {},
+        |provider| {
+            provider.remember_last_login_method_when(|_: &Request, _: &User, _: &str| -> bool {
+                panic!("no consent store")
+            })
+        },
+    ))
+}
+
+#[laravel::test(app = panicking)]
+async fn a_callback_that_panics_counts_as_a_no_is_reported_and_still_signs_in(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let answer = sign_in_with_password(&mut browser).await;
+    answer.assert_ok();
+
+    assert!(set_cookie(answer, COOKIE).is_none());
+    assert!(browser.signed_in().await);
+    assert!(reported("remember_last_login_method_when() panicked"));
+
+    Ok(())
+}
+
 // Reading it back.
 
 #[laravel::test(app = app)]
@@ -872,6 +900,45 @@ async fn a_cookie_lifetime_under_a_minute_stops_the_application_booting() {
             "{error}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_cookie_name_another_cookie_has_stops_the_application_booting() {
+    for name in ["known_device", "__Host-remembered_session", "known_browser"] {
+        let app = builder(
+            move |keyring| keyring.last_login_method.cookie = Some(name.to_owned()),
+            |provider| provider,
+        )
+        .create();
+
+        let error = app
+            .boot()
+            .await
+            .expect_err("a cookie another has can't boot");
+
+        assert!(
+            error.to_string().contains("which another cookie has"),
+            "{error}"
+        );
+    }
+
+    let session = builder(|_| {}, |provider| provider)
+        .with_config(|config, _| {
+            let name = config.session.cookie.clone();
+            config
+                .section_mut::<KeyringConfig>()
+                .last_login_method
+                .cookie = Some(name);
+        })
+        .create();
+    let error = session
+        .boot()
+        .await
+        .expect_err("the session cookie's name can't boot");
+    assert!(
+        error.to_string().contains("which another cookie has"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

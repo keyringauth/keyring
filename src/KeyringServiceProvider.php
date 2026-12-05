@@ -141,6 +141,7 @@ class KeyringServiceProvider extends ServiceProvider
 
         if (Features::enabled(Features::lastLoginMethod())) {
             $this->checkDuration('keyring.last_login_method.cookie_lifetime', '30d', 60, 'Set it to a duration of a minute or more, such as "30d", or to null for 30 days.');
+            $this->checkLastLoginMethodCookie();
 
             EncryptCookies::except(config('keyring.last_login_method.cookie') ?? [LastLoginMethod::COOKIE, '__Host-'.LastLoginMethod::COOKIE, '__Secure-'.LastLoginMethod::COOKIE]);
         }
@@ -406,6 +407,31 @@ class KeyringServiceProvider extends ServiceProvider
                 ->by($request->ip())
                 ->response(new TooManyAttempts('keyring-login-options')));
         });
+    }
+
+    /**
+     * The last login method's cookie is left out of cookie encryption, so a
+     * name it shares with the session cookie or another of Keyring's would
+     * send that one unencrypted too, and its value would be overwritten.
+     */
+    protected function checkLastLoginMethodCookie(): void
+    {
+        $name = config('keyring.last_login_method.cookie');
+
+        if ($name === null) {
+            return;
+        }
+
+        $taken = collect([config('session.cookie'), config('keyring.devices.cookie'), 'known_device', config('keyring.sessions.remember_cookie'), 'remembered_session', 'known_browser'])
+            ->filter(fn (mixed $taken) => is_string($taken) && $taken !== '')
+            ->flatMap(fn (string $taken) => [$taken, '__Host-'.$taken, '__Secure-'.$taken]);
+
+        if ($taken->contains($name)) {
+            throw new InvalidArgumentException(sprintf(
+                'Keyring\'s [keyring.last_login_method.cookie] option is %s, which another cookie has: the session\'s, the device\'s or "remember me"\'s. Set it to a name of its own, or to null for last_login_method.',
+                json_encode($name),
+            ));
+        }
     }
 
     /**

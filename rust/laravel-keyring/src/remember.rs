@@ -41,7 +41,7 @@ impl LeaveAlone {
 pub(crate) const REMEMBERED: &str = "keyring.remembered";
 
 /// The cookie's name without a prefix: for what it does, not for Keyring.
-const COOKIE: &str = "remembered_session";
+pub(crate) const COOKIE: &str = "remembered_session";
 
 /// The cookie's name: `sessions.remember_cookie`, or `remembered_session`
 /// with the prefix the app's setup allows.
