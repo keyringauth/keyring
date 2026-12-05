@@ -114,6 +114,21 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   return data as T
 }
 
+/**
+ * Why Keyring refused a request, from the `reason` beside `message` and
+ * `errors` in its 422 and 429 answers. It doesn't change with the
+ * wording, which an app may translate, so tell refusals apart by this.
+ */
+export type RefusalReason =
+  | 'invalid_credentials'
+  | 'invalid_proof'
+  | 'too_many_codes'
+  | 'expired'
+  | 'throttled'
+  | 'account_locked'
+  | 'factor_locked'
+  | 'unavailable'
+
 export class KeyringRequestError extends Error {
   constructor(
     public status: number,
@@ -122,6 +137,14 @@ export class KeyringRequestError extends Error {
     public data: any,
   ) {
     super(message)
+  }
+
+  /**
+   * Why Keyring refused, such as "throttled", or null for an error that
+   * doesn't say, like a field that failed its rules.
+   */
+  get reason(): RefusalReason | null {
+    return typeof this.data?.reason === 'string' ? this.data.reason as RefusalReason : null
   }
 }
 
