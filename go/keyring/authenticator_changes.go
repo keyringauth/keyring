@@ -965,8 +965,16 @@ func (k *Keyring[U]) take(ctx context.Context, owner account, gone []authenticat
 // from a PasswordReset listener, or from your ResetsUserPasswords action
 // itself, with the context it was given. Keyring runs that action under the
 // lock on the user, and a removal inside it runs under that lock rather than
-// waiting for it. Never for a user's say-so: DELETE
-// /user/authenticators/{authenticator} is for that.
+// waiting for it. Call it from the action itself, one call after another:
+// removals run at once from goroutines aren't kept apart from each other,
+// and one still running once the action has returned takes the lock again.
+// Inside the action, AuthenticatorRemoved is dispatched, and the user
+// emailed, while the reset or change still holds the lock, before its
+// transaction commits: if the action then fails, the removal rolls back
+// with it on PostgreSQL and MySQL, but the email may already have gone. A
+// PasswordReset listener emails only once the reset has gone through.
+// Never for a user's say-so: DELETE /user/authenticators/{authenticator} is
+// for that.
 //
 // It returns what was removed, recovery codes that went with it included,
 // each as the AuthenticatorRemoved that names it, of which only the first
@@ -1006,9 +1014,11 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 	for _, a := range gone {
 		removed = append(removed, AuthenticatorRemoved[U]{User: user, ID: a.ID, Factor: a.Factor, Name: a.Name})
 	}
-	// Announced once the lock's transaction is over, and once, as any
-	// removal is: the recovery codes that went with it go unannounced, as
-	// they do when the user removes it.
+	// Announced once this removal's lock and transaction are over, or,
+	// inside a password action that holds the lock, while the action's
+	// change or reset still holds it, before its transaction commits; and
+	// once, as any removal is: the recovery codes that went with it go
+	// unannounced, as they do when the user removes it.
 	if len(removed) > 0 {
 		if err := event.Dispatch(ctx, removed[0]); err != nil {
 			return removed, err
@@ -1020,7 +1030,8 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 
 // ForceRemoveAllAuthenticators removes every one of the user's
 // authenticators, as ForceRemoveAuthenticator removes each: one at a time,
-// each under the lock on its own. It may be called from the same places.
+// each under the lock on its own. It may be called from the same places,
+// the same way.
 func (k *Keyring[U]) ForceRemoveAllAuthenticators(ctx context.Context, user *U) ([]AuthenticatorRemoved[U], error) {
 	return k.forceRemoveEach(ctx, user, func(authenticator) bool { return true })
 }
