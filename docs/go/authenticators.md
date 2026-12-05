@@ -108,7 +108,7 @@ removed, err = k.ForceRemoveAuthenticators(r, user, "sso") // every account link
 removed, err = k.ForceRemoveAuthenticators(r, user, "")    // every sign-in method but the password
 ```
 
-Each returns the `AuthenticatorRemoved` events it dispatched, one for each authenticator removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too. Never call them for a user's say-so.
+Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. Never call them for a user's say-so.
 
 ## Frozen Sign-In Methods
 

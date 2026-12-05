@@ -94,7 +94,7 @@ force_remove_authenticators(&user, Some("sso")).await?; // every account linked 
 force_remove_authenticators(&user, None).await?; // every sign-in method but the password
 ```
 
-Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` for each. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too. Never call them for a user's say-so.
+Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. Never call them for a user's say-so.
 
 ## Frozen Sign-In Methods
 
