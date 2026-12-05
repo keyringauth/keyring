@@ -239,6 +239,7 @@ There's no `sessions.overlapping_requests`: see [Requests That Overlap a Sign In
 | `impersonation.show_in_sessions`, `show_in_activity` | `true`, `true` | Whether the user's sessions list shows the impersonated session, and `security_log::activity()` its start and end. |
 | `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, in place of the PHP package's `impersonation.middleware`. |
 | `impersonation.redirect_url`, `return_url` | `None` | Where starting goes, and where going back goes. `None` is `home`. |
+| `impersonation.sign_out_routes` | Empty | Paths of your own routes that sign out, a trailing `*` matching the rest, where the PHP package names routes. Like Keyring's `POST /logout`, they always sign the browser out, even when the impersonation is over by the time they arrive. One that doesn't start with `/` is warned about at boot. |
 
 See [Impersonation](impersonation.md).
 

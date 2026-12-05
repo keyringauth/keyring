@@ -213,6 +213,14 @@ Put admin routes behind `RequireAssurance` or `RequireFreshVerification`, not `a
 
 Keyring's `POST /logout` signs the browser out of both sessions, and leaves every remember token as it is: it signs this browser out alone, where it otherwise uses `auth.Logout`.
 
+As in the PHP package, it always signs out, even when the impersonation is over by the time the request arrives: it never goes back to the impersonator, and it ends the session another request went back to. A sign-out route of your own gets the same once its name is in `Impersonation.SignOutRoutes`, as `web.Request.RouteIs` takes them:
+
+```go
+cfg.Impersonation.SignOutRoutes = []string{"account.sign-out"}
+```
+
+That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
+
 Your own `auth.Logout` while impersonating also ends the impersonation and the parked session, but it gives the impersonated user a new remember token, which signs out every other browser where they ticked "remember me". Use Keyring's sign out while impersonating. Your own `auth.Login` as someone else, or emptying the session, ends the impersonation and the parked session too, as `signed_out`. So does every sign in of Keyring's on that browser, `k.SignInAs` included, as the PHP package's `SignIn::as()`. Put sign-up routes of your own behind `keyring.Guest[U]{}`, as Keyring's are, so an impersonating browser is sent on rather than signed in as the new account.
 
 ## What's Refused While Impersonating

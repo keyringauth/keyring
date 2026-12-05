@@ -61,6 +61,7 @@ fn configured_with(
     .with_routing(|routing, _| {
         routing.web(|route| {
             route.get("/banner", banner);
+            route.post("/own/sign-out", own_sign_out);
         });
     })
     .with_envs(envs)
@@ -71,6 +72,15 @@ fn configured_with(
 
 fn app() -> Application {
     configured(|_| {})
+}
+
+/// A sign out of the application's own.
+async fn own_sign_out(
+    auth: laravel::auth::Auth<User>,
+) -> laravel::Result<laravel::http::StatusCode> {
+    auth.logout().await?;
+
+    Ok(laravel::http::StatusCode::NO_CONTENT)
 }
 
 /// What a page would share for a banner.
@@ -731,6 +741,41 @@ async fn a_sign_out_signs_out_rather_than_going_back_when_the_impersonation_is_o
     let ended = logged(taylor, "impersonation_ended").await?;
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0]["reason"], "signed_out");
+
+    Ok(())
+}
+
+fn own_sign_out_listed() -> Application {
+    configured(|keyring| keyring.impersonation.sign_out_routes = vec!["/own/*".to_owned()])
+}
+
+// A route of the application's own in `impersonation.sign_out_routes` signs
+// out as Keyring's `POST /logout` does.
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_route_of_the_applications_own_in_sign_out_routes_signs_out_rather_than_going_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    assert_signed_out(browser.post("/own/sign-out", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_status(401);
+
+    Ok(())
+}
+
+// One that isn't listed goes back, as any request finding it over does.
+#[laravel::test(app = app)]
+async fn a_route_of_the_applications_own_not_in_sign_out_routes_goes_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    assert_back(browser.post("/own/sign-out", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_ok();
 
     Ok(())
 }

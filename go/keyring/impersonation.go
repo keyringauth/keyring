@@ -992,7 +992,7 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	}
 	// A sign out signs the browser out, whatever ended the impersonation on
 	// its way: it never goes back.
-	signingOut := r.RouteIs("logout")
+	signingOut := r.RouteIs(append([]string{"logout"}, k.config.Impersonation.SignOutRoutes...)...)
 	if back != nil && signingOut {
 		back, reason = nil, endedSignedOut
 	}

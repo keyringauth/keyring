@@ -2273,6 +2273,29 @@ describe('signing out while impersonating', function () {
         'the parked session is gone' => [fn (string $own) => DB::table('keyring_sessions')->where('id', $own)->delete()],
     ]);
 
+    it('signs out rather than going back on a route of the app\'s own in impersonation.sign_out_routes', function (mixed $routes, bool $signsOut) {
+        config(['keyring.impersonation.sign_out_routes' => $routes]);
+        Route::middleware(['web', 'auth'])->post('/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('my-logout');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->postJson('/my-logout');
+
+        $signsOut ? $answer->assertUnauthorized()->assertJson(['status' => 'signed-out']) : $answer->assertConflict()->assertJson(['status' => 'impersonation-ended']);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'listed' => [['my-logout'], true],
+        'listed by a pattern' => [['my-*'], true],
+        'not listed' => [[], false],
+        'not a list, from an old config' => ['my-logout', false],
+    ]);
+
     it('does the same for the app\'s own Auth::logout()', function () {
         Route::middleware(['web', 'auth'])->post('/my-logout', function () {
             Auth::logout();

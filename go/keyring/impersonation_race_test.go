@@ -168,3 +168,35 @@ func TestASignOutThatLostTheEndSignsOutTheSessionAnotherRequestWentBackTo(t *tes
 		t.Error("the session the other request went back to is still signed in")
 	}
 }
+
+// A route of the application's own in Impersonation.SignOutRoutes signs
+// out as Keyring's POST /logout does; one that isn't goes back.
+func TestARouteOfTheApplicationsOwnInSignOutRoutesSignsOutRatherThanGoingBack(t *testing.T) {
+	for name, c := range map[string]struct {
+		routes   []string
+		signsOut bool
+	}{
+		"listed":              {[]string{"own.sign-out"}, true},
+		"listed by a pattern": {[]string{"own.*"}, true},
+		"not listed":          {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
+				cfg.Impersonation.SignOutRoutes = c.routes
+			}))
+			b, _ := started(t, client, false)
+			client.Travel(61 * time.Minute)
+
+			res := b.PostJSON("/own/sign-out", map[string]any{})
+
+			if c.signsOut {
+				assertSignedOut(t, res)
+			} else {
+				assertBack(t, res)
+			}
+			if signedIn(t, b) == c.signsOut {
+				t.Errorf("signed in afterwards: %v", !c.signsOut)
+			}
+		})
+	}
+}

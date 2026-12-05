@@ -156,6 +156,14 @@ A user's password changing while they're impersonated sends the admin back, but 
 
 Keyring's `POST /logout` signs the browser out of both sessions, and leaves every remember token as it is. Keyring empties the session and takes back Laravel for Rust's remember cookie itself, since `Auth::logout` would change the impersonated user's token for something the impersonator did. In your own code, use `Sessions::sign_out()`, which does the same while impersonating, rather than `auth.logout()`.
 
+As in the PHP package, Keyring's `POST /logout` always signs out, even when the impersonation is over by the time the request arrives: it never goes back to the impersonator, and it ends the session another request went back to. A sign-out route of your own gets the same once its path is in `impersonation.sign_out_routes` (a trailing `*` matching the rest), where the PHP package names routes:
+
+```rust
+config.section_mut::<KeyringConfig>().impersonation.sign_out_routes = vec!["/account/sign-out".to_owned()];
+```
+
+That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
+
 ## What's Refused While Impersonating
 
 As in the PHP package, these get the `403` `{"status": "impersonating", "message": "..."}`: the confirm routes, every changes route (whatever `changes_fresh_for` says), `/confirm/sso/redirect` and an identity provider's callback for a link or a confirm, posting a verification link and sending another, cancelling or requesting an email change, and starting another impersonation. A fresh verification or AAL2 asked anywhere else, your own `RequireFreshVerification` and `RequireAssurance` included, answers the same rather than sending the browser to confirm, and so does `StepUp::unless_met()`. `RequireEnrollment` and a password hold let the impersonator through.

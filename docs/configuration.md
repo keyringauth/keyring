@@ -288,6 +288,7 @@ Keyring keeps its own registry of signed-in sessions, so they can be listed and 
     'middleware' => ['keyring:aal2', 'keyring.fresh:15m'],
     'redirect_url' => null,
     'return_url' => null,
+    'sign_out_routes' => [],
 ],
 ```
 
@@ -301,6 +302,7 @@ These only matter with `Features::impersonation()` on and [`Keyring::allowImpers
 | `middleware` | What starting an impersonation takes, on top of being signed in and not already impersonating. By default, two factors proved in the last 15 minutes. An empty list asks for nothing more. |
 | `redirect_url` | Where starting goes. `null` is `home`. |
 | `return_url` | Where stopping, or running out, goes. `null` is `home`. |
+| `sign_out_routes` | Routes of your own that sign out, by name as `routeIs()` takes them (`account.sign-out`, `account.*`). Like Keyring's `POST /logout`, they always sign the browser out, even when the impersonation is over by the time they arrive. See [Signing Out While Impersonating](impersonation.md#signing-out-while-impersonating). |
 
 ## Protected Attributes and Email Changes
 

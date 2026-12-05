@@ -102,7 +102,8 @@
                 "keyring.fresh:15m"
             ],
             "redirect_url": null,
-            "return_url": null
+            "return_url": null,
+            "sign_out_routes": []
         },
         "protected": [],
         "email_changes": {

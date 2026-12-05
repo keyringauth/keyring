@@ -1654,9 +1654,22 @@ async fn claimed_just_now(
         .is_some_and(|at| at <= unix_now() + 1 && started < at + CLAIMED_WITHIN)
 }
 
-/// Whether the request is Keyring's sign out, `POST /logout`.
+/// Whether the request signs the browser out: Keyring's `POST /logout`, or
+/// a route of the application's own whose path `impersonation.sign_out_routes`
+/// lists, a trailing `*` matching the rest.
 fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
-    request.method() == laravel::http::Method::POST
+    let path = request.path();
+    let own = config
+        .impersonation
+        .sign_out_routes
+        .iter()
+        .filter(|route| !route.is_empty())
+        .any(|route| match route.strip_suffix('*') {
+            Some(prefix) => path.starts_with(prefix),
+            None => path == route,
+        });
+
+    own || request.method() == laravel::http::Method::POST
         && request.current_route().is_some_and(|route| {
             crate::urls::is_route(
                 route.uri(),

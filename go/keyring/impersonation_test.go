@@ -103,6 +103,13 @@ func impersonatingApp(t testing.TB, k *keyring.Keyring[user], options ...laravel
 			return web.JSON(map[string]any{"active": k.Impersonating(r), "impersonator": id, "banner": k.Impersonation(r)})
 		})
 		route.Get("/enrolled", noContent).Middleware(keyring.RequireEnrollment[user]{})
+		route.Post("/own/sign-out", func(r *web.Request) *web.Response {
+			if err := auth.Logout(r); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.NoContent()
+		}).Name("own.sign-out")
 		route.Post("/own/impersonate/{user}", ownImpersonation)
 		route.Post("/own/impersonate-unregistered/{user}", func(r *web.Request) *web.Response {
 			r.Session().Forget("keyring.session")

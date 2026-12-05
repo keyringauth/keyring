@@ -271,7 +271,7 @@ class Impersonation
 
         // A sign out signs the browser out, whatever ended the
         // impersonation on its way: it never goes back.
-        $signingOut = $request->routeIs('logout');
+        $signingOut = $this->signsOut($request);
 
         if ($back !== null && $signingOut) {
             [$back, $reason] = [null, ImpersonationEndReason::SignedOut];
@@ -398,6 +398,20 @@ class Impersonation
         return is_int($started) && is_numeric($at)
             && (int) $at <= now()->getTimestamp() + 1
             && $started < (int) $at + ReplacedSessions::SENT_WITHIN;
+    }
+
+    /**
+     * Whether the request signs the browser out: Keyring's POST /logout, or
+     * a route of the app's own in impersonation.sign_out_routes. Anything
+     * but a list of route names, from an old published config say, lists
+     * none.
+     */
+    protected function signsOut(Request $request): bool
+    {
+        $routes = config('keyring.impersonation.sign_out_routes', []);
+        $routes = is_array($routes) ? array_filter($routes, fn (mixed $route) => is_string($route) && $route !== '') : [];
+
+        return $request->routeIs('logout', ...array_values($routes));
     }
 
     /**

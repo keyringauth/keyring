@@ -23,6 +23,7 @@ Starting and stopping an impersonation, and the `409` of one that ended by itsel
 
 - A test that asserts `"cache", "storage"` on those responses needs `"storage"`.
 - A route of your own that calls `Keyring::impersonate()` or `Keyring::stopImpersonating()` and sends `"cache", "storage"` should send `"storage"` too, keeping `"cache", "storage"` for a stop that signed the browser out. See [How It Works](docs/impersonation.md#how-it-works).
+- Keyring's `POST /logout` now always signs out, even when the impersonation is over by the time it arrives, where it went back to the impersonator before. A sign-out route of your own gets the same once it's listed in the new `impersonation.sign_out_routes` (route names). If you published `config/keyring.php`, you may add it; leaving it out is the same as an empty list.
 - What the browser cached of your app's own answers is no longer cleared when an impersonation starts or stops. Send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`, so the browser never shows one account's copy to the other. Laravel's default `no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
 
 ## From 0.5.0 to 0.5.1
