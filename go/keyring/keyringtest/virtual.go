@@ -95,8 +95,8 @@ func NewRSAVirtualAuthenticator(bits int) *VirtualAuthenticator {
 // ML-DSA (FIPS 204) at level 44, 65 or 87: ML-DSA-44, ML-DSA-65 or
 // ML-DSA-87. Keyring only takes one where [keyring.Config].WebAuthn.Algorithms
 // lists that level. It panics in a build against the FIPS 140-3 Go
-// Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0 or certified), which has
-// no ML-DSA.
+// Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0, or certified, which
+// selects it as of Go 1.27), which has no ML-DSA.
 func NewMLDSAVirtualAuthenticator(level int) *VirtualAuthenticator {
 	if level != 44 && level != 65 && level != 87 {
 		panic(fmt.Sprintf("keyringtest: ML-DSA has levels 44, 65 and 87, not %d", level))

@@ -37,8 +37,9 @@ func IsMLDSA(algorithm int64) bool {
 
 // MLDSAAvailable reports whether this build can check ML-DSA signatures.
 // Go's crypto/mldsa always can, except in a build against the FIPS 140-3
-// Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0 or certified), which
-// doesn't have ML-DSA and refuses every key. Asked once, by reading a key.
+// Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0, or certified, which
+// selects it as of Go 1.27), which doesn't have ML-DSA and refuses every
+// key. Asked once, by reading a key.
 func MLDSAAvailable() bool {
 	return mlDSAAvailable()
 }
