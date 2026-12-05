@@ -98,17 +98,17 @@ Making the default the default again keeps it. The PHP package unsets it there, 
 
 ### Removing From Your Own Code
 
-`ForceRemoveAuthenticator` and `ForceRemoveAuthenticators` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+`ForceRemoveAuthenticator`, `ForceRemoveAllAuthenticators` and `ForceRemoveAuthenticators` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
 
 ```go
 k := keyring.From[models.User](r)
 
 removed, err := k.ForceRemoveAuthenticator(r, user, authenticatorID)
 removed, err = k.ForceRemoveAuthenticators(r, user, "sso") // every account linked at an identity provider
-removed, err = k.ForceRemoveAuthenticators(r, user, "")    // every sign-in method but the password
+removed, err = k.ForceRemoveAllAuthenticators(r, user)     // every sign-in method but the password
 ```
 
-Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. Never call them for a user's say-so.
+Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `ForceRemoveAuthenticators` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
 
 ## Frozen Sign-In Methods
 

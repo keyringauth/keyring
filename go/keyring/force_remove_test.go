@@ -13,8 +13,9 @@ import (
 	keyring "keyringauth.com/go"
 )
 
-// ForceRemoveAuthenticator and ForceRemoveAuthenticators, the PHP
-// package's AuthenticatorChanges::forceRemove() and forceRemoveAll(): the
+// ForceRemoveAuthenticator, ForceRemoveAuthenticators and
+// ForceRemoveAllAuthenticators, the PHP package's
+// AuthenticatorChanges::forceRemove() and forceRemoveAll(): the
 // application's own code removing sign-in methods as Keyring's own removal
 // does, whatever the policy, the freeze or the password would say.
 
@@ -102,7 +103,7 @@ func TestForcingOffEveryOneOfAFactorOrEveryOneTheUserHas(t *testing.T) {
 	}
 
 	client.Travel(time.Second)
-	rest, err := k.ForceRemoveAuthenticators(client.Context(), taylor(t, client), "")
+	rest, err := k.ForceRemoveAllAuthenticators(client.Context(), taylor(t, client))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +119,21 @@ func TestForcingOffEveryOneOfAFactorOrEveryOneTheUserHas(t *testing.T) {
 	// One for each link and one for the app, whose recovery codes went with it.
 	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 3 {
 		t.Errorf("the log has %d removals", len(logged))
+	}
+}
+
+func TestForcingOffEveryOneOfNoFactorIsRefusedRatherThanRemovingEveryOne(t *testing.T) {
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	addTotp(t, client, id, 0)
+
+	removed, err := keyring.From[user](client.Context()).ForceRemoveAuthenticators(client.Context(), taylor(t, client), "")
+
+	if err == nil || len(removed) != 0 {
+		t.Errorf("it removed %+v (%v), want it refused", removed, err)
+	}
+	if left := factorsOf(t, client, id); !slices.Equal(left, []string{"totp"}) {
+		t.Errorf("the user has %v left", left)
 	}
 }
 

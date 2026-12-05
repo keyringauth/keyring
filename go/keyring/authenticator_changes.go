@@ -1015,11 +1015,29 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 	return removed, nil
 }
 
-// ForceRemoveAuthenticators removes every one of the user's authenticators,
-// or every one of a factor, such as "sso" for the accounts linked at
-// identity providers, as ForceRemoveAuthenticator removes each: one at a
-// time, each under the lock on its own. An empty factor is every one.
+// ForceRemoveAllAuthenticators removes every one of the user's
+// authenticators, as ForceRemoveAuthenticator removes each: one at a time,
+// each under the lock on its own. It may be called from the same places.
+func (k *Keyring[U]) ForceRemoveAllAuthenticators(ctx context.Context, user *U) ([]AuthenticatorRemoved[U], error) {
+	return k.forceRemoveEach(ctx, user, func(authenticator) bool { return true })
+}
+
+// ForceRemoveAuthenticators removes every one of the user's authenticators
+// of a factor, such as "sso" for the accounts linked at identity providers,
+// as ForceRemoveAuthenticator removes each: one at a time, each under the
+// lock on its own. An empty factor is refused, as a mistake rather than
+// every one: ForceRemoveAllAuthenticators removes every one.
 func (k *Keyring[U]) ForceRemoveAuthenticators(ctx context.Context, user *U, factor string) ([]AuthenticatorRemoved[U], error) {
+	if factor == "" {
+		return nil, errors.New("keyring: ForceRemoveAuthenticators needs a factor; use ForceRemoveAllAuthenticators to remove every one")
+	}
+
+	return k.forceRemoveEach(ctx, user, func(a authenticator) bool { return a.Factor == factor })
+}
+
+// forceRemoveEach removes each of the user's authenticators chosen picks,
+// as ForceRemoveAuthenticator removes it.
+func (k *Keyring[U]) forceRemoveEach(ctx context.Context, user *U, chosen func(authenticator) bool) ([]AuthenticatorRemoved[U], error) {
 	all, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), false)
 	if err != nil {
 		return nil, err
@@ -1033,7 +1051,7 @@ func (k *Keyring[U]) ForceRemoveAuthenticators(ctx context.Context, user *U, fac
 
 	removed := []AuthenticatorRemoved[U]{}
 	for _, a := range all {
-		if a.virtual || factor != "" && a.Factor != factor {
+		if a.virtual || !chosen(a) {
 			continue
 		}
 		gone, err := k.ForceRemoveAuthenticator(ctx, user, a.ID)
