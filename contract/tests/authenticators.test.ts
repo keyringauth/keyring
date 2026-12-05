@@ -255,6 +255,26 @@ describe('adding a passkey', () => {
     })
   }
 
+  // CBOR nests 16 levels below the value it starts in at most, in every
+  // implementation: the ES256 key's five labels (0xa5), then -5 (0x24)
+  // holding arrays in arrays, with 0 in the innermost.
+  const nested = (levels: number) => ({ key: (cose: Uint8Array) => new Uint8Array([0xa6, ...cose.slice(1), 0x24, ...Array(levels).fill(0x81), 0x00]) })
+
+  test('a COSE key nested one level deeper than 16 is refused, and one 16 deep is added', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+
+    const begin = async () => (await browser.post('/user/authenticators/passkey', { password: user.password })).body.enrollment.options
+
+    // 16 arrays: the 0 is 17 levels below the key's map.
+    expectError(await browser.post('/user/authenticators/passkey/confirm', { credential: await (await VirtualPasskey.create()).attest(await begin(), undefined, nested(16)) }), 'credential', 'That didn\'t work. Check it and try again.')
+
+    const added = await browser.post('/user/authenticators/passkey/confirm', { credential: await (await VirtualPasskey.create()).attest(await begin(), undefined, nested(15)), name: 'Laptop' })
+
+    expect(added.status).toBe(200)
+  })
+
   test('an answer from another origin is refused, and the options are spent', async () => {
     const user = await createUser()
     const browser = new Browser()
