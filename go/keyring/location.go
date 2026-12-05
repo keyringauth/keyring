@@ -141,9 +141,15 @@ type LocationHeader struct {
 
 // HeaderLocator reads the location headers a proxy adds, as the PHP
 // package's HeaderLocator: Cloudflare's with [CloudflareLocator], or
-// headers of your own by field. Only trust these when requests can't reach
-// the application without going through the proxy. Without such headers,
-// locations are simply unknown.
+// headers of your own by field. It only reads them from a request that
+// came through one of the application's trusted proxies (the Middleware's
+// Proxies): anyone can send these headers, so a request from anywhere else
+// is placed nowhere. The kernel removes X-Forwarded-For from a request
+// whose peer isn't a trusted proxy, so a request that still has one came
+// through one; Cloudflare always sends it. Even then, only trust the
+// headers when requests can't reach the application without going through
+// the proxy, and when the proxy sets them itself rather than passing on
+// what a client sent. Without such headers, locations are simply unknown.
 //
 //	cfg.Devices.Locator = keyring.HeaderLocator{Headers: []keyring.LocationHeader{{Field: "country", Header: "X-Country-Code"}}}
 type HeaderLocator struct {
@@ -166,8 +172,13 @@ func CloudflareLocator() HeaderLocator {
 // Locate is what the headers say, in the order of Headers: each header's
 // first value, as Laravel's header() gives it, leaving out one that's
 // missing, empty or Cloudflare's "XX" for unknown, with latitude and
-// longitude read as PHP's (float) cast reads them. Nil when there's none.
+// longitude read as PHP's (float) cast reads them. Nil when there's none,
+// or when the request didn't come through a trusted proxy.
 func (h HeaderLocator) Locate(r *web.Request) (Location, error) {
+	if r.Header.Get("X-Forwarded-For") == "" {
+		return nil, nil
+	}
+
 	var location Location
 	for _, header := range h.Headers {
 		values := r.Header.Values(header.Header)
