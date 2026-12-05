@@ -30,17 +30,26 @@ use super::{
 ///   verified, and only forwards mail from the domains the app registered
 ///   with Apple.
 /// - Apple documents no PKCE, so none is sent, and the nonce is what ties
-///   the code to this sign in. Nor does it say when the user signed in, or
-///   take `prompt=login` or `max_age`, so its freshness is
-///   [`Never`](SsoFreshness::Never).
+///   the code to this sign in. Its ID tokens carry `auth_time`, though
+///   Apple doesn't document it, but it takes neither `prompt=login` nor
+///   `max_age`, so its freshness is [`Never`](SsoFreshness::Never) by
+///   default, and can't be `Reauthenticate`.
 /// - The subject is the user's ID for the app's team, the same for every
 ///   Services ID and app the team has.
+/// - Its server-to-server notifications are for the primary App ID the
+///   endpoint is registered on, so their `aud` may be its bundle ID rather
+///   than the Services ID: `notification_audiences` in the entry's
+///   `options` lists those taken besides the client ID.
+/// - The entry's `issuer` is Apple's, and only set to point the driver at
+///   a stand-in for Apple, such as the contract suite's.
 #[derive(Clone)]
 pub struct Apple {
     oidc: AppleOidc,
     team_id: String,
     key_id: String,
     key: SigningKey,
+    /// The App IDs a notification may be for besides the client ID.
+    notification_audiences: Vec<String>,
 }
 
 impl std::fmt::Debug for Apple {
@@ -73,8 +82,11 @@ impl Apple {
     const CANCELLED: &str = "user_cancelled_authorize";
 
     /// The provider's entry, checked as [`Oidc::new`] checks it, at Apple's
-    /// issuer whatever the entry's `issuer` says, with a `team_id`, a
-    /// `key_id` and a `private_key` in its `options` that's a P-256 key.
+    /// issuer unless the entry names a stand-in's, with a `team_id`, a
+    /// `key_id` and a `private_key` in its `options` that's a P-256 key, and
+    /// any `notification_audiences`, a list of App IDs, where one that's
+    /// `null` or empty (an environment variable that isn't set) is left
+    /// out.
     ///
     /// # Errors
     ///
@@ -82,7 +94,12 @@ impl Apple {
     pub fn new(config: &SsoProvider) -> laravel::Result<Self> {
         let name = &config.name;
         let config = SsoProvider {
-            issuer: Some(Self::ISSUER.to_owned()),
+            issuer: Some(
+                config
+                    .issuer
+                    .clone()
+                    .unwrap_or_else(|| Self::ISSUER.to_owned()),
+            ),
             ..config.clone()
         };
         let oidc = Oidc::new(&config)?
@@ -103,12 +120,14 @@ impl Apple {
         let team_id = option("team_id")?;
         let key_id = option("key_id")?;
         let key = private_key(name, &option("private_key")?)?;
+        let notification_audiences = notification_audiences(name, &config.options)?;
 
         Ok(Self {
             oidc: AppleOidc { oidc },
             team_id,
             key_id,
             key,
+            notification_audiences,
         })
     }
 
@@ -126,7 +145,7 @@ impl Apple {
                     "iss": self.team_id,
                     "iat": now,
                     "exp": now + Self::SECRET_FOR,
-                    "aud": Self::ISSUER,
+                    "aud": self.oidc.oidc.issuer(),
                     "sub": self.oidc.oidc.client_id(),
                 })
                 .to_string()
@@ -204,9 +223,16 @@ impl IdentityProvider for Apple {
 
     /// A server-to-server notification: Apple posts `{"payload": "<JWT>"}`,
     /// signed with one of the keys it signs ID tokens with, from Apple, for
-    /// this app, issued within [`NOTIFICATION_FOR`](Self::NOTIFICATION_FOR),
-    /// with the event in its `events` claim, a JSON string. Its `jti` is its
-    /// ID, or failing one, the payload's hash.
+    /// this app (the client ID, or one of `notification_audiences`), issued
+    /// within [`NOTIFICATION_FOR`](Self::NOTIFICATION_FOR), with the event
+    /// in its `events` claim, a JSON string. Its `jti` is its ID, or failing
+    /// one, the payload's hash. When it happened is the event's
+    /// `event_time`, which Apple sends in milliseconds or seconds, or
+    /// failing that, when it was issued. Apple documents account deletion as
+    /// `account-deleted` and has sent `account-delete`: both are
+    /// [`ACCOUNT_DELETED`](ProviderNotification::ACCOUNT_DELETED). Apple's
+    /// keys that can't be read are an [`Unavailable`](SsoFailure::Unavailable)
+    /// failure, so Apple is answered `503` and sends it again.
     async fn notification(
         &self,
         body: &Map<String, Value>,
@@ -221,15 +247,16 @@ impl IdentityProvider for Apple {
         let claims = oidc::signed_claims(&self.oidc, payload, "notification").await?;
         let now = crate::login::unix_now();
 
-        if claims.get("iss").and_then(Value::as_str) != Some(Self::ISSUER) {
+        if claims.get("iss").and_then(Value::as_str) != Some(oidc.issuer()) {
             return Err(refuse("The notification is from another issuer."));
         }
 
+        let ours = |aud: &str| {
+            aud == oidc.client_id() || self.notification_audiences.iter().any(|ours| ours == aud)
+        };
         let for_this_app = match claims.get("aud") {
-            Some(Value::String(aud)) => aud == oidc.client_id(),
-            Some(Value::Array(audience)) => audience
-                .iter()
-                .any(|aud| aud.as_str() == Some(oidc.client_id())),
+            Some(Value::String(aud)) => ours(aud),
+            Some(Value::Array(audience)) => audience.iter().filter_map(Value::as_str).any(ours),
             _ => false,
         };
 
@@ -237,7 +264,9 @@ impl IdentityProvider for Apple {
             return Err(refuse("The notification is for another app."));
         }
 
-        if oidc::time(claims.get("iat")).is_none_or(|issued| {
+        let issued = oidc::time(claims.get("iat"));
+
+        if issued.is_none_or(|issued| {
             issued - super::LEEWAY > now || issued < now - Self::NOTIFICATION_FOR
         }) {
             return Err(refuse("The notification is too old, or from the future."));
@@ -278,10 +307,15 @@ impl IdentityProvider for Apple {
 
         Ok(ProviderNotification {
             provider: self.name().to_owned(),
-            issuer: Self::ISSUER.to_owned(),
+            issuer: oidc.issuer().to_owned(),
             subject,
-            kind,
+            kind: if kind == "account-deleted" {
+                ProviderNotification::ACCOUNT_DELETED.to_owned()
+            } else {
+                kind
+            },
             id,
+            time: event_time(event.get("event_time")).or(issued),
             email: event
                 .get("email")
                 .and_then(Value::as_str)
@@ -383,12 +417,69 @@ fn truthy(value: Option<&Value>) -> bool {
 }
 
 /// The `user` Apple posts on the user's first sign in with the app: their
-/// name, and the address they chose to share.
+/// name, and the address they chose to share. One nested deeper than
+/// [`USER_DEPTH`] is dropped, as the PHP package's `json_decode()` with
+/// that depth drops it.
 fn posted_user(query: &Map<String, Value>) -> Option<Map<String, Value>> {
     match serde_json::from_str::<Value>(query.get("user")?.as_str()?).ok()? {
         // "{}" says nothing, as PHP's empty array does.
-        Value::Object(user) if !user.is_empty() => Some(user),
+        Value::Object(user)
+            if !user.is_empty() && depth(&Value::Object(user.clone())) <= USER_DEPTH =>
+        {
+            Some(user)
+        }
         _ => None,
+    }
+}
+
+/// How deep a posted `user` may be nested: the object, its `name`, and
+/// what's in that, with one level to spare, as the PHP package reads it.
+const USER_DEPTH: usize = 4;
+
+/// How deep a JSON value is nested, as PHP's `json_decode()` counts it: a
+/// scalar is 0, an array or object one more than its deepest member, and
+/// an empty one 1.
+fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(members) => 1 + members.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// An event's time in seconds: Apple sends milliseconds, and its
+/// documentation shows seconds. A number past the year 5000 in seconds is
+/// taken as milliseconds.
+fn event_time(value: Option<&Value>) -> Option<i64> {
+    oidc::time(value).map(|time| {
+        if time.abs() >= 100_000_000_000 {
+            time / 1000
+        } else {
+            time
+        }
+    })
+}
+
+/// The entry's `notification_audiences`: a list of App IDs, leaving out
+/// any that's `null` or empty.
+fn notification_audiences(
+    name: &str,
+    options: &Map<String, Value>,
+) -> laravel::Result<Vec<String>> {
+    let refused = || {
+        laravel::Error::msg(format!(
+            "Identity provider [{name}] has \"notification_audiences\" that aren't a list of App IDs."
+        ))
+    };
+
+    match options.get("notification_audiences") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(audiences)) => audiences
+            .iter()
+            .filter(|audience| !audience.is_null() && audience.as_str() != Some(""))
+            .map(|audience| audience.as_str().map(str::to_owned).ok_or_else(refused))
+            .collect(),
+        Some(_) => Err(refused()),
     }
 }
 
@@ -436,6 +527,31 @@ mod tests {
         assert!(!truthy(Some(&json!("false"))));
         assert!(!truthy(Some(&json!(false))));
         assert!(!truthy(None));
+    }
+
+    #[test]
+    fn a_user_nested_deeper_than_php_reads_is_dropped() {
+        let posted = |user: Value| {
+            let mut query = Map::new();
+            query.insert("user".to_owned(), Value::String(user.to_string()));
+
+            posted_user(&query)
+        };
+
+        assert!(posted(json!({ "name": { "firstName": "Taylor" } })).is_some());
+        assert!(posted(json!({ "name": { "firstName": { "deep": ["x"] } } })).is_some());
+        assert!(posted(json!({ "name": { "firstName": { "deep": [["x"]] } } })).is_none());
+        assert!(posted(json!({})).is_none());
+    }
+
+    #[test]
+    fn an_event_time_is_read_in_seconds_or_milliseconds() {
+        assert_eq!(event_time(Some(&json!(1_700_000_000))), Some(1_700_000_000));
+        assert_eq!(
+            event_time(Some(&json!(1_700_000_000_123_i64))),
+            Some(1_700_000_000)
+        );
+        assert_eq!(event_time(None), None);
     }
 
     #[test]

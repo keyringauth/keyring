@@ -249,8 +249,10 @@ where
 /// `POST /auth/{provider}/notifications`: where a provider that sends
 /// server-to-server notifications (Apple) posts them, checked to be the
 /// provider's and acted on once ([`sso::notifications`]). Answered `200`
-/// for one acted on, a copy, or one for an account nobody linked, so the
-/// provider stops sending it, and `400` for one that isn't the provider's.
+/// with `{}` for one acted on, a copy, or one for an account nobody linked,
+/// so the provider stops sending it, `400` for one that isn't the
+/// provider's, and `503` when the provider's keys can't be read to check
+/// it, so the provider sends it again.
 /// It runs without the session or the CSRF check, under the
 /// `keyring-provider-notifications` limit.
 pub(super) async fn notify<P>(users: Inject<P>, request: Request) -> laravel::Result<Response>
@@ -276,13 +278,19 @@ where
     let notification = match provider.notification(&body).await {
         Ok(notification) => notification,
         Err(error) => {
-            caught(error)?;
+            let answer = if caught(error)?.reason == SsoFailure::Unavailable {
+                (
+                    laravel::http::StatusCode::SERVICE_UNAVAILABLE,
+                    "The notification could not be checked.",
+                )
+            } else {
+                (
+                    laravel::http::StatusCode::BAD_REQUEST,
+                    "The notification was refused.",
+                )
+            };
 
-            return Ok((
-                laravel::http::StatusCode::BAD_REQUEST,
-                Json(json!({ "message": "The notification was refused." })),
-            )
-                .into_response());
+            return Ok((answer.0, Json(json!({ "message": answer.1 }))).into_response());
         }
     };
 
