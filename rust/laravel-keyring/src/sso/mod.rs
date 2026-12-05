@@ -42,13 +42,15 @@
 mod apple;
 pub mod bindings;
 mod config;
-mod driver;
+pub(crate) mod driver;
 pub(crate) mod flow;
 mod metadata;
+pub mod notifications;
 mod oauth2;
 pub mod oidc;
 mod providers;
 mod request;
+pub mod revocation;
 mod token;
 
 use std::fmt;
@@ -57,10 +59,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use self::apple::Apple;
-pub use self::config::{Driver, SsoConfig, SsoProvider};
+pub use self::config::{AppleKey, Driver, SsoConfig, SsoProvider};
 pub use self::driver::IdentityProvider;
 pub(crate) use self::driver::Provider;
 pub use self::metadata::{http, is_inward, is_local, is_secure, same_host};
+pub use self::notifications::ProviderNotification;
 pub use self::oauth2::{AUTH_METHODS, OAuth2, RESERVED, Tokens, printable};
 pub use self::oidc::{Oidc, OpenIdConnect};
 pub use self::providers::{GitHub, Google, Microsoft};
@@ -211,6 +214,10 @@ pub struct Identity {
     pub acr: Option<String>,
     /// Everything the provider sent about the user, as it sent it.
     pub claims: Map<String, Value>,
+    /// The token endpoint's refresh token, which Keyring keeps on the link,
+    /// encrypted, for a provider that [revokes](IdentityProvider::revokes)
+    /// one. Never in a log, an event that's queued, or a response.
+    pub refresh_token: Option<String>,
 }
 
 impl Identity {
@@ -239,12 +246,13 @@ impl Identity {
             amr: Vec::new(),
             acr: None,
             claims: Map::new(),
+            refresh_token: None,
         }
     }
 
     /// The identity with its request's secrets left out, and the ID
-    /// token's own `nonce`, `at_hash` and `c_hash`, as the PHP package's
-    /// `withoutSecrets()`.
+    /// token's own `nonce`, `at_hash` and `c_hash` and the refresh token,
+    /// as the PHP package's `withoutSecrets()`.
     #[must_use]
     pub fn without_secrets(&self) -> Self {
         let mut claims = self.claims.clone();
@@ -256,6 +264,7 @@ impl Identity {
         Self {
             request: self.request.without_secrets(),
             claims,
+            refresh_token: None,
             ..self.clone()
         }
     }
@@ -399,13 +408,7 @@ pub async fn start(
     redirect_uri: &str,
     options: StartOptions,
 ) -> laravel::Result<String> {
-    // Keyring's own callback finishes those, under its own rules.
-    if [LOGIN, LINK, CONFIRM].contains(&purpose) {
-        return Err(laravel::Error::msg(format!(
-            "The purpose [{purpose}] is Keyring's own. Start a sign in for one of the \
-             application's own with another purpose, such as sign-up."
-        )));
-    }
+    applications_own(purpose)?;
 
     if posts_back(provider)? {
         return Err(laravel::Error::msg(format!(
@@ -425,10 +428,11 @@ pub async fn start(
 /// As [`start`], for any provider, with the cookie a provider that posts
 /// the callback back ([`posts_back`]) has the browser hold, as the PHP
 /// package's `Keyring::sso()->start()` queues it: attach it to the response
-/// that sends the browser to the URL (`response.with_cookie(cookie)`). The
+/// that sends the browser to the URL (`cookie.attach(response)`). The
 /// cookie is `None` for every other provider. Laravel for Rust has no queue
 /// of cookies for the next response that Keyring can reach without the
-/// request, so it's given back here.
+/// request, so it's given back here, and as a [`bindings::BindingCookie`]
+/// rather than a framework cookie, which would get `session.domain`.
 ///
 /// The provider then posts to the redirect URI. Take that `POST` with
 /// [`hold`], at a route of the same path outside the session and the CSRF
@@ -444,14 +448,8 @@ pub async fn start_with_cookie(
     purpose: &str,
     redirect_uri: &str,
     options: StartOptions,
-) -> laravel::Result<(String, Option<laravel::cookie::Cookie>)> {
-    // Keyring's own callback finishes those, under its own rules.
-    if [LOGIN, LINK, CONFIRM].contains(&purpose) {
-        return Err(laravel::Error::msg(format!(
-            "The purpose [{purpose}] is Keyring's own. Start a sign in for one of the \
-             application's own with another purpose, such as sign-up."
-        )));
-    }
+) -> laravel::Result<(String, Option<bindings::BindingCookie>)> {
+    applications_own(purpose)?;
 
     let config = laravel::config();
 
@@ -466,6 +464,19 @@ pub async fn start_with_cookie(
         options.login_hint,
     )
     .await
+}
+
+/// Keyring's own callback finishes `login`, `link` and `confirm`, under its
+/// own rules, so the application starts its own with another purpose.
+fn applications_own(purpose: &str) -> laravel::Result<()> {
+    if [LOGIN, LINK, CONFIRM].contains(&purpose) {
+        return Err(laravel::Error::msg(format!(
+            "The purpose [{purpose}] is Keyring's own. Start a sign in for one of the \
+             application's own with another purpose, such as sign-up."
+        )));
+    }
+
+    Ok(())
 }
 
 /// Whether the provider sends the user back with a `POST` from its own site
@@ -507,11 +518,12 @@ pub async fn hold(request: &laravel::http::Request, name: &str) -> laravel::Resu
     }
 
     let posted = request.parse::<Map<String, Value>>().unwrap_or_default();
-    let cookie = request.cookie(&bindings::cookie_name(name));
 
-    Ok(bindings::hold(&posted, cookie, name)
-        .await?
-        .unwrap_or_else(|| request.url()))
+    Ok(
+        bindings::hold(&posted, |cookie| request.cookie(cookie), name)
+            .await?
+            .unwrap_or_else(|| request.url()),
+    )
 }
 
 /// Who the provider sent back, from its callback to a redirect URI the
@@ -536,7 +548,7 @@ pub async fn complete(
 ) -> laravel::Result<Identity> {
     let config = laravel::config();
     let config = config.section::<KeyringConfig>();
-    let query = flow::received(request, config, provider).await?;
+    let query = flow::received(request, session, config, provider).await?;
 
     flow::complete(session, config, &query, provider).await
 }
@@ -703,7 +715,7 @@ where
     let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
     let added = crate::changes::add(
         user,
-        flow::adding(identity, &label_of(config, &identity.provider)),
+        flow::adding(config, identity, &label_of(config, &identity.provider)),
         None,
         false,
         true,

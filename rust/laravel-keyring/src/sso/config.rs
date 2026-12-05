@@ -9,6 +9,30 @@ use serde_json::{Map, Value};
 use super::SsoFreshness;
 use super::driver::{IdentityProvider, Resolve};
 
+/// A team's Sign in with Apple key, for [`SsoProvider::apple`]: named
+/// fields, so the two IDs can't be given the wrong way round.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppleKey {
+    /// The team's 10-character Team ID.
+    pub team_id: String,
+    /// The key's 10-character ID.
+    pub key_id: String,
+    /// The `.p8` file's contents (its line breaks may be written `\n`), or
+    /// its path.
+    pub private_key: String,
+}
+
+// By hand, so the key never reaches a log.
+impl fmt::Debug for AppleKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AppleKey")
+            .field("team_id", &self.team_id)
+            .field("key_id", &self.key_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The identity providers users can sign in with, and how long what's
 /// read from them is kept.
 #[derive(Clone)]
@@ -25,6 +49,11 @@ pub struct SsoConfig {
     pub cache_for: Duration,
     /// The cache store they're kept in, `None` for the default one.
     pub store: Option<String>,
+    /// The name of the cookie a provider that posts the user back (Apple)
+    /// gives the browser for each sign in, before part of the sign in's
+    /// state: `sso_binding` when it's `None`, as the PHP package's
+    /// `keyring.sso.cookie`.
+    pub cookie: Option<String>,
     /// The drivers the application registered with [`extend`](Self::extend),
     /// by name.
     pub(crate) drivers: Vec<(String, Resolve)>,
@@ -101,6 +130,7 @@ impl Default for SsoConfig {
             request_for: Duration::from_secs(10 * 60),
             cache_for: Duration::from_secs(60 * 60),
             store: None,
+            cookie: None,
             drivers: Vec::new(),
         }
     }
@@ -114,6 +144,7 @@ impl fmt::Debug for SsoConfig {
             .field("request_for", &self.request_for)
             .field("cache_for", &self.cache_for)
             .field("store", &self.store)
+            .field("cookie", &self.cookie)
             .field(
                 "drivers",
                 &self
@@ -276,23 +307,32 @@ impl SsoProvider {
     }
 
     /// Sign in with Apple, as the PHP package's `apple` driver: the
-    /// Services ID as `client_id`, the team's ID, the Sign in with Apple
-    /// key's ID, and the key itself, the `.p8` file's contents (its line
-    /// breaks may be written `\n`) or its path. The key signs a short-lived
-    /// client secret for each code exchanged, so there's nothing to renew.
-    /// They're kept in [`options`](Self::options) as `team_id`, `key_id` and
-    /// `private_key`, the PHP config's keys.
-    pub fn apple(
-        name: impl Into<String>,
-        client_id: impl Into<String>,
-        team_id: impl Into<String>,
-        key_id: impl Into<String>,
-        private_key: impl Into<String>,
-    ) -> Self {
+    /// Services ID as `client_id`, and the team's Sign in with Apple
+    /// [`AppleKey`]. The key signs a short-lived client secret for each code
+    /// exchanged, so there's nothing to renew. Its parts are kept in
+    /// [`options`](Self::options) as `team_id`, `key_id` and `private_key`,
+    /// the PHP config's keys.
+    ///
+    /// ```no_run
+    /// use laravel_keyring::sso::{AppleKey, SsoProvider};
+    ///
+    /// # fn configure(env: &laravel::config::Env) -> SsoProvider {
+    /// SsoProvider::apple(
+    ///     "apple",
+    ///     env.get::<String>("APPLE_CLIENT_ID").unwrap_or_default(),
+    ///     AppleKey {
+    ///         team_id: env.get::<String>("APPLE_TEAM_ID").unwrap_or_default(),
+    ///         key_id: env.get::<String>("APPLE_KEY_ID").unwrap_or_default(),
+    ///         private_key: env.get::<String>("APPLE_PRIVATE_KEY").unwrap_or_default(),
+    ///     },
+    /// )
+    /// # }
+    /// ```
+    pub fn apple(name: impl Into<String>, client_id: impl Into<String>, key: AppleKey) -> Self {
         let mut options = Map::new();
-        options.insert("team_id".to_owned(), Value::String(team_id.into()));
-        options.insert("key_id".to_owned(), Value::String(key_id.into()));
-        options.insert("private_key".to_owned(), Value::String(private_key.into()));
+        options.insert("team_id".to_owned(), Value::String(key.team_id));
+        options.insert("key_id".to_owned(), Value::String(key.key_id));
+        options.insert("private_key".to_owned(), Value::String(key.private_key));
 
         Self {
             options,

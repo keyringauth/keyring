@@ -758,6 +758,10 @@ pub(crate) async fn delete(
     .delete()
     .await?;
 
+    // A link at a provider that revokes has its refresh token revoked, from
+    // the queue, as the PHP package's model's `deleted` hook does.
+    crate::sso::revocation::revoke(authenticators).await;
+
     db::query!(
         "DELETE FROM keyring_failure_counts
         WHERE authenticatable_type = {kind} AND authenticatable_id = {user}

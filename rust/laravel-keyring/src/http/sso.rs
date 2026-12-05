@@ -91,7 +91,7 @@ where
 
     match started {
         Ok((url, cookie)) => {
-            bind(&request, &name, cookie)?;
+            bind(&request, cookie)?;
 
             Ok(away(&request, &url))
         }
@@ -201,7 +201,7 @@ where
 
     match started {
         Ok((url, cookie)) => {
-            bind(&request, &name, cookie)?;
+            bind(&request, cookie)?;
 
             Ok(away(&request, &url))
         }
@@ -230,17 +230,65 @@ where
 {
     let config = config();
     let name = provider_name(&request);
+
+    // Counted first, as the PHP package's throttle middleware runs before
+    // its controller.
+    forms::limit_login_options::<P::User>(&request, &config, None, "keyring.sso.hold").await?;
+
     factor(&config, &name)?;
 
     if !sso::posts_back(&name)? {
         return Err(laravel::abort(404));
     }
 
-    forms::limit_login_options::<P::User>(&request, &config, None, "keyring.sso.hold").await?;
-
     let to = sso::hold(&request, &name).await?;
 
     Ok(Redirect::to(to).status(303).into_response())
+}
+
+/// `POST /auth/{provider}/notifications`: where a provider that sends
+/// server-to-server notifications (Apple) posts them, checked to be the
+/// provider's and acted on once ([`sso::notifications`]). Answered `200`
+/// for one acted on, a copy, or one for an account nobody linked, so the
+/// provider stops sending it, and `400` for one that isn't the provider's.
+/// It runs without the session or the CSRF check, under the
+/// `keyring-provider-notifications` limit.
+pub(super) async fn notify<P>(users: Inject<P>, request: Request) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let name = provider_name(&request);
+
+    forms::limit_provider_notifications::<P::User>(&request, &config).await?;
+
+    factor(&config, &name)?;
+
+    let provider = sso::provider_of(&config, &name)?.ok_or_else(|| laravel::abort(404))?;
+
+    if !provider.receives_notifications() {
+        return Err(laravel::abort(404));
+    }
+
+    let body = request.parse::<Map<String, Value>>().unwrap_or_default();
+
+    let notification = match provider.notification(&body).await {
+        Ok(notification) => notification,
+        Err(error) => {
+            caught(error)?;
+
+            return Ok((
+                laravel::http::StatusCode::BAD_REQUEST,
+                Json(json!({ "message": "The notification was refused." })),
+            )
+                .into_response());
+        }
+    };
+
+    sso::notifications::handle(&*users, &notification).await?;
+
+    Ok(Json(json!({})).into_response())
 }
 
 /// `GET /auth/{provider}/callback`: where the provider sends the user back
@@ -261,7 +309,7 @@ where
     let name = provider_name(&request);
     factor(&config, &name)?;
 
-    let query = flow::received(&request, &config, &name).await?;
+    let query = flow::received(&request, &session, &config, &name).await?;
     let state = query
         .get("state")
         .and_then(Value::as_str)
@@ -954,7 +1002,7 @@ where
     // began, as for any other sign-in method.
     let added = changes::add(
         user,
-        flow::adding(&identity, &label),
+        flow::adding(config, &identity, &label),
         Some(session),
         enrollment.state_bool(super::authenticators::PROVED),
         enrollment.state_bool(super::authenticators::PASSWORD_CONFIRMED),
@@ -1126,7 +1174,7 @@ where
 
     let url = match started {
         Ok((url, cookie)) => {
-            bind(request, &provider, cookie)?;
+            bind(request, cookie)?;
 
             url
         }
@@ -1151,13 +1199,9 @@ where
 
 /// Give the browser the cookie that ties a provider's `POST` back to it,
 /// for a provider that posts back.
-fn bind(
-    request: &Request,
-    name: &str,
-    cookie: Option<laravel::cookie::Cookie>,
-) -> laravel::Result<()> {
+fn bind(request: &Request, cookie: Option<sso::bindings::BindingCookie>) -> laravel::Result<()> {
     if let Some(cookie) = cookie {
-        crate::cookies::queued(request)?.queue(&sso::bindings::cookie_name(name), cookie);
+        crate::cookies::queued(request)?.queue_binding(cookie);
     }
 
     Ok(())
@@ -1186,9 +1230,22 @@ fn factor(config: &KeyringConfig, name: &str) -> laravel::Result<()> {
 
 /// The provider the route names, which only takes letters, digits, `-` and
 /// `_`, as the PHP package's route constraint.
-fn provider_name(request: &Request) -> String {
+pub(super) fn provider_name(request: &Request) -> String {
+    // The posted callback and the notifications are registered for each
+    // provider by name, so the name is the path's last segment but one.
+    let from_path = || {
+        request
+            .uri()
+            .path()
+            .trim_end_matches('/')
+            .rsplit('/')
+            .nth(1)
+            .unwrap_or_default()
+    };
+
     request
         .route("provider")
+        .or_else(|| Some(from_path()))
         .filter(|name| {
             !name.is_empty()
                 && name

@@ -183,6 +183,10 @@ async fn forget_everything(account: &Account) -> laravel::Result<()> {
     let (kind, id) = (&account.kind, account.id);
     let mut first = Ok(());
 
+    // Deleted in one query below, so a link's refresh token is revoked
+    // here, as the PHP package does before its own.
+    crate::sso::revocation::revoke_account(kind, id).await;
+
     // In the PHP package's order.
     for deleted in [
         db::query!(

@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use super::oidc::{self, Oidc, OpenIdConnect};
 use super::{
-    AuthorizationRequest, Identity, IdentityProvider, SsoFailed, SsoFailure, SsoFreshness,
-    SsoProvider,
+    AuthorizationRequest, Identity, IdentityProvider, ProviderNotification, SsoFailed, SsoFailure,
+    SsoFreshness, SsoProvider,
 };
 
 /// Sign in with Apple, as the PHP package's `AppleProvider`.
@@ -64,6 +64,10 @@ impl Apple {
     /// Seconds each client secret is valid for: long enough for the one
     /// request it's made for. Apple takes up to six months.
     pub const SECRET_FOR: i64 = 300;
+
+    /// Seconds a server-to-server notification is taken for after Apple
+    /// issued it, as it sends one again until it's answered.
+    pub const NOTIFICATION_FOR: i64 = 86400;
 
     /// Apple's error for a user who cancelled.
     const CANCELLED: &str = "user_cancelled_authorize";
@@ -149,6 +153,141 @@ impl IdentityProvider for Apple {
 
     fn posts_back(&self) -> bool {
         true
+    }
+
+    fn revokes(&self) -> bool {
+        true
+    }
+
+    /// Revoke a refresh token at Apple's revocation endpoint, with a client
+    /// secret signed for it, which ends what the user authorized: Apple asks
+    /// for this when a user deletes their account.
+    async fn revoke(&self, refresh_token: &str) -> laravel::Result<()> {
+        let (endpoint, client) = oidc::fetched_endpoint(&self.oidc, "revocation_endpoint").await?;
+        let name = self.name();
+
+        let response = client
+            .post(&endpoint)
+            .accept_json()
+            .form([
+                ("client_id", self.oidc.oidc.client_id().to_owned()),
+                ("client_secret", self.client_secret()),
+                ("token", refresh_token.to_owned()),
+                ("token_type_hint", "refresh_token".to_owned()),
+            ])
+            .send()
+            .await
+            .map_err(|_| {
+                SsoFailed::because(
+                    SsoFailure::Unavailable,
+                    format!("[{name}]'s revocation endpoint could not be reached."),
+                )
+            })?;
+
+        if !response.status().is_success() {
+            return Err(SsoFailed::because(
+                SsoFailure::ProviderError,
+                format!(
+                    "[{name}] refused to revoke the token ({}).",
+                    response.status().as_u16()
+                ),
+            )
+            .into());
+        }
+
+        Ok(())
+    }
+
+    fn receives_notifications(&self) -> bool {
+        true
+    }
+
+    /// A server-to-server notification: Apple posts `{"payload": "<JWT>"}`,
+    /// signed with one of the keys it signs ID tokens with, from Apple, for
+    /// this app, issued within [`NOTIFICATION_FOR`](Self::NOTIFICATION_FOR),
+    /// with the event in its `events` claim, a JSON string. Its `jti` is its
+    /// ID, or failing one, the payload's hash.
+    async fn notification(
+        &self,
+        body: &Map<String, Value>,
+    ) -> laravel::Result<ProviderNotification> {
+        let oidc = &self.oidc.oidc;
+        let refuse = |why: &str| -> laravel::Error { oidc.refuse(why).into() };
+
+        let Some(payload) = body.get("payload").and_then(Value::as_str) else {
+            return Err(refuse("The notification has no payload."));
+        };
+
+        let claims = oidc::signed_claims(&self.oidc, payload, "notification").await?;
+        let now = crate::login::unix_now();
+
+        if claims.get("iss").and_then(Value::as_str) != Some(Self::ISSUER) {
+            return Err(refuse("The notification is from another issuer."));
+        }
+
+        let for_this_app = match claims.get("aud") {
+            Some(Value::String(aud)) => aud == oidc.client_id(),
+            Some(Value::Array(audience)) => audience
+                .iter()
+                .any(|aud| aud.as_str() == Some(oidc.client_id())),
+            _ => false,
+        };
+
+        if !for_this_app {
+            return Err(refuse("The notification is for another app."));
+        }
+
+        if oidc::time(claims.get("iat")).is_none_or(|issued| {
+            issued - super::LEEWAY > now || issued < now - Self::NOTIFICATION_FOR
+        }) {
+            return Err(refuse("The notification is too old, or from the future."));
+        }
+
+        let event = match claims.get("events") {
+            Some(Value::String(events)) => serde_json::from_str::<Value>(events).ok(),
+            Some(events) => Some(events.clone()),
+            None => None,
+        };
+        let event = event.and_then(|event| event.as_object().cloned());
+
+        let Some((event, kind, subject)) = event.and_then(|event| {
+            let kind = event.get("type")?.as_str()?.to_owned();
+            let subject = event
+                .get("sub")?
+                .as_str()
+                .filter(|sub| !sub.is_empty() && sub.len() <= 255)?
+                .to_owned();
+
+            Some((event, kind, subject))
+        }) else {
+            return Err(refuse("The notification names no event, or no user."));
+        };
+
+        let id = claims
+            .get("jti")
+            .and_then(Value::as_str)
+            .filter(|jti| !jti.is_empty())
+            .map_or_else(
+                || {
+                    use sha2::{Digest, Sha256};
+
+                    hex::encode(Sha256::digest(payload.as_bytes()))
+                },
+                str::to_owned,
+            );
+
+        Ok(ProviderNotification {
+            provider: self.name().to_owned(),
+            issuer: Self::ISSUER.to_owned(),
+            subject,
+            kind,
+            id,
+            email: event
+                .get("email")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            event,
+        })
     }
 
     /// Only what Apple documents: its own scopes, with no `openid` (Apple
@@ -247,7 +386,8 @@ fn truthy(value: Option<&Value>) -> bool {
 /// name, and the address they chose to share.
 fn posted_user(query: &Map<String, Value>) -> Option<Map<String, Value>> {
     match serde_json::from_str::<Value>(query.get("user")?.as_str()?).ok()? {
-        Value::Object(user) => Some(user),
+        // "{}" says nothing, as PHP's empty array does.
+        Value::Object(user) if !user.is_empty() => Some(user),
         _ => None,
     }
 }

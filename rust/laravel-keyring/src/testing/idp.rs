@@ -217,6 +217,16 @@ struct State {
     authorized: Vec<String>,
     /// The name the fake Apple posts on a user's first sign in.
     apple_name: (String, String),
+    /// What the fake Apple posts as `user` in place of the name and
+    /// address, from [`posts_user`](FakeIdentityProvider::posts_user).
+    posted_user: Option<String>,
+    /// The refresh tokens the fake Apple handed out, and those it was asked
+    /// to revoke, in order.
+    refresh_tokens: Vec<String>,
+    revoked: Vec<String>,
+    /// The status its revocation endpoint answers with, from
+    /// [`fail_revocation`](FakeIdentityProvider::fail_revocation).
+    revocation_failure: Option<u16>,
 }
 
 /// An identity provider for tests, as the PHP package's
@@ -387,6 +397,10 @@ impl FakeIdentityProvider {
                 apple_key,
                 authorized: Vec::new(),
                 apple_name: ("Taylor".to_owned(), "Otwell".to_owned()),
+                posted_user: None,
+                refresh_tokens: Vec::new(),
+                revoked: Vec::new(),
+                revocation_failure: None,
             })),
             http: Arc::default(),
         };
@@ -479,6 +493,73 @@ impl FakeIdentityProvider {
         self
     }
 
+    /// Post exactly this as `user` on a user's first sign in with the app,
+    /// in place of the JSON Apple would make.
+    pub fn posts_user(&self, user: &str) -> &Self {
+        self.lock().posted_user = Some(user.to_owned());
+        self
+    }
+
+    /// The refresh tokens the fake Apple handed out, oldest first.
+    pub fn refresh_tokens(&self) -> Vec<String> {
+        self.lock().refresh_tokens.clone()
+    }
+
+    /// The refresh tokens the fake Apple was asked to revoke, in order.
+    pub fn revoked(&self) -> Vec<String> {
+        self.lock().revoked.clone()
+    }
+
+    /// Have the fake Apple's revocation endpoint answer with this status,
+    /// or, given `None`, revoke again.
+    pub fn fail_revocation(&self, status: Option<u16>) -> &Self {
+        self.lock().revocation_failure = status;
+        self
+    }
+
+    /// A server-to-server notification from the fake Apple, as the body it
+    /// posts (`{"payload": "<JWT>"}`): signed as its ID tokens are, for the
+    /// client, issued now, with the event of this type for the user who
+    /// signs in next. `event` adds to the event or replaces part of it, and
+    /// `claims` the JWT's claims (`null` leaves one out).
+    pub fn notification(&self, kind: &str, event: Value, claims: Value) -> Value {
+        let mut state = self.lock();
+        let now = crate::login::unix_now();
+
+        let mut events = json!({
+            "type": kind,
+            "sub": state.user.get("sub").cloned().unwrap_or(Value::Null),
+            "event_time": now * 1000,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        if let Value::Object(event) = event {
+            events.extend(event);
+        }
+        events.retain(|_, value| !value.is_null());
+
+        let mut jwt = json!({
+            "iss": token_issuer(&state),
+            "aud": Self::CLIENT_ID,
+            "iat": now,
+            "jti": laravel::str::random(22),
+            "events": Value::Object(events).to_string(),
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        if let Value::Object(claims) = claims {
+            jwt.extend(claims);
+        }
+
+        let kept = std::mem::take(&mut state.claims);
+        let payload = id_token(&state, &jwt);
+        state.claims = kept;
+
+        json!({ "payload": payload })
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -509,9 +590,11 @@ impl FakeIdentityProvider {
                 SsoProvider::apple(
                     name,
                     Self::CLIENT_ID,
-                    Self::TEAM_ID,
-                    Self::KEY_ID,
-                    self.private_key(),
+                    crate::sso::AppleKey {
+                        team_id: Self::TEAM_ID.to_owned(),
+                        key_id: Self::KEY_ID.to_owned(),
+                        private_key: self.private_key(),
+                    },
                 )
             }
         }
@@ -587,7 +670,7 @@ impl FakeIdentityProvider {
             ];
         }
 
-        vec![
+        let mut patterns = vec![
             (endpoints.token, Endpoint::Token),
             (
                 format!(
@@ -597,7 +680,13 @@ impl FakeIdentityProvider {
                 Endpoint::Discovery,
             ),
             (endpoints.jwks, Endpoint::Keys),
-        ]
+        ];
+
+        if let Some(revocation) = endpoints.revocation {
+            patterns.push((revocation, Endpoint::Revoke));
+        }
+
+        patterns
     }
 
     /// Who signs in next: ID token claims for OpenID Connect, added to or
@@ -913,6 +1002,7 @@ enum Endpoint {
     Token,
     User,
     Emails,
+    Revoke,
 }
 
 /// What the fake's handlers answer with.
@@ -935,6 +1025,7 @@ impl Answering {
             }
             Endpoint::Token => token(&mut state, request),
             Endpoint::User | Endpoint::Emails => api(&state, endpoint, request),
+            Endpoint::Revoke => revoke(&mut state, request),
         }
     }
 }
@@ -943,6 +1034,7 @@ struct Endpoints {
     authorization: String,
     token: String,
     jwks: String,
+    revocation: Option<String>,
 }
 
 fn endpoints(state: &State) -> Endpoints {
@@ -951,6 +1043,7 @@ fn endpoints(state: &State) -> Endpoints {
             authorization: "https://github.com/login/oauth/authorize".to_owned(),
             token: "https://github.com/login/oauth/access_token".to_owned(),
             jwks: String::new(),
+            revocation: None,
         };
     }
 
@@ -959,6 +1052,7 @@ fn endpoints(state: &State) -> Endpoints {
             authorization: format!("{APPLE_ISSUER}/auth/authorize"),
             token: format!("{APPLE_ISSUER}/auth/token"),
             jwks: format!("{APPLE_ISSUER}/auth/keys"),
+            revocation: Some(format!("{APPLE_ISSUER}/auth/revoke")),
         };
     }
 
@@ -968,6 +1062,7 @@ fn endpoints(state: &State) -> Endpoints {
         authorization: format!("{base}/authorize"),
         token: format!("{base}/token"),
         jwks: format!("{base}/keys"),
+        revocation: None,
     }
 }
 
@@ -1011,6 +1106,10 @@ fn discover(state: &mut State) -> FakeResponse {
     .unwrap_or_default();
     if state.driver == Driver::Apple {
         document.remove("code_challenge_methods_supported");
+        document.insert(
+            "revocation_endpoint".to_owned(),
+            Value::from(endpoints.revocation.clone().unwrap_or_default()),
+        );
         document.insert(
             "response_modes_supported".to_owned(),
             json!(["query", "fragment", "form_post"]),
@@ -1108,12 +1207,46 @@ fn token(state: &mut State, request: &Request) -> FakeResponse {
     }
     claims.extend(state.user.clone());
 
-    client::response().json(json!({
+    let mut answer = json!({
         "access_token": access_token,
         "token_type": "Bearer",
         "expires_in": 3600,
         "id_token": id_token(state, &claims),
-    }))
+    });
+
+    if state.driver == Driver::Apple {
+        let refresh_token = format!("fake-refresh-{}", laravel::str::random(32));
+        state.refresh_tokens.push(refresh_token.clone());
+        answer["refresh_token"] = Value::String(refresh_token);
+    }
+
+    client::response().json(answer)
+}
+
+/// The fake Apple's revocation endpoint: it takes a token for a client
+/// secret the team signed, and answers `200` even for one it doesn't know,
+/// as Apple does.
+fn revoke(state: &mut State, request: &Request) -> FakeResponse {
+    if let Some(status) = state.revocation_failure {
+        return client::response()
+            .status(status)
+            .json(json!({ "error": "server_error" }));
+    }
+
+    let data = request.data();
+    let field = |name: &str| data.get(name).and_then(Value::as_str).map(str::to_owned);
+    let signed = field("client_secret")
+        .is_some_and(|secret| signed_by_team(state, &secret, FakeIdentityProvider::CLIENT_ID));
+
+    if field("client_id").as_deref() != Some(FakeIdentityProvider::CLIENT_ID) || !signed {
+        return client::response()
+            .status(400)
+            .json(json!({ "error": "invalid_client" }));
+    }
+
+    state.revoked.push(field("token").unwrap_or_default());
+
+    client::response().status(200)
 }
 
 /// Whether the client proved who it is in a way the endpoint takes. A
@@ -1231,6 +1364,10 @@ fn first_authorization(
     }
 
     state.authorized.push(subject);
+
+    if let Some(user) = &state.posted_user {
+        return vec![("user".to_owned(), user.clone())];
+    }
 
     let mut user = Map::new();
     if asks("name") {

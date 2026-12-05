@@ -546,6 +546,20 @@ pub struct ProviderIdentityAccepted<U> {
     pub purpose: String,
 }
 
+/// An identity provider told the application about a user's link, server
+/// to server, and Keyring acted on it, as the PHP package's
+/// `ProviderNotified`: for `consent-revoked` and `account-delete` the link
+/// is already gone (logged as `provider_unlinked`), and for
+/// `email-disabled` and `email-enabled` the link's `meta` says whether the
+/// relay address forwards mail (`email_forwarding`). Listen for the email
+/// ones to ask the user for an address that reaches them.
+#[derive(Clone)]
+pub struct ProviderNotified<U> {
+    pub user: U,
+    pub authenticator: Authenticator,
+    pub notification: crate::sso::ProviderNotification,
+}
+
 /// The user added a sign-in method: confirmed an enrollment of anything but
 /// recovery codes.
 #[derive(Clone)]

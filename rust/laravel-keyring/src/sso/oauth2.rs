@@ -217,13 +217,8 @@ impl OAuth2 {
         self
     }
 
-    /// Whether the user is sent with a PKCE challenge.
-    pub fn uses_pkce(&self) -> bool {
-        self.pkce
-    }
-
     /// Have the provider post the callback back (`response_mode=form_post`),
-    /// as the PHP package's `responseMode()` returning `"form_post"`. Keyring
+    /// as the PHP package's `postsBack()` returning `true`. Keyring
     /// then binds each sign in to the browser with a cookie of its own and
     /// takes the callback at `POST /auth/{provider}/callback`; a driver
     /// says so with [`IdentityProvider::posts_back`](super::IdentityProvider::posts_back).

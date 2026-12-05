@@ -10,12 +10,22 @@ use std::time::Duration;
 use laravel::cookie::{Cookie, Removal, SameSite};
 use laravel::http::{Request, Response};
 
+use crate::sso::bindings::BindingCookie;
+
 /// The cookies Keyring gives the browser during a request, for
 /// [`AuthenticateSession`](crate::http::AuthenticateSession) to attach to
 /// the response: Laravel for Rust only lets its own code queue a cookie from
 /// outside the handler that returns the response.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct QueuedCookies(Arc<Mutex<Vec<(String, Cookie)>>>);
+pub(crate) struct QueuedCookies(Arc<Mutex<Vec<(String, Queued)>>>);
+
+/// A cookie queued as Laravel for Rust's, or a binding cookie, which is
+/// written as its own header to keep it to this host.
+#[derive(Debug, Clone)]
+enum Queued {
+    Cookie(Cookie),
+    Binding(BindingCookie),
+}
 
 impl QueuedCookies {
     /// Queue the cookie named `name`, in place of one queued before under
@@ -24,7 +34,16 @@ impl QueuedCookies {
         let mut queued = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 
         queued.retain(|(held, _)| held != name);
-        queued.push((name.to_owned(), cookie));
+        queued.push((name.to_owned(), Queued::Cookie(cookie)));
+    }
+
+    /// Queue a provider's binding cookie, in place of one queued before
+    /// under its name.
+    pub fn queue_binding(&self, cookie: BindingCookie) {
+        let mut queued = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+
+        queued.retain(|(held, _)| held != cookie.name());
+        queued.push((cookie.name().to_owned(), Queued::Binding(cookie)));
     }
 
     /// Whether a cookie is queued under this name, removals included.
@@ -48,9 +67,12 @@ impl QueuedCookies {
     pub fn attach_to(&self, response: Response) -> Response {
         let queued = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
 
-        queued.into_iter().fold(response, |response, (_, cookie)| {
-            response.with_cookie(cookie)
-        })
+        queued
+            .into_iter()
+            .fold(response, |response, (_, cookie)| match cookie {
+                Queued::Cookie(cookie) => response.with_cookie(cookie),
+                Queued::Binding(cookie) => cookie.attach(response),
+            })
     }
 }
 
@@ -297,9 +319,12 @@ mod tests {
         let held = queued.0.lock().unwrap();
         let values: Vec<(String, String)> = held
             .iter()
-            .map(|(_, cookie)| {
-                let cookie = cookie::Cookie::from(cookie.clone());
-                (cookie.name().to_owned(), cookie.value().to_owned())
+            .filter_map(|(_, cookie)| match cookie {
+                Queued::Cookie(cookie) => {
+                    let cookie = cookie::Cookie::from(cookie.clone());
+                    Some((cookie.name().to_owned(), cookie.value().to_owned()))
+                }
+                Queued::Binding(_) => None,
             })
             .collect();
 

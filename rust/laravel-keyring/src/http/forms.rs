@@ -90,6 +90,36 @@ async fn run<U: Authenticatable>(
     Ok(())
 }
 
+/// The PHP package's `keyring-provider-notifications` limiter:
+/// `limits.provider_notifications` a minute from one IP address.
+pub(super) async fn limit_provider_notifications<U: Authenticatable>(
+    request: &Request,
+    config: &KeyringConfig,
+) -> laravel::Result<()> {
+    let Some(per_minute) = config
+        .limits
+        .provider_notifications
+        .filter(|limit| *limit > 0)
+    else {
+        return Ok(());
+    };
+    let key = format!("keyring-provider-notifications|{}", request.ip());
+
+    if let Err(refused) = rate_limit::attempt(&key, Limit::per_minute(per_minute)).await? {
+        events::dispatch(events::RateLimited::<U> {
+            user: None,
+            limiter: "keyring-provider-notifications".to_owned(),
+            route: Some("keyring.sso.notifications".to_owned()),
+            retry_after: super::retry_after(&refused),
+        })
+        .await?;
+
+        return Err(refused.into());
+    }
+
+    Ok(())
+}
+
 /// The PHP package's `keyring-login-options` limiter: `limits.login_options`
 /// (sixty) a minute from one address, on passkey options and every trip to
 /// an identity provider and back. A refusal is Laravel's `429`, after
