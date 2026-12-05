@@ -13,7 +13,7 @@ use laravel::testing::prelude::*;
 use laravel_keyring::{Input, ResetsUserPasswords, UpdatesUserPasswords};
 use tokio::sync::Notify;
 
-use self::support::{Browser, PASSWORD, User, Users, user};
+use self::support::{Accounts, Browser, PASSWORD, User, Users, user};
 
 pub(crate) const EMAIL: &str = "taylor@example.test";
 pub(crate) const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
