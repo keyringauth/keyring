@@ -70,7 +70,7 @@ describe('starting', () => {
 
     expect(answer.status).toBe(200)
     expect(answer.body).toEqual({ status: 'impersonation-started', message: expect.any(String), redirect: expect.any(String) })
-    expect(answer.headers.get('clear-site-data')).toBe('"cache", "storage"')
+    expect(answer.headers.get('clear-site-data')).toBe('"storage"')
     expect(admin.browser.cookies.get(sessionCookie())?.value).not.toBe(before)
 
     const [session] = await sessions(admin.browser)
@@ -223,7 +223,7 @@ describe('stopping', () => {
 
     expect(answer.status).toBe(200)
     expect(answer.body).toEqual({ status: 'impersonation-ended', message: expect.any(String), redirect: expect.any(String) })
-    expect(answer.headers.get('clear-site-data')).toBe('"cache", "storage"')
+    expect(answer.headers.get('clear-site-data')).toBe('"storage"')
     expect(admin.browser.cookies.get(sessionCookie())?.value).not.toBe(before)
 
     const [session] = await sessions(admin.browser)
@@ -302,6 +302,7 @@ describe('ending by itself', () => {
 
     expect(answer.status).toBe(409)
     expect(answer.body).toEqual({ status: 'impersonation-ended', message: expect.any(String), redirect: expect.any(String) })
+    expect(answer.headers.get('clear-site-data')).toBe('"storage"')
     expect((await sessions(admin.browser))[0]).toMatchObject({ current: true, impersonated: false })
     expect(entries(await securityLog(user), 'impersonation_ended')[0]!.meta).toMatchObject({ reason: 'expired', returned: true })
   })
@@ -345,7 +346,11 @@ describe('ending by itself', () => {
     await signInWithCode(elsewhere, admin.user, admin.secret)
     expect((await elsewhere.delete('/user/sessions')).status).toBe(200)
 
-    expectSignedOut(await admin.browser.get('/user/sessions'))
+    const answer = await admin.browser.get('/user/sessions')
+
+    expectSignedOut(answer)
+    // Signed out, not moved to another session: the cache goes too.
+    expect(answer.headers.get('clear-site-data')).toBe('"cache", "storage"')
     expect(await signedIn(admin.browser)).toBe(false)
     expect(entries(await securityLog(user), 'impersonation_ended')[0]!.meta).toMatchObject({ reason: 'impersonator_session_ended', returned: false })
   })

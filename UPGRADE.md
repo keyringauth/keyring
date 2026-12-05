@@ -17,6 +17,13 @@ These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationExceptio
 
 A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
 
+### Clear-Site-Data on Impersonation
+
+Starting and stopping an impersonation, and the `409` of one that ended by itself, now send `Clear-Site-Data: "storage"`, without `"cache"`, which held the response and its new session cookie back for seconds in Chromium. Signing out is unchanged.
+
+- A test that asserts `"cache", "storage"` on those responses needs `"storage"`.
+- A route of your own that calls `Keyring::impersonate()` or `Keyring::stopImpersonating()` and sends `"cache", "storage"` should send `"storage"` too. See [How It Works](docs/impersonation.md#how-it-works).
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1

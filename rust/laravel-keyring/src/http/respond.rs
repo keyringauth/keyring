@@ -630,6 +630,17 @@ pub(crate) fn clear_site_data(response: Response) -> Response {
     response.with_header("clear-site-data", "\"cache\", \"storage\"")
 }
 
+/// Have the browser drop what it stored for the site, but not its HTTP
+/// cache, on an answer that moves it to a new session: starting or ending
+/// an impersonation, as the PHP package's `clearSiteStorage()`. Chromium
+/// holds an answer with "cache" back, its new session cookie too, until the
+/// cache is cleared, which takes seconds on a well-used profile, and every
+/// request sent meanwhile carries the session ID just replaced. Keyring's
+/// own answers are sent with `no-store`, so there's little cached to hide.
+pub(crate) fn clear_site_storage(response: Response) -> Response {
+    response.with_header("clear-site-data", "\"storage\"")
+}
+
 /// What Inertia answers with a full page visit to the URL, rather than
 /// swapping the next page into the app already running.
 pub(crate) fn load_in_full(url: &str) -> Response {

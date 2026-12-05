@@ -82,7 +82,7 @@ They're there while `features.impersonation` is on, in the `web` group with its 
 
 ### Starting
 
-The browser package's `impersonate(user.id)` works with the crate unchanged. One who hasn't proved what `requires_aal2` and `fresh_for` ask is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`. A refusal is a `403` `impersonation-refused`, the same for every reason. Success goes to `impersonation.redirect_url`, `home` when `None`. Keyring's start and stop send `Clear-Site-Data`, and an Inertia visit loads the next page in full.
+The browser package's `impersonate(user.id)` works with the crate unchanged. One who hasn't proved what `requires_aal2` and `fresh_for` ask is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`. A refusal is a `403` `impersonation-refused`, the same for every reason. Success goes to `impersonation.redirect_url`, `home` when `None`. Keyring's start and stop send `Clear-Site-Data: "storage"`, leaving out `"cache"` as the [PHP package](../impersonation.md#how-it-works) does, and an Inertia visit loads the next page in full.
 
 ### Stopping
 
@@ -129,7 +129,7 @@ use laravel::http::Method;
 config.section_mut::<KeyringConfig>().sessions.block.push((Method::POST, "/admin/users/{user}/impersonate".to_owned()));
 ```
 
-`impersonate()` asks what Keyring's route asks first, and returns `ImpersonationStart::StepUp` with the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. Send `Clear-Site-Data: "cache", "storage"` yourself, as Keyring's routes do.
+`impersonate()` asks what Keyring's route asks first, and returns `ImpersonationStart::StepUp` with the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. Send `Clear-Site-Data: "storage"` yourself, as Keyring's routes do.
 
 ## What Happens to the Sessions
 

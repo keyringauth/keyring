@@ -784,6 +784,18 @@ func clearSiteData(res *web.Response) *web.Response {
 	return res.WithHeader("Clear-Site-Data", `"cache", "storage"`)
 }
 
+// clearSiteStorage has the browser drop what it stored for the site, but
+// not its HTTP cache, on an answer that moves it to a new session: starting
+// or ending an impersonation, as the PHP package's clearSiteStorage().
+// Chromium holds an answer with "cache" back, its new session cookie too,
+// until the cache is cleared, which takes seconds on a well-used profile,
+// and every request sent meanwhile carries the session ID just replaced.
+// Keyring's own answers are sent with no-store, so there's little cached to
+// hide.
+func clearSiteStorage(res *web.Response) *web.Response {
+	return res.WithHeader("Clear-Site-Data", `"storage"`)
+}
+
 // authenticated answers a sign in, as the PHP package's
 // AuthenticatedResponse: on to the page the browser was going to before it
 // was sent to sign in, or Home, with the sign in's "was this you?" alerts.

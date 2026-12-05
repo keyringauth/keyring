@@ -93,11 +93,11 @@ class ImpersonationController
     protected function answer(Request $request, string $status, string $url): Response
     {
         if (! $request->hasHeader('X-Inertia')) {
-            return $this->clearSiteData($this->status($status, redirect: $url)->toResponse($request));
+            return $this->clearSiteStorage($this->status($status, redirect: $url)->toResponse($request));
         }
 
         $request->session()->flash('status', $status);
 
-        return $this->clearSiteData($this->loadInFull($url));
+        return $this->clearSiteStorage($this->loadInFull($url));
     }
 }

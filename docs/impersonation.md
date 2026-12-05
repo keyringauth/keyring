@@ -165,7 +165,7 @@ Route::delete('/admin/impersonation', function (Request $request) {
 
 - `impersonate()` checks who may, not how the request arrived. Keep the `POST`, the same middleware and `->block()`. Without the block, two starts sent together can both succeed. It needs a cache store that supports locks.
 - `stopImpersonating()` throws a `LogicException` when nobody is impersonated, so check `impersonating()` first.
-- Send `Clear-Site-Data: "cache", "storage"` yourself, and answer Inertia visits with `Inertia::location()`, as Keyring's routes do.
+- Send `Clear-Site-Data: "storage"` yourself, and answer Inertia visits with `Inertia::location()`, as Keyring's routes do. Leave `"cache"` out: see [How It Works](#how-it-works).
 - Uncaught, `ImpersonationRefused` is a `403`. Its `reason` is an `ImpersonationRefusal`:
 
 | Case | Value | Why |
@@ -355,6 +355,7 @@ No email is sent by default. To keep these entries out of `Keyring::activity()`,
 - **One ending.** Only one request ends an impersonation. It alone logs the end and fires `ImpersonationEnded`. The claim lives in `cache.limiter`, and the others get `lost`.
 - **Session IDs.** A request that finishes after a start or stop can't save the old session back. A route of your own that rotates the session needs `->block()` too.
 - **Failed starts.** A start that can't be logged throws whatever the security log threw, and the browser stays as it was.
+- **Clearing the browser.** Starting, stopping, and the `409` of an impersonation that ended by itself send `Clear-Site-Data: "storage"`, so nothing one account's pages kept in the browser's storage stays for the other's. They leave out `"cache"`, which signing out sends: Chromium holds back a response that clears the cache, and the new session cookie on it, until the cache is cleared, about 15 seconds on a well-used profile, so the switch would hang and requests sent meanwhile would carry the old session and get a `401`. Keyring's own responses are sent with `Cache-Control: no-store`. Send it on your own pages too if the browser mustn't show one account's copy of them, from its cache, to the other.
 
 ## Migrating From Another Package
 

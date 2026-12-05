@@ -404,16 +404,16 @@ func (k *Keyring[U]) stopImpersonating(r *web.Request) *web.Response {
 
 // impersonationAnswer is a start's or a stop's answer, as the PHP
 // package's ImpersonationController::answer(): the status, with nothing
-// the browser cached for the other account left, and an Inertia visit
+// the browser stored for the other account left, and an Inertia visit
 // loads the next page in full rather than swapping it into a page that
 // was the other account's.
 func (k *Keyring[U]) impersonationAnswer(r *web.Request, status, url string) *web.Response {
 	if len(r.Header.Values("X-Inertia")) == 0 {
-		return clearSiteData(statusAnswerTo(r, status, url))
+		return clearSiteStorage(statusAnswerTo(r, status, url))
 	}
 	r.Session().Flash("status", status)
 
-	return clearSiteData(loadInFullOrRedirect(r, url))
+	return clearSiteStorage(loadInFullOrRedirect(r, url))
 }
 
 // loadInFullOrRedirect sends the browser to url, an Inertia visit with a
@@ -452,7 +452,7 @@ func (k *Keyring[U]) impersonationEndedAnswer(r *web.Request, reason, intended s
 
 	url := k.impersonationURL(r, k.config.Impersonation.ReturnURL)
 	if wantsJSON(r) {
-		return clearSiteData(web.JSON(struct {
+		return clearSiteStorage(web.JSON(struct {
 			Status   string `json:"status"`
 			Message  string `json:"message"`
 			Redirect string `json:"redirect"`
@@ -460,7 +460,7 @@ func (k *Keyring[U]) impersonationEndedAnswer(r *web.Request, reason, intended s
 	}
 	r.Session().Flash("status", "impersonation-ended")
 
-	return clearSiteData(loadInFullOrRedirect(r, url))
+	return clearSiteStorage(loadInFullOrRedirect(r, url))
 }
 
 // currentRecord is the record the request's session is on, or nil.
@@ -1563,8 +1563,8 @@ var errNotImpersonating = errors.New("keyring: nobody is being impersonated in t
 // session falls short, starting nothing. A refusal is an
 // [ImpersonationRefusedError], logged on the impersonator's account. Put
 // it on a POST in the web group, with [BlockSession] and
-// [RefuseWhileImpersonating] before it, and answer with Clear-Site-Data
-// as Keyring's route does.
+// [RefuseWhileImpersonating] before it, and answer with
+// Clear-Site-Data: "storage" as Keyring's route does.
 func (k *Keyring[U]) Impersonate(r *web.Request, user *U) (*web.Response, error) {
 	impersonator := auth.User[U](r)
 	if impersonator == nil {

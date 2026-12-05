@@ -131,7 +131,8 @@ async fn start(mut browser: Browser<'_>) -> laravel::Result<(Browser<'_>, i64)> 
         .post(&format!("/impersonate/{taylor}"), json!({}))
         .await
         .assert_ok()
-        .assert_json_path("status", "impersonation-started");
+        .assert_json_path("status", "impersonation-started")
+        .assert_header("clear-site-data", "\"storage\"");
 
     Ok((browser, taylor))
 }
@@ -169,13 +170,14 @@ fn assert_back(answer: &laravel::testing::TestResponse) {
     answer
         .assert_status(409)
         .assert_json_path("status", "impersonation-ended")
-        .assert_header("clear-site-data", "\"cache\", \"storage\"");
+        .assert_header("clear-site-data", "\"storage\"");
 }
 
 fn assert_signed_out(answer: &laravel::testing::TestResponse) {
     answer
         .assert_status(401)
-        .assert_json_path("status", "signed-out");
+        .assert_json_path("status", "signed-out")
+        .assert_header("clear-site-data", "\"cache\", \"storage\"");
 }
 
 #[laravel::test(app = app)]
@@ -200,7 +202,11 @@ async fn a_banner_says_who_is_impersonating_and_until_when(
     assert!(banner["startedAt"].as_str().unwrap().ends_with("+00:00"));
     assert!(banner["expiresAt"].as_str().unwrap() > banner["startedAt"].as_str().unwrap());
 
-    browser.delete("/impersonate").await.assert_ok();
+    browser
+        .delete("/impersonate")
+        .await
+        .assert_ok()
+        .assert_header("clear-site-data", "\"storage\"");
     browser
         .get("/banner")
         .await

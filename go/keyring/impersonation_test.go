@@ -336,7 +336,7 @@ func assertBack(t testing.TB, res *webtest.Response) {
 		"status":   "impersonation-ended",
 		"message":  "You're back in your own account.",
 		"redirect": site("/dashboard"),
-	})
+	}).AssertHeader("Clear-Site-Data", `"storage"`)
 }
 
 func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(t *testing.T) {
@@ -349,7 +349,7 @@ func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(
 		"status":   "impersonation-started",
 		"message":  "You're now signed in as someone else. Stop impersonating to go back to your own account.",
 		"redirect": site("/dashboard"),
-	}).AssertHeader("Clear-Site-Data", `"cache", "storage"`)
+	}).AssertHeader("Clear-Site-Data", `"storage"`)
 
 	rows := sessionRows(t, client)
 	if len(rows) != 2 {
@@ -387,7 +387,7 @@ func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(
 		"status":   "impersonation-ended",
 		"message":  "You're back in your own account.",
 		"redirect": site("/dashboard"),
-	})
+	}).AssertHeader("Clear-Site-Data", `"storage"`)
 	back := listedSessions(t, b)
 	if len(back) != 1 || back[0]["impersonated"] != false {
 		t.Fatalf("back, the browser lists %v", back)

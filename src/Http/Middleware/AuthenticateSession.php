@@ -182,12 +182,12 @@ class AuthenticateSession
         $url = app(Impersonation::class)->returnTo();
 
         if ($this->wantsJson($request)) {
-            return $this->clearSiteData(new JsonResponse(['status' => 'impersonation-ended', 'message' => $this->keyring->statusMessage('impersonation-ended'), 'redirect' => $url], 409));
+            return $this->clearSiteStorage(new JsonResponse(['status' => 'impersonation-ended', 'message' => $this->keyring->statusMessage('impersonation-ended'), 'redirect' => $url], 409));
         }
 
         $request->session()->flash('status', 'impersonation-ended');
 
-        return $this->clearSiteData($request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
+        return $this->clearSiteStorage($request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
     }
 
     /**

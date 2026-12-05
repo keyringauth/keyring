@@ -102,7 +102,7 @@ A page visit gets the `403` page with the same message. Success answers `imperso
 }
 ```
 
-Keyring's start and stop send `Clear-Site-Data: "cache", "storage"`, and an Inertia visit loads the next page in full.
+Keyring's start and stop send `Clear-Site-Data: "storage"`, leaving out `"cache"` as the [PHP package](../impersonation.md#how-it-works) does, and an Inertia visit loads the next page in full.
 
 ### Stopping
 
@@ -161,7 +161,7 @@ func impersonate(r *web.Request) *web.Response {
 		return stepUp // the confirm's 423, or enroll-first: nothing started
 	}
 
-	return web.Redirect("/dashboard").WithHeader("Clear-Site-Data", `"cache", "storage"`)
+	return web.Redirect("/dashboard").WithHeader("Clear-Site-Data", `"storage"`)
 }
 
 func stopImpersonating(r *web.Request) *web.Response {
@@ -179,11 +179,11 @@ func stopImpersonating(r *web.Request) *web.Response {
 		return web.Redirect("/login")
 	}
 
-	return web.Redirect("/admin/users").WithHeader("Clear-Site-Data", `"cache", "storage"`)
+	return web.Redirect("/admin/users").WithHeader("Clear-Site-Data", `"storage"`)
 }
 ```
 
-Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation, and `BlockSession`, so two starts sent at once take turns. `Impersonate` asks what `Impersonation.Middleware` asks first, and returns the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. It returns `nil, nil` once it has started. Send `Clear-Site-Data: "cache", "storage"` yourself, as Keyring's routes do.
+Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation, and `BlockSession`, so two starts sent at once take turns. `Impersonate` asks what `Impersonation.Middleware` asks first, and returns the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. It returns `nil, nil` once it has started. Send `Clear-Site-Data: "storage"` yourself, as Keyring's routes do.
 
 A refusal is an `*keyring.ImpersonationRefusedError`, logged on the impersonator's account. Its `Reason` says why, for your own code, and its message and its answer are the same whatever the reason, so `web.Fail(err)` never tells the browser why. Find it with `errors.AsType[*keyring.ImpersonationRefusedError](err)`.
 

@@ -625,7 +625,7 @@ describe('starting', function () {
             'status' => 'impersonation-started',
             'message' => Keyring::statusMessage('impersonation-started'),
             'redirect' => url('/dashboard'),
-        ])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+        ])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('goes to impersonation.redirect_url', function () {
@@ -935,7 +935,7 @@ describe('stopping', function () {
         stopImpersonating(json: true)->assertOk()->assertJson([
             'status' => 'impersonation-ended',
             'redirect' => url('/admin/users'),
-        ])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+        ])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('is a POST too, for a plain form', function () {
@@ -972,7 +972,7 @@ describe('stopping', function () {
         $own = impersonating();
         $meanwhile->call($this, $own);
 
-        stopImpersonating(json: true)->assertUnauthorized()->assertJson(['status' => 'signed-out']);
+        stopImpersonating(json: true)->assertUnauthorized()->assertJson(['status' => 'signed-out'])->assertHeader('Clear-Site-Data', '"cache", "storage"');
 
         expect(Auth::guard('web')->check())->toBeFalse()
             ->and(record($own)?->isActive(now()->getTimestamp()) ?? false)->toBeFalse();
@@ -1358,7 +1358,7 @@ describe('stopping', function () {
         $this->inertia()->post(route('keyring.impersonation.store', $this->user->getKey()))
             ->assertConflict()
             ->assertHeader('X-Inertia-Location', url('/dashboard'))
-            ->assertHeader('Clear-Site-Data', '"cache", "storage"')
+            ->assertHeader('Clear-Site-Data', '"storage"')
             ->assertSessionHas('status', 'impersonation-started');
 
         expect(Keyring::impersonating())->toBeTrue();
@@ -1366,7 +1366,7 @@ describe('stopping', function () {
         $this->inertia()->delete(route('keyring.impersonation.destroy'))
             ->assertConflict()
             ->assertHeader('X-Inertia-Location', url('/admin/users'))
-            ->assertHeader('Clear-Site-Data', '"cache", "storage"')
+            ->assertHeader('Clear-Site-Data', '"storage"')
             ->assertSessionHas('status', 'impersonation-ended');
 
         expect(Keyring::impersonating())->toBeFalse()
@@ -1403,7 +1403,7 @@ describe('ending by itself', function () {
 
         $this->travel(61)->minutes();
 
-        $this->get('/whoami')->assertRedirect('/dashboard')->assertSessionHas('status', 'impersonation-ended')->assertHeader('Clear-Site-Data');
+        $this->get('/whoami')->assertRedirect('/dashboard')->assertSessionHas('status', 'impersonation-ended')->assertHeader('Clear-Site-Data', '"storage"');
 
         expect(session(Sessions::KEY))->toBe(record($own)->replacedBy)
             ->and(record($impersonated)->revokedAt)->not->toBeNull()
@@ -1450,7 +1450,7 @@ describe('ending by itself', function () {
         impersonating();
         $this->travel(61)->minutes();
 
-        $this->getJson('/whoami')->assertConflict()->assertJson(['status' => 'impersonation-ended', 'redirect' => url('/dashboard')]);
+        $this->getJson('/whoami')->assertConflict()->assertJson(['status' => 'impersonation-ended', 'redirect' => url('/dashboard')])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('has an inertia visit load the page in full', function () {
@@ -1692,7 +1692,7 @@ describe('ending by itself', function () {
 
         app(Sessions::class)->signOutEverywhere($this->admin);
 
-        $this->get('/welcome?tab=news')->assertRedirect('/welcome?tab=news')->assertSessionHas('status', 'signed-out')->assertHeader('Clear-Site-Data');
+        $this->get('/welcome?tab=news')->assertRedirect('/welcome?tab=news')->assertSessionHas('status', 'signed-out')->assertHeader('Clear-Site-Data', '"cache", "storage"');
 
         expect(Auth::guard('web')->check())->toBeFalse()
             ->and(session()->has(Impersonation::KEY))->toBeFalse()

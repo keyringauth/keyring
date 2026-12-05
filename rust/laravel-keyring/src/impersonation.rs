@@ -619,7 +619,7 @@ impl std::fmt::Debug for ImpersonationStart {
 /// package's `->block()`, so two starts sent at once take turns. Put
 /// [`RefuseWhileImpersonating`](crate::http::RefuseWhileImpersonating) on
 /// it too, for the answer Keyring's route gives a second start. Send
-/// `Clear-Site-Data: "cache", "storage"` yourself, and answer an Inertia
+/// `Clear-Site-Data: "storage"` yourself, and answer an Inertia
 /// visit with a full page load, as Keyring's routes do.
 ///
 /// # Errors
