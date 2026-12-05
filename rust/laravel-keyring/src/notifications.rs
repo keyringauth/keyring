@@ -18,12 +18,15 @@
 pub(crate) mod flow;
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use laravel::auth::Authenticatable;
 use laravel::event::{Dispatcher, Event};
 use laravel::mail::{Mailable, Message};
 use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
 use laravel::time::Timestamp;
+use laravel::time::tz::TimeZone;
 use sha1::{Digest, Sha1};
 
 use crate::config::KeyringConfig;
@@ -88,8 +91,13 @@ impl NoticeKind {
 pub struct SecurityNotice {
     pub kind: NoticeKind,
     /// `at` as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC.
+    /// [`when_shown`](Self::when_shown) is the time as the email shows it.
     pub when: String,
     pub at: Timestamp,
+    /// The timezone the email shows `at` in: the user's, as
+    /// [`timezone_using`](crate::KeyringServiceProvider::timezone_using)
+    /// gives it, or UTC.
+    pub timezone: TimeZone,
     /// A readable name for the browser of the request it happened in.
     pub device: Option<String>,
     pub ip: Option<String>,
@@ -231,12 +239,24 @@ impl SecurityNotice {
         }
     }
 
+    /// `at` as the email shows it, as the PHP package's
+    /// `SecurityNotice::whenFor()` with an English locale: Carbon's `llll`,
+    /// such as "Thu, Dec 3, 2026 7:41 PM", in [`timezone`](Self::timezone).
+    /// Each notice is made for the one person it goes to, so it takes no
+    /// notifiable.
+    pub fn when_shown(&self) -> String {
+        self.at
+            .to_zoned_datetime(self.timezone.clone())
+            .strftime(NOTICE_TIME)
+            .to_string()
+    }
+
     /// The details the email lists: when, the device and the IP address.
-    fn details(&self) -> Vec<(&'static str, &str)> {
+    fn details(&self) -> Vec<(&'static str, Cow<'_, str>)> {
         [
-            ("When", Some(self.when.as_str())),
-            ("Device", self.device.as_deref()),
-            ("IP address", self.ip.as_deref()),
+            ("When", Some(Cow::Owned(self.when_shown()))),
+            ("Device", self.device.as_deref().map(Cow::Borrowed)),
+            ("IP address", self.ip.as_deref().map(Cow::Borrowed)),
         ]
         .into_iter()
         .filter_map(|(label, value)| {
@@ -530,7 +550,8 @@ where
         rate::hit(&key, config.limits.notices_per).await?;
     }
 
-    let notice = notice(kind, with, true, &config).await;
+    let mut notice = notice(kind, with, true, &config).await;
+    notice.timezone = timezone_of(user);
 
     // Laravel for Rust builds the email as it queues it, where the PHP package
     // builds it in the queue worker: an address the mailer won't take is
@@ -563,8 +584,9 @@ async fn notice(
 
     SecurityNotice {
         kind,
-        when: at.strftime("%a, %b %-d, %Y %-I:%M %p").to_string(),
+        when: at.strftime(NOTICE_TIME).to_string(),
         at: at.timestamp(),
+        timezone: TimeZone::UTC,
         device,
         ip,
         name: with.name.map(|name| clean(&name)),
@@ -572,6 +594,67 @@ async fn notice(
         reasons: with.reasons.map(|reasons| clean(&reasons)),
         url: with.url,
         contact: config.support_contact.clone(),
+    }
+}
+
+/// Carbon's `llll` in English, which is also the PHP package's
+/// `toDayDateTimeString()`.
+const NOTICE_TIME: &str = "%a, %b %-d, %Y %-I:%M %p";
+
+/// The application's timezone for each of its users `U`, kept as a config
+/// section the provider sets, as the policy closure is.
+pub(crate) struct NoticeTimezone<U>(pub(crate) Arc<TimezoneOf<U>>);
+
+pub(crate) type TimezoneOf<U> = dyn Fn(&U) -> Option<String> + Send + Sync;
+
+/// The timezone the user's notices show their time in: what
+/// [`timezone_using`](crate::KeyringServiceProvider::timezone_using) gives,
+/// or UTC for none, a blank one, or one that doesn't exist, which is
+/// reported, as the PHP package's `rescue()` reports it.
+fn timezone_of<U: 'static>(user: &U) -> TimeZone {
+    let given = laravel::config()
+        .get::<NoticeTimezone<U>>()
+        .and_then(|timezone| (timezone.0)(user));
+    let Some(name) = given
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return TimeZone::UTC;
+    };
+
+    TimeZone::get(name).unwrap_or_else(|error| {
+        laravel::report(UnknownTimezone {
+            name: name.to_owned(),
+            source: error,
+        });
+        TimeZone::UTC
+    })
+}
+
+/// Reported when
+/// [`timezone_using`](crate::KeyringServiceProvider::timezone_using) gives
+/// a timezone that doesn't exist, and the email goes in UTC.
+#[derive(Debug)]
+pub struct UnknownTimezone {
+    /// The timezone it gave.
+    pub name: String,
+    source: laravel::time::Error,
+}
+
+impl std::fmt::Display for UnknownTimezone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "keyring: timezone_using gave a timezone that doesn't exist: {:?}",
+            self.name
+        )
+    }
+}
+
+impl std::error::Error for UnknownTimezone {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
     }
 }
 
@@ -1033,7 +1116,8 @@ mod tests {
         SecurityNotice {
             kind,
             when: "Mon, Nov 30, 2026 3:04 PM".into(),
-            at: Timestamp::UNIX_EPOCH,
+            at: "2026-11-30T15:04:00Z".parse().unwrap(),
+            timezone: TimeZone::UTC,
             device: Some("Firefox on Windows".into()),
             ip: Some("203.0.113.9".into()),
             name: None,

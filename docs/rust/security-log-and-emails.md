@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
@@ -167,7 +168,20 @@ Laravel for Rust builds an email as it queues it, where Laravel builds it in the
 
 The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
 
-The `SecurityNotice` has `kind`, `when` (the time as text, in UTC), `at`, `device`, `ip`, `name`, `remaining`, `reasons`, `url` and `contact`, and `subject()`, `intro()`, `action()`, `if_not_you()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
+The `SecurityNotice` has `kind`, `at` (when it happened), `when` (the same moment as text, in UTC), `timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `device`, `ip`, `name`, `remaining`, `reasons`, `url` and `contact`, and `subject()`, `intro()`, `action()`, `if_not_you()`, `when_shown()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
+
+### Times in Emails
+
+Each notice's "When" line is `notice.when_shown()`, the PHP package's `whenFor()`: `at` written as Carbon's `llll` writes it in English, such as `Thu, Dec 3, 2026 7:41 PM`, in the notice's `timezone`. Laravel for Rust has no locale, so it's always English, the line a PHP app in `en` or `en_US` shows. The notices are made in UTC, as `laravel::now()` is, so that's the timezone unless you give one per user.
+
+To show each user's own timezone, give the provider a closure that returns it, or `None` for UTC. A blank name, such as an empty column, counts as `None`:
+
+```rust
+KeyringServiceProvider::<Users>::new()
+    .timezone_using(|user: &User| user.timezone.clone())
+```
+
+Laravel for Rust builds the email as it queues it, so the closure runs in the request, and the queued email already shows that timezone, whichever the worker has. The copies sent to an address the account no longer has aren't for a user, so they're in UTC. A name that isn't a timezone, such as `Mars/Olympus_Mons`, is reported as an `UnknownTimezone`, and the email goes in UTC. `when` keeps its text in UTC.
 
 ### A Support Contact
 
@@ -230,7 +244,7 @@ config.section_mut::<laravel_keyring::KeyringConfig>().notifications.mail_using 
         .text(format!(
             "{}\n\nWhen: {}\nDevice: {}\n\n{}",
             notice.intro(),
-            notice.when,
+            notice.when_shown(),
             notice.device.as_deref().unwrap_or("Unknown"),
             notice.if_not_you(),
         ))

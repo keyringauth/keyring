@@ -81,6 +81,10 @@ type Keyring[U any] struct {
 	// (RespondToRisk), or nil for Keyring's own.
 	riskSignals   []Signal
 	riskResponder func(ctx context.Context, risk *Risk, at Checkpoint) Action
+	// noticeTimezone is the timezone each user's security emails show
+	// their time in, as the application decides it (TimezoneUsing), or nil
+	// for UTC.
+	noticeTimezone func(ctx context.Context, user *U) string
 }
 
 // New returns the package. Each configure function changes the settings

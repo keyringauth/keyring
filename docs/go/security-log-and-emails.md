@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
@@ -152,7 +153,20 @@ The types are the PHP package's names. Keyring for Go sends `new_device`, `passw
 
 `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
 
-The `SecurityNotice` has `Type`, `When` (the time as text, in UTC), `At`, `Device`, `IP`, `URL`, `Contact`, `Name` and `Reasons`, and `Subject()`, `Intro()`, `Action()`, `IfNotYou()` and `Build()`, Keyring's own email.
+The `SecurityNotice` has `Type`, `At` (when it happened), `When` (the same moment as text, in UTC), `Timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name` and `Reasons`, and `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()` and `Build()`, Keyring's own email.
+
+### Times in Emails
+
+Each notice's "When" line is `notice.WhenShown()`, the PHP package's `whenFor()`: `At` written as Carbon's `llll` writes it in English, such as `Thu, Dec 3, 2026 7:41 PM`, in the notice's `Timezone`. Laravel for Go has no locale, so it's always English, the line a PHP app in `en` or `en_US` shows. The notices are made in UTC, so that's the timezone unless you give one per user. A notice with no `At`, one your own code made, shows `When`.
+
+To show each user's own timezone, give Keyring a function that returns its name, or `""` for UTC. A blank name, such as an empty column, counts as `""`:
+
+```go
+keyring.New[models.User](configure).
+    TimezoneUsing(func(ctx context.Context, user *models.User) string { return user.Timezone })
+```
+
+Laravel for Go renders the email as it queues it, so the function runs in the request, and the queued email already shows that timezone, whichever the worker has. The copies sent to an address the account no longer has aren't for a user, so they're in UTC. A name that isn't a timezone, such as `Mars/Olympus_Mons` (or `Local`, the server's own, which PHP doesn't know), is reported, and so is a function that panics, and the email goes in UTC. `When` keeps its text in UTC.
 
 ### A Support Contact
 
@@ -219,7 +233,7 @@ cfg.Notifications.Mail = func(ctx context.Context, notice keyring.SecurityNotice
 
     return mail.Message{
         Subject: notice.Subject(),
-        Text:    fmt.Sprintf("%s\n\nWhen: %s\nDevice: %s\n\n%s", notice.Intro(), notice.When, device, notice.IfNotYou()),
+        Text:    fmt.Sprintf("%s\n\nWhen: %s\nDevice: %s\n\n%s", notice.Intro(), notice.WhenShown(), device, notice.IfNotYou()),
     }
 }
 ```
