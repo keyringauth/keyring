@@ -8,13 +8,14 @@ namespace Keyring\Enums;
  * Why Keyring refused a sign in, a step, a code or an enrollment: the
  * "reason" beside "message" and "errors" in its 422 and 429 JSON answers,
  * so a frontend can tell them apart without reading the wording, which is
- * translated. A refusal without one is ordinary validation of the fields.
+ * translated. Field validation, last_factor, a frozen change and its
+ * proof, a failed single sign-on callback and a bad reset token carry none.
  */
 enum RefusalReason: string
 {
     /** The username and password, or the first factor, matched no account. */
     case InvalidCredentials = 'invalid_credentials';
-    /** The answer to a step, a confirm or an enrollment was wrong. */
+    /** The answer to a step, a confirm or an enrollment was wrong, or the password to add or remove a sign-in method. */
     case InvalidProof = 'invalid_proof';
     /** Too many wrong codes for one sign in or enrollment. */
     case TooManyCodes = 'too_many_codes';

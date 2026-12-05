@@ -364,7 +364,7 @@ A sign in or step-up that ran out, or used up its guesses, sends a JSON request 
 }
 ```
 
-Every refusal Keyring decides says why in `reason`. See [Why a Request Was Refused](headless.md#why-a-request-was-refused) for the list. To keep it in a `FailedResponse` or `LockoutResponse` of your own, throw `Keyring\Exceptions\Refused::because()` with a `Keyring\Enums\RefusalReason`, the errors by field, and the status. `Refused` answers a JSON request itself, ahead of your exception handler's `render()` callbacks, as an exception with its own `render()` method does.
+Refusals of a sign in, a step, a code or an enrollment say why in `reason`. See [Why a Request Was Refused](headless.md#why-a-request-was-refused) for the list. To keep it in a `FailedResponse` or `LockoutResponse` of your own, throw `Keyring\Exceptions\Refused::because()` with a `Keyring\Enums\RefusalReason`, the errors by field, and the status. `Refused` answers a JSON request itself, ahead of your exception handler's `render()` callbacks, as an exception with its own `render()` method does.
 
 Swap any response with `Keyring::respondWith`, passing a class name or a closure:
 

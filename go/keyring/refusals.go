@@ -11,7 +11,9 @@ import (
 // Why Keyring refused, as the PHP package's RefusalReason: the "reason"
 // its 422 and 429 JSON answers carry beside "message" and "errors", so a
 // frontend can tell a throttle from a lockout or a wrong password without
-// reading the wording. A refusal without one is ordinary validation.
+// reading the wording. Field validation, last_factor, a frozen change and
+// its proof, a failed single sign-on callback and a bad reset token carry
+// none.
 const (
 	// becauseInvalidCredentials is a username and password, or a first
 	// factor, that matched no account.
