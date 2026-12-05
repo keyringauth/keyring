@@ -14,9 +14,11 @@ use Keyring\Enums\SsoFailure;
 use Keyring\Enums\SsoFreshness;
 use Keyring\Exceptions\SsoFailed;
 use Keyring\Exceptions\UnknownSsoProvider;
+use Keyring\Sso\Providers\AppleProvider;
 use Keyring\Sso\Providers\GitHubProvider;
 use Keyring\Sso\Providers\GoogleProvider;
 use Keyring\Sso\Providers\MicrosoftProvider;
+use Keyring\Sso\Providers\OAuth2Provider;
 use Keyring\Sso\Providers\OidcProvider;
 use Throwable;
 
@@ -36,12 +38,18 @@ use Throwable;
 #[Singleton]
 class Sso
 {
+    /**
+     * The request attribute that says received() has taken a posted
+     * callback's fields into the query string already.
+     */
+    protected const string RECEIVED = 'keyring.sso.received';
+
     /** @var array<string, Closure(array<string, mixed>, string): IdentityProvider> */
     protected array $drivers = [];
 
     /**
      * Register a driver of your own, or replace one of Keyring's: oidc,
-     * google, microsoft or github. The resolver is given the provider's
+     * google, microsoft, github or apple. The resolver is given the provider's
      * config and its name.
      *
      * @param  Closure(array<string, mixed>, string): IdentityProvider  $resolver
@@ -82,6 +90,7 @@ class Sso
             $driver === 'google' => new GoogleProvider($name, $config),
             $driver === 'microsoft' => new MicrosoftProvider($name, $config),
             $driver === 'github' => new GitHubProvider($name, $config),
+            $driver === 'apple' => new AppleProvider($name, $config),
             default => throw new InvalidArgumentException("Identity provider [{$name}] has no driver Keyring knows."),
         };
 
@@ -176,6 +185,10 @@ class Sso
      * supportsReauthentication() can be asked. $loginHint is the account
      * they should sign in with, for a provider that takes a login_hint.
      *
+     * A provider that posts the callback back (postsBack()) also has the
+     * browser given a cookie that ties the POST to it (CallbackBindings),
+     * so the response this is sent with has to be the browser's.
+     *
      * @param  array<string, mixed>  $data
      *
      * @throws SsoFailed when the provider's metadata can't be read
@@ -197,11 +210,75 @@ class Sso
 
         app(PendingAuthorizations::class)->put($request);
 
+        if ($this->postsCallback($identityProvider)) {
+            app(CallbackBindings::class)->bind($request);
+        }
+
         return $url;
     }
 
     /**
-     * Who the provider sent back, from its callback to the redirect URI.
+     * Whether the provider sends the user back with a POST from its own
+     * site (response_mode=form_post), which hold() takes, rather than a GET.
+     *
+     * @throws UnknownSsoProvider when it isn't configured
+     */
+    public function postsBack(string $provider): bool
+    {
+        return $this->postsCallback($this->provider($provider));
+    }
+
+    protected function postsCallback(IdentityProvider $provider): bool
+    {
+        return $provider instanceof OAuth2Provider && $provider->responseMode() === 'form_post';
+    }
+
+    /**
+     * Take a callback the provider posted back, for the browser that started
+     * the sign in, and say where to send the browser on to: a 303 to the
+     * callback's URL with a one-time key, which complete() then finishes
+     * with as it would a callback in the query string. A POST without the
+     * cookie the sign in was started with is sent on with nothing, and fails
+     * there. Run without the session: see CallbackBindings.
+     *
+     * @throws UnknownSsoProvider when it isn't configured
+     */
+    public function hold(Request $post, string $provider): string
+    {
+        if (! $this->postsBack($provider)) {
+            throw new InvalidArgumentException("Identity provider [{$provider}] sends the user back with a GET, not a POST.");
+        }
+
+        return app(CallbackBindings::class)->hold($post, $provider) ?? $post->url();
+    }
+
+    /**
+     * What the provider sent back to the callback: its query string, or for
+     * one that posts back, what hold() took, for the one-time key the
+     * browser came back with, once. That's then the callback's query
+     * string, so a provider reads it as any other's. Nothing for a key that
+     * isn't this browser's, was used, or expired, or for a callback in the
+     * query string from a provider that only posts back.
+     *
+     * @return array<array-key, mixed>
+     *
+     * @throws UnknownSsoProvider when it isn't configured
+     */
+    public function received(Request $callback, string $provider): array
+    {
+        if ($callback->attributes->get(self::RECEIVED) === $provider || ! $this->postsBack($provider)) {
+            return $callback->query->all();
+        }
+
+        $callback->query->replace(app(CallbackBindings::class)->redeem($callback, $provider) ?? []);
+        $callback->attributes->set(self::RECEIVED, $provider);
+
+        return $callback->query->all();
+    }
+
+    /**
+     * Who the provider sent back, from its callback to the redirect URI
+     * (for one that posts back, the callback hold() sent the browser on to).
      * The request its state names is taken from the session first, so it's
      * spent whether or not the rest succeeds, and it has to have been
      * started for this provider: a callback can't be finished at another
@@ -215,7 +292,7 @@ class Sso
     {
         $identityProvider = $this->provider($provider);
 
-        $state = $callback->query('state');
+        $state = $this->received($callback, $provider)['state'] ?? null;
         $request = is_string($state) && $state !== '' ? app(PendingAuthorizations::class)->pull($state) : null;
 
         if ($request === null) {

@@ -2,8 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Session\Middleware\AuthenticateSession;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Route;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Keyring\Features;
 use Keyring\Http\Controllers\AuthenticatedSessionController;
 use Keyring\Http\Controllers\AuthenticatorController;
@@ -18,6 +22,7 @@ use Keyring\Http\Controllers\RegisteredUserController;
 use Keyring\Http\Controllers\SessionController;
 use Keyring\Http\Controllers\SignInLinkController;
 use Keyring\Http\Controllers\SingleSignOnController;
+use Keyring\Http\Middleware\AuthenticateSession as KeyringAuthenticateSession;
 use Keyring\Http\Middleware\RequireSignInLinks;
 use Keyring\Http\Middleware\ValidatePostedSignature;
 
@@ -199,6 +204,18 @@ if ($sso) {
         ->where('provider', '[A-Za-z0-9_-]+')
         ->block()
         ->name('keyring.sso.callback');
+
+    // Where a provider that posts back (Apple, with response_mode=form_post)
+    // sends the user. The POST comes from the provider's site, without the
+    // session cookie, so the session isn't started: a new session's cookie
+    // would replace the browser's. Nor is the CSRF token asked for, which
+    // only a page of the app's own could send. The cookie the sign in was
+    // started with ties the POST to the browser instead (CallbackBindings).
+    Route::post('/auth/{provider}/callback', [SingleSignOnController::class, 'hold'])
+        ->where('provider', '[A-Za-z0-9_-]+')
+        ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class])
+        ->middleware('throttle:keyring-login-options')
+        ->name('keyring.sso.hold');
 }
 
 // The link in a verification email, for whoever opens it. A browser that

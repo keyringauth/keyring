@@ -1,0 +1,272 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Keyring\Sso\Providers;
+
+use InvalidArgumentException;
+use Keyring\Enums\SsoFailure;
+use Keyring\Enums\SsoFreshness;
+use Keyring\Exceptions\SsoFailed;
+use Keyring\Sso\AuthorizationRequest;
+use Keyring\Sso\Identity;
+use OpenSSLAsymmetricKey;
+use ParagonIE\ConstantTime\Base64UrlSafe;
+
+/**
+ * Sign in with Apple: OpenID Connect at appleid.apple.com, with what Apple
+ * does its own way.
+ *
+ * - Asked for the user's name or address, Apple only sends them back with
+ *   a POST from its own site (response_mode=form_post), which Keyring takes
+ *   through CallbackBindings.
+ * - The client secret is a JWT the app signs with its Sign in with Apple
+ *   key (ES256), which this signs afresh for each code it exchanges, so
+ *   there's nothing to renew. The config gives the Services ID as the
+ *   "client_id", the "team_id", the key's "key_id" and the "private_key":
+ *   the .p8 file's contents or its path.
+ * - The name only comes once, on the user's first sign in with the app, in
+ *   the POST's "user" field and not the ID token. It's the identity's name
+ *   then, and null on every sign in after. Apple doesn't sign it.
+ * - email_verified and is_private_email are true or false, or "true" or
+ *   "false": both are read, and kept in the claims as booleans. A private
+ *   relay address (@privaterelay.appleid.com) is verified, and only
+ *   forwards mail from the domains the app registered with Apple.
+ * - Apple documents no PKCE, so none is sent, and the nonce is what ties
+ *   the code to this sign in. Nor does it say when the user signed in, or
+ *   take prompt=login or max_age, so its freshness is never.
+ * - The subject is the user's ID for the app's team, the same for every
+ *   Services ID and app the team has.
+ */
+class AppleProvider extends OidcProvider
+{
+    public const string ISSUER = 'https://appleid.apple.com';
+
+    /**
+     * A private relay address's domain.
+     */
+    public const string RELAY_DOMAIN = 'privaterelay.appleid.com';
+
+    /**
+     * Seconds each client secret is valid for: long enough for the one
+     * request it's made for. Apple takes up to six months.
+     */
+    public const int SECRET_FOR = 300;
+
+    /**
+     * Apple's error for a user who cancelled.
+     */
+    protected const string CANCELLED = 'user_cancelled_authorize';
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    public function __construct(string $name, array $config)
+    {
+        parent::__construct($name, [...$config, 'issuer' => self::ISSUER]);
+
+        foreach (['team_id', 'key_id', 'private_key'] as $key) {
+            if (! is_string($config[$key] ?? null) || $config[$key] === '') {
+                throw new InvalidArgumentException("Identity provider [{$name}] needs a {$key}.");
+            }
+        }
+
+        $this->privateKey();
+    }
+
+    protected function defaultLabel(): string
+    {
+        return 'Apple';
+    }
+
+    public function responseMode(): string
+    {
+        return 'form_post';
+    }
+
+    protected function usesPkce(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Apple's own scopes, with no openid: Apple sends an ID token anyway,
+     * and documents only these two.
+     */
+    protected function defaultScopes(): array
+    {
+        return ['name', 'email'];
+    }
+
+    protected function scopes(): array
+    {
+        // A list of strings once the constructor has checked it.
+        return $this->config['scopes'] ?? $this->defaultScopes();
+    }
+
+    public function supportsReauthentication(): bool
+    {
+        return false;
+    }
+
+    protected function defaultFreshness(): SsoFreshness
+    {
+        return SsoFreshness::Never;
+    }
+
+    /**
+     * Only what Apple documents: no login_hint, which it doesn't take.
+     */
+    protected function authorizationParameters(AuthorizationRequest $request): array
+    {
+        $parameters = parent::authorizationParameters($request);
+        unset($parameters['login_hint']);
+
+        return $parameters;
+    }
+
+    protected function checkCallback(array $query): void
+    {
+        if (($query['error'] ?? null) === self::CANCELLED) {
+            throw SsoFailed::because(SsoFailure::Denied, "The user declined to sign in with [{$this->name}].");
+        }
+
+        parent::checkCallback($query);
+    }
+
+    /**
+     * A client secret for one request: a JWT from the team (iss) for the
+     * Services ID (sub), for Apple (aud), signed with the key.
+     */
+    protected function clientSecret(): string
+    {
+        $now = now()->getTimestamp();
+
+        $signed = $this->encode(['alg' => 'ES256', 'kid' => $this->config['key_id']])
+            .'.'.$this->encode([
+                'iss' => $this->config['team_id'],
+                'iat' => $now,
+                'exp' => $now + static::SECRET_FOR,
+                'aud' => self::ISSUER,
+                'sub' => $this->clientId(),
+            ]);
+
+        if (! openssl_sign($signed, $signature, $this->privateKey(), OPENSSL_ALGO_SHA256) || ! is_string($signature)) {
+            throw SsoFailed::because(SsoFailure::ExchangeFailed, "[{$this->name}]'s client secret could not be signed."); // @codeCoverageIgnore
+        }
+
+        return $signed.'.'.Base64UrlSafe::encodeUnpadded($this->rawSignature($signature));
+    }
+
+    protected function identityFrom(AuthorizationRequest $request, array $tokens, array $query): Identity
+    {
+        $identity = parent::identityFrom($request, $tokens, $query);
+        $user = $this->user($query);
+        $email = $identity->email;
+
+        return new Identity(
+            request: $identity->request,
+            provider: $identity->provider,
+            issuer: $identity->issuer,
+            subject: $identity->subject,
+            email: $email,
+            emailVerified: $identity->emailVerified,
+            name: $this->fullName($user),
+            authTime: $identity->authTime,
+            amr: $identity->amr,
+            acr: $identity->acr,
+            claims: [
+                ...$identity->claims,
+                'email_verified' => $this->emailVerified($identity->claims),
+                'is_private_email' => self::truthy($identity->claims['is_private_email'] ?? null)
+                    || ($email !== null && str_ends_with(strtolower($email), '@'.self::RELAY_DOMAIN)),
+                ...($user === null ? [] : ['user' => $user]),
+            ],
+        );
+    }
+
+    /**
+     * Apple sends email_verified as a boolean or as a string of one.
+     */
+    protected function emailVerified(array $claims): bool
+    {
+        return self::truthy($claims['email_verified'] ?? null);
+    }
+
+    /**
+     * The "user" Apple posts on the user's first sign in with the app: their
+     * name, and the address they chose to share.
+     *
+     * @param  array<array-key, mixed>  $query
+     * @return array<string, mixed>|null
+     */
+    protected function user(array $query): ?array
+    {
+        $user = is_string($query['user'] ?? null) ? json_decode($query['user'], true, 4) : null;
+
+        return is_array($user) && ! array_is_list($user) ? $user : null;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $user
+     */
+    protected function fullName(?array $user): ?string
+    {
+        $name = is_array($user['name'] ?? null) ? $user['name'] : [];
+
+        $full = trim(implode(' ', array_filter([$name['firstName'] ?? null, $name['lastName'] ?? null], fn (mixed $part) => is_string($part) && trim($part) !== '')));
+
+        return $full === '' ? null : mb_substr($full, 0, 255);
+    }
+
+    protected static function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 'true';
+    }
+
+    /**
+     * The key from the config: the .p8 file's contents, or its path. An
+     * environment variable may hold the contents with its line breaks as
+     * "\n".
+     *
+     * @throws InvalidArgumentException when it isn't a P-256 private key
+     */
+    protected function privateKey(): OpenSSLAsymmetricKey
+    {
+        $configured = $this->config['private_key'];
+        $pem = str_contains($configured, '-----BEGIN') ? str_replace('\n', "\n", $configured) : (is_file($configured) && is_readable($configured) ? file_get_contents($configured) : false);
+        $key = is_string($pem) ? openssl_pkey_get_private($pem) : false;
+        $details = $key === false ? false : openssl_pkey_get_details($key);
+
+        if ($key === false || ! is_array($details) || ($details['ec']['curve_name'] ?? null) !== 'prime256v1') {
+            throw new InvalidArgumentException("Identity provider [{$this->name}] has a \"private_key\" that isn't a Sign in with Apple key (a .p8 file, or its contents).");
+        }
+
+        return $key;
+    }
+
+    /**
+     * OpenSSL's DER signature as JWS wants it: r and s, 32 bytes each.
+     */
+    protected function rawSignature(string $der): string
+    {
+        $raw = '';
+        $offset = 2;
+
+        foreach ([0, 1] as $ignored) {
+            $length = ord($der[$offset + 1]);
+            $raw .= str_pad(ltrim(substr($der, $offset + 2, $length), "\0"), 32, "\0", STR_PAD_LEFT);
+            $offset += 2 + $length;
+        }
+
+        return $raw;
+    }
+
+    /**
+     * @param  array<string, mixed>  $value
+     */
+    protected function encode(array $value): string
+    {
+        return Base64UrlSafe::encodeUnpadded(json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+    }
+}

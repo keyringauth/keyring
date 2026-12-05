@@ -161,9 +161,10 @@ return [
     | Identity providers users can sign in with, by name. "driver" is
     | "oidc" for any OpenID Connect provider (give its "issuer"), "google",
     | "microsoft" (with a "tenant": an ID or domain, "organizations",
-    | "consumers" or "common") or "github", or one registered with
-    | Keyring::sso()->extend(). Each takes a "client_id" and, unless it's a
-    | public client, a "client_secret". "scopes" replaces the driver's,
+    | "consumers" or "common"), "github", "apple" (with a "team_id", a
+    | "key_id" and the .p8 "private_key", in place of a "client_secret"), or
+    | one registered with Keyring::sso()->extend(). Each takes a "client_id"
+    | and, unless it's a public client, a "client_secret". "scopes" replaces the driver's,
     | "name" is what its button says, "parameters" are sent with the user
     | (a "prompt", say), and "token_endpoint_auth_method" can be
     | "client_secret_post" where the provider wants the secret in the form,
@@ -176,8 +177,8 @@ return [
     | "round_trip" counts both as proved when the user comes back, so
     | anyone at a browser still signed in there gets a fresh verification.
     | It's "reauthenticate" for "oidc" and "microsoft" (add the auth_time
-    | optional claim to the app registration), and "never" for "google"
-    | and "github": see docs/sso.md.
+    | optional claim to the app registration), and "never" for "google",
+    | "github" and "apple": see docs/sso.md.
     |
     | Every endpoint has to be HTTPS, except on localhost, and the token
     | endpoint and key set can't be on a private address other than the

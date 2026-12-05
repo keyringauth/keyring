@@ -140,6 +140,21 @@ class SingleSignOnController
     }
 
     /**
+     * Where a provider that posts back (Apple) sends the user: what it
+     * posted is held for the browser that started the sign in, which is
+     * sent on to callback() with a 303, as a GET that brings the session.
+     * Runs without the session (see CallbackBindings).
+     */
+    public function hold(Request $request, string $provider): Response
+    {
+        $this->factor($provider);
+
+        abort_unless($this->keyring->sso()->postsBack($provider), 404);
+
+        return redirect($this->keyring->sso()->hold($request, $provider), 303);
+    }
+
+    /**
      * Where the provider sends the user back to. The request it names is
      * looked at, and only taken once the middleware for what it's for has
      * let the callback through: a link that needs the user to confirm it's
@@ -148,7 +163,7 @@ class SingleSignOnController
     public function callback(Request $request, string $provider): Response
     {
         $factor = $this->factor($provider);
-        $state = $request->query('state');
+        $state = $this->keyring->sso()->received($request, $provider)['state'] ?? null;
         $pending = is_string($state) && $state !== '' ? $this->pending->find($state) : null;
 
         // Only Keyring's own requests finish here. One an app started with

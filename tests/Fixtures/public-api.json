@@ -204,6 +204,7 @@
         "keyring.sessions.index": "GET /user/sessions",
         "keyring.sso.callback": "GET /auth/{provider}/callback",
         "keyring.sso.confirm": "GET /confirm/sso/redirect",
+        "keyring.sso.hold": "POST /auth/{provider}/callback",
         "keyring.sso.redirect": "GET /auth/{provider}/redirect",
         "login": "GET /login",
         "login.store": "POST /login",
