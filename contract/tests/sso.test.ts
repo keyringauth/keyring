@@ -3,7 +3,7 @@ import { Browser } from '../src/browser'
 import { baseUrl } from '../src/config'
 import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, securityLog, type User } from '../src/hooks'
-import { type Account, CLIENT_ID, PROVIDER, signIn } from '../src/idp'
+import { type Account, APPLE_PROVIDER, CLIENT_ID, POSTING_PROVIDER, PROVIDER, signIn } from '../src/idp'
 
 // Single sign-on with the fake OpenID Connect provider the suite serves
 // (src/idp.ts), configured in each app as "contract". An account there signs
@@ -89,6 +89,8 @@ describe('signing in with an identity provider', () => {
     expect(page.status).toBe(200)
     expect(page.body.props.providers).toEqual([
       { name: PROVIDER, label: 'Contract', url: `${baseUrl()}/auth/${PROVIDER}/redirect` },
+      { name: POSTING_PROVIDER, label: 'Contract (post)', url: `${baseUrl()}/auth/${POSTING_PROVIDER}/redirect` },
+      { name: APPLE_PROVIDER, label: 'Apple', url: `${baseUrl()}/auth/${APPLE_PROVIDER}/redirect` },
     ])
   })
 
@@ -115,6 +117,14 @@ describe('signing in with an identity provider', () => {
 
     expect((await browser.get('/auth/nobody/redirect')).status).toBe(404)
     expect((await browser.get('/auth/nobody/callback?state=x&code=y')).status).toBe(404)
+  })
+
+  test('a provider that sends the user back with a GET takes no POST at its callback', async () => {
+    const browser = new Browser()
+
+    expect((await browser.post(`/auth/${PROVIDER}/callback`, { state: 'x', code: 'y' })).status).toBe(404)
+    // There's no POST route for a provider that isn't configured, only the GET.
+    expect((await browser.post('/auth/nobody/callback', { state: 'x', code: 'y' })).status).toBe(405)
   })
 
   test('a linked account signs its user in', async () => {

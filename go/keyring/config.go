@@ -442,6 +442,12 @@ type Limits struct {
 	// on every load, for passkey autofill, so it's well above PerIP. Zero
 	// is no limit.
 	LoginOptions int
+	// ProviderNotifications is how many times a minute one IP address may
+	// send an identity provider's server-to-server notifications, the PHP
+	// package's keyring-provider-notifications limiter, 600: a provider
+	// sends them from a few of its addresses for every user it has. Zero
+	// is no limit.
+	ProviderNotifications int
 	// GuestForms is the same from one IP address while signed out (the
 	// "this wasn't me" button, registering, and asking for a reset link
 	// and resetting once the port has them): the other half of the keyring
@@ -904,6 +910,7 @@ func configFromEnv(env *config.Env) Config {
 			Forms:                 6,
 			GuestForms:            6,
 			LoginOptions:          60,
+			ProviderNotifications: 600,
 			Pages:                 60,
 			Notices:               5,
 			NoticesPer:            time.Hour,
@@ -1071,7 +1078,7 @@ func (c Config) check() error {
 		"Limits.PerIP": c.Limits.PerIP, "Limits.Consecutive": c.Limits.Consecutive,
 		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
 		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
-		"Limits.Forms": c.Limits.Forms, "Limits.GuestForms": c.Limits.GuestForms, "Limits.LoginOptions": c.Limits.LoginOptions, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
+		"Limits.Forms": c.Limits.Forms, "Limits.GuestForms": c.Limits.GuestForms, "Limits.LoginOptions": c.Limits.LoginOptions, "Limits.ProviderNotifications": c.Limits.ProviderNotifications, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
 		"Sessions.Max": c.Sessions.Max, "SecurityLog.Refusals": c.SecurityLog.Refusals,
 	} {
 		if count < 0 {

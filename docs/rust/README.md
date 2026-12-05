@@ -18,7 +18,7 @@ The crate is early. It shares no code with the PHP package, but it shares a data
 - [The Sign In Flow](sign-in-flow.md): the login form, the challenge page, the pipeline, responses and pages.
 - [Step-Up](step-up.md): asking a signed-in user to prove who they are again.
 - [Passkeys & Security Keys](passkeys.md): WebAuthn settings, and what Keyring checks.
-- [Single Sign-On](sso.md): signing in with Google, Microsoft, GitHub or OpenID Connect.
+- [Single Sign-On](sso.md): signing in with Google, Microsoft, GitHub, Apple or OpenID Connect.
 - [More Identity Providers](sso-providers.md): other OpenID Connect providers, and drivers of your own.
 
 ## Account Security

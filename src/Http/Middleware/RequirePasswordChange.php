@@ -11,6 +11,7 @@ use Illuminate\Support\Uri;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Contracts\Responses\PasswordChangeRequiredResponse;
 use Keyring\Enums\Purpose;
+use Keyring\Facades\Keyring;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
@@ -86,9 +87,17 @@ class RequirePasswordChange
      */
     protected function confirmsAtProvider(Request $request): bool
     {
-        $state = $request->query('state');
+        $provider = $request->route('provider');
 
-        if (! $request->routeIs('keyring.sso.callback') || ! is_string($state) || $state === '') {
+        if (! $request->routeIs('keyring.sso.callback') || ! is_string($provider) || ! Keyring::sso()->has($provider)) {
+            return false;
+        }
+
+        // Read as the callback reads it: a provider that posts back has its
+        // state in what the one-time key holds, not the query string.
+        $state = Keyring::sso()->received($request, $provider)['state'] ?? null;
+
+        if (! is_string($state) || $state === '') {
             return false;
         }
 

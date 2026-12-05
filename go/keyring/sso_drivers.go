@@ -2,6 +2,7 @@ package keyring
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -20,11 +21,13 @@ import (
 )
 
 // Keyring's own drivers, as the PHP package's OAuth2Provider,
-// OidcProvider, GoogleProvider, MicrosoftProvider and GitHubProvider: the
-// OAuth 2.0 authorization code flow every one signs in with, with a PKCE
-// challenge (S256) on every request, the callback read from the query
-// string alone, and the code exchanged for tokens, which OpenID Connect
-// turns into who signed in by its ID token, and GitHub by its user API.
+// OidcProvider, GoogleProvider, MicrosoftProvider, GitHubProvider and
+// AppleProvider: the OAuth 2.0 authorization code flow every one signs in
+// with, with a PKCE challenge (S256) on every request but Apple's, the
+// callback read from the query string, or for a provider that posts back,
+// from what the POST held (sso_bindings.go), and the code exchanged for
+// tokens, which OpenID Connect turns into who signed in by its ID token,
+// and GitHub by its user API.
 
 // ssoReserved is what Keyring sends itself, which a provider's Parameters
 // can't replace.
@@ -42,6 +45,7 @@ const (
 	microsoftTemplate  = microsoftAuthority + "/{tenantid}/v2.0"
 	githubIssuer       = "https://github.com"
 	githubAPI          = "https://api.github.com"
+	appleIssuer        = "https://appleid.apple.com"
 )
 
 var (
@@ -90,6 +94,8 @@ func (s SSO) keyringDriver(configured SSOProvider) (IdentityProvider, error) {
 		return newOIDC(base, microsoftAuthority+"/"+base.config.Tenant+"/v2.0")
 	case "github":
 		return &github{oauth2: base}, nil
+	case "apple":
+		return newApple(base)
 	}
 
 	return nil, fmt.Errorf("keyring: identity provider [%s] has no driver Keyring knows", configured.Name)
@@ -128,6 +134,8 @@ func (o oauth2) Label() string {
 		return "Microsoft"
 	case "github":
 		return "GitHub"
+	case "apple":
+		return "Apple"
 	}
 
 	return headline(o.name)
@@ -185,26 +193,47 @@ func (o oauth2) authorizationURL(endpoint string, parameters []SSOParameter) str
 	return endpoint + separator + buildQuery(append(slices.Clone(o.config.Parameters), parameters...))
 }
 
-// authorizationParameters are what every request carries.
+// authorizationParameters are what every request carries: a PKCE
+// challenge but to Apple, which documents none, and response_mode for a
+// provider that posts the user back.
 func (o oauth2) authorizationParameters(request AuthorizationRequest, scopes []string) []SSOParameter {
-	return []SSOParameter{
+	parameters := []SSOParameter{
 		{"response_type", "code"},
 		{"client_id", o.config.ClientID},
 		{"redirect_uri", request.RedirectURI},
 		{"scope", strings.Join(scopes, " ")},
 		{"state", request.State},
-		{"code_challenge", request.CodeChallenge()},
-		{"code_challenge_method", "S256"},
 	}
+	if o.pkce() {
+		parameters = append(parameters, SSOParameter{"code_challenge", request.CodeChallenge()}, SSOParameter{"code_challenge_method", "S256"})
+	}
+	if o.postsBack() {
+		parameters = append(parameters, SSOParameter{"response_mode", "form_post"})
+	}
+
+	return parameters
+}
+
+// pkce reports whether the provider takes a PKCE challenge, and its
+// verifier with the code: every one but Apple, which documents none, and
+// whose ID token's nonce ties the code to the sign in.
+func (o oauth2) pkce() bool {
+	return o.kind != "apple"
+}
+
+// postsBack reports whether the provider sends the user back with a POST
+// from its own site: Apple, and an oidc provider whose config says so.
+func (o oauth2) postsBack() bool {
+	return o.kind == "apple" || o.kind == "oidc" && o.config.PostsBack
 }
 
 // checkCallback refuses a callback that says the provider didn't sign
-// anyone in.
+// anyone in. Apple says a user cancelled with its own error.
 func (o oauth2) checkCallback(query CallbackQuery) error {
 	if !query.Has("error") {
 		return nil
 	}
-	if value, _ := query.String("error"); value == "access_denied" {
+	if value, _ := query.String("error"); value == "access_denied" || o.kind == "apple" && value == appleCancelled {
 		return ssoFailed(SSODenied, "The user declined to sign in with ["+o.name+"].")
 	}
 
@@ -222,28 +251,30 @@ func (o oauth2) code(query CallbackQuery) (string, error) {
 }
 
 // exchange swaps the code for tokens, proving with the code verifier that
-// this is who asked for it, and with the secret in the way method says. A
-// client without one (a public client), or whose method is none, sends
-// only its ID.
-func (o oauth2) exchange(ctx context.Context, request AuthorizationRequest, code, endpoint, method string) (map[string]any, error) {
+// this is who asked for it (where the provider takes PKCE), and with the
+// secret in the way method says. A client without one (a public client),
+// or whose method is none, sends only its ID.
+func (o oauth2) exchange(ctx context.Context, request AuthorizationRequest, code, endpoint, method, secret string) (map[string]any, error) {
 	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {request.RedirectURI},
-		"code_verifier": {request.CodeVerifier},
+		"grant_type":   {"authorization_code"},
+		"code":         {code},
+		"redirect_uri": {request.RedirectURI},
+	}
+	if o.pkce() {
+		form.Set("code_verifier", request.CodeVerifier)
 	}
 	req := ssoGet(endpoint)
 	req.method, req.form = http.MethodPost, form
 	switch {
-	case o.config.ClientSecret == "" || method == "none":
+	case secret == "" || method == "none":
 		form.Set("client_id", o.config.ClientID)
 	case method == "client_secret_post":
 		form.Set("client_id", o.config.ClientID)
-		form.Set("client_secret", o.config.ClientSecret)
+		form.Set("client_secret", secret)
 	default:
 		// Each half is form-encoded first (RFC 6749, Sec. 2.3.1), so a
 		// colon in the ID can't move where the secret starts.
-		req.header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(phpURLEncode(o.config.ClientID)+":"+phpURLEncode(o.config.ClientSecret))))
+		req.header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(phpURLEncode(o.config.ClientID)+":"+phpURLEncode(secret))))
 	}
 
 	res, err := req.send(ctx)
@@ -309,6 +340,9 @@ type oidc struct {
 	issuer   string
 	document map[string]any
 	resolved map[string][]string
+	// appleKey is Apple's Sign in with Apple key, which its client secrets
+	// are signed with.
+	appleKey *ecdsa.PrivateKey
 }
 
 func newOIDC(base oauth2, issuer string) (*oidc, error) {
@@ -320,16 +354,23 @@ func newOIDC(base oauth2, issuer string) (*oidc, error) {
 }
 
 // SupportsReauthentication: OpenID Connect has auth_time, max_age and
-// prompt=login.
+// prompt=login. Apple's ID tokens carry auth_time, though it doesn't
+// document it, but Apple takes neither prompt=login nor max_age.
 func (p *oidc) SupportsReauthentication() bool {
-	return true
+	return p.kind != "apple"
+}
+
+// PostsBack reports whether the provider sends the user back with a POST:
+// Apple, and an oidc provider whose config says so.
+func (p *oidc) PostsBack() bool {
+	return p.postsBack()
 }
 
 // Freshness is reauthenticate for any provider, as OpenID Connect Core 1.0
 // has a provider send auth_time whenever max_age asks for it, and never
-// for Google, which documents no way to ask for a new sign in.
+// for Google and Apple, which document no way to ask for a new sign in.
 func (p *oidc) Freshness() SSOFreshness {
-	if p.kind == "google" {
+	if p.kind == "google" || p.kind == "apple" {
 		return p.configuredFreshness(Never)
 	}
 
@@ -414,7 +455,7 @@ func (p *oidc) endpointIn(ctx context.Context, document map[string]any, key stri
 	if !ok || !hosts.IsSecure(endpoint, hosts.IsLocal(p.issuer)) {
 		return "", ssoFailed(SSOUnavailable, "["+p.name+"]'s discovery document has no HTTPS "+key+".")
 	}
-	if slices.Contains([]string{"token_endpoint", "jwks_uri", "userinfo_endpoint"}, key) && !p.mayFetch(ctx, endpoint) {
+	if slices.Contains([]string{"token_endpoint", "jwks_uri", "userinfo_endpoint", "revocation_endpoint"}, key) && !p.mayFetch(ctx, endpoint) {
 		return "", ssoFailed(SSOUnavailable, "["+p.name+"]'s discovery document names "+key+" on a private or local address. Set \"private_endpoints\" if that's where it is.")
 	}
 
@@ -467,8 +508,12 @@ func (p *oidc) resolver(ctx context.Context) func(host string) []string {
 }
 
 // scopesAsked always include openid: without it the provider sends no ID
-// token.
+// token. Apple's are its own, name and email: it sends an ID token anyway,
+// and documents only those two.
 func (p *oidc) scopesAsked() []string {
+	if p.kind == "apple" {
+		return p.scopes([]string{"name", "email"})
+	}
 	scopes := []string{"openid"}
 	for _, scope := range p.scopes([]string{"openid", "email", "profile"}) {
 		if !slices.Contains(scopes, scope) {
@@ -491,7 +536,8 @@ func (p *oidc) AuthorizationURL(ctx context.Context, request AuthorizationReques
 	}
 
 	parameters := append(p.authorizationParameters(request, p.scopesAsked()), SSOParameter{"nonce", request.Nonce})
-	if request.LoginHint != nil {
+	// Apple takes no login_hint.
+	if request.LoginHint != nil && p.kind != "apple" {
 		parameters = append(parameters, SSOParameter{"login_hint", *request.LoginHint})
 	}
 	if request.MaxAge != nil || p.Freshness() == Reauthenticate {
@@ -579,6 +625,10 @@ func (p *oidc) reauthenticationParameters(maxAge int64) []SSOParameter {
 // authMethod is the config's, or client_secret_basic, the default OpenID
 // Connect assumes, unless discovery lists only client_secret_post.
 func (p *oidc) authMethod(ctx context.Context) (string, error) {
+	// Apple takes the secret in the form alone, as its discovery says.
+	if p.kind == "apple" {
+		return "client_secret_post", nil
+	}
 	if p.config.TokenEndpointAuthMethod != "" {
 		return p.config.TokenEndpointAuthMethod, nil
 	}
@@ -615,7 +665,11 @@ func (p *oidc) Identify(ctx context.Context, request AuthorizationRequest, query
 	if err != nil {
 		return nil, err
 	}
-	tokens, err := p.exchange(p.fetching(ctx, endpoint), request, code, endpoint, method)
+	secret, err := p.clientSecret(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := p.exchange(p.fetching(ctx, endpoint), request, code, endpoint, method, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -707,6 +761,12 @@ func (p *oidc) identityFrom(ctx context.Context, request AuthorizationRequest, t
 	}
 	identity.AMR = stringsIn(claims["amr"])
 	identity.ACR, _ = claims["acr"].(string)
+	if refresh, ok := tokens["refresh_token"].(string); ok {
+		identity.RefreshToken = refresh
+	}
+	if p.kind == "apple" {
+		appleIdentity(identity, query)
+	}
 
 	// A request for a recent sign in needs auth_time, which Microsoft only
 	// sends once the app registration asks for it, so the failure says how.
@@ -871,7 +931,11 @@ func (p *oidc) acceptedIssuer(ctx context.Context, claims map[string]any) (strin
 // signedByProvider reports whether one of the provider's keys signed the
 // token. A key ID that isn't among them may be a key the provider has only
 // just started signing with, so the keys are read again, as often as
-// refetchKeysEvery allows.
+// refetchKeysEvery allows. When they were read again too recently, the
+// token can't be checked yet, which fails as SSOUnavailable rather than as
+// a token that's no good, as the PHP package's
+// OidcProvider::signedByProvider(): a notification is sent again, and a
+// sign in can be tried again, once the keys can be read.
 func (p *oidc) signedByProvider(ctx context.Context, token *jose.Token) (bool, error) {
 	endpoint, err := p.endpoint(ctx, "jwks_uri")
 	if err != nil {
@@ -892,8 +956,11 @@ func (p *oidc) signedByProvider(ctx context.Context, token *jose.Token) (bool, e
 	}
 
 	keys, err = p.sso.refreshKeys(p.fetching(ctx, endpoint), endpoint)
-	if err != nil || keys == nil {
+	if err != nil {
 		return false, err
+	}
+	if keys == nil {
+		return false, ssoFailed(SSOUnavailable, "["+p.name+"]: The token names a key that isn't among the provider's, which were read again too recently to look once more.")
 	}
 
 	return p.signedByOneOf(ctx, token, keys)
@@ -966,7 +1033,7 @@ func (p *github) Identify(ctx context.Context, request AuthorizationRequest, que
 	}
 	// GitHub takes the client's credentials in the form, as its own
 	// documentation sends them.
-	tokens, err := p.exchange(ctx, request, code, "https://github.com/login/oauth/access_token", "client_secret_post")
+	tokens, err := p.exchange(ctx, request, code, "https://github.com/login/oauth/access_token", "client_secret_post", p.config.ClientSecret)
 	if err != nil {
 		return nil, err
 	}

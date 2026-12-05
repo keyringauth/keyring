@@ -125,6 +125,8 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, change := range k.configure {
 		change(&cfg)
 	}
+	env := app.Config().App.Env
+	cfg.SSO.standIns = env == config.Local || env == config.Testing
 	// A copy, so flipping Link on the settings the application kept can't
 	// send links to routes that were never added.
 	if cfg.Factors.EmailCodes != nil {
@@ -169,6 +171,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	k.config = cfg
 
 	app.Services(k)
+	// Revoking a provider's refresh token, from the queue, when its link
+	// goes.
+	app.Jobs(revokeProviderToken{})
 	app.Migrations(migrations.All...)
 	app.Commands(k.commands()...)
 	app.Schedule(k.schedule)

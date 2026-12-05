@@ -33,11 +33,11 @@
 
 ## Introduction
 
-Single sign-on lets users sign in with Google, Microsoft, GitHub, or any OpenID Connect provider, as in the PHP package. A sign in goes through the same [pipeline](sign-in-flow.md#the-verification-pipeline) as the login form, so rate limits, your policy and risk checks all apply, and a user with a second factor is still asked for it. Accounts are matched by the issuer and subject the provider vouches for, never by email address, and stored as the PHP package stores them, so a link either side made signs in on the other.
+Single sign-on lets users sign in with Google, Microsoft, GitHub, Apple, or any OpenID Connect provider, as in the PHP package. A sign in goes through the same [pipeline](sign-in-flow.md#the-verification-pipeline) as the login form, so rate limits, your policy and risk checks all apply, and a user with a second factor is still asked for it. Accounts are matched by the issuer and subject the provider vouches for, never by email address, and stored as the PHP package stores them, so a link either side made signs in on the other.
 
 ## Setting Up
 
-Turn on `features.sso` and list the providers in `sso.providers`, built with `SsoProvider::oidc`, `google`, `microsoft` or `github`:
+Turn on `features.sso` and list the providers in `sso.providers`, built with `SsoProvider::oidc`, `google`, `microsoft`, `github` or `apple`:
 
 ```rust
 use laravel_keyring::KeyringConfig;
@@ -79,6 +79,8 @@ Every provider sends the user back to the same URL, whether they're signing in, 
 |---|---|---|
 | `GET` | `/auth/{provider}/redirect` | Sends a guest to the provider, under the `keyring-login-options` limiter. |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back, to sign in, link or confirm. |
+| `POST` | `/auth/{provider}/callback` | Where a provider that posts back, such as Apple, sends the user. It runs without the session, its lock or the CSRF check, under the `keyring-login-options` limiter, and sends the browser on to the `GET` callback. See [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
+| `POST` | `/auth/{provider}/notifications` | Where a provider sends its server-to-server notifications, such as Apple's, without the session or the CSRF check, under the `keyring-provider-notifications` limiter. A `404` for one that sends none. See [Apple's Notifications](sso-providers.md#apples-notifications). |
 | `GET` | `/confirm/sso/redirect` | Sends a signed-in user to the provider of a link on the confirm page. See [Step-Up](#step-up). |
 | `POST` | `/user/authenticators/sso` | Begins a link, with `provider`. See [Linking and Unlinking](#linking-and-unlinking). |
 
@@ -117,7 +119,7 @@ Any provider with a discovery document works with `SsoProvider::oidc()`, given t
 |---|---|---|
 | `sso.providers` | Empty | The providers, in the order the login page lists them. |
 | `sso.request_for` | 10 minutes | How long a user sent to a provider has to come back. Each browser keeps up to five at once. |
-| `sso.cache_for` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. |
+| `sso.cache_for` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. Within that minute its token can't be checked, and fails as `Unavailable`. A discovery document or key set that couldn't be read isn't asked for again for 30 seconds. |
 | `sso.store` | The default store | The cache store for them. |
 
 Each `SsoProvider` has the PHP package's options as fields:
@@ -290,13 +292,15 @@ fn to_login(request: &Request, answer: laravel::Result<Response>) -> laravel::Re
 
 The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold here too. `address_taken()` and `create_user_without_password()` are yours: check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction; here, delete the user you just created if `link_new_account()` fails, so nobody is left with an account they can't sign in to.
 
+To sign people up with Apple, which posts its callback back, start the request with `sso::start_with_cookie()` and take the `POST` with `sso::hold()`, as [Sign in with Apple](sso-providers.md#sign-in-with-apple) shows.
+
 Only a new account goes through `as_user()`, which asks neither the policy nor risk, so never call it for an existing one. It takes `Verified::password()` or `Verified::authenticator(id)`, one of the user's own sign-in methods. Put the routes behind Laravel for Rust's `RedirectIfAuthenticated`, as the PHP example puts them behind `guest`: `attempt()` sends a browser someone is signed in on `home`, and `as_user()` refuses one that's impersonating someone with a `403`.
 
 The PHP example limits its callback with `throttle:keyring-login-options`, as each call may create an account. The crate has no named limiter to give a route of yours, so put a rate limit of your own on the callback with `laravel::rate_limit`. "Remember me" goes in `StartOptions`' `data`, read back from `identity.request.data`, as Keyring's own redirect does with `?remember`. `StartOptions` also takes `max_age` and `login_hint`.
 
 ## Frontends Laravel Doesn't Serve
 
-A [headless frontend](headless.md) can offer providers as with the PHP package: a JSON request to the redirect route answers `{ "url" }`, and the browser package's `signInWithProvider()` does both steps. Start the callback URL at the frontend with the provider's `link_root_using()`, and have the frontend pass the callback's path and query to Keyring as JSON. The answers are the PHP package's, as its [docs](../sso.md#frontends-laravel-doesnt-serve) list.
+A [headless frontend](headless.md) can offer providers as with the PHP package: a JSON request to the redirect route answers `{ "url" }`, and the browser package's `signInWithProvider()` does both steps. Start the callback URL at the frontend with the provider's `link_root_using()`, and have the frontend pass the callback's path and query to Keyring as JSON. The answers are the PHP package's, as its [docs](../sso.md#frontends-laravel-doesnt-serve) list. Apple posts its callback back, so with Apple the frontend's server has to pass the `POST` and the `GET` after it straight on to Keyring's callback, with their cookies.
 
 ## Security Notes
 
@@ -416,7 +420,7 @@ The callback's checks, the authorization parameters, the exchange and the privat
 
 ## Testing
 
-`laravel_keyring::testing::FakeIdentityProvider`, behind the crate's `testing` feature, stands in for a provider. It answers Keyring's requests through Laravel for Rust's HTTP client fake: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, so every check Keyring makes runs in your tests:
+`laravel_keyring::testing::FakeIdentityProvider`, behind the crate's `testing` feature, stands in for a provider. It answers Keyring's requests through Laravel for Rust's HTTP client fake: discovery, signing keys, the token endpoint and GitHub's API. `FakeIdentityProvider::apple()` is Apple: its token endpoint only takes a client secret signed with its `private_key()`, `named()` sets the name it posts on a user's first sign-in, it hands out refresh tokens (`refresh_tokens()`), records the ones it's asked to revoke (`revoked()`, or `fail_revocation()` to refuse), and `notification(kind, event, claims)` gives the body of a server-to-server notification it signed. Its ID tokens are really signed, so every check Keyring makes runs in your tests:
 
 ```rust
 use laravel_keyring::testing::{AuthenticatorFactory, FakeIdentityProvider};
@@ -473,7 +477,7 @@ The `sso` factor is the PHP package's `SingleSignOn`, as its [reference](../sso.
 
 ## How It Works
 
-The flow is the PHP package's, as its [How It Works](../sso.md#how-it-works) describes. Every request carries PKCE (S256), a 43-character `state` kept encrypted in the session under `keyring.sso` (five at most, the oldest making way) and claimed in the cache so it works once, even from a copy of the session, and for OpenID Connect a `nonce`, `login_hint` where there's one, and the `claims` parameter asking for `auth_time` where discovery says it's taken. The ID token has to be a compact JWS of at most 64 KiB with no `crit`, signed with RS256, PS256, ES256 or EdDSA by one of the provider's published keys that allows it, from the issuer, for this client, current within a minute, with this sign in's nonce and a subject of at most 255 bytes.
+The flow is the PHP package's, as its [How It Works](../sso.md#how-it-works) describes. Every request carries PKCE (S256), except to Apple, a 43-character `state` kept encrypted in the session under `keyring.sso` (five at most, the oldest making way) and claimed in the cache so it works once, even from a copy of the session, and for OpenID Connect a `nonce`, `login_hint` where there's one, and the `claims` parameter asking for `auth_time` where discovery says it's taken. The ID token has to be a compact JWS of at most 64 KiB with no `crit`, signed with RS256, PS256, ES256 or EdDSA by one of the provider's published keys that allows it, from the issuer, for this client, current within a minute, with this sign in's nonce and a subject of at most 255 bytes.
 
 Accounts are matched on issuer and subject, stored as the PHP package's `credential_id` (`sso:` and the SHA-256 of issuer, NUL, subject) with `meta` `{ "provider", "issuer", "subject", "email" }`, so a link either side made signs in on the other.
 

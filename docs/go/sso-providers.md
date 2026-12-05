@@ -18,12 +18,13 @@
     - [Facebook](#facebook)
     - [LinkedIn](#linkedin)
     - [Writing Your Own](#writing-your-own)
-- [Not Supported](#not-supported)
-    - [Sign in with Apple](#sign-in-with-apple)
+- [Sign in with Apple](#sign-in-with-apple)
+    - [Revoking Tokens](#revoking-tokens)
+    - [Apple's Notifications](#apples-notifications)
 
 ## Introduction
 
-[Single Sign-On](sso.md) covers Google, Microsoft and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only `keyring.OIDCProvider` and a few fields. A provider that only speaks OAuth 2.0 needs a small driver of your own.
+[Single Sign-On](sso.md) covers Google, Microsoft and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only `keyring.OIDCProvider` and a few fields. A provider that only speaks OAuth 2.0 needs a small driver of your own. Apple has a driver of Keyring's own, `keyring.AppleProvider`.
 
 What each provider needs registered with it, its issuer and its freshness are the same as in the [PHP docs](../sso-providers.md), which say what was checked and when. The PHP examples run in the PHP package's test suite. The Go ones on this page are translations: check them against your provider before relying on them.
 
@@ -38,7 +39,7 @@ What each provider needs registered with it, its issuer and its freshness are th
 | [Amazon Cognito](#amazon-cognito) | `oidc` | `Reauthenticate` with managed login, `Never` with the classic hosted UI |
 | [Salesforce](#salesforce) | `oidc` | `Never` |
 | [Discord](#discord), [Bitbucket](#bitbucket), [Facebook](#facebook), [LinkedIn](#linkedin) | a driver | `Never` |
-| [Apple](#sign-in-with-apple) | not supported | |
+| [Apple](#sign-in-with-apple) | `keyring.AppleProvider` | `Never` (the default), or `RoundTrip` |
 
 ## Picking a Freshness
 
@@ -301,10 +302,58 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 8. Answer `false` from `SupportsReauthentication()` and `keyring.Never` from `Freshness()`.
 9. Test it with Laravel for Go's HTTP client fake (`httpclienttest`), answering the token endpoint and the API with the bodies from the provider's docs.
 
-`CallbackQuery` is the callback's query string, so the provider has to send the user back with a `GET`.
+`CallbackQuery` is the callback's query string. A provider that posts the user back implements `keyring.PostsBack`, as Keyring's `oidc` driver does with `PostsBack: true` on its `SSOProvider`, and Keyring [holds the `POST`](../sso-providers.md#how-the-callback-comes-back) for the browser that started the sign-in, giving the driver what it held as the `CallbackQuery`.
 
-## Not Supported
+## Sign in with Apple
 
-### Sign in with Apple
+`keyring.AppleProvider` signs users in with their Apple Account, as the PHP package's `apple` driver does. Set it up at Apple as the [PHP docs](../sso-providers.md#setting-up-at-apple) describe: a Services ID with the callback URL as a return URL, a key with Sign in with Apple turned on, and your Team ID. Then add the provider:
 
-Not supported, for the reasons the [PHP docs](../sso-providers.md#sign-in-with-apple) give: Apple sends the user back with a cross-site `POST` when it's asked for the name or email, which the `SameSite=Lax` session cookie doesn't come with, and its client secret is a JWT your server has to sign and refresh.
+```go
+keyring.AppleProvider("apple", os.Getenv("APPLE_CLIENT_ID"), keyring.AppleKey{
+	TeamID:     os.Getenv("APPLE_TEAM_ID"),
+	KeyID:      os.Getenv("APPLE_KEY_ID"),
+	PrivateKey: os.Getenv("APPLE_PRIVATE_KEY"),
+})
+```
+
+The Services ID is the client ID. `AppleKey` names the team and the key by field, so the two IDs can't be swapped, and `PrivateKey` is the `.p8` file's path or contents, its line breaks written as `\n` if you like. They're the provider's `TeamID`, `KeyID` and `PrivateKey`. There's no client secret: Keyring signs a new ES256 one with the key for each request, valid for 5 minutes. The key is checked when the provider is built, so a provider with a missing or unreadable key is left off the login page and reported. Printing the provider leaves the key out.
+
+Set the provider's `NotificationAudiences` to your primary App ID's bundle ID, such as `com.example.app`: you register the [notification endpoint](#apples-notifications) on that App ID, and Apple's documentation shows a bundle ID as a notification's `aud`. Without it, only notifications for the Services ID are taken. Empty entries are left out, so an unset environment variable does no harm:
+
+```go
+apple := keyring.AppleProvider("apple", os.Getenv("APPLE_CLIENT_ID"), keyring.AppleKey{ /* as above */ })
+apple.NotificationAudiences = []string{os.Getenv("APPLE_APP_ID")}
+```
+
+Apple's `Issuer` is `https://appleid.apple.com`. Only set it to point the driver at a stand-in for Apple in tests, as the contract suite does, since whoever answers at the issuer is trusted to say who signed in. Outside the `local` and `testing` environments, an `Issuer` other than Apple's stops the provider being built.
+
+Everything else is the PHP package's, as its docs describe:
+
+- Apple sends the user back with a `POST`, which `POST /auth/apple/callback` takes without the session, its lock or the CSRF check, under `Limits.LoginOptions`. It's tied to the browser by a cookie named `sso_binding_` and 16 hex digits of the state's hash (`SSO.Cookie` renames the first part, and `__Secure-` goes before it over HTTPS), `HttpOnly`, `Secure`, `SameSite=None`, kept to the callback's path and to this host. The `POST` sends the browser on with a `303` and a one-time key (`?resume=`), which the same browser redeems once within 60 seconds, and which then waits in its session until `SSO.RequestFor` runs out, so the same URL finishes the sign-in after a confirm or a `429`. Signing out and in again in between ends the session, and the key with it. See [How the Callback Comes Back](../sso-providers.md#how-the-callback-comes-back).
+- The `Name` is Apple's on the user's first sign-in only, each part trimmed, and `Claims["user"]` is what Apple posted, unsigned. A user can make Apple send it again by removing your app under **Sign in with Apple** in their Apple Account settings, which sends a [`consent-revoked`](#apples-notifications) that signs them out but keeps the link, so their next sign-in with Apple finds their account again and brings the name. `AuthTime` is Apple's `auth_time`, which its ID tokens carry though Apple doesn't document it. `email_verified` and `is_private_email` are booleans in `Claims`, and a [private relay address](../sso-providers.md#private-relay-addresses) is verified and private. See [What Apple Sends](../sso-providers.md#what-apple-sends).
+- Keyring asks for `name` and `email`, without `openid`, sends no PKCE, and takes no `login_hint`.
+- The freshness is `Never` by default, since Apple takes neither `prompt=login` nor `max_age`. `RoundTrip` is taken, and `Reauthenticate` refused.
+- The refresh token Apple gives at each sign-in is kept on the link, encrypted, and revoked at Apple from the queue whenever the link goes. See [Revoking Tokens](#revoking-tokens).
+- Apple's server-to-server notifications go to `POST /auth/apple/notifications`, which you register at Apple. See [Apple's Notifications](#apples-notifications).
+
+To sign people up with Apple from your own routes, start the request with `StartSSO` on a route with Keyring's session middleware (it gives the browser the cookie), and take Apple's `POST` at a route of the callback's path with `HoldSSO`, answered with a `303` to the URL it gives, and `.Without(keyring.SessionlessMiddleware[models.User]()...)`. `CompleteSSO` at the `GET` route finishes it.
+
+### Revoking Tokens
+
+A provider that implements `keyring.TokenRevoker` (`RevokeToken(ctx, refreshToken)`), Apple's driver today, has the refresh token it gives at each sign-in kept as the link's secret, encrypted with your app's key as the PHP package keeps it, and never shown or logged. Whenever the link goes, unlinked, removed with an authenticator change, or unlinked by a password reset or an undone email change, Keyring queues a job that revokes it at the provider's `revocation_endpoint`, with the token still encrypted, once the link is deleted and the transaction it went in commits, so a link whose removal rolls back keeps working. A failure never stops the removal: the job is tried five times, after a minute, 5 minutes, 30 minutes and 2 hours, and then lands in your failed jobs. Revoking a token ends everything the user authorized your app to have at Apple, so a try that runs after the user has linked the same Apple Account again is skipped: it would end the new link's sign-in too. Register it with your worker, which Keyring does with `app.Jobs`, and run `queue:work` unless your queue is `sync`.
+
+Keyring for Go doesn't tidy up after a deleted user, so call `k.RevokeLinks(ctx, user)` from the code that deletes an account: it revokes the user's links' tokens and deletes the links.
+
+### Apple's Notifications
+
+Set the App ID's **Server-to-Server Notification Endpoint** to `https://example.com/auth/apple/notifications`, and its bundle ID in `NotificationAudiences`. Keyring takes Apple's notifications there without the session or the CSRF check, under `Limits.ProviderNotifications` (600 a minute from an address), and only once each: one sent again is answered and acted on no more. Each is a JWT Apple signed, checked against Apple's keys, for your client ID or one of your `NotificationAudiences`, and issued in the last day. If acting on one fails, such as a listener of yours returning an error (one registered with `laravel.Listen` or `laravel.ListenAtDispatch`), it's answered `500` and forgotten, so it's acted on when Apple sends it again. Keyring acts on it outside a transaction, as the Rust crate does, so an ordinary listener runs at once rather than after a commit: what was done before the failure stays done, and the next try does it again (the token stays forgotten, the sessions ended), while the link of a deleted account is only deleted after `ProviderNotified[U]`, so a listener sees it still there and one that fails leaves it for the next try.
+
+It's answered `200` with `{}` when Keyring acted on it, already had, or it's for an account nobody linked; `400` when it fails a check; and `503` when Apple's keys can't be read to check it, or it names a key they were read for in the last minute, or a copy of it is still being acted on, so Apple sends it again later.
+
+- `consent-revoked`: the user stopped using Sign in with Apple with your app, which Apple treats as signing out. Keyring signs them out everywhere, as signing out everywhere else does for every session (the session end reason is `provider_signed_out`, and `SessionsRevoked[U]` is dispatched), and forgets the link's refresh token without revoking it, since Apple already let go. The link stays, so they can sign in with Apple again.
+- `account-delete` (which Apple documents as `account-deleted`; Keyring takes both): the user deleted their Apple Account. Keyring signs them out everywhere and deletes the link, without revoking anything, even when it was their only way in, and logs `provider_unlinked`. A user whose only way in was Apple comes back through a [password reset](../protected-changes.md#resetting-the-password) to their address. Apple stops forwarding mail to a relay address when the account is deleted, so a user who hid their address can only come back through you.
+- Either one that happened more than a minute before the link was made or last signed in with, by its `event_time` (or when Apple issued it), is about an earlier grant and leaves the user and the link alone, so a late copy never signs out a user who has signed in with Apple again since. The minute allows for Apple's clock and your server's disagreeing: an event made just after a sign-in is never dropped, though one made just before it still signs the user out.
+- `email-disabled` and `email-enabled` set the link's `email_forwarding` meta to `false` or `true`, and dispatch `ProviderNotified[U]`, so your app can ask for an address that reaches the user. Keyring's own emails go to the user's address as before: mail to a relay address with forwarding off goes nowhere.
+- A notification of another type, or for an account nobody linked, is answered and does nothing.
+
+Each dispatches `ProviderNotified[U]`, with `User`, `AuthenticatorID`, `Name` and `Notification`, a `keyring.ProviderNotification` with `Provider`, `Issuer`, `Subject`, `Type`, `ID`, `Email`, `Event` and `Time` (seconds), `SignsOut()` for the first two types and `Unlinks()` for `account-delete` alone. A driver of your own takes notifications by implementing `keyring.NotificationReceiver`.

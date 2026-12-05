@@ -173,6 +173,11 @@ const (
 	// reasonRisk is a risk response that ended the session, or every
 	// session of the account, or a risk lock that refused "remember me".
 	reasonRisk endReason = "risk"
+	// reasonProviderSignedOut is an identity provider that told the
+	// application the user stopped using it with the application, or
+	// deleted their account there (Apple's consent-revoked and
+	// account-delete), which ends every session of theirs.
+	reasonProviderSignedOut endReason = "provider_signed_out"
 
 	// reasonReplaced is no reason a record ends for: ended gives it for a
 	// record "remember me" carried on from, which ends as reused.
@@ -187,6 +192,7 @@ var storedEndReasons = []endReason{
 	reasonDeviceReported, reasonDeviceLimit, reasonSessionLimit, "account_deleted", reasonPasswordChanged,
 	reasonPasswordReset, reasonEmailChanged, reasonEmailChangeUndone, reasonRisk, reasonIdle, reasonExpired,
 	reasonOtherUser, reasonReused, reasonContested, reasonNotAllowed, reasonImpersonationEnded,
+	reasonProviderSignedOut,
 }
 
 // endReasonOf is the reason end_reason holds, or revoked for one that's

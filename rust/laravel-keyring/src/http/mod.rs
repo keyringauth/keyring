@@ -233,6 +233,16 @@ where
 {
     let features = config.features.clone();
     let sso = crate::sso::enabled(config);
+    // The posted callback and the notifications are only for the providers
+    // configured, by name, so an application's own `POST /auth/{name}/...`
+    // for a name Keyring doesn't configure isn't shadowed by Keyring's.
+    let posting: Vec<String> = config
+        .sso
+        .providers
+        .iter()
+        .map(|provider| provider.name.clone())
+        .filter(|name| crate::sso::driver::check_name(name).is_ok())
+        .collect();
     let sign_in_links = crate::config::EmailCodes::sends_links(config);
     // Under `prefix` and on `domain`, which every URL Keyring makes for
     // one of these follows.
@@ -373,6 +383,45 @@ where
         if sso {
             route.get("/auth/{provider}/redirect", sso::redirect::<P>);
             route.get("/auth/{provider}/callback", sso::callback::<P>);
+            // Where a provider that posts back (Apple, with
+            // `response_mode=form_post`) sends the user. The POST comes
+            // from the provider's site, without the session cookie, so the
+            // session isn't started, nor locked: a new session's cookie
+            // would replace the browser's. Nor is the CSRF token asked for,
+            // which only a page of the application's own could send. The
+            // cookie the sign in was started with ties the POST to the
+            // browser instead (`sso::bindings`).
+            //
+            // Where a provider sends its server-to-server notifications
+            // (Apple's, when a user stops using it with the application,
+            // deletes their account or turns their relay address off or
+            // on), from its servers: without the session or the CSRF token
+            // too, and each is a JWT the provider signed.
+            for name in &posting {
+                // The callback's own path for the name, which the router
+                // would otherwise only find a POST at.
+                route.get(&format!("/auth/{name}/callback"), sso::callback::<P>);
+
+                for (path, handler) in [
+                    (format!("/auth/{name}/callback"), true),
+                    (format!("/auth/{name}/notifications"), false),
+                ] {
+                    let registered = if handler {
+                        route.post(&path, sso::hold::<P>)
+                    } else {
+                        route.post(&path, sso::notify::<P>)
+                    };
+
+                    registered
+                        .without_middleware::<laravel::session::StartSession>()
+                        .without_middleware::<BlockSession>()
+                        .without_middleware::<EndUnsavedSignIns>()
+                        .without_middleware::<laravel::http::middleware::PreventRequestForgery>()
+                        .without_middleware::<AuthenticateSession<P>>()
+                        .without_middleware::<RequirePasswordChange<P>>()
+                        .without_middleware::<RequireEnrollment<P>>();
+                }
+            }
             route
                 .get(sso::CONFIRM_REDIRECT, sso::reauthenticate::<P>)
                 .middleware(RefuseWhileImpersonating);

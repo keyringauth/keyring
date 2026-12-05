@@ -328,7 +328,8 @@ class KeyringServiceProvider extends ServiceProvider
      * on a password change and signing out everywhere else, on the pages
      * emailed links open, and on usernameless login options. Define your own
      * "keyring", "keyring-session-changes", "keyring-pages" or
-     * "keyring-login-options" limiter to change them. Each answers a refused
+     * "keyring-login-options" or "keyring-provider-notifications" limiter
+     * to change them. Each answers a refused
      * request with TooManyAttempts, which is Laravel's 429 and what gets the
      * refusal into the security log.
      *
@@ -396,6 +397,12 @@ class KeyringServiceProvider extends ServiceProvider
             $limiter->for('keyring-login-options', fn (Request $request) => Limit::perMinute(60)
                 ->by($request->ip())
                 ->response(new TooManyAttempts('keyring-login-options')));
+
+            // An identity provider's server-to-server notifications, which
+            // come from a few of its addresses for every user it has.
+            $limiter->for('keyring-provider-notifications', fn (Request $request) => Limit::perMinute(600)
+                ->by($request->ip())
+                ->response(new TooManyAttempts('keyring-provider-notifications')));
         });
     }
 

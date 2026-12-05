@@ -469,6 +469,8 @@ The login and registration routes are for guests only, apart from the sign-in li
 | `POST` | `/login/{factor}` | `keyring.login.factor` | Sign in with another primary factor. |
 | `GET` | `/auth/{provider}/redirect` | `keyring.sso.redirect` | Sends the user to an identity provider. Registered only when `sso.providers` lists one. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | `keyring.sso.callback` | Where the provider sends the user back. |
+| `POST` | `/auth/{provider}/callback` | `keyring.sso.hold` | Where a provider that posts back, such as Apple, sends the user. See [How the Callback Comes Back](sso-providers.md#how-the-callback-comes-back). |
+| `POST` | `/auth/{provider}/notifications` | `keyring.sso.notifications` | Where a provider such as Apple sends server-to-server notifications. See [When a User Leaves](sso-providers.md#when-a-user-leaves). |
 | `GET` | `/confirm/sso/redirect` | `keyring.sso.confirm` | Sends a signed-in user to the provider for a [step-up](sso.md#step-up). |
 | `GET` | `/login/challenge/{factor?}` | `keyring.login.challenge` | The challenge page. |
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |

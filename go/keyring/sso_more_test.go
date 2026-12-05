@@ -425,26 +425,30 @@ func TestTheCodeIsExchangedWithTheVerifierAndTheClientsCredentials(t *testing.T)
 
 func TestADiscoveryDocumentForAnotherIssuerIsRefusedAndNotKept(t *testing.T) {
 	client := newApp(t, quick(ssoOn, unlimited))
+	client.FreezeSecond()
 	p := newIdP(t, client)
 	p.discovery["issuer"] = "https://evil.test"
 	b := browser(client, "Browser")
 
-	for range 2 {
-		res := b.GetJSON("/auth/idp/redirect").AssertUnprocessable().AssertJSONPath("errors.email.0", ssoFailedOnIdP)
-		assertSSOFailed(t, res, keyring.SSOUnavailable, "discovery document is for another issuer")
-	}
+	res := b.GetJSON("/auth/idp/redirect").AssertUnprocessable().AssertJSONPath("errors.email.0", ssoFailedOnIdP)
+	assertSSOFailed(t, res, keyring.SSOUnavailable, "discovery document is for another issuer")
+	// Not asked again for half a minute.
+	res = b.GetJSON("/auth/idp/redirect").AssertUnprocessable().AssertJSONPath("errors.email.0", ssoFailedOnIdP)
+	assertSSOFailed(t, res, keyring.SSOUnavailable, "could not be read in the last 30 seconds")
 	discovery := idpIssuer + "/.well-known/openid-configuration"
-	if n := p.sent(discovery); n != 2 {
-		t.Errorf("discovery was read %d times, want 2", n)
+	if n := p.sent(discovery); n != 1 {
+		t.Errorf("discovery was read %d times, want 1", n)
 	}
 
+	client.Travel(31 * time.Second)
+	defer client.TravelBack()
 	p.mu.Lock()
 	p.discovery["issuer"] = idpIssuer
 	p.mu.Unlock()
 	startSSO(t, b, "")
 	startSSO(t, b, "")
-	if n := p.sent(discovery); n != 3 {
-		t.Errorf("discovery was read %d times, want 3", n)
+	if n := p.sent(discovery); n != 2 {
+		t.Errorf("discovery was read %d times, want 2", n)
 	}
 }
 
@@ -566,14 +570,17 @@ func TestANewKeyIsReadOnceAndMadeUpKeyIDsAtMostOnceAMinute(t *testing.T) {
 		t.Fatal(err)
 	}
 	madeUp := account{subject: "sub-1", signWith: stranger, header: map[string]any{"kid": "made-up"}}
-	assertSSOFailed(t, signInWith(madeUp).AssertUnprocessable(), keyring.SSOInvalidToken, "not signed by any")
+	// Within the minute the keys aren't read again, so it can't be
+	// checked yet.
+	assertSSOFailed(t, signInWith(madeUp).AssertUnprocessable(), keyring.SSOUnavailable, "read again too recently")
 	if p.keyReads != 2 {
 		t.Errorf("read the keys %d times within the minute", p.keyReads)
 	}
 
+	// A minute on they are, and haven't got it.
 	client.Travel(61 * time.Second)
 	defer client.TravelBack()
-	signInWith(madeUp).AssertUnprocessable()
+	assertSSOFailed(t, signInWith(madeUp).AssertUnprocessable(), keyring.SSOInvalidToken, "not signed by any")
 	signInWith(madeUp).AssertUnprocessable()
 	if p.keyReads != 3 {
 		t.Errorf("read the keys %d times, want 3", p.keyReads)
@@ -597,6 +604,11 @@ func TestAKeySetWithoutKeysIsRefusedAndNotKept(t *testing.T) {
 	p.mu.Lock()
 	p.keys = kept
 	p.mu.Unlock()
+	// Not asked again for half a minute, and then read afresh.
+	res = b.GetJSON(p.signIn(startSSO(t, b, ""), account{subject: "sub-1"})).AssertUnprocessable()
+	assertSSOFailed(t, res, keyring.SSOUnavailable, "could not be read in the last 30 seconds")
+	client.Travel(31 * time.Second)
+	defer client.TravelBack()
 	b.GetJSON(p.signIn(startSSO(t, b, ""), account{subject: "sub-1"})).AssertOK()
 }
 

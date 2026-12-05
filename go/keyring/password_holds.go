@@ -354,10 +354,17 @@ func (k *Keyring[U]) passwordChangeExcepted(r *web.Request) bool {
 // held, as starting one is: a link is a new sign-in method, and the
 // password that might have let someone in is still the one they have.
 func (k *Keyring[U]) confirmsAtProvider(r *web.Request, user *U) bool {
-	if !r.RouteIs("keyring.sso.callback") {
+	provider := r.PathValue("provider")
+	if !r.RouteIs("keyring.sso.callback") || !k.config.SSO.has(provider) {
 		return false
 	}
-	state, ok := callbackQuery(r.URL.RawQuery).String("state")
+	// Read as the callback reads it: a provider that posts back has its
+	// state in what the one-time key holds, not the query string.
+	received, err := k.receivedSSO(r, provider)
+	if err != nil {
+		return false
+	}
+	state, ok := received.String("state")
 	if !ok || state == "" {
 		return false
 	}

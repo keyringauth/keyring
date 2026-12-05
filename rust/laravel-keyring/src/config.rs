@@ -1475,6 +1475,12 @@ pub struct Limits {
     /// limiter. The login page asks for them on every load, so it's well
     /// above `per_ip`. `None` for no limit.
     pub login_options: Option<u32>,
+    /// Requests a minute from one IP address to an identity provider's
+    /// server-to-server notifications route, the PHP package's
+    /// `keyring-provider-notifications` limiter, six hundred a minute: they
+    /// come from a few of the provider's addresses for every user it has.
+    /// `None` for no limit.
+    pub provider_notifications: Option<u32>,
     /// Signing out everywhere else a minute from one session, kept across
     /// the records it moves to: the PHP package's `keyring-session-changes`
     /// limiter, six a minute. A request on a session that has ended draws
@@ -1751,6 +1757,7 @@ impl KeyringConfig {
                 longest_ip_lock: Duration::from_secs(15 * 60),
                 lock_after: None,
                 login_options: Some(60),
+                provider_notifications: Some(600),
                 session_changes: Some(6),
                 session_changes_per_user: Some(30),
                 notices: Some(5),

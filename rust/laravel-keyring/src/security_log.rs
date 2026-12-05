@@ -83,6 +83,7 @@ pub const TYPES: &[&str] = &[
     "impersonation_started",
     "impersonation_ended",
     "impersonation_refused",
+    "provider_unlinked",
 ];
 
 /// How much attention an entry wants, as the PHP package's `Severity`. The
@@ -116,7 +117,8 @@ impl Severity {
             | "risk_reauthenticate"
             | "risk_notified"
             | "risk_password_change"
-            | "impersonation_started" => Self::Notice,
+            | "impersonation_started"
+            | "provider_unlinked" => Self::Notice,
 
             "factor_failed"
             | "second_factor_failed"
@@ -1616,7 +1618,7 @@ mod tests {
         assert_eq!(Severity::of("second_factor_failed"), Severity::Warning);
         assert_eq!(Severity::of("clone_suspected"), Severity::Critical);
         assert_eq!(Severity::of("acme.exported"), Severity::Info);
-        assert_eq!(TYPES.len(), 43);
+        assert_eq!(TYPES.len(), 44);
     }
 
     #[test]

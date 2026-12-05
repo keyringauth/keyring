@@ -17,6 +17,32 @@ These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationExceptio
 
 A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
 
+### Drivers Built on `OAuth2Provider`
+
+`OAuth2Provider` has three new methods a driver can override: `postsBack(): bool` (public), and `usesPkce(): bool` and `clientSecret(): ?string` (protected). A driver of your own that already has a method by one of those names, such as an Apple driver that signs its own `clientSecret()`, has to match the new signature and visibility, or PHP refuses to load it. Keyring now ships an [Apple driver](docs/sso-providers.md#sign-in-with-apple), so a driver of your own for Apple can go. Its links stay valid, as long as its issuer was `https://appleid.apple.com`.
+
+The default `exchange()` now asks `clientSecret()` for the secret rather than reading the config's `client_secret` itself. An override of `exchange()` that reads the config still works.
+
+### New Routes Under `/auth/{provider}/`
+
+With a provider configured, Keyring now registers `POST /auth/{provider}/callback` (`keyring.sso.hold`) and `POST /auth/{provider}/notifications` (`keyring.sso.notifications`). They only match the names in `sso.providers`, so a `POST` route of your own there, for a provider Keyring doesn't configure, keeps answering. One for a name you do configure in Keyring is caught by Keyring's first: move it. A CORS list or firewall that names Keyring's paths needs `auth/*/notifications` open to Apple's servers.
+
+### A New Reason a Session Ended
+
+`Keyring\Enums\SessionEndReason` has a new case, `ProviderSignedOut` (`provider_signed_out`), for the sessions Keyring ends when an identity provider says the user stopped using it with your app, or deleted their account there. A `match` over the reasons in a `RegisteredSessionEnded` listener of yours without a `default` arm throws for it: add the case.
+
+### Apple's Notifications
+
+If you set up Apple from an earlier build of this release, add your primary App ID's bundle ID to the provider's new `notification_audiences`: Apple may send its notifications for that App ID rather than the Services ID, and Keyring refuses them otherwise. Their answer is now `{}` rather than `[]`, and a `503` when Apple's keys can't be read, which Apple sends again. `consent-revoked` now signs the user out and keeps the link, rather than deleting it, and `ProviderNotification::unlinks()` is only true for `account-delete`: use `signsOut()` for both. See [When a User Leaves](docs/sso-providers.md#when-a-user-leaves).
+
+### Apple's `issuer`
+
+If you set up Apple from an earlier build of this release, take any `issuer` off its entry in `sso.providers`. The `apple` driver used to ignore it and always trust Apple's, `https://appleid.apple.com`. It now trusts the `issuer` you give it, which is only meant for a stand-in for Apple in tests, so outside the `local` and `testing` environments one other than Apple's stops the provider being built, and it's left off the login page. See [Sign in with Apple's config](docs/sso-providers.md#the-config).
+
+### Links Keep a Refresh Token
+
+There's no migration. A link at a provider that revokes, Apple's, keeps the provider's refresh token in the `secret` column `keyring_authenticators` already has, encrypted with `APP_KEY` as an authenticator app's secret is. Links made before you upgrade have none until their next sign-in, and nothing is revoked for them. If you delete links in bulk with a query, fetch them first and revoke each with `app(Keyring\Sso\TokenRevocations::class)->revoke($link)` once they're deleted, since a bulk delete skips the model's events. A revocation that runs while its link is still there is skipped, since the account counts as linked again.
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1

@@ -45,7 +45,7 @@ var SecurityLogTypes = []string{
 	"risk_reauthenticate", "risk_notified", "risk_password_change", "risk_denied", "risk_locked",
 	"risk_revoked_sessions", "access_refused", "enrollment_refused", "authenticator_removal_refused",
 	"link_refused", "verification_refused", "refusals_limited", "impersonation_started", "impersonation_ended",
-	"impersonation_refused",
+	"impersonation_refused", "provider_unlinked",
 }
 
 // Severity is how much attention an entry wants, as the PHP package's
@@ -86,7 +86,7 @@ func SeverityOf(entryType string) Severity {
 	switch entryType {
 	case "new_device", "authenticator_added", "authenticator_removed", "recovery_code_used", "email_changed",
 		"password_changed", "password_reset", "risk_step_up", "risk_reauthenticate", "risk_notified",
-		"risk_password_change", "impersonation_started":
+		"risk_password_change", "impersonation_started", "provider_unlinked":
 		return SeverityNotice
 	case "factor_failed", "second_factor_failed", "locked_out", "rate_limited", "account_locked", "device_reported",
 		"remember_me_reused", "session_contested", "email_change_reverted", "protection_bypassed", "access_refused",

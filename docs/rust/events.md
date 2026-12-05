@@ -50,6 +50,7 @@ No event carries a password, code or token, but for the registry ID in the `sess
 | `FactorChallenged<U>` | The challenge page showed a factor. | `user`, `attempt`, `authenticator` |
 | `FactorVerified<U>` | A factor's proof was right. | `user`, `attempt`, `authenticator`, `verification` |
 | `ProviderIdentityAccepted<U>` | An [identity provider](sso.md#hearing-about-accepted-identities) account was accepted as the user's link. | `user`, `authenticator`, `identity`, `purpose` |
+| `ProviderNotified<U>` | A provider's [server-to-server notification](sso-providers.md#apples-notifications) unlinked the user, or said whether their relay address forwards mail. | `user`, `authenticator`, `notification` |
 | `FactorFailed<U>` | A factor's proof was wrong, or the user wasn't found. | `user` (when found), `attempt`, `authenticator`, `factor`, and `username`, what was typed |
 | `Lockout` | A rate limit refused a request. It fires for every refused request. | `factor`, `retry_after` |
 | `AccountLocked<U>` | Failed attempts got a sign-in factor refused until a reset or `unlock()`. | `user`, `factor` |
@@ -82,7 +83,7 @@ When each fires is the PHP package's, as its [table](../events.md#sessions-and-d
 
 ### Why a Registered Session Ended
 
-`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `reason` is a `SessionEndReason`, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `account_deleted`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended).
+`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `reason` is a `SessionEndReason`, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `account_deleted`, `provider_signed_out`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended).
 
 Two differences: your own `auth.logout()` always gives `logged_out`, as there's no `Sessions::because()`, and `Sessions::sign_out_everywhere()` gives `revoked`. With [the sweep](devices-and-sessions.md#sweeping-ended-sessions) on, the event is at least once.
 

@@ -379,6 +379,7 @@ The paths and names are the PHP package's. They go in the web group, under `Conf
 | `POST` | `/login/{factor}` | `keyring.login.factor` | Sign in with a passkey, or a primary factor of your own. |
 | `GET` | `/auth/{provider}/redirect` | `keyring.sso.redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | `keyring.sso.callback` | Where the provider sends the user back. |
+| `POST` | `/auth/{name}/callback`, `/auth/{name}/notifications` | | Where a provider that posts back, such as Apple, sends the user, and sends its notifications. See [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
 | `GET` | `/confirm/sso/redirect` | `keyring.sso.confirm` | Sends a signed-in user to the provider for a [step-up](sso.md#step-up). |
 | `GET` | `/login/challenge/{factor?}` | `keyring.login.challenge` | The challenge page. |
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |

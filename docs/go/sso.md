@@ -70,10 +70,12 @@ Every provider sends the user back to the same URL, whether they're signing in, 
 |---|---|---|
 | `GET` | `/auth/{provider}/redirect` | Sends a guest to the provider, under the `Limits.LoginOptions` limit. |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back, to sign in, link or confirm. |
+| `POST` | `/auth/{name}/callback` | Where a provider that posts back, such as Apple, sends the user. It runs without the session, its lock or the CSRF check, under `Limits.LoginOptions`, and sends the browser on to the `GET` callback. See [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
+| `POST` | `/auth/{name}/notifications` | Where a provider sends its server-to-server notifications, such as Apple's, without the session or the CSRF check, under `Limits.ProviderNotifications`. A `404` for one that sends none. See [Apple's Notifications](sso-providers.md#apples-notifications). |
 | `GET` | `/confirm/sso/redirect` | Sends a signed-in user to the provider of a link on the confirm page. See [Step-Up](#step-up). |
 | `POST` | `/user/authenticators/sso` | Begins a link, with `provider`. See [Linking and Unlinking](#linking-and-unlinking). |
 
-The routes are only registered while `Factors.SingleSignOn` is on and a provider is configured, so an application without providers keeps any `/auth/...` routes of its own. They answer `404` for a provider that isn't configured. A request your own code started with [`StartSSO`](#signing-up-with-a-provider) for another purpose is spent at Keyring's callback and answered with a `404`.
+The routes are only registered while `Factors.SingleSignOn` is on and a provider is configured, so an application without providers keeps any `/auth/...` routes of its own. They answer `404` for a provider that isn't configured. The two `POST` routes are registered for each configured provider by name, so a `POST` under `/auth/` for a name Keyring doesn't configure stays your own, and without one of yours it's a `405`, as the `GET` callback has the path. A request your own code started with [`StartSSO`](#signing-up-with-a-provider) for another purpose is spent at Keyring's callback and answered with a `404`.
 
 The callback is outside the guest and signed-in groups. It looks at the request its state names, then runs the middleware a route for that purpose would: `Guest` and the login options' limit for a sign in, `Authenticate`, `Config.ChangesMiddleware` and the forms' limit for a link, and `Authenticate` and the forms' limit for a confirm, as the PHP controller's `through()` does.
 
@@ -105,8 +107,9 @@ Any provider with a discovery document works with `keyring.OIDCProvider`, given 
 |---|---|---|
 | `SSO.Providers` | Empty | The providers, in the order the login page lists them. |
 | `SSO.RequestFor` | 10 minutes | How long a user sent to a provider has to come back. Each browser keeps up to five at once. |
-| `SSO.CacheFor` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. |
+| `SSO.CacheFor` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. Within that minute its token can't be checked, and fails as `SSOUnavailable`. A discovery document or key set that couldn't be read isn't asked for again for 30 seconds. |
 | `SSO.Store` | The default store | The cache store for them, by name. |
+| `SSO.Cookie` | Empty | The name, before 16 hex digits of the state's hash, of the cookie a provider that posts back has a browser hold for each sign-in. Empty gives `sso_binding`. |
 | `SSO.ResolveHosts` | DNS | Every address a host name has, for the private-address check. A test gives one of its own, as the PHP package's `HostResolver::fake()`. The token and key requests also check the address they actually connect to, through the system's DNS, so a name `ResolveHosts` calls public that really resolves to a private address is refused: set `PrivateEndpoints` for that provider instead. |
 
 Each `SSOProvider` has the PHP package's options as fields:
@@ -114,9 +117,12 @@ Each `SSOProvider` has the PHP package's options as fields:
 | Field | |
 |---|---|
 | `Name` | The key, as the routes name it: letters, digits, `-` and `_`. |
-| `Driver` | `oidc`, `google`, `microsoft`, `github`, or one given to [`SSO.Extend`](#custom-drivers). The constructors set it. |
-| `ClientID`, `ClientSecret` | `ClientSecret` is `""` for a public client. Every request uses PKCE either way. |
-| `Issuer` | The `oidc` driver's issuer. |
+| `Driver` | `oidc`, `google`, `microsoft`, `github`, `apple`, or one given to [`SSO.Extend`](#custom-drivers). The constructors set it. |
+| `ClientID`, `ClientSecret` | `ClientSecret` is `""` for a public client. Every request uses PKCE either way, except to Apple, which documents none. |
+| `TeamID`, `KeyID`, `PrivateKey` | Apple's: see [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
+| `PostsBack` | Has an `oidc` provider post the user back (`response_mode=form_post`), as Apple's driver does. |
+| `Issuer` | The `oidc` driver's issuer. Apple's is its own: only set it to point Apple's driver at a stand-in. |
+| `NotificationAudiences` | Apple's: the App IDs a server-to-server notification may be for besides `ClientID`, such as the primary App ID's bundle ID. See [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
 | `Tenant` | The `microsoft` driver's tenant. `""` is `common`. |
 | `Label` | The button's text, the PHP package's `name`. `""` is the driver's own: for `oidc`, the name as Laravel's `Str::headline()` writes it, so `my_idp` is `My Idp` and `AzureAD` is `Azure A D`. |
 | `Scopes` | Replaces the driver's. Nil keeps the driver's. |
@@ -126,7 +132,7 @@ Each `SSOProvider` has the PHP package's options as fields:
 | `PrivateEndpoints` | Lets an OpenID Connect provider's endpoints be on a private address. Only for an issuer you run or trust. |
 | `Options` | Anything else a driver of your own reads. Keyring's drivers read none of it. |
 
-A provider is checked when a request builds it, as the PHP package's drivers are: one that can't work, an empty `ClientID` say, fails its routes with a server error and is left off the login page. Printing an `SSOProvider` with `%v` or `%#v` leaves the secret out.
+A provider is checked when a request builds it, as the PHP package's drivers are: one that can't work, an empty `ClientID` say, fails its routes with a server error and is left off the login page. Printing an `SSOProvider` with `%v` or `%#v` leaves the secret and Apple's key out.
 
 ### Freshness
 
@@ -353,7 +359,7 @@ See [Differences From PHP](differences.md#single-sign-on).
 
 ## Testing
 
-`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel for Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests.
+`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel for Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests. `keyringtest.AppleIdentityProvider()` is Apple: its token endpoint only takes a client secret signed with its `PrivateKey()`, `Named` sets the name it posts on a user's first sign-in, it hands out refresh tokens (`RefreshTokens()`), records the ones it's asked to revoke (`Revoked()`, or `FailRevocation` to refuse), and `Notification(kind, event, claims)` gives the body of a server-to-server notification it signed.
 
 Its `Register(name)` goes in Keyring's settings, as the PHP package's `register()`: it adds the provider under that name, turns `Factors.SingleSignOn` on, and, unless you set `SSO.ResolveHosts` yourself, has no host resolve to anything, as the PHP package's `register()` calls `HostResolver::fake()` with no hosts: Keyring never asks DNS, and a host with a dot in its name that has no address counts as outside your network. `Serve(t, client)` answers the application's requests from then on:
 

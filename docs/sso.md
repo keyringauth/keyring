@@ -32,7 +32,7 @@
 
 ## Introduction
 
-Single sign-on lets users sign in with Google, Microsoft, GitHub, or any OpenID Connect provider, such as Okta, Auth0, or Keycloak. It's a factor like any other, so you don't need Socialite or another package.
+Single sign-on lets users sign in with Google, Microsoft, GitHub, Apple, or any OpenID Connect provider, such as Okta, Auth0, or Keycloak. It's a factor like any other, so you don't need Socialite or another package.
 
 A sign-in goes through the same [pipeline](sign-in-flow.md#the-verification-pipeline) as the login form, so rate limits, your policy, and risk checks all apply, and a user with a second factor is still asked for it. Accounts are matched by the issuer and subject the provider vouches for, never by email address. Users link accounts from their settings while signed in. See [No Sign Up, and No Linking by Email](#no-sign-up-and-no-linking-by-email).
 
@@ -53,7 +53,7 @@ Keyring::factors([
 ]);
 ```
 
-Then add each provider under `sso.providers` in `config/keyring.php`. [More Identity Providers](sso-providers.md) has config for GitLab, Slack, Twitch, Okta, Auth0, Keycloak, Amazon Cognito, and Salesforce, and drivers for Discord, Bitbucket, Facebook, and LinkedIn.
+Then add each provider under `sso.providers` in `config/keyring.php`. [More Identity Providers](sso-providers.md) has config for GitLab, Slack, Twitch, Okta, Auth0, Keycloak, Amazon Cognito, and Salesforce, drivers for Discord, Bitbucket, Facebook, and LinkedIn, and [Sign in with Apple](sso-providers.md#sign-in-with-apple).
 
 ### The Callback URL
 
@@ -65,10 +65,12 @@ Every provider sends the user back to the same URL, whether they're signing in, 
 |---|---|---|---|
 | `GET` | `/auth/{provider}/redirect` | `keyring.sso.redirect` | Sends a guest to the provider. Uses the `keyring-login-options` rate limiter. |
 | `GET` | `/auth/{provider}/callback` | `keyring.sso.callback` | Where the provider sends the user back, to sign in, link, or confirm. |
+| `POST` | `/auth/{provider}/callback` | `keyring.sso.hold` | Where a provider that posts back, such as Apple, sends the user. It runs without the session or the CSRF check, and sends the browser on to `keyring.sso.callback`. See [How the Callback Comes Back](sso-providers.md#how-the-callback-comes-back). |
+| `POST` | `/auth/{provider}/notifications` | `keyring.sso.notifications` | Where a provider that sends server-to-server notifications, such as Apple, sends them. See [When a User Leaves](sso-providers.md#when-a-user-leaves). |
 | `GET` | `/confirm/sso/redirect` | `keyring.sso.confirm` | Sends a signed-in user to the provider of a link on the confirm page, given as `authenticator`. See [Step-Up](#step-up). |
 | `POST` | `/user/authenticators/sso` | `keyring.authenticators.store` | Begins a link, with `provider`. See [Linking and Unlinking](#linking-and-unlinking). |
 
-Keyring only registers the `/auth` and `/confirm/sso/redirect` routes when `sso.providers` lists a provider as the app boots, so an app without one keeps its own `/auth/...` routes. They answer `404` until the `SingleSignOn` factor is registered and for a provider that isn't configured. Run `php artisan route:cache` after adding your first provider if you cache routes.
+Keyring only registers the `/auth` and `/confirm/sso/redirect` routes when `sso.providers` lists a provider as the app boots, so an app without one keeps its own `/auth/...` routes. They answer `404` until the `SingleSignOn` factor is registered and for a provider that isn't configured. The two `POST` routes only match the providers configured, so a `POST` of your own under `/auth/{name}/` for another name isn't caught by them. If you cache routes, run `php artisan route:cache` again after adding, renaming or removing any provider: the two `POST` routes name the providers configured when the routes were cached, so a new one's `POST` isn't matched until you do.
 
 The callback tells Keyring's own requests apart by purpose. A request your own code started with [`Keyring::sso()`](#signing-up-with-a-provider) for another purpose is spent there and answered with a `404`. A guest's callback uses the `keyring-login-options` limiter. The link and confirm callbacks of a signed-in user use `keyring`, while the confirm redirect uses `keyring-login-options`.
 
@@ -177,24 +179,27 @@ These are the defaults:
     'request_for' => '10m',
     'cache_for' => '1h',
     'store' => null,
+    'cookie' => null,
 ],
 ```
 
 - **`providers`** lists the providers by name. Names may only hold letters, digits, `-`, and `_`, or building the provider throws an `InvalidArgumentException`. The login page lists them in this order.
 - **`request_for`** is how long a user sent to a provider has to come back, as a [duration](configuration.md#durations). Each browser keeps up to five at once, and a newer one pushes out the oldest.
-- **`cache_for`** is how long discovery documents and signing keys are cached. A token signed with an unknown key makes Keyring fetch the keys again, at most once a minute per provider.
+- **`cache_for`** is how long discovery documents and signing keys are cached. A token signed with an unknown key makes Keyring fetch the keys again, at most once a minute per provider. Within that minute such a token can't be checked, so it fails as `unavailable`, and the user can try again shortly. A discovery document or key set that couldn't be read isn't asked for again for 30 seconds (`Metadata::FAILURE_FOR`), so while a provider is down each sign-in or notification fails at once rather than making a request of its own.
 - **`store`** is the cache store for them. `null` uses your default store.
+- **`cookie`** names the [binding cookie](sso-providers.md#how-the-callback-comes-back) of a provider that posts back, such as Apple. `null` is `sso_binding`, followed by part of the sign-in's state.
 
 Each provider takes these options:
 
 | Option | |
 |---|---|
-| `driver` | `oidc`, `google`, `microsoft`, `github`, or one you [registered](#custom-drivers). |
+| `driver` | `oidc`, `google`, `microsoft`, `github`, `apple`, or one you [registered](#custom-drivers). |
 | `client_id` | Required. A provider without one throws an `InvalidArgumentException`. |
-| `client_secret` | Leave it out for a public client, which sends only its ID. Every request uses PKCE either way. |
+| `client_secret` | Leave it out for a public client, which sends only its ID. Every request uses PKCE either way, except to Apple, whose driver signs a secret of its own. |
 | `issuer` | The `oidc` driver's issuer. |
 | `tenant` | The `microsoft` driver's tenant. Defaults to `common`. |
-| `name` | The button's text, "Sign in with {name}". Defaults to "Google", "Microsoft", or "GitHub" for those drivers, and to the key in title case otherwise. |
+| `team_id`, `key_id`, `private_key` | The `apple` driver's Team ID, key ID, and `.p8` key, which it signs its client secret with. See [Sign in with Apple](sso-providers.md#the-config). |
+| `name` | The button's text, "Sign in with {name}". Defaults to "Google", "Microsoft", "GitHub", or "Apple" for those drivers, and to the key in title case otherwise. |
 | `scopes` | An array of strings that replaces the driver's scopes. `null` and empty strings are dropped, so an `env()` can switch one off. OpenID Connect providers always get `openid`. Anything else throws an `InvalidArgumentException`. |
 | `parameters` | More to send the user with, such as `['prompt' => 'select_account']`. It throws when it isn't an array, or sets one Keyring sends itself, such as `state`, `nonce`, `redirect_uri`, or `max_age`. A confirm's own `login_hint` and `prompt=login` take the place of yours. A `claims` parameter is kept. |
 | `freshness` | How much a sign-in or confirm counts toward `keyring.fresh`: `reauthenticate`, `round_trip`, or `never` (or `false`). See [Freshness](#freshness). |
@@ -342,7 +347,7 @@ It carries the `user`, the `authenticator`, the `identity` (`Keyring\Sso\Identit
 
 For a sign-in or confirm, it fires before the rest of the pipeline. The user may still need a second factor, or be refused by a risk lock, so wait for `Authenticated` or `Confirmed` to know they're signed in.
 
-A listener in the request sees the identity's request, with its state, nonce, and PKCE verifier. A queued listener gets those three blank, and the ID token's `nonce`, `at_hash`, and `c_hash` removed from the claims.
+A listener in the request sees the identity's request, with its state, nonce, and PKCE verifier, and the identity's `refreshToken`. A queued listener gets those blank, and the ID token's `nonce`, `at_hash`, and `c_hash` removed from the claims.
 
 ### Step-Up
 
@@ -482,6 +487,20 @@ Keep these in mind:
 - Store the link with `SingleSignOn::credentialId()`, as the example does, so Keyring's own button signs the same user in and a password reset unlinks it.
 - The request has the purpose `sign-up`. Start your own requests with a purpose other than `login`, `link`, or `confirm`. Keyring's callback tells its own requests by purpose, and spends and 404s any other.
 
+Apple [posts its callback back](sso-providers.md#how-the-callback-comes-back), so signing up with it takes a `POST` route at the callback's URL too. It hands the `POST` to `hold()`, which answers with where to send the browser, and runs without the session or the CSRF check. Leave out any other session middleware you added to `web` as well, such as `auth.session`. `complete()` in your `GET` route then reads what `hold()` kept:
+
+```php
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Session\Middleware\StartSession;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
+
+Route::post('/sign-up/apple/callback', fn (Request $request) => redirect(Keyring::sso()->hold($request, 'apple'), 303))
+    ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class])
+    ->middleware('throttle:keyring-login-options');
+```
+
+Apple sends the user's name only on their first sign-in with your app, so take `$identity->name` from that callback. Nothing signs it, so treat it like a name the user typed, and never take the address in `claims['user']`. Its `emailVerified` is `true` for every address, including a [private relay address](sso-providers.md#private-relay-addresses), which only reaches the user from the domains you register with Apple.
+
 ## Frontends Laravel Doesn't Serve
 
 A [headless frontend](headless.md), such as a Nuxt app on `app.example.com`, can offer providers too. A JSON request to the redirect route answers with the provider's URL, so the frontend can send the browser there. The browser package's `signInWithProvider()` does both:
@@ -514,10 +533,12 @@ Each answer is the one a sign-in gives:
 
 See [Where Each Answer Goes](headless.md#where-each-answer-goes).
 
+Apple posts its callback back, and a page of the frontend can't take a `POST`. Its binding cookie is also kept to the host that set it, so on a frontend with a host of its own it never comes back with the `POST`. Use Apple only where the callback URL is on the host that answers the redirect route, with the frontend's server passing the `POST` and the `GET` after it straight on to Laravel's callback, with their cookies. See [How the Callback Comes Back](sso-providers.md#how-the-callback-comes-back).
+
 ## Security Notes
 
 - **`private_endpoints`** turns off the inward-address check for one provider. Its discovery document can then aim Keyring's requests, with the client secret, at anything your server can reach over HTTPS. Set it only for an issuer you run or trust that far, never for one users or tenants can choose.
-- **Cookies.** Keep `SESSION_SAME_SITE` at `lax`. With `strict`, the browser drops the session cookie on the return from the provider, and every callback fails. With the `cookie` session driver, Keyring also marks each `state` used in the cache store that `cache.limiter` names, so on more than one server that store must be shared, such as Redis or the database.
+- **Cookies.** Keep `SESSION_SAME_SITE` at `lax`. With `strict`, the browser drops the session cookie on the return from the provider, and every callback fails. A provider that posts back, such as Apple, also gets a `SameSite=None` cookie of its own, kept to its callback's path and host, which [ties the `POST` to the browser](sso-providers.md#how-the-callback-comes-back). The session cookie stays `lax`. With the `cookie` session driver, Keyring also marks each `state` used in the cache store that `cache.limiter` names, so on more than one server that store must be shared, such as Redis or the database. With a provider that posts back, it must be shared on every session driver, since the `POST` and the `GET` after it meet there.
 - **Brokers.** An Okta, Auth0, Keycloak, or Cognito that sends users on to another provider may stamp a new `auth_time` after a silent round trip there. So `reauthenticate` only means something when users type their credentials at the broker. See [Picking a Freshness](sso-providers.md#picking-a-freshness).
 - **RS256.** Google and Microsoft sign their ID tokens with RS256 alone, so Keyring accepts it, though not for [passkeys](passkeys.md#rs256-and-windows-hello) by default. If you assess against ASVS, note it under 11.6.1.
 - **Sessions.** Keyring's session carries on after the provider's session ends, and signing out of one doesn't sign the user out of the other.
@@ -578,7 +599,7 @@ The config's `freshness` wins over your driver's default, for any driver, and an
 
 ## Testing
 
-`Keyring\Testing\FakeIdentityProvider` stands in for a provider. It answers Keyring's requests through `Http::fake()`: discovery, signing keys, the token endpoint, and GitHub's API. Its ID tokens are really signed, so every check Keyring makes runs in your tests. `register()` adds it to `sso.providers`, and the `sso()` factory state links an account to a user:
+`Keyring\Testing\FakeIdentityProvider` stands in for a provider. It answers Keyring's requests through `Http::fake()`: discovery, signing keys, the token endpoint, and GitHub's API. `FakeIdentityProvider::apple()` is Apple: `approve()` gives the callback URL with what Apple would post in its query string, and the name only on a user's first approval, and its token endpoint only takes a client secret signed with its `privateKey()`. It hands out refresh tokens (`refreshTokens`), records the ones it's asked to revoke (`revoked`, or `failRevocation()` to refuse), and `notification($type)` gives the body of a server-to-server notification it signed. Its ID tokens are really signed, so every check Keyring makes runs in your tests. `register()` adds it to `sso.providers`, and the `sso()` factory state links an account to a user:
 
 ```php
 use Keyring\Enums\Assurance;
@@ -703,14 +724,15 @@ The `reason` of a `Keyring\Exceptions\SsoFailed` is one of these `Keyring\Enums\
 | `InvalidResponse` | The callback isn't one the provider would send: no code, or an `iss` that isn't the provider's. |
 | `ExchangeFailed` | The code couldn't be exchanged for tokens. |
 | `InvalidToken` | An ID token failed a check: its signature, issuer, audience, times, or nonce. Also a token endpoint that sent no ID token, or an ID token with no subject. |
-| `Unavailable` | The provider's metadata, keys, or user API couldn't be read, or its discovery document was refused: another issuer, a non-HTTPS endpoint, or a private address. |
+| `Unavailable` | The provider's metadata, keys, or user API couldn't be read, or its discovery document was refused: another issuer, a non-HTTPS endpoint, or a private address. Also an ID token naming a key the provider's keys were read for in the last minute, which can't be checked until they can be read again. |
 | `StaleAuthentication` | A sign-in asked for with `max_age` came back with a missing or too old `auth_time`. |
 
 ## How It Works
 
 Inner workings, for when you need to know why something is refused.
 
-- **The callback.** Each `state` is usable once, by the browser whose session started it, for the provider it was started with, before `request_for` runs out. An unknown, used, or expired `state` is `SsoFailure::InvalidState`. Requests carry a PKCE challenge (S256), and an OpenID Connect request carries a `nonce` that the ID token has to repeat.
+- **The callback.** Each `state` is usable once, by the browser whose session started it, for the provider it was started with, before `request_for` runs out. An unknown, used, or expired `state` is `SsoFailure::InvalidState`. Requests carry a PKCE challenge (S256), except to Apple, which documents none, and an OpenID Connect request carries a `nonce` that the ID token has to repeat.
+- **Posted callbacks.** A provider that posts back is held once per `state`, only with the binding cookie the sign-in started with, under a one-time key that the same browser redeems within 60 seconds. Only then is the callback read, as one in the query string is. See [How the Callback Comes Back](sso-providers.md#how-the-callback-comes-back).
 - **Accounts.** An account is the pair of its issuer and subject. Keyring stores a hash of the pair as the link's credential ID and never looks at the address. A provider that changes its issuer, or a Microsoft user who moves tenant, is a new account.
 - **ID tokens** are checked as OpenID Connect Core asks: signed by a published key with RS256, PS256, ES256, or EdDSA (never `none` or a shared secret), from the configured issuer, for your app (`aud` and `azp`), current within a minute of clock drift, with the request's nonce. The signature is checked even though the token came straight from the provider.
 - **Mix-up.** A callback whose `iss` names another issuer (RFC 9207) is refused before its code goes anywhere, and so is one without `iss` from a provider whose discovery says it always sends one.

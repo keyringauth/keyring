@@ -52,6 +52,7 @@ use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
 use Workbench\App\Pipeline\RefuseBlocked;
 use Workbench\App\Risk\OnlyWhenAsked;
+use Workbench\App\Sso\FormPostProvider;
 
 use function Orchestra\Testbench\default_migration_path;
 
@@ -137,7 +138,9 @@ class ContractServiceProvider extends ServiceProvider
         }
 
         // The fake identity provider the suite serves (contract/src/idp.ts),
-        // as an OpenID Connect provider named "contract".
+        // as an OpenID Connect provider named "contract", again as
+        // "contract-post", which posts the user back, and its stand-in for
+        // Apple as "contract-apple".
         if (is_string($idp = getenv('KEYRING_CONTRACT_IDP')) && $idp !== '') {
             config(['keyring.sso.providers' => [
                 'contract' => [
@@ -147,7 +150,29 @@ class ContractServiceProvider extends ServiceProvider
                     'client_id' => 'keyring-contract',
                     'client_secret' => 'contract-secret',
                 ],
+                // The same provider, posting the user back, as Apple does.
+                'contract-post' => [
+                    'driver' => 'contract-form-post',
+                    'name' => 'Contract (post)',
+                    'issuer' => $idp,
+                    'client_id' => 'keyring-contract',
+                    'client_secret' => 'contract-secret',
+                ],
             ]]);
+
+            // Its stand-in for Apple, with Keyring's own driver, signing
+            // its client secrets with the key bin/run-php made.
+            if (is_string($key = getenv('KEYRING_CONTRACT_APPLE_KEY')) && $key !== '') {
+                config(['keyring.sso.providers.contract-apple' => [
+                    'driver' => 'apple',
+                    'issuer' => $idp.'/apple',
+                    'client_id' => 'com.keyring.contract.web',
+                    'team_id' => 'CONTRACT01',
+                    'key_id' => 'CONTRACTK1',
+                    'private_key' => $key,
+                    'notification_audiences' => ['com.keyring.contract'],
+                ]]);
+            }
         }
     }
 
@@ -159,6 +184,7 @@ class ContractServiceProvider extends ServiceProvider
         // which only a user who adds one ever sees. And `partner`, a primary
         // factor of the app's own that signs in whoever a partner's one-time
         // token names (Workbench\App\Factors\Partner).
+        Keyring::sso()->extend('contract-form-post', fn (array $config, string $name) => new FormPostProvider($name, $config));
         Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)

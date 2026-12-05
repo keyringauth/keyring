@@ -311,6 +311,9 @@ func verifySSO[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, 
 	if err := saveLinkMeta(r, shown, meta, true); err != nil {
 		return nil, err
 	}
+	if err := k.keepRefreshToken(r, shown.ID, identity); err != nil {
+		return nil, err
+	}
 
 	return &proved, event.Dispatch(r, ProviderIdentityAccepted[U]{User: user, AuthenticatorID: shown.ID, Identity: identity.withoutSecrets(), Purpose: ssoConfirm})
 }
@@ -336,11 +339,12 @@ func ssoStartedBy[U any](request AuthorizationRequest, user *U) bool {
 }
 
 // withoutSecrets is the identity without its request's state, nonce and
-// code verifier, nor the ID token's nonce, at_hash and c_hash, as the PHP
-// package's Identity::withoutSecrets().
+// code verifier, nor the ID token's nonce, at_hash and c_hash, nor the
+// refresh token, as the PHP package's Identity::withoutSecrets().
 func (i *Identity) withoutSecrets() Identity {
 	kept := *i
 	kept.Request = i.Request.withoutSecrets()
+	kept.RefreshToken = ""
 	kept.Claims = make(map[string]any, len(i.Claims))
 	for key, value := range i.Claims {
 		if key != "nonce" && key != "at_hash" && key != "c_hash" {
@@ -450,6 +454,7 @@ func (k *Keyring[U]) ssoNewLink(identity *Identity) (*adding, error) {
 	return &adding{
 		Factor:       "sso",
 		Name:         limited(name, 64),
+		Secret:       k.refreshTokenFor(identity),
 		CredentialID: &credential,
 		Meta: Meta{
 			{Key: "provider", Value: identity.Provider},

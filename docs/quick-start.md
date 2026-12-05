@@ -224,7 +224,7 @@ To finish:
 2. Build the `challenge` and `confirm` pages, and the part of [your settings page](#your-settings-page) that adds and removes methods.
 3. To require a second factor for everyone, uncomment the `keyring.enrolled` line in `KeyringServiceProvider` and set `enrollment_url` in `config/keyring.php`. See [Requiring a Second Factor](policies.md#requiring-a-second-factor).
 
-For Google, Microsoft, GitHub or another identity provider, add `Factors\SingleSignOn::class`. See [Single Sign-On](sso.md).
+For Google, Microsoft, GitHub, Apple or another identity provider, add `Factors\SingleSignOn::class`. See [Single Sign-On](sso.md).
 
 ## What Keyring Does Without Being Asked
 

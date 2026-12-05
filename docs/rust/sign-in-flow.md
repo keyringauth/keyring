@@ -352,6 +352,8 @@ The paths are the PHP package's. Laravel for Rust's routes have no names.
 | `POST` | `/login/passkey`, `/login/{factor}` | Sign in with another primary factor. |
 | `GET` | `/auth/{provider}/redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back. |
+| `POST` | `/auth/{provider}/callback` | Where a provider that posts back, such as Apple, sends the user. See [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
+| `POST` | `/auth/{provider}/notifications` | Where a provider that sends server-to-server notifications, such as Apple, sends them. See [Apple's Notifications](sso-providers.md#apples-notifications). |
 | `GET` | `/confirm/sso/redirect` | Sends a signed-in user to the provider for a [step-up](sso.md#step-up). |
 | `GET` | `/login/challenge/{factor?}` | The challenge page. |
 | `POST` | `/login/challenge/{factor}` | Verifies the next factor. |

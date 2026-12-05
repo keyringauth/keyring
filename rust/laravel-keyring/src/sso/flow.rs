@@ -8,7 +8,8 @@ use laravel::session::Session;
 use serde_json::{Map, Value, json};
 
 use super::{
-    AuthorizationRequest, CONFIRM, Identity, LEEWAY, SsoFailed, SsoFailure, SsoFreshness, pending,
+    AuthorizationRequest, CONFIRM, Identity, LEEWAY, SsoFailed, SsoFailure, SsoFreshness, bindings,
+    pending,
 };
 use crate::config::KeyringConfig;
 use crate::login::authenticators::Authenticator;
@@ -27,6 +28,10 @@ const AMR_VALUES: usize = 10;
 /// A provider that isn't configured is a `404`, as the PHP package's routes
 /// answer for one. A provider whose metadata can't be read fails with
 /// [`SsoFailed`], and leaves nothing in the session.
+///
+/// A provider that posts the callback back also has the cookie that ties
+/// the `POST` to this browser come back with the URL, for the response
+/// that sends the browser there.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start(
     session: &Session,
@@ -37,7 +42,7 @@ pub(crate) async fn start(
     data: Map<String, Value>,
     max_age: Option<i64>,
     login_hint: Option<String>,
-) -> laravel::Result<String> {
+) -> laravel::Result<(String, Option<bindings::BindingCookie>)> {
     let provider = super::provider_of(config, name)?.ok_or_else(|| laravel::abort(404))?;
 
     if max_age.is_some_and(|max_age| max_age < 0 || !provider.supports_reauthentication()) {
@@ -63,7 +68,60 @@ pub(crate) async fn start(
 
     pending::put(session, &request)?;
 
-    Ok(url)
+    let cookie = if provider.posts_back() {
+        Some(bindings::bind(&request).await?)
+    } else {
+        None
+    };
+
+    Ok((url, cookie))
+}
+
+/// What the provider sent back to the callback, the PHP package's
+/// `Sso::received()`: its query string, or for one that posts back, what
+/// the `POST` held, for the one-time key the browser came back with
+/// ([`bindings::received`]), with the key, so [`complete`] can take it out
+/// of the session. Nothing but the key for anything else (a key that isn't
+/// this browser's, was used or expired, or a code and state in the query
+/// string). The binding cookie, once the key names it, is taken back where
+/// Keyring can give the browser cookies. Asked again in the same request,
+/// it reads the same from the session.
+pub(crate) async fn received(
+    request: &laravel::http::Request,
+    session: &Session,
+    config: &KeyringConfig,
+    name: &str,
+) -> laravel::Result<Map<String, Value>> {
+    let query = super::query_of(request);
+    let posts_back =
+        super::provider_of(config, name)?.is_some_and(|provider| provider.posts_back());
+
+    if !posts_back {
+        return Ok(query);
+    }
+
+    let key = query.get(bindings::KEY).and_then(Value::as_str);
+    let mut fields = bindings::received(
+        session,
+        key,
+        |cookie| request.cookie(cookie),
+        |removal| {
+            if let Ok(queued) = crate::cookies::queued(request) {
+                queued.queue_binding(removal);
+            }
+        },
+        &request.url(),
+        name,
+        config.sso.request_for,
+    )
+    .await?
+    .unwrap_or_default();
+
+    if let Some(key) = key {
+        fields.insert(bindings::KEY.to_owned(), Value::String(key.to_owned()));
+    }
+
+    Ok(fields)
 }
 
 /// Who the provider sent back, from its callback's query string. The
@@ -84,6 +142,10 @@ pub(crate) async fn complete(
         Some(state) if !state.is_empty() => pending::pull(session, state).await?,
         _ => None,
     };
+
+    if provider.posts_back() {
+        bindings::forget(session, query.get(bindings::KEY).and_then(Value::as_str))?;
+    }
 
     let Some(request) = request else {
         return Err(SsoFailed::because(
@@ -218,8 +280,13 @@ fn find(rows: Vec<db::AnyRow>) -> laravel::Result<Option<Link>> {
 /// The account the provider vouched for as a new link, to save, as the PHP
 /// package's `SingleSignOn::confirmEnrollment()` makes it: named after the
 /// provider and the address, cut to 64 columns, matched on its issuer and
-/// subject, with what the provider said kept in `meta`.
-pub(crate) fn adding(identity: &Identity, label: &str) -> crate::changes::Adding {
+/// subject, with what the provider said kept in `meta`, and the refresh
+/// token as its secret for a provider that revokes.
+pub(crate) fn adding(
+    config: &KeyringConfig,
+    identity: &Identity,
+    label: &str,
+) -> crate::changes::Adding {
     let name = match &identity.email {
         Some(email) => format!("{label} ({email})"),
         None => label.to_owned(),
@@ -236,6 +303,7 @@ pub(crate) fn adding(identity: &Identity, label: &str) -> crate::changes::Adding
     crate::changes::Adding {
         meta,
         credential_id: Some(super::credential_id(&identity.issuer, &identity.subject)),
+        secret: super::revocation::to_keep(config, identity),
         ..crate::changes::Adding::new(Factor::Sso, crate::enrollment::name_from(&named, label))
     }
 }
@@ -350,7 +418,8 @@ pub(crate) fn confirmed_by(
 /// Keep what the provider just said about the link, as the PHP package's
 /// `bringUpToDate()`: the address it has now, and the provider the identity
 /// came through when the one the link was made with is no longer
-/// configured. A sign in or confirm (`used`) also marks it used.
+/// configured, and the refresh token, for a provider that revokes. A sign
+/// in or confirm (`used`) also marks it used.
 pub(crate) async fn bring_up_to_date(
     config: &KeyringConfig,
     link: &Authenticator,
@@ -379,6 +448,14 @@ pub(crate) async fn bring_up_to_date(
     }
 
     let (meta, id, now) = (Value::Object(meta), &link.id, crate::time::now());
+
+    if let Some(token) = super::revocation::to_keep(config, identity) {
+        let secret = laravel::crypt::encrypt_string(&token)?;
+
+        db::query!("UPDATE keyring_authenticators SET secret = {secret} WHERE id = {id}")
+            .update()
+            .await?;
+    }
 
     if used {
         db::query!(

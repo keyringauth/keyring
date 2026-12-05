@@ -255,6 +255,8 @@ Keyring schedules it every day at `PruneAt`, `03:00` UTC, through Laravel for Go
 
 The cookies are the PHP package's, with the same names and prefixes: the device cookie (`known_device`), the "remember me" cookie (`remembered_session`), and, with devices off, the known-browser cookie (`known_browser`). Over HTTPS (`APP_URL` starts with `https://`, or the session cookie is always `Secure`) they're `Secure` and named `__Host-...`, or `__Secure-...` when the session cookie is shared with subdomains or kept to a path, as the [PHP docs](../devices-and-sessions.md#keyrings-cookies) describe. They're encrypted as Laravel encrypts cookies, `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain. `Devices.Cookie` and `Sessions.RememberCookie` set names of your own, used exactly as given. `Devices.CookieLifetime` (400 days) is how long the browser keeps the device cookie.
 
+Signing in with a provider that posts back, such as [Apple](sso-providers.md#sign-in-with-apple), gives the browser a fourth for each sign-in, `sso_binding_` and 16 hex digits of the state's hash (`SSO.Cookie` renames the first part, and `__Secure-` goes before it over HTTPS): `HttpOnly`, `Secure`, `SameSite=None`, kept to the callback's path and to this host, and taken back once the sign-in comes back. It holds a random value, only whose hash is kept, so it isn't encrypted.
+
 A browser that still holds the device cookie under its plain name from before the app moved to HTTPS is found by it, and given its token back under the new name, as in the PHP package.
 
 ## The Session Middleware

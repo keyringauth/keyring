@@ -58,6 +58,12 @@ type SSOStart struct {
 // kept in the session, and redirectURI, which has to be registered with
 // the provider exactly as it's given, is where it sends them back to. The
 // purpose and start.Data come back with the identity from [Keyring.CompleteSSO].
+//
+// A provider that posts the user back ([PostsBack], such as Apple) also has
+// the browser given a cookie that ties the POST to it, so the route has to
+// be one Keyring's cookie jar runs on (AuthenticateSession). Take the POST
+// at the redirect URI with [Keyring.HoldSSO], outside the session and the
+// CSRF check.
 func (k *Keyring[U]) StartSSO(r *web.Request, provider, purpose, redirectURI string, start SSOStart) (string, error) {
 	return k.startSSO(r, provider, purpose, redirectURI, start)
 }
@@ -93,8 +99,19 @@ func (k *Keyring[U]) startSSO(r *web.Request, provider, purpose, redirectURI str
 	if err != nil {
 		return "", err
 	}
+	if err := putPendingSSO(r, request); err != nil {
+		return "", err
+	}
+	// A provider that posts back has the browser hold a cookie that ties
+	// the POST to it (sso_bindings.go), which goes with the response that
+	// sends it there.
+	if built.postsBack() {
+		if err := k.bindSSO(r, request); err != nil {
+			return "", err
+		}
+	}
 
-	return url, putPendingSSO(r, request)
+	return url, nil
 }
 
 // CompleteSSO is who the provider sent back, from its callback to the
@@ -114,10 +131,18 @@ func (k *Keyring[U]) completeSSO(r *web.Request, provider string) (*Identity, er
 		return nil, err
 	}
 
-	query := callbackQuery(r.URL.RawQuery)
+	query, err := k.receivedSSO(r, provider)
+	if err != nil {
+		return nil, err
+	}
 	var request *AuthorizationRequest
 	if state, ok := query.String("state"); ok && state != "" {
 		if request, err = pullPendingSSO(r, state); err != nil {
+			return nil, err
+		}
+	}
+	if built.postsBack() {
+		if err := forgetResumedSSO(r, query); err != nil {
 			return nil, err
 		}
 	}

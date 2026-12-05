@@ -18,6 +18,7 @@ const MICROSOFT_CONSUMERS: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const MICROSOFT_TENANT: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
 const GITHUB_ISSUER: &str = "https://github.com";
 const GITHUB_API: &str = "https://api.github.com";
+const APPLE_ISSUER: &str = "https://appleid.apple.com";
 
 /// Which provider a [`FakeIdentityProvider`] stands in for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ enum Driver {
     Google,
     Microsoft,
     GitHub,
+    Apple,
 }
 
 /// What a [`FakeIdentityProvider`]'s keys sign ID tokens with.
@@ -176,7 +178,7 @@ enum Signing {
 struct Grant {
     client_id: String,
     redirect_uri: String,
-    challenge: String,
+    challenge: Option<String>,
     nonce: Option<String>,
     scope: String,
     auth_time: Option<i64>,
@@ -207,6 +209,24 @@ struct State {
     down: bool,
     discovery_fetches: u32,
     key_fetches: u32,
+    /// The fake Apple's Sign in with Apple key, which the application
+    /// signs its client secrets with.
+    apple_key: Option<p256::ecdsa::SigningKey>,
+    /// The fake Apple's subjects that have signed in with the app before,
+    /// so aren't sent their name again.
+    authorized: Vec<String>,
+    /// The name the fake Apple posts on a user's first sign in.
+    apple_name: (String, String),
+    /// What the fake Apple posts as `user` in place of the name and
+    /// address, from [`posts_user`](FakeIdentityProvider::posts_user).
+    posted_user: Option<String>,
+    /// The refresh tokens the fake Apple handed out, and those it was asked
+    /// to revoke, in order.
+    refresh_tokens: Vec<String>,
+    revoked: Vec<String>,
+    /// The status its revocation endpoint answers with, from
+    /// [`fail_revocation`](FakeIdentityProvider::fail_revocation).
+    revocation_failure: Option<u16>,
 }
 
 /// An identity provider for tests, as the PHP package's
@@ -257,6 +277,15 @@ struct State {
 /// the fake Microsoft only sends it with the optional claim:
 /// [`with_auth_time_claim`](Self::with_auth_time_claim).
 ///
+/// The fake Apple ([`apple`](Self::apple)) is Apple's own way:
+/// [`approve`](Self::approve) gives back the callback URL with what Apple
+/// would post to it in the query string, for the test to post, with the
+/// user's name (`user`) only the first time a user is approved. It takes
+/// no PKCE, never sends `auth_time`, sends `email_verified` as a string,
+/// and its token endpoint only takes a client secret signed with
+/// [`private_key`](Self::private_key) for [`TEAM_ID`](Self::TEAM_ID) and
+/// [`KEY_ID`](Self::KEY_ID).
+///
 /// To test what Keyring refuses, change what the next tokens are:
 /// [`with_claims`](Self::with_claims), [`expired`](Self::expired),
 /// [`unsigned`](Self::unsigned),
@@ -298,18 +327,33 @@ impl FakeIdentityProvider {
     pub const CLIENT_ID: &str = "keyring-test-client";
     /// The client's secret.
     pub const CLIENT_SECRET: &str = "keyring-test-secret";
+    /// The fake Apple's team ID, which its client secrets name.
+    pub const TEAM_ID: &str = "KEYRINGTM1";
+    /// The fake Apple's key ID, which its client secrets name.
+    pub const KEY_ID: &str = "KEYRINGKY1";
 
     fn new(issuer: &str, driver: Driver, algorithm: SigningAlgorithm, tenant_id: &str) -> Self {
-        let user = if driver == Driver::GitHub {
-            json!({ "id": 583_231, "login": "taylor", "name": "Taylor Otwell", "email": null })
-        } else {
-            json!({
+        let user = match driver {
+            Driver::GitHub => {
+                json!({ "id": 583_231, "login": "taylor", "name": "Taylor Otwell", "email": null })
+            }
+            Driver::Apple => json!({
+                "sub": "001234.8f2b1c9e0d7a4b6c.0921",
+                "email": "taylor@example.com",
+                "email_verified": "true",
+            }),
+            _ => json!({
                 "sub": "248289761001",
                 "email": "taylor@example.com",
                 "email_verified": true,
                 "name": "Taylor Otwell",
-            })
+            }),
         };
+        let apple_key =
+            (driver == Driver::Apple).then(|| match Key::new(SigningAlgorithm::Es256) {
+                Key::Es256(key) => key,
+                _ => unreachable!("an ES256 key is a P-256 one"),
+            });
 
         let provider = Self {
             state: Arc::new(Mutex::new(State {
@@ -336,16 +380,27 @@ impl FakeIdentityProvider {
                 discovery: Map::new(),
                 signing: Signing::Key,
                 sends_issuer: false,
-                auth_methods: vec![
-                    "client_secret_basic".to_owned(),
-                    "client_secret_post".to_owned(),
-                ],
+                auth_methods: if driver == Driver::Apple {
+                    vec!["client_secret_post".to_owned()]
+                } else {
+                    vec![
+                        "client_secret_basic".to_owned(),
+                        "client_secret_post".to_owned(),
+                    ]
+                },
                 key_issuer: (driver == Driver::Microsoft)
                     .then(|| format!("{MICROSOFT_AUTHORITY}/{{tenantid}}/v2.0")),
                 exchange_failure: None,
                 down: false,
                 discovery_fetches: 0,
                 key_fetches: 0,
+                apple_key,
+                authorized: Vec::new(),
+                apple_name: ("Taylor".to_owned(), "Otwell".to_owned()),
+                posted_user: None,
+                refresh_tokens: Vec::new(),
+                revoked: Vec::new(),
+                revocation_failure: None,
             })),
             http: Arc::default(),
         };
@@ -402,6 +457,109 @@ impl FakeIdentityProvider {
         )
     }
 
+    /// Sign in with Apple, at `https://appleid.apple.com`, signing its ID
+    /// tokens with RS256, as Apple does.
+    pub fn apple() -> Self {
+        Self::new(
+            APPLE_ISSUER,
+            Driver::Apple,
+            SigningAlgorithm::Rs256,
+            MICROSOFT_TENANT,
+        )
+    }
+
+    /// The fake Apple's Sign in with Apple key, as the `.p8` file holds it:
+    /// PKCS #8 in PEM.
+    ///
+    /// # Panics
+    ///
+    /// For any provider but the fake Apple.
+    pub fn private_key(&self) -> String {
+        use p256::pkcs8::EncodePrivateKey;
+
+        self.lock()
+            .apple_key
+            .as_ref()
+            .expect("only the fake Apple has a Sign in with Apple key")
+            .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
+            .expect("a P-256 key in PEM")
+            .to_string()
+    }
+
+    /// The name the fake Apple posts on a user's first sign in with the
+    /// app.
+    pub fn named(&self, first_name: &str, last_name: &str) -> &Self {
+        self.lock().apple_name = (first_name.to_owned(), last_name.to_owned());
+        self
+    }
+
+    /// Post exactly this as `user` on a user's first sign in with the app,
+    /// in place of the JSON Apple would make.
+    pub fn posts_user(&self, user: &str) -> &Self {
+        self.lock().posted_user = Some(user.to_owned());
+        self
+    }
+
+    /// The refresh tokens the fake Apple handed out, oldest first.
+    pub fn refresh_tokens(&self) -> Vec<String> {
+        self.lock().refresh_tokens.clone()
+    }
+
+    /// The refresh tokens the fake Apple was asked to revoke, in order.
+    pub fn revoked(&self) -> Vec<String> {
+        self.lock().revoked.clone()
+    }
+
+    /// Have the fake Apple's revocation endpoint answer with this status,
+    /// or, given `None`, revoke again.
+    pub fn fail_revocation(&self, status: Option<u16>) -> &Self {
+        self.lock().revocation_failure = status;
+        self
+    }
+
+    /// A server-to-server notification from the fake Apple, as the body it
+    /// posts (`{"payload": "<JWT>"}`): signed as its ID tokens are, for the
+    /// client, issued now, with the event of this type for the user who
+    /// signs in next. `event` adds to the event or replaces part of it, and
+    /// `claims` the JWT's claims (`null` leaves one out).
+    pub fn notification(&self, kind: &str, event: Value, claims: Value) -> Value {
+        let mut state = self.lock();
+        let now = crate::login::unix_now();
+
+        let mut events = json!({
+            "type": kind,
+            "sub": state.user.get("sub").cloned().unwrap_or(Value::Null),
+            "event_time": now * 1000,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        if let Value::Object(event) = event {
+            events.extend(event);
+        }
+        events.retain(|_, value| !value.is_null());
+
+        let mut jwt = json!({
+            "iss": token_issuer(&state),
+            "aud": Self::CLIENT_ID,
+            "iat": now,
+            "jti": laravel::str::random(22),
+            "events": Value::Object(events).to_string(),
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        if let Value::Object(claims) = claims {
+            jwt.extend(claims);
+        }
+
+        let kept = std::mem::take(&mut state.claims);
+        let payload = id_token(&state, &jwt);
+        state.claims = kept;
+
+        json!({ "payload": payload })
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -426,6 +584,19 @@ impl FakeIdentityProvider {
                 SsoProvider::microsoft(name, Some(tenant), Self::CLIENT_ID, secret)
             }
             Driver::GitHub => SsoProvider::github(name, Self::CLIENT_ID, secret),
+            Driver::Apple => {
+                drop(state);
+
+                SsoProvider::apple(
+                    name,
+                    Self::CLIENT_ID,
+                    crate::sso::AppleKey {
+                        team_id: Self::TEAM_ID.to_owned(),
+                        key_id: Self::KEY_ID.to_owned(),
+                        private_key: self.private_key(),
+                    },
+                )
+            }
         }
     }
 
@@ -499,7 +670,7 @@ impl FakeIdentityProvider {
             ];
         }
 
-        vec![
+        let mut patterns = vec![
             (endpoints.token, Endpoint::Token),
             (
                 format!(
@@ -509,7 +680,13 @@ impl FakeIdentityProvider {
                 Endpoint::Discovery,
             ),
             (endpoints.jwks, Endpoint::Keys),
-        ]
+        ];
+
+        if let Some(revocation) = endpoints.revocation {
+            patterns.push((revocation, Endpoint::Revoke));
+        }
+
+        patterns
     }
 
     /// Who signs in next: ID token claims for OpenID Connect, added to or
@@ -587,24 +764,28 @@ impl FakeIdentityProvider {
         let sends_auth_time = match state.driver {
             Driver::Google => asks_for_auth_time(&query),
             Driver::Microsoft => state.sends_auth_time_claim,
+            Driver::Apple => false,
             _ => true,
         };
         let code = laravel::str::random(40);
         let grant = Grant {
             client_id: field("client_id").unwrap_or_default(),
             redirect_uri: field("redirect_uri").unwrap_or_default(),
-            challenge: field("code_challenge").unwrap_or_default(),
+            challenge: field("code_challenge"),
             nonce: field("nonce"),
             scope: field("scope").unwrap_or_default(),
             auth_time: state.authenticated_at.filter(|_| sends_auth_time),
         };
         state.codes.insert(code.clone(), grant);
 
-        callback(&state, &query, vec![("code".to_owned(), code)])
+        let mut answer = vec![("code".to_owned(), code)];
+        answer.extend(first_authorization(&mut state, &query));
+
+        callback(&state, &query, answer)
     }
 
     /// The callback URL for a user who said no, or for another error, such
-    /// as `access_denied`.
+    /// as `access_denied` (Apple's is `user_cancelled_authorize`).
     ///
     /// # Panics
     ///
@@ -780,13 +961,20 @@ impl FakeIdentityProvider {
             Some("it has no redirect_uri".to_owned())
         } else if field("state").is_none_or(|state| state.len() < 32) {
             Some("it has no state".to_owned())
-        } else if field("code_challenge_method") != Some("S256")
-            || field("code_challenge").is_none()
+        } else if state.driver != Driver::Apple
+            && (field("code_challenge_method") != Some("S256") || field("code_challenge").is_none())
         {
             Some("it has no S256 code challenge".to_owned())
         } else if state.driver != Driver::GitHub && field("nonce").is_none() {
             Some("it has no nonce".to_owned())
-        } else if field("response_mode").is_some_and(|mode| mode != "query") {
+        } else if state.driver == Driver::Apple
+            && field("response_mode") != Some("form_post")
+            && field("scope").is_some_and(|scope| !scope.trim().is_empty())
+        {
+            Some("Apple only sends the name and email back with response_mode=form_post".to_owned())
+        } else if state.driver != Driver::Apple
+            && field("response_mode").is_some_and(|mode| mode != "query")
+        {
             Some("it asks for another response_mode".to_owned())
         } else if field("max_age")
             .is_some_and(|age| age.is_empty() || !age.bytes().all(|byte| byte.is_ascii_digit()))
@@ -814,6 +1002,7 @@ enum Endpoint {
     Token,
     User,
     Emails,
+    Revoke,
 }
 
 /// What the fake's handlers answer with.
@@ -836,6 +1025,7 @@ impl Answering {
             }
             Endpoint::Token => token(&mut state, request),
             Endpoint::User | Endpoint::Emails => api(&state, endpoint, request),
+            Endpoint::Revoke => revoke(&mut state, request),
         }
     }
 }
@@ -844,6 +1034,7 @@ struct Endpoints {
     authorization: String,
     token: String,
     jwks: String,
+    revocation: Option<String>,
 }
 
 fn endpoints(state: &State) -> Endpoints {
@@ -852,6 +1043,16 @@ fn endpoints(state: &State) -> Endpoints {
             authorization: "https://github.com/login/oauth/authorize".to_owned(),
             token: "https://github.com/login/oauth/access_token".to_owned(),
             jwks: String::new(),
+            revocation: None,
+        };
+    }
+
+    if state.driver == Driver::Apple {
+        return Endpoints {
+            authorization: format!("{APPLE_ISSUER}/auth/authorize"),
+            token: format!("{APPLE_ISSUER}/auth/token"),
+            jwks: format!("{APPLE_ISSUER}/auth/keys"),
+            revocation: Some(format!("{APPLE_ISSUER}/auth/revoke")),
         };
     }
 
@@ -861,6 +1062,7 @@ fn endpoints(state: &State) -> Endpoints {
         authorization: format!("{base}/authorize"),
         token: format!("{base}/token"),
         jwks: format!("{base}/keys"),
+        revocation: None,
     }
 }
 
@@ -902,6 +1104,17 @@ fn discover(state: &mut State) -> FakeResponse {
     .as_object()
     .cloned()
     .unwrap_or_default();
+    if state.driver == Driver::Apple {
+        document.remove("code_challenge_methods_supported");
+        document.insert(
+            "revocation_endpoint".to_owned(),
+            Value::from(endpoints.revocation.clone().unwrap_or_default()),
+        );
+        document.insert(
+            "response_modes_supported".to_owned(),
+            json!(["query", "fragment", "form_post"]),
+        );
+    }
     if state.sends_issuer {
         document.insert(
             "authorization_response_iss_parameter_supported".to_owned(),
@@ -940,10 +1153,12 @@ fn token(state: &mut State, request: &Request) -> FakeResponse {
         Some(grant) if field("redirect_uri").as_deref() != Some(grant.redirect_uri.as_str()) => {
             Some("invalid_grant")
         }
-        Some(grant)
-            if field("code_verifier").is_none_or(|verifier| {
-                URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) != grant.challenge
-            }) =>
+        Some(Grant {
+            challenge: Some(challenge),
+            ..
+        }) if field("code_verifier").is_none_or(|verifier| {
+            URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) != *challenge
+        }) =>
         {
             Some("invalid_grant")
         }
@@ -992,12 +1207,46 @@ fn token(state: &mut State, request: &Request) -> FakeResponse {
     }
     claims.extend(state.user.clone());
 
-    client::response().json(json!({
+    let mut answer = json!({
         "access_token": access_token,
         "token_type": "Bearer",
         "expires_in": 3600,
         "id_token": id_token(state, &claims),
-    }))
+    });
+
+    if state.driver == Driver::Apple {
+        let refresh_token = format!("fake-refresh-{}", laravel::str::random(32));
+        state.refresh_tokens.push(refresh_token.clone());
+        answer["refresh_token"] = Value::String(refresh_token);
+    }
+
+    client::response().json(answer)
+}
+
+/// The fake Apple's revocation endpoint: it takes a token for a client
+/// secret the team signed, and answers `200` even for one it doesn't know,
+/// as Apple does.
+fn revoke(state: &mut State, request: &Request) -> FakeResponse {
+    if let Some(status) = state.revocation_failure {
+        return client::response()
+            .status(status)
+            .json(json!({ "error": "server_error" }));
+    }
+
+    let data = request.data();
+    let field = |name: &str| data.get(name).and_then(Value::as_str).map(str::to_owned);
+    let signed = field("client_secret")
+        .is_some_and(|secret| signed_by_team(state, &secret, FakeIdentityProvider::CLIENT_ID));
+
+    if field("client_id").as_deref() != Some(FakeIdentityProvider::CLIENT_ID) || !signed {
+        return client::response()
+            .status(400)
+            .json(json!({ "error": "invalid_client" }));
+    }
+
+    state.revoked.push(field("token").unwrap_or_default());
+
+    client::response().status(200)
 }
 
 /// Whether the client proved who it is in a way the endpoint takes. A
@@ -1006,6 +1255,12 @@ fn authenticates(state: &State, request: &Request, client_id: &str) -> bool {
     let data = request.data();
     let field = |name: &str| data.get(name).and_then(Value::as_str);
     let takes = |method: &str| state.auth_methods.iter().any(|taken| taken == method);
+
+    if state.driver == Driver::Apple {
+        return field("client_id") == Some(client_id)
+            && field("client_secret")
+                .is_some_and(|secret| signed_by_team(state, secret, client_id));
+    }
 
     if let Some(header) = request.header("authorization") {
         let decoded = header
@@ -1033,6 +1288,101 @@ fn authenticates(state: &State, request: &Request, client_id: &str) -> bool {
     }
 
     field("client_id") == Some(client_id)
+}
+
+/// Whether an Apple client secret is one the team signed with its key for
+/// this client, as Apple checks it: ES256 under `KEY_ID`, from `TEAM_ID`,
+/// for Apple, current, and lasting no more than six months.
+fn signed_by_team(state: &State, secret: &str, client_id: &str) -> bool {
+    use p256::ecdsa::signature::Verifier;
+
+    let Some(key) = &state.apple_key else {
+        return false;
+    };
+    let mut parts = secret.split('.');
+    let (Some(header), Some(claims), Some(signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let object = |part: &str| {
+        URL_SAFE_NO_PAD
+            .decode(part)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let (header_object, claims_object) = (object(header), object(claims));
+    let now = crate::login::unix_now();
+    let (issued, expires) = (claims_object["iat"].as_i64(), claims_object["exp"].as_i64());
+
+    let signed = URL_SAFE_NO_PAD
+        .decode(signature)
+        .ok()
+        .and_then(|bytes| p256::ecdsa::Signature::from_slice(&bytes).ok())
+        .is_some_and(|signature| {
+            key.verifying_key()
+                .verify(format!("{header}.{claims}").as_bytes(), &signature)
+                .is_ok()
+        });
+
+    signed
+        && header_object["alg"] == "ES256"
+        && header_object["kid"] == FakeIdentityProvider::KEY_ID
+        && claims_object["iss"] == FakeIdentityProvider::TEAM_ID
+        && claims_object["sub"] == client_id
+        && claims_object["aud"] == APPLE_ISSUER
+        && issued.zip(expires).is_some_and(|(issued, expires)| {
+            issued <= now + 60 && expires > now && expires - issued <= 15_777_000
+        })
+}
+
+/// What the fake Apple adds to the callback the first time a user signs in
+/// with the app, with the name or email scope: their name, and their
+/// address with the email scope. Never again after.
+fn first_authorization(
+    state: &mut State,
+    query: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let subject = state
+        .user
+        .get("sub")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let scopes: Vec<&str> = query
+        .get("scope")
+        .map(|scope| scope.split(' ').collect())
+        .unwrap_or_default();
+    let asks = |scope: &str| scopes.contains(&scope);
+
+    if state.driver != Driver::Apple
+        || state.authorized.contains(&subject)
+        || !(asks("name") || asks("email"))
+    {
+        return Vec::new();
+    }
+
+    state.authorized.push(subject);
+
+    if let Some(user) = &state.posted_user {
+        return vec![("user".to_owned(), user.clone())];
+    }
+
+    let mut user = Map::new();
+    if asks("name") {
+        user.insert(
+            "name".to_owned(),
+            json!({ "firstName": state.apple_name.0, "lastName": state.apple_name.1 }),
+        );
+    }
+    if asks("email")
+        && let Some(email) = state.user.get("email").filter(|email| !email.is_null())
+    {
+        user.insert("email".to_owned(), email.clone());
+    }
+
+    vec![("user".to_owned(), Value::Object(user).to_string())]
 }
 
 /// GitHub's user API, for an access token it handed out.

@@ -18,12 +18,13 @@
     - [Facebook](#facebook)
     - [LinkedIn](#linkedin)
     - [Writing Your Own](#writing-your-own)
-- [Not Supported](#not-supported)
-    - [Sign in with Apple](#sign-in-with-apple)
+- [Sign in with Apple](#sign-in-with-apple)
+    - [Revoking Tokens](#revoking-tokens)
+    - [Apple's Notifications](#apples-notifications)
 
 ## Introduction
 
-[Single Sign-On](sso.md) covers Google, Microsoft and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only `SsoProvider::oidc()` and a few fields. A provider that only speaks OAuth 2.0 needs a small driver of your own, built on `OAuth2`, as Keyring's GitHub driver is.
+[Single Sign-On](sso.md) covers Google, Microsoft and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only `SsoProvider::oidc()` and a few fields. A provider that only speaks OAuth 2.0 needs a small driver of your own, built on `OAuth2`, as Keyring's GitHub driver is. Apple has a driver of Keyring's own, `SsoProvider::apple()`.
 
 What each provider needs registered with it, its issuer and its freshness are the same as in the [PHP docs](../sso-providers.md), which say what was checked and when. The PHP examples run in the PHP package's test suite. The Rust ones on this page are translations, apart from the Discord driver's shape, which the crate's own tests use: check them against your provider before relying on them.
 
@@ -38,7 +39,7 @@ What each provider needs registered with it, its issuer and its freshness are th
 | [Amazon Cognito](#amazon-cognito) | `oidc` | `Reauthenticate` with managed login, `Never` with the classic hosted UI |
 | [Salesforce](#salesforce) | `oidc` | `Never` |
 | [Discord](#discord), [Bitbucket](#bitbucket), [Facebook](#facebook), [LinkedIn](#linkedin) | a driver | `Never` (the default for `IdentityProvider`) |
-| [Apple](#sign-in-with-apple) | not supported | |
+| [Apple](#sign-in-with-apple) | `SsoProvider::apple()` | `Never` (the default) or `RoundTrip`, never `Reauthenticate` |
 
 ## Picking a Freshness
 
@@ -232,10 +233,65 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 8. A refused code answered with a `200` and an `error` in the body is already read as a failed exchange by `OAuth2`.
 9. Test it with Laravel for Rust's HTTP client fake, answering the token endpoint and the API with the bodies from the provider's docs.
 
-`OAuth2` only reads the callback from the query string, so the provider has to send the user back with a `GET`.
+`OAuth2` reads the callback from the query string. For a provider that posts it back (`response_mode=form_post`), build it with `form_post()` and have `IdentityProvider::posts_back()` return `true`, as the Apple driver does, and Keyring [holds the `POST`](../sso-providers.md#how-the-callback-comes-back) for the browser that started the sign-in.
 
-## Not Supported
+## Sign in with Apple
 
-### Sign in with Apple
+`SsoProvider::apple()` signs users in with their Apple Account, as the PHP package's `apple` driver does. Set it up at Apple as the [PHP docs](../sso-providers.md#setting-up-at-apple) describe: a Services ID with the callback URL as a return URL, a key with Sign in with Apple turned on, and your Team ID. Then add the provider:
 
-Not supported, for the reasons the [PHP docs](../sso-providers.md#sign-in-with-apple) give: Apple sends the user back with a cross-site `POST` when it's asked for the name or email, which the `SameSite=Lax` session cookie doesn't come with, and its client secret is a JWT your server has to sign and refresh.
+```rust
+use laravel_keyring::sso::{AppleKey, SsoProvider};
+
+SsoProvider::apple(
+    "apple",
+    env.get::<String>("APPLE_CLIENT_ID").unwrap_or_default(),
+    AppleKey {
+        team_id: env.get::<String>("APPLE_TEAM_ID").unwrap_or_default(),
+        key_id: env.get::<String>("APPLE_KEY_ID").unwrap_or_default(),
+        private_key: env.get::<String>("APPLE_PRIVATE_KEY").unwrap_or_default(),
+    },
+)
+```
+
+Apple sends its [notifications](#apples-notifications) for the primary App ID you register the endpoint on, so add its bundle ID to the provider's `options` as `notification_audiences`. An entry that's `null` or empty, such as an environment variable that isn't set, is left out, and anything but a list of strings stops the provider being built:
+
+```rust
+let mut apple = SsoProvider::apple("apple", client_id, key);
+apple.options.insert(
+    "notification_audiences".to_owned(),
+    serde_json::json!([env.get::<String>("APPLE_APP_ID").unwrap_or_default()]),
+);
+```
+
+The Services ID is the client ID. `AppleKey` names the team and the key by field, so the two IDs can't be swapped, and `private_key` is the `.p8` file's path or contents, its line breaks written as `\n` if you like. They're kept in the provider's `options` under `team_id`, `key_id` and `private_key`, and printing the key leaves it out. There's no client secret: Keyring signs a new ES256 one with the key for each request to Apple, valid for 5 minutes (`sso::Apple::SECRET_FOR`). The key is checked when the provider is built, so a provider with a missing or unreadable key is left off the login page and logged.
+
+Leave the entry's `issuer` unset: it's Apple's, `https://appleid.apple.com` (`sso::Apple::ISSUER`). Setting it only points the driver at a stand-in for Apple in tests, as the contract suite does, since whoever answers at the issuer is trusted to say who signed in. Outside the `local` and `testing` environments, an `issuer` other than Apple's stops the provider being built.
+
+Everything else is the PHP package's, as its docs describe:
+
+- Apple sends the user back with a `POST`, which `POST /auth/{provider}/callback` takes without the session, its lock or the CSRF check. It's tied to the browser by a cookie named `sso_binding_` and 16 hex digits of the state's hash (`sso.cookie` renames the first part, and `__Secure-` goes before it over HTTPS), `HttpOnly`, `Secure`, `SameSite=None` and kept to the callback's path and this host. The `POST` sends the browser on with a `303` and a one-time key (`?resume=`), which the same browser redeems once within 60 seconds (`sso::bindings::HOLD_FOR`), and which then waits in its session, so the same URL finishes the sign-in after a confirm or a `429`, until `request_for` runs out. A sign-in in between forgets it, as it forgets every link or confirm in progress. See [How the Callback Comes Back](../sso-providers.md#how-the-callback-comes-back).
+- The `name` is Apple's on the user's first sign-in only, and `claims` gain its `user`, unless it's nested more than four levels deep. `auth_time` is the ID token's, which Apple's tokens carry though Apple doesn't document it. A user can make Apple ask for their name again by removing your app in their Apple Account settings: the `consent-revoked` that sends signs them out but keeps the link, so their next sign-in finds their account and brings the name. `email_verified` and `is_private_email` are booleans in `claims`, and a [private relay address](../sso-providers.md#private-relay-addresses) is verified and private. See [What Apple Sends](../sso-providers.md#what-apple-sends).
+- Keyring asks for `name` and `email`, without `openid`, sends no PKCE, and takes no `login_hint`.
+- The freshness is `Never` by default, or `RoundTrip`, and can't be `Reauthenticate`: Apple takes neither `prompt=login` nor `max_age`.
+- The refresh token Apple gives at each sign-in is kept on the link, encrypted, and revoked at Apple from the queue whenever the link goes. See [Revoking Tokens](#revoking-tokens).
+- Apple's server-to-server notifications go to `POST /auth/apple/notifications`, which you register at Apple. See [Apple's Notifications](#apples-notifications).
+
+To sign people up with Apple from your own routes, start the request with `sso::start_with_cookie()` rather than `sso::start()`, which refuses a provider that posts back, and send the cookie it gives back with your redirect: `cookie.attach(response)`. Laravel for Rust has no queue of cookies for the next response that Keyring can reach, so it can't give the browser the cookie itself. Then take Apple's `POST` at a route of the callback's path with `sso::hold(&request, "apple")`, answered with a `303` to the URL it gives, with `.without_middleware::<laravel::session::StartSession>()` and `.without_middleware::<laravel::http::middleware::PreventRequestForgery>()`, and the session lock's and any other middleware that reads the session left off too. `sso::complete()` in your `GET` route redeems the key itself. See [Single Sign-On](differences.md#single-sign-on).
+
+### Revoking Tokens
+
+A provider that revokes tokens (`IdentityProvider::revokes()`), Apple's driver today, has the refresh token it gives at each sign-in kept as the link's `secret`, encrypted with your application's key as the PHP package keeps it, and never shown or logged. Whenever Keyring removes the link, unlinked or removed from the user's settings, unlinked by a password reset, or with the account in `user_deleted()`, it queues `sso::revocation::RevokeProviderToken`, which revokes it at the provider, with the token still encrypted in the queue. It's queued once the link's removal commits, and a failure never stops the removal: the job is tried five times, after a minute, 5 minutes, 30 minutes and 2 hours. Run a queue worker unless your queue connection is `sync`. Revoking a token ends everything the user authorized your application to have at Apple, so a try that runs after the user has linked the same Apple Account again is skipped: `RevokeProviderToken` carries the link's `credential_id` for that.
+
+A link your application deletes with a query of its own isn't revoked, so remove links through Keyring.
+
+### Apple's Notifications
+
+Set the App ID's **Server-to-Server Notification Endpoint** to `https://example.com/auth/apple/notifications`. Keyring takes Apple's notifications there without the session or the CSRF check, under `limits.provider_notifications` (600 a minute from an address), and only once each: one sent again is answered and acted on no more. A copy that comes while the first is still being acted on is answered `503`, and one whose work fails, such as a listener of yours, is forgotten, so Apple's next try acts on it. Each is a JWT Apple signed, checked against Apple's keys, for your client ID or one of your `notification_audiences`, and issued in the last day. One acted on, already acted on, or for an account nobody linked is answered `200` with `{}`, a refused one `400`, and one that can't be checked because Apple's keys can't be read, or it names a key they were read for in the last minute, or whose copy is still being acted on, `503`, so Apple sends it again.
+
+- `consent-revoked`: the user stopped using Sign in with Apple with your application, which Apple treats as signing out. Keyring signs them out everywhere, as `Sessions::sign_out_everywhere()` does, with the reason `provider_signed_out`, dispatches `SessionsRevoked`, and forgets the link's refresh token without revoking it. The link stays, so they can sign in with Apple again.
+- `account-delete` (or `account-deleted`, as Apple documents it): Keyring signs them out everywhere the same way and deletes the link, without revoking anything, even if it was their only way in, and logs `provider_unlinked`. They come back through a [password reset](../protected-changes.md#resetting-the-password) to their address, but Apple stops forwarding to a relay address when the account is deleted, so a user who hid their address can only come back through you.
+- Either leaves the user and the link alone when the event happened more than a minute (`sso::LEEWAY`) before the link was made or last signed in with, by its `event_time` (milliseconds or seconds), or when that's missing, when Apple issued it, so a late copy never signs out a user who has signed in with Apple again since. The minute allows for Apple's clock and your server's disagreeing: an event made just after a sign-in is never dropped, though one made just before it still signs the user out. Signing out ends every session of the user's, whatever they signed in with, since Keyring doesn't note which sign-in method started a session.
+- `email-disabled` and `email-enabled` set the link's `email_forwarding` meta to `false` or `true`, and dispatch `ProviderNotified<U>`, so your application can ask for an address that reaches the user. Keyring's own emails go to the user's address as before: mail to a relay address with forwarding off goes nowhere.
+- A notification of another type, or for an account nobody linked, is answered and does nothing.
+
+`events::ProviderNotified<U>` has `user`, `authenticator` and `notification`, an `sso::ProviderNotification` with `provider`, `issuer`, `subject`, `kind`, `id`, `email`, `event` and `time`, with `signs_out()` for `consent-revoked` and `account-delete`, and `unlinks()` for `account-delete` alone. See [When a User Leaves](../sso-providers.md#when-a-user-leaves) for the rest.

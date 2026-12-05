@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Keyring\Sso\HostResolver;
+use Keyring\Sso\Providers\AppleProvider;
 use Keyring\Sso\Providers\GitHubProvider;
 use Keyring\Sso\Providers\GoogleProvider;
 use Keyring\Sso\Providers\MicrosoftProvider;
@@ -46,6 +47,13 @@ use RuntimeException;
  * parameter asks for it. As Microsoft does, the fake Microsoft only sends
  * it with the optional claim: withAuthTimeClaim().
  *
+ * The fake Apple (apple()) is Apple's own way: approve() gives back the
+ * callback URL with what Apple would post to it in the query string, for
+ * the test to post, with the user's name ("user") only the first time a
+ * user is approved. It takes no PKCE, never sends auth_time, sends
+ * email_verified as a string, and its token endpoint only takes a client
+ * secret signed with privateKey() for TEAM_ID and KEY_ID.
+ *
  * To test what Keyring refuses, change what the next tokens are:
  * withClaims(['aud' => 'someone-else']), expired(), unsigned(),
  * signedWithPublicKeyAsSecret(), signedWithUnpublishedKey(), or
@@ -59,6 +67,57 @@ class FakeIdentityProvider
     public const string CLIENT_ID = 'keyring-test-client';
 
     public const string CLIENT_SECRET = 'keyring-test-secret';
+
+    /**
+     * The fake Apple's team and key IDs, which its client secrets name.
+     */
+    public const string TEAM_ID = 'KEYRINGTM1';
+
+    public const string KEY_ID = 'KEYRINGKY1';
+
+    /**
+     * The fake Apple's Sign in with Apple key, which the app signs its
+     * client secrets with.
+     */
+    protected ?OpenSSLAsymmetricKey $appleKey = null;
+
+    /**
+     * The fake Apple's subjects that have signed in with the app before, so
+     * aren't sent their name again.
+     *
+     * @var array<string, true>
+     */
+    protected array $authorized = [];
+
+    /**
+     * The name the fake Apple posts on a user's first sign in.
+     *
+     * @var array{firstName: string, lastName: string}
+     */
+    protected array $appleName = ['firstName' => 'Taylor', 'lastName' => 'Otwell'];
+
+    /**
+     * What the fake Apple posts as "user" in place of the name and address,
+     * as set by postsUser().
+     */
+    protected ?string $postedUser = null;
+
+    /**
+     * The refresh tokens the fake Apple handed out, and those it was asked
+     * to revoke, in order.
+     *
+     * @var list<string>
+     */
+    public protected(set) array $refreshTokens = [];
+
+    /** @var list<string> */
+    public protected(set) array $revoked = [];
+
+    /**
+     * The status the fake Apple's revocation endpoint answers with, from
+     * failRevocation().
+     */
+    protected ?int $revocationFailure = null;
 
     /**
      * How often Keyring has read its discovery document and its keys.
@@ -108,7 +167,7 @@ class FakeIdentityProvider
     /**
      * Codes handed out and not yet swapped for tokens.
      *
-     * @var array<string, array{client_id: string, redirect_uri: string, challenge: string, nonce: ?string, scope: string, auth_time: ?int}>
+     * @var array<string, array{client_id: string, redirect_uri: string, challenge: ?string, nonce: ?string, scope: string, auth_time: ?int}>
      */
     protected array $codes = [];
 
@@ -158,9 +217,11 @@ class FakeIdentityProvider
         // The tenant a Microsoft user belongs to, as its tokens' "tid".
         public readonly string $tenantId = '72f988bf-86f1-41af-91ab-2d7cd011db47',
     ) {
-        $this->user = $driver === 'github'
-            ? ['id' => 583231, 'login' => 'taylor', 'name' => 'Taylor Otwell', 'email' => null]
-            : ['sub' => '248289761001', 'email' => 'taylor@example.com', 'email_verified' => true, 'name' => 'Taylor Otwell'];
+        $this->user = match ($driver) {
+            'github' => ['id' => 583231, 'login' => 'taylor', 'name' => 'Taylor Otwell', 'email' => null],
+            'apple' => ['sub' => '001234.8f2b1c9e0d7a4b6c.0921', 'email' => 'taylor@example.com', 'email_verified' => 'true'],
+            default => ['sub' => '248289761001', 'email' => 'taylor@example.com', 'email_verified' => true, 'name' => 'Taylor Otwell'],
+        };
 
         $this->emails = [['email' => 'taylor@example.com', 'primary' => true, 'verified' => true, 'visibility' => 'private']];
 
@@ -168,6 +229,11 @@ class FakeIdentityProvider
 
         if ($driver === 'microsoft') {
             $this->keyIssuer = MicrosoftProvider::AUTHORITY.'/{tenantid}/v2.0';
+        }
+
+        if ($driver === 'apple') {
+            $this->authMethods = ['client_secret_post'];
+            $this->appleKey = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]) ?: throw new RuntimeException('OpenSSL could not make a P-256 key pair.');
         }
 
         Http::fake(fn (Request $request) => $this->answer($request));
@@ -205,6 +271,42 @@ class FakeIdentityProvider
         return new self(GitHubProvider::ISSUER, 'github');
     }
 
+    public static function apple(): self
+    {
+        return new self(AppleProvider::ISSUER, 'apple', 'RS256');
+    }
+
+    /**
+     * The fake Apple's Sign in with Apple key, as the .p8 file holds it.
+     */
+    public function privateKey(): string
+    {
+        openssl_pkey_export($this->appleKey ?? throw new RuntimeException('Only the fake Apple has a Sign in with Apple key.'), $pem);
+
+        return $pem;
+    }
+
+    /**
+     * Post exactly this as "user" on a user's first sign in with the app,
+     * in place of the JSON Apple would make.
+     */
+    public function postsUser(string $user): static
+    {
+        $this->postedUser = $user;
+
+        return $this;
+    }
+
+    /**
+     * The name the fake Apple posts on a user's first sign in with the app.
+     */
+    public function named(string $firstName, string $lastName): static
+    {
+        $this->appleName = ['firstName' => $firstName, 'lastName' => $lastName];
+
+        return $this;
+    }
+
     /**
      * Add it to keyring.sso.providers, with its client's credentials.
      *
@@ -212,7 +314,9 @@ class FakeIdentityProvider
      */
     public function register(string $name = 'fake', array $config = []): static
     {
-        $base = ['driver' => $this->driver, 'client_id' => self::CLIENT_ID, 'client_secret' => self::CLIENT_SECRET];
+        $base = $this->driver === 'apple'
+            ? ['driver' => 'apple', 'client_id' => self::CLIENT_ID, 'team_id' => self::TEAM_ID, 'key_id' => self::KEY_ID, 'private_key' => $this->privateKey()]
+            : ['driver' => $this->driver, 'client_id' => self::CLIENT_ID, 'client_secret' => self::CLIENT_SECRET];
 
         $base += match ($this->driver) {
             'oidc' => ['issuer' => $this->issuer],
@@ -284,13 +388,38 @@ class FakeIdentityProvider
         $this->codes[$code] = [
             'client_id' => $query['client_id'],
             'redirect_uri' => $query['redirect_uri'],
-            'challenge' => $query['code_challenge'],
+            'challenge' => $query['code_challenge'] ?? null,
             'nonce' => $query['nonce'] ?? null,
             'scope' => $query['scope'] ?? '',
             'auth_time' => $this->sendsAuthTime($query) ? $this->authenticatedAt : null,
         ];
 
-        return $this->callback($query, ['code' => $code]);
+        return $this->callback($query, ['code' => $code, ...$this->firstAuthorization($query)]);
+    }
+
+    /**
+     * What the fake Apple adds to the callback the first time a user signs
+     * in with the app, with the name scope: their name, and their address
+     * with the email scope. Never again after.
+     *
+     * @param  array<string, mixed>  $query
+     * @return array<string, string>
+     */
+    protected function firstAuthorization(array $query): array
+    {
+        $subject = is_string($this->user['sub'] ?? null) ? $this->user['sub'] : '';
+        $scopes = explode(' ', is_string($query['scope'] ?? null) ? $query['scope'] : '');
+
+        if ($this->driver !== 'apple' || isset($this->authorized[$subject]) || array_intersect($scopes, ['name', 'email']) === []) {
+            return [];
+        }
+
+        $this->authorized[$subject] = true;
+
+        return ['user' => $this->postedUser ?? json_encode(array_filter([
+            'name' => in_array('name', $scopes, true) ? $this->appleName : null,
+            'email' => in_array('email', $scopes, true) ? $this->user['email'] ?? null : null,
+        ]), JSON_THROW_ON_ERROR)];
     }
 
     /**
@@ -316,6 +445,7 @@ class FakeIdentityProvider
         return match ($this->driver) {
             'google' => $this->asksForAuthTime($query),
             'microsoft' => $this->sendsAuthTimeClaim,
+            'apple' => false,
             default => true,
         };
     }
@@ -334,11 +464,12 @@ class FakeIdentityProvider
     }
 
     /**
-     * The callback URL for a user who said no, or for another error.
+     * The callback URL for a user who said no, or for another error: Apple
+     * says no with user_cancelled_authorize.
      */
-    public function deny(string $authorizationUrl, string $error = 'access_denied'): string
+    public function deny(string $authorizationUrl, ?string $error = null): string
     {
-        return $this->callback($this->authorizationRequest($authorizationUrl), ['error' => $error]);
+        return $this->callback($this->authorizationRequest($authorizationUrl), ['error' => $error ?? ($this->driver === 'apple' ? 'user_cancelled_authorize' : 'access_denied')]);
     }
 
     /**
@@ -476,6 +607,54 @@ class FakeIdentityProvider
     }
 
     /**
+     * A server-to-server notification from the fake Apple, as the body it
+     * posts: {"payload": "<JWT>"}, signed as its ID tokens are, for the
+     * client, issued now, with the event of this type for the user who
+     * signs in next. $event adds to the event or replaces part of it, and
+     * $claims the JWT's claims (null leaves one out).
+     *
+     * @param  array<string, mixed>  $event
+     * @param  array<string, mixed>  $claims
+     * @return array{payload: string}
+     */
+    public function notification(string $type, array $event = [], array $claims = []): array
+    {
+        $now = now()->getTimestamp();
+
+        $kept = $this->claims;
+        $this->claims = [];
+
+        $payload = $this->idToken(array_filter([
+            'iss' => $this->tokenIssuer(),
+            'aud' => self::CLIENT_ID,
+            'iat' => $now,
+            'jti' => Str::random(22),
+            'events' => json_encode(array_filter([
+                'type' => $type,
+                'sub' => $this->user['sub'] ?? null,
+                'event_time' => $now * 1000,
+                ...$event,
+            ], fn (mixed $value) => $value !== null), JSON_THROW_ON_ERROR),
+            ...$claims,
+        ], fn (mixed $value) => $value !== null));
+
+        $this->claims = $kept;
+
+        return ['payload' => $payload];
+    }
+
+    /**
+     * Have the fake Apple's revocation endpoint answer with this status,
+     * or, given null, revoke again.
+     */
+    public function failRevocation(?int $status = 503): static
+    {
+        $this->revocationFailure = $status;
+
+        return $this;
+    }
+
+    /**
      * Answer every request for metadata, keys or the user API with a 503.
      */
     public function down(): static
@@ -555,9 +734,10 @@ class FakeIdentityProvider
             ($query['client_id'] ?? null) !== self::CLIENT_ID => 'the client_id is not '.self::CLIENT_ID,
             ! is_string($query['redirect_uri'] ?? null) => 'it has no redirect_uri',
             ! is_string($query['state'] ?? null) || strlen($query['state']) < 32 => 'it has no state',
-            ($query['code_challenge_method'] ?? null) !== 'S256' || ! is_string($query['code_challenge'] ?? null) => 'it has no S256 code challenge',
+            $this->driver !== 'apple' && (($query['code_challenge_method'] ?? null) !== 'S256' || ! is_string($query['code_challenge'] ?? null)) => 'it has no S256 code challenge',
             $this->driver !== 'github' && ! is_string($query['nonce'] ?? null) => 'it has no nonce',
-            isset($query['response_mode']) && $query['response_mode'] !== 'query' => 'it asks for another response_mode',
+            $this->driver === 'apple' && ($query['response_mode'] ?? null) !== 'form_post' && is_string($query['scope'] ?? null) && trim($query['scope']) !== '' => 'Apple only sends the name and email back with response_mode=form_post',
+            $this->driver !== 'apple' && isset($query['response_mode']) && $query['response_mode'] !== 'query' => 'it asks for another response_mode',
             isset($query['max_age']) && (! is_string($query['max_age']) || ! ctype_digit($query['max_age'])) => 'its max_age is not a number of seconds',
             $this->driver === 'google' && ($query['prompt'] ?? null) === 'login' => 'Google takes no prompt=login',
             default => null,
@@ -587,7 +767,7 @@ class FakeIdentityProvider
     }
 
     /**
-     * @return array{authorization_endpoint: string, token_endpoint: string, jwks_uri: string}
+     * @return array{authorization_endpoint: string, token_endpoint: string, jwks_uri: string, revocation_endpoint?: string}
      */
     protected function endpoints(): array
     {
@@ -596,6 +776,15 @@ class FakeIdentityProvider
                 'authorization_endpoint' => 'https://github.com/login/oauth/authorize',
                 'token_endpoint' => 'https://github.com/login/oauth/access_token',
                 'jwks_uri' => '',
+            ];
+        }
+
+        if ($this->driver === 'apple') {
+            return [
+                'authorization_endpoint' => AppleProvider::ISSUER.'/auth/authorize',
+                'token_endpoint' => AppleProvider::ISSUER.'/auth/token',
+                'jwks_uri' => AppleProvider::ISSUER.'/auth/keys',
+                'revocation_endpoint' => AppleProvider::ISSUER.'/auth/revoke',
             ];
         }
 
@@ -618,6 +807,7 @@ class FakeIdentityProvider
 
         return match (true) {
             $url === $endpoints['token_endpoint'] => $this->token($request),
+            $url === ($endpoints['revocation_endpoint'] ?? null) => $this->revoke($request),
             $this->driver === 'github' && str_starts_with($url, GitHubProvider::API.'/') => $this->api($request, Str::after($url, GitHubProvider::API)),
             $this->driver !== 'github' && $url === rtrim($this->issuer, '/').'/.well-known/openid-configuration' => $this->discover(),
             $this->driver !== 'github' && $url === $endpoints['jwks_uri'] => $this->keySet(),
@@ -646,7 +836,8 @@ class FakeIdentityProvider
             'subject_types_supported' => ['public'],
             'id_token_signing_alg_values_supported' => [$this->algorithm],
             'token_endpoint_auth_methods_supported' => $this->authMethods,
-            'code_challenge_methods_supported' => ['S256'],
+            'code_challenge_methods_supported' => $this->driver === 'apple' ? null : ['S256'],
+            'response_modes_supported' => $this->driver === 'apple' ? ['query', 'fragment', 'form_post'] : null,
             'authorization_response_iss_parameter_supported' => $this->sendsIssuer ?: null,
             ...$this->discovery,
         ], fn (mixed $value) => $value !== null));
@@ -678,7 +869,7 @@ class FakeIdentityProvider
         $problem = match (true) {
             $grant === null || ($data['grant_type'] ?? null) !== 'authorization_code' => 'invalid_grant',
             ($data['redirect_uri'] ?? null) !== $grant['redirect_uri'] => 'invalid_grant',
-            ! is_string($data['code_verifier'] ?? null) || Base64UrlSafe::encodeUnpadded(hash('sha256', $data['code_verifier'], true)) !== $grant['challenge'] => 'invalid_grant',
+            $grant['challenge'] !== null && (! is_string($data['code_verifier'] ?? null) || Base64UrlSafe::encodeUnpadded(hash('sha256', $data['code_verifier'], true)) !== $grant['challenge']) => 'invalid_grant',
             ! $this->authenticates($request, $grant['client_id']) => 'invalid_client',
             default => null,
         };
@@ -695,10 +886,15 @@ class FakeIdentityProvider
 
         $now = now()->getTimestamp();
 
+        if ($this->driver === 'apple') {
+            $this->refreshTokens[] = $refreshToken = 'fake-refresh-'.Str::random(32);
+        }
+
         return Http::response([
             'access_token' => $accessToken,
             'token_type' => 'Bearer',
             'expires_in' => 3600,
+            ...(isset($refreshToken) ? ['refresh_token' => $refreshToken] : []),
             'id_token' => $this->idToken([
                 'iss' => $this->tokenIssuer(),
                 'aud' => $grant['client_id'],
@@ -710,6 +906,28 @@ class FakeIdentityProvider
                 ...$this->user,
             ]),
         ]);
+    }
+
+    /**
+     * The fake Apple's revocation endpoint: it takes a token it handed out,
+     * for a client secret the team signed, and answers 200 even for one it
+     * doesn't know, as Apple does.
+     */
+    protected function revoke(Request $request): mixed
+    {
+        $data = $request->data();
+
+        if ($this->revocationFailure !== null) {
+            return Http::response(['error' => 'server_error'], $this->revocationFailure);
+        }
+
+        if (! is_string($data['client_secret'] ?? null) || ($data['client_id'] ?? null) !== self::CLIENT_ID || ! $this->signedByTeam($data['client_secret'], self::CLIENT_ID)) {
+            return Http::response(['error' => 'invalid_client'], 400);
+        }
+
+        $this->revoked[] = (string) ($data['token'] ?? '');
+
+        return Http::response();
     }
 
     /**
@@ -726,11 +944,50 @@ class FakeIdentityProvider
             return in_array('client_secret_basic', $this->authMethods, true) && $id === $clientId && $secret === self::CLIENT_SECRET;
         }
 
+        if ($this->driver === 'apple') {
+            return ($data['client_id'] ?? null) === $clientId && is_string($data['client_secret'] ?? null) && $this->signedByTeam($data['client_secret'], $clientId);
+        }
+
         if (isset($data['client_secret'])) {
             return in_array('client_secret_post', $this->authMethods, true) && ($data['client_id'] ?? null) === $clientId && $data['client_secret'] === self::CLIENT_SECRET;
         }
 
         return ($data['client_id'] ?? null) === $clientId;
+    }
+
+    /**
+     * Whether an Apple client secret is one the team signed with its key for
+     * this client, as Apple checks it: ES256 under KEY_ID, from TEAM_ID, for
+     * Apple, current, and lasting no more than six months.
+     */
+    protected function signedByTeam(string $secret, string $clientId): bool
+    {
+        [$header, $claims, $signature] = array_pad(explode('.', $secret, 3), 3, '');
+        $signed = $header.'.'.$claims;
+        $header = json_decode(Base64UrlSafe::decodeNoPadding($header), true);
+        $claims = json_decode(Base64UrlSafe::decodeNoPadding($claims), true);
+        $signature = Base64UrlSafe::decodeNoPadding($signature);
+        $now = now()->getTimestamp();
+
+        // r and s back into the DER sequence OpenSSL checks.
+        $integer = function (string $bytes): string {
+            $bytes = ltrim($bytes, "\0");
+            $bytes = $bytes === '' || ord($bytes[0]) > 0x7F ? "\0".$bytes : $bytes;
+
+            return "\x02".pack('C', strlen($bytes)).$bytes;
+        };
+        $sequence = $integer(substr($signature, 0, 32)).$integer(substr($signature, 32));
+        $public = $this->appleKey === null ? '' : (openssl_pkey_get_details($this->appleKey) ?: [])['key'] ?? '';
+
+        return is_array($header) && is_array($claims) && strlen($signature) === 64
+            && ($header['alg'] ?? null) === 'ES256'
+            && ($header['kid'] ?? null) === self::KEY_ID
+            && ($claims['iss'] ?? null) === self::TEAM_ID
+            && ($claims['sub'] ?? null) === $clientId
+            && ($claims['aud'] ?? null) === AppleProvider::ISSUER
+            && is_int($claims['iat'] ?? null) && is_int($claims['exp'] ?? null)
+            && $claims['iat'] <= $now + 60 && $claims['exp'] > $now && $claims['exp'] - $claims['iat'] <= 15_777_000
+            && openssl_verify($signed, "\x30".pack('C', strlen($sequence)).$sequence, $public, OPENSSL_ALGO_SHA256) === 1;
     }
 
     /**
