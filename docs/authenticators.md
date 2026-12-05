@@ -16,6 +16,13 @@
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
     - [Getting Past the Freeze](#getting-past-the-freeze)
 - [Signing Out Other Sessions](#signing-out-other-sessions)
+- [Accounts Without a Password](#accounts-without-a-password)
+    - [Creating One](#creating-one)
+    - [What They Can Do](#what-they-can-do)
+    - [Adding a Password Later](#adding-a-password-later)
+    - [Removing a Password](#removing-a-password)
+    - [Getting Back In](#getting-back-in)
+    - [Apps Without Passwords](#apps-without-passwords)
 - [From JavaScript](#from-javascript)
 - [From PHP](#from-php)
 - [Routes](#routes)
@@ -334,6 +341,60 @@ await removeAuthenticator(id, undefined, { signOutOthers: true })
 ```
 
 It's off unless the request asks for it, so you can offer it as a checkbox. A value that isn't a boolean is an error on `sign_out_others`, before the enrollment is spent.
+
+## Accounts Without a Password
+
+A user doesn't need a password. One whose `password` column is empty signs in with a passkey or through [single sign-on](sso.md), and manages their sign-in methods through the same routes as everyone else. Keyring has no sign-up without a password yet, so these accounts come from a sign-up of your own. Apps with no passwords at all, and letting a user turn theirs off, are tracked in [issue #194](https://github.com/keyringauth/keyring/issues/194).
+
+### Creating One
+
+[Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password, links it to the provider, and signs the new user in. That sign-in counts as a fresh verification, so send them to your settings page to add a passkey straight away. A link at a provider whose sign-ins are never fresh, such as Google or GitHub by default, can't confirm a change later, so an account with only that link can't add anything once the sign-up has gone stale (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
+
+Keyring's own [registration](sign-in-flow.md#registration) is built around a password. The published `CreateNewUser` action asks for one, and while registration hides who has an account, a new user verifies their address by signing in with it. There's no sign-up with a passkey alone.
+
+### What They Can Do
+
+- **Sign in.** A passkey verifies the user, so it reaches [AAL2](policies.md#assurance-levels) alone. A security key is only ever a second factor, so it can't sign in on its own. A provider sign-in is one proof, like a password, so it's AAL1 until the user proves a second factor.
+- **Confirm a change.** A [fresh verification](step-up.md#fresh-verification) or step-up takes a passkey, or a link at a provider whose sign-ins can be fresh. A recovery code never stands in alone.
+- **Add sign-in methods.** There's no password to type, so a [first second factor](#the-password-for-a-first-second-factor) needs the fresh verification alone. Recovery codes come with the first passkey or authenticator app, as for anyone.
+- **Remove sign-in methods.** Removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `ifEnrolled()` needs, is still refused with `last_factor`.
+- **Meet a policy.** Under [`ifEnrolled()`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
+
+`Keyring::requirePasswordChange()` returns `false` and does nothing for them, and the `BreachedPassword` signal never holds them. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
+
+> [!NOTE]
+> Since such an account has no password to ask for, a copy of a session that has just signed in can add a sign-in method or set a password too. See [Other Limits](security.md#other-limits).
+
+### Adding a Password Later
+
+`PUT /user/password` sets a first password with the fresh verification alone, without `current_password`. A password set this way isn't [established](#established-authenticators) for 7 days: until then it freezes the account's sign-in methods, an `ifEnrolled()` policy doesn't ask for it, and it doesn't count when adding a second factor. A password reset makes it established at once. See [Changing the Password](protected-changes.md#changing-the-password).
+
+### Removing a Password
+
+A user can't remove their password. It isn't an authenticator, so `DELETE /user/authenticators/{authenticator}` can't take it, and Keyring has no other route for it yet ([issue #194](https://github.com/keyringauth/keyring/issues/194)).
+
+### Getting Back In
+
+With `Features::resetPasswords()` on, a user who loses their passkey can [reset the password](protected-changes.md#resetting-the-password) by email, which gives them one. The reset unlinks every identity provider and keeps second factors, so they sign in with the new password and, if the policy asks, a recovery code, then remove the lost passkey and link their providers again.
+
+### Apps Without Passwords
+
+To stop anyone signing in with a password, leave `Password` out of the factors:
+
+```php
+use Keyring\Facades\Keyring;
+use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
+use Keyring\Factors\WebAuthn;
+
+Keyring::factors([
+    WebAuthn::passkeys(),
+    SingleSignOn::class,
+    RecoveryCodes::class,
+]);
+```
+
+`POST /login` then answers `404`, and adding or removing a sign-in method never asks for a password. Registration, password resets and password changes still deal in passwords while their features are on. A reset would set a password nobody can sign in with, and unlink every identity provider. Full support for an app without passwords is tracked in [issue #194](https://github.com/keyringauth/keyring/issues/194).
 
 ## From JavaScript
 
