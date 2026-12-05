@@ -410,6 +410,14 @@ jobs:
       # and the data races besides, so the plain run isn't repeated.
       - run: go test -race ./...
         working-directory: go/keyring
+      # Against the FIPS 140-3 Go Cryptographic Module v1.0.0, whose
+      # crypto/mldsa refuses every key, so ML-DSA is left out for real and
+      # not only through the tests' override. The rest of the suite makes
+      # ML-DSA keys, so only this test runs there.
+      - run: go test ./webauthn/ -run '^TestMLDSAOnThisBuild$' -count=1
+        working-directory: go/keyring
+        env:
+          GOFIPS140: v1.0.0
       - run: go test ./...
         working-directory: go/contract-app
       - run: go vet ./... && go test ./...

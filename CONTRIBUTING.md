@@ -38,7 +38,7 @@ createdb keyring_rust_test
 cd rust && KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/keyring_rust_test cargo test
 ```
 
-The Go port's tests (`go test ./...` in `go/keyring`, `go/contract-app` and `go/starter-kit`) run on SQLite in memory too. Set `KEYRING_TEST_DATABASE_URL` to run `go/keyring`'s on PostgreSQL, where its row-lock tests make schemas of their own in that database and drop them after. MySQL isn't checked for the Go port yet. `contract/bin/run-go` runs the contract files the port passes. CI runs all of it, `go/keyring`'s SQLite run under the race detector (`go test -race ./...`), and checks each module with `go mod tidy -diff`; `bin/ci go go-databases` does the same here.
+The Go port's tests (`go test ./...` in `go/keyring`, `go/contract-app` and `go/starter-kit`) run on SQLite in memory too. Set `KEYRING_TEST_DATABASE_URL` to run `go/keyring`'s on PostgreSQL, where its row-lock tests make schemas of their own in that database and drop them after. MySQL isn't checked for the Go port yet. `contract/bin/run-go` runs the contract files the port passes. CI runs all of it, `go/keyring`'s SQLite run under the race detector (`go test -race ./...`), checks each module with `go mod tidy -diff`, and runs `TestMLDSAOnThisBuild` in `go/keyring/webauthn` again with `GOFIPS140=v1.0.0`, whose FIPS module has no ML-DSA (the rest of the suite makes ML-DSA keys, so it fails there); `bin/ci go go-databases` does the same here.
 
 ```bash
 createdb keyring_go_test
