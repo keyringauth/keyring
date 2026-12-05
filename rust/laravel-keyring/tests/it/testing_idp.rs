@@ -354,6 +354,42 @@ async fn a_failed_exchange_or_a_refusal_signs_nobody_in(app: Application) -> lar
 }
 
 #[laravel::test(app = oidc)]
+async fn a_provider_thats_down_is_asked_for_its_keys_once_every_little_while(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    AuthenticatorFactory::sso_default().create_for(id).await?;
+    let idp = FakeIdentityProvider::default();
+    idp.serve();
+    let mut browsers = Vec::new();
+    for _ in 0..4 {
+        let mut browser = Browser::new(&app, "Browser");
+        let url = redirect(&mut browser, "fake").await;
+        browsers.push((browser, url));
+    }
+    idp.down();
+
+    for (browser, url) in browsers.iter_mut().take(2) {
+        browser.get(&idp.approve(url)).await;
+        assert!(!browser.signed_in().await);
+    }
+    assert_eq!(idp.key_fetches(), 1);
+
+    app.travel(std::time::Duration::from_secs(29));
+    let (browser, url) = &mut browsers[2];
+    browser.get(&idp.approve(url)).await;
+    assert_eq!(idp.key_fetches(), 1);
+
+    app.travel(std::time::Duration::from_secs(2));
+    let (browser, url) = &mut browsers[3];
+    browser.get(&idp.approve(url)).await;
+    assert!(!browser.signed_in().await);
+    assert_eq!(idp.key_fetches(), 2);
+
+    Ok(())
+}
+
+#[laravel::test(app = oidc)]
 async fn a_rotated_key_is_read_again(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     AuthenticatorFactory::sso_default().create_for(id).await?;

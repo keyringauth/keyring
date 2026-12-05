@@ -5,6 +5,11 @@
 //! A provider rotates its keys by publishing the new one before signing
 //! with it. A token signed with a key Keyring hasn't seen sends it back for
 //! the keys again, but only once every [`REFETCH_EVERY`] for each provider.
+//!
+//! A document or key set that couldn't be read isn't asked for again for
+//! [`FAILURE_FOR`], so while a provider is down, or has stopped answering,
+//! each request that needs it (a stranger's notification, say) fails at
+//! once rather than making a request of its own.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -18,6 +23,12 @@ use super::{SsoFailed, SsoFailure};
 use crate::config::KeyringConfig;
 
 pub(crate) const REFETCH_EVERY: Duration = Duration::from_secs(60);
+
+/// How long a document or key set that couldn't be read is left before it's
+/// asked for again, as the PHP package's `Metadata::FAILURE_FOR`: long
+/// enough that a provider that's down isn't asked with every request, and
+/// short enough that it's read again soon after it's back.
+pub(crate) const FAILURE_FOR: Duration = Duration::from_secs(30);
 
 pub(crate) struct Metadata {
     store: Option<String>,
@@ -50,8 +61,14 @@ impl Metadata {
             return Ok(document);
         }
 
-        let document = fetch(&http(), url).await?;
-        check(&document)?;
+        let document = self
+            .unless_failed(url, async || {
+                let document = fetch(&http(), url).await?;
+                check(&document)?;
+
+                Ok(document)
+            })
+            .await?;
         self.put(&key, &document).await?;
 
         Ok(document)
@@ -70,7 +87,9 @@ impl Metadata {
             return Ok(keys);
         }
 
-        let keys = fetch_keys(client, url).await?;
+        let keys = self
+            .unless_failed(url, async || fetch_keys(client, url).await)
+            .await?;
         self.put(&key, &keys).await?;
 
         Ok(keys)
@@ -98,10 +117,47 @@ impl Metadata {
             return Ok(None);
         }
 
-        let keys = fetch_keys(client, url).await?;
+        let keys = self
+            .unless_failed(url, async || fetch_keys(client, url).await)
+            .await?;
         self.put(&keys_key(url), &keys).await?;
 
         Ok(Some(keys))
+    }
+
+    /// What `read` gives, unless reading the URL failed as unavailable in
+    /// the last [`FAILURE_FOR`], which is remembered, so it isn't tried
+    /// again until then. Remembered as a key that's there or not, whatever
+    /// its value, as the PHP package remembers it, so the packages read each
+    /// other's in a shared store.
+    async fn unless_failed<T>(
+        &self,
+        url: &str,
+        read: impl AsyncFnOnce() -> laravel::Result<T>,
+    ) -> laravel::Result<T> {
+        let failed = format!("keyring:sso:failed:{}", digest(url));
+        let seconds = FAILURE_FOR.as_secs();
+
+        if self.has(&failed).await {
+            return Err(SsoFailed::because(
+                SsoFailure::Unavailable,
+                format!("[{url}] could not be read in the last {seconds} seconds, so it isn't asked for again yet."),
+            )
+            .into());
+        }
+
+        let read = read().await;
+        let unavailable = read.as_ref().err().is_some_and(|error| {
+            error
+                .downcast_ref::<SsoFailed>()
+                .is_some_and(|failure| failure.reason == SsoFailure::Unavailable)
+        });
+
+        if unavailable && let Err(error) = self.put_for(&failed, &true, FAILURE_FOR).await {
+            laravel::report(error);
+        }
+
+        read
     }
 
     /// A value in the store. One that can't be read, such as one the PHP
@@ -120,12 +176,33 @@ impl Metadata {
     }
 
     async fn put(&self, key: &str, value: &impl serde::Serialize) -> laravel::Result<()> {
-        let lasts = self.cache_for;
+        self.put_for(key, value, self.cache_for).await
+    }
 
+    async fn put_for(
+        &self,
+        key: &str,
+        value: &impl serde::Serialize,
+        lasts: Duration,
+    ) -> laravel::Result<()> {
         match &self.store {
             Some(store) => laravel::cache::store(store)?.put(key, value, lasts).await,
             None => laravel::cache::put(key, value, lasts).await,
         }
+    }
+
+    /// Whether the store has the key. One that can't be asked is taken as
+    /// not there, so the provider is asked rather than every sign in failing.
+    async fn has(&self, key: &str) -> bool {
+        let found = match &self.store {
+            Some(store) => match laravel::cache::store(store) {
+                Ok(store) => store.has(key).await,
+                Err(error) => Err(error),
+            },
+            None => laravel::cache::has(key).await,
+        };
+
+        found.unwrap_or(false)
     }
 }
 

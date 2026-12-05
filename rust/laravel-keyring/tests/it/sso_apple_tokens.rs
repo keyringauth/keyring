@@ -782,6 +782,36 @@ async fn one_that_cant_be_checked_as_apples_keys_cant_be_read_is_answered_503(
 }
 
 #[laravel::test(app = app)]
+async fn apple_is_asked_once_while_it_cant_be_read_however_many_notifications_come(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.outage";
+    linked_with_token(subject).await?;
+    apple.sign_in(json!({ "sub": subject }));
+    apple.down();
+    let asked = || apple.discovery_fetches() + apple.key_fetches();
+    let kind = ProviderNotification::CONSENT_REVOKED;
+
+    for _ in 0..3 {
+        notify(&app, apple.notification(kind, json!({}), json!({})))
+            .await
+            .assert_status(503);
+    }
+    assert_eq!(asked(), 1);
+
+    // Half a minute on, it's asked again.
+    app.travel(std::time::Duration::from_secs(31));
+    notify(&app, apple.notification(kind, json!({}), json!({})))
+        .await
+        .assert_status(503);
+    assert_eq!(asked(), 2);
+    assert!(notified_about(subject).is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn the_token_is_left_alone_once_the_same_account_is_linked_again(
     app: Application,
 ) -> laravel::Result<()> {
