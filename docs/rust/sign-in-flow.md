@@ -301,7 +301,12 @@ use laravel::validation::InvalidInput;
 use laravel_keyring::http::{RefusalReason, refusal_reason};
 use serde_json::json;
 
-errors.render(|error: &InvalidInput, _request, status| {
+errors.render(|error: &InvalidInput, request, status| {
+    // A browser's form gets its errors back as Laravel for Rust gives them.
+    if !request.expects_json() {
+        return None;
+    }
+
     let reason = refusal_reason(&error).map(RefusalReason::as_str);
 
     Some((status, Json(json!({ "message": error.to_string(), "errors": error, "reason": reason }))))

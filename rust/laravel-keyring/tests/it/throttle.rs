@@ -724,7 +724,13 @@ fn rendering_its_own_way() -> Application {
         .with_errors(|errors, _| {
             // As the docs show it.
             errors.render(
-                |error: &laravel::validation::InvalidInput, _request, status| {
+                |error: &laravel::validation::InvalidInput, request, status| {
+                    // A browser's form gets its errors back as Laravel for
+                    // Rust gives them.
+                    if !request.expects_json() {
+                        return None;
+                    }
+
                     let reason = laravel_keyring::http::refusal_reason(&error)
                         .map(laravel_keyring::http::RefusalReason::as_str);
 
@@ -755,6 +761,26 @@ async fn a_renderer_of_the_applications_own_can_read_why(app: Application) -> la
         .await
         .assert_unprocessable()
         .assert_exact_json(serde_json::json!({ "why": null }));
+
+    Ok(())
+}
+
+#[laravel::test(app = rendering_its_own_way)]
+async fn a_renderer_of_the_applications_own_leaves_a_browsers_form_to_the_framework(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .send_for_page(
+            app.post("/login")
+                .form(serde_json::json!({ "email": "taylor@example.test", "password": WRONG }))
+                .header("accept", "text/html"),
+        )
+        .await
+        .assert_redirect()
+        .assert_dont_see("why");
 
     Ok(())
 }
