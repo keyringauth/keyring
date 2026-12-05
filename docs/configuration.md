@@ -474,7 +474,7 @@ Keyring's text lives in two translation files, under the `keyring::` namespace:
 
 | File | What It Holds |
 |---|---|
-| `lang/en/keyring.php` | Validation and error messages, such as `keyring::keyring.invalid`. |
+| `lang/en/keyring.php` | Validation and error messages, such as `keyring::keyring.invalid`, and the format of the time in security emails (`keyring::keyring.notice_time`, see [Times in Emails](security-log-and-emails.md#times-in-emails)). |
 | `lang/en/status.php` | The message for each status slug, such as `keyring::status.password-updated`. See [Status Responses](sign-in-flow.md#status-responses). |
 
 Publish them to change the wording or add languages. Email wording lives in [your notification classes](security-log-and-emails.md#security-emails).

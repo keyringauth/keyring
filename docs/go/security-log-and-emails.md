@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
@@ -108,7 +109,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes. `keyring.SecurityLogTypes` lists them. Any other type is your application's own.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes. `keyring.SecurityLogTypes` lists them. Any other type is your application's own.
 
 ## "Was This You?" Alerts
 
@@ -144,15 +145,28 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 })
 ```
 
-`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel for Go hasn't got.
+`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have, but for `password_outcome_unknown`. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel for Go hasn't got.
 
 ### Email Types
 
-The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
+The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends one of its own, `password_outcome_unknown` ("Your password may have been changed"), when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
 
 `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
 
-The `SecurityNotice` has `Type`, `When` (the time as text, in UTC), `At`, `Device`, `IP`, `URL`, `Contact`, `Name` and `Reasons`, and `Subject()`, `Intro()`, `Action()`, `IfNotYou()` and `Build()`, Keyring's own email.
+The `SecurityNotice` has `Type`, `At` (when it happened), `When` (the same moment as text, in UTC), `Timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name` and `Reasons`, and `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()` and `Build()`, Keyring's own email.
+
+### Times in Emails
+
+Each notice's "When" line is `notice.WhenShown()`, the PHP package's `whenFor()`: `At` written as Carbon's `llll` writes it in English, such as `Thu, Dec 3, 2026 7:41 PM`, in the notice's `Timezone`. Laravel for Go has no locale, so it's always English, the line a PHP app in `en` or `en_US` shows. The notices are made in UTC, so that's the timezone unless you give one per user. A notice with no `At`, one your own code made, shows `When`.
+
+To show each user's own timezone, give Keyring a function that returns its name, or `""` for UTC. A blank name, such as an empty column, counts as `""`:
+
+```go
+keyring.New[models.User](configure).
+    TimezoneUsing(func(ctx context.Context, user *models.User) string { return user.Timezone })
+```
+
+Laravel for Go renders the email as it queues it, so the function runs in the request, and the queued email already shows that timezone, whichever the worker has. The copies sent to an address the account no longer has aren't for a user, so they're in UTC. A name that isn't a timezone, such as `Mars/Olympus_Mons` (or `Local`, the server's own, which PHP doesn't know), is reported, and so is a function that panics, and the email goes in UTC. `When` keeps its text in UTC.
 
 ### A Support Contact
 
@@ -219,7 +233,7 @@ cfg.Notifications.Mail = func(ctx context.Context, notice keyring.SecurityNotice
 
     return mail.Message{
         Subject: notice.Subject(),
-        Text:    fmt.Sprintf("%s\n\nWhen: %s\nDevice: %s\n\n%s", notice.Intro(), notice.When, device, notice.IfNotYou()),
+        Text:    fmt.Sprintf("%s\n\nWhen: %s\nDevice: %s\n\n%s", notice.Intro(), notice.WhenShown(), device, notice.IfNotYou()),
     }
 }
 ```

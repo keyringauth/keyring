@@ -1112,3 +1112,64 @@ async fn the_users_undo_pressed_while_impersonating_sends_the_admin_back(
 
     Ok(())
 }
+
+static SETTLES: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+fn resetting_late() -> Application {
+    let app = support::configure_with(
+        |config| {
+            config.features.impersonation = true;
+            config.features.reset_passwords = true;
+        },
+        |provider| {
+            provider
+                .allow_impersonation_when(Admins)
+                .reset_user_passwords_using(crate::accounts::SavesLate(&SETTLES))
+        },
+    )
+    .with_routing(|routing, _| {
+        routing.web(|route| {
+            route.get("/banner", banner);
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+// Settling a mark ends every session of the user, one they're being
+// impersonated in too: that browser goes back to the impersonator, with
+// nothing left parked. The impersonation starts once the late write has
+// landed, so only settling the mark ends it.
+#[laravel::test(app = resetting_late)]
+async fn settling_a_mark_sends_the_impersonator_back(app: Application) -> laravel::Result<()> {
+    let taylor = user(TAYLOR).await?;
+    crate::accounts::php_reset_link(TAYLOR, 0).await?;
+    Browser::new(&app, "Taylor's browser")
+        .post(
+            "/reset-password",
+            crate::accounts::reset_form("saffron kettle orbit meadow"),
+        )
+        .await
+        .assert_server_error();
+    crate::accounts::land(&SETTLES, taylor).await?;
+
+    let mut browser = admin(&app).await?;
+    browser
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_ok();
+
+    assert_back(browser.get("/user/sessions").await);
+    browser
+        .get("/banner")
+        .await
+        .assert_json_path("active", false);
+    assert_eq!(logged(taylor, "password_reset").await?.len(), 1);
+    assert_eq!(
+        logged(taylor, "impersonation_ended").await?[0]["returned"],
+        json!(true)
+    );
+
+    Ok(())
+}

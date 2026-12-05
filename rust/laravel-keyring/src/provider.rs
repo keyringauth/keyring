@@ -95,6 +95,7 @@ pub struct KeyringServiceProvider<P: UserProvider> {
     steps: crate::pipeline::Steps,
     normalizer: Option<std::sync::Arc<Normalize>>,
     link_root: Option<std::sync::Arc<Root>>,
+    timezone: Option<std::sync::Arc<crate::notifications::TimezoneOf<P::User>>>,
     provider: PhantomData<fn() -> P>,
 }
 
@@ -113,6 +114,7 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
             steps: crate::pipeline::Steps::defaults(),
             normalizer: None,
             link_root: None,
+            timezone: None,
             provider: PhantomData,
         }
     }
@@ -239,6 +241,25 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         change: impl FnOnce(crate::pipeline::Steps) -> crate::pipeline::Steps,
     ) -> Self {
         self.steps = change(self.steps);
+        self
+    }
+
+    /// Show the time in each user's security emails in the timezone the
+    /// closure gives for them, such as their own, as the PHP package's
+    /// `SecurityNotice::timezoneUsing()`. It's asked as the notice is
+    /// queued, in the request, since Laravel for Rust builds the email
+    /// there. `None` or a blank name means UTC, the timezone the notices are
+    /// made in, and so does a name that isn't a timezone, which is reported
+    /// ([`UnknownTimezone`](crate::notifications::UnknownTimezone)), and the
+    /// email still goes. The copies sent to an address the account no longer
+    /// has aren't for a user, so they're in UTC, as the PHP package's
+    /// `AnonymousNotifiable` has no timezone.
+    #[must_use]
+    pub fn timezone_using(
+        mut self,
+        timezone: impl Fn(&P::User) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.timezone = Some(std::sync::Arc::new(timezone));
         self
     }
 
@@ -374,6 +395,12 @@ where
         if let Some(root) = &self.link_root {
             config.set(crate::emails::LinkRoot(std::sync::Arc::clone(root)));
         }
+        // The timezone each user's security emails show their time in.
+        if let Some(timezone) = &self.timezone {
+            config.set(crate::notifications::NoticeTimezone(std::sync::Arc::clone(
+                timezone,
+            )));
+        }
         // The steps a verification runs through, as the application changed
         // them, and how their risk step carries out what it decides.
         config.set(crate::pipeline::Pipeline(self.steps.clone()));
@@ -470,6 +497,7 @@ where
         app.instance(self.actions.clone());
         app.instance(crate::impersonation::Accounts::<P::User>::of::<P>());
         app.instance(crate::sign_in::SignIns::<P::User>::of::<P>());
+        app.instance(crate::passwords::unsettled::Settler::<P::User>::of::<P>());
         app.instance(crate::deletion::Deletions::<P::User>::of::<P>());
         // `sign_in::as_user()` refusing a browser that's impersonating
         // someone, answered as Keyring's routes answer it: the

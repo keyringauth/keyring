@@ -87,6 +87,8 @@ where
     let Some(user) = users.find_for_login(email).await? else {
         return Ok(());
     };
+    // A reset or change stopped early may have saved since.
+    crate::passwords::unsettled::settle_user(&user).await;
     let Some(address) = passwords::address_of(&user).await? else {
         return Ok(());
     };
@@ -188,7 +190,11 @@ where
     let timebox = Timebox::start(config.timebox);
     let email = normalise_username(&email);
 
-    let reset = async {
+    // In a task of its own, so a client that goes away mid-reset can't cut
+    // it short: once the action has run, whoever knew the old password is
+    // signed out whether or not anyone is waiting for the answer.
+    let users = users.clone();
+    let reset = laravel::task::spawn(async move {
         let Some(user) = users.find_for_login(&email).await? else {
             return Ok(None);
         };
@@ -199,8 +205,9 @@ where
                 Reset::Refused => None,
             },
         )
-    }
-    .await;
+    })
+    .await
+    .unwrap_or_else(|failed| Err(failed.into()));
 
     let saved = match reset {
         Ok(Some(saved)) => saved,
@@ -331,20 +338,37 @@ where
         .and_then(Value::as_str)
         .map(str::to_owned);
 
-    passwords::change(
-        &auth,
-        &*users,
-        &user,
-        &session,
-        &request,
-        input,
-        Change {
-            current: current.as_deref(),
-            new: new.as_deref(),
-            sign_out_others,
-        },
-    )
-    .await?;
+    // In a task of its own, as a reset is, so a client that goes away
+    // mid-change can't cut short what follows the action.
+    let (changed, request) = {
+        let (auth, users, session, user) = (
+            auth.clone(),
+            users.clone(),
+            session.clone(),
+            (*user).clone(),
+        );
+
+        laravel::task::spawn(async move {
+            let changed = passwords::change(
+                &auth,
+                &*users,
+                &user,
+                &session,
+                &request,
+                input,
+                Change {
+                    current: current.as_deref(),
+                    new: new.as_deref(),
+                    sign_out_others,
+                },
+            )
+            .await;
+
+            (changed, request)
+        })
+        .await?
+    };
+    changed?;
 
     // Held, they carry on to where they were going when it stopped them. A
     // change they chose leaves them where they are, and drops whatever an
