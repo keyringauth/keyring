@@ -16,9 +16,17 @@ The default `exchange()` now asks `clientSecret()` for the secret rather than re
 
 With a provider configured, Keyring now registers `POST /auth/{provider}/callback` (`keyring.sso.hold`) and `POST /auth/{provider}/notifications` (`keyring.sso.notifications`). They only match the names in `sso.providers`, so a `POST` route of your own there, for a provider Keyring doesn't configure, keeps answering. One for a name you do configure in Keyring is caught by Keyring's first: move it. A CORS list or firewall that names Keyring's paths needs `auth/*/notifications` open to Apple's servers.
 
+### A New Reason a Session Ended
+
+`Keyring\Enums\SessionEndReason` has a new case, `ProviderSignedOut` (`provider_signed_out`), for the sessions Keyring ends when an identity provider says the user stopped using it with your app, or deleted their account there. A `match` over the reasons in a `RegisteredSessionEnded` listener of yours without a `default` arm throws for it: add the case.
+
+### Apple's Notifications
+
+If you set up Apple from an earlier build of this release, add your primary App ID's bundle ID to the provider's new `notification_audiences`: Apple may send its notifications for that App ID rather than the Services ID, and Keyring refuses them otherwise. Their answer is now `{}` rather than `[]`, and a `503` when Apple's keys can't be read, which Apple sends again. `consent-revoked` now signs the user out and keeps the link, rather than deleting it, and `ProviderNotification::unlinks()` is only true for `account-delete`: use `signsOut()` for both. See [When a User Leaves](docs/sso-providers.md#when-a-user-leaves).
+
 ### Links Keep a Refresh Token
 
-There's no migration. A link at a provider that revokes, Apple's, keeps the provider's refresh token in the `secret` column `keyring_authenticators` already has, encrypted with `APP_KEY` as an authenticator app's secret is. Links made before you upgrade have none until their next sign-in, and nothing is revoked for them. If you delete links in bulk with a query, revoke each first with `app(Keyring\Sso\TokenRevocations::class)->revoke($link)`, since a bulk delete skips the model's events.
+There's no migration. A link at a provider that revokes, Apple's, keeps the provider's refresh token in the `secret` column `keyring_authenticators` already has, encrypted with `APP_KEY` as an authenticator app's secret is. Links made before you upgrade have none until their next sign-in, and nothing is revoked for them. If you delete links in bulk with a query, fetch them first and revoke each with `app(Keyring\Sso\TokenRevocations::class)->revoke($link)` once they're deleted, since a bulk delete skips the model's events. A revocation that runs while its link is still there is skipped, since the account counts as linked again.
 
 ## From 0.5.0 to 0.5.1
 

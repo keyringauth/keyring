@@ -774,7 +774,7 @@ Apple asks apps to revoke a user's tokens when the user's account goes, and an a
 
 - the user unlinks Apple from their settings,
 - the account is deleted for good (a soft delete keeps the link, since the account may come back),
-- or your app deletes the link, such as from an admin page. Deleting it through Eloquent is enough. A query that deletes links in bulk skips their events, so revoke those with `app(TokenRevocations::class)->revoke($link)` first.
+- or your app deletes the link, such as from an admin page. Deleting it through Eloquent is enough. A query that deletes links in bulk skips their events, so fetch those links first, and once the query has deleted them, revoke each with `app(TokenRevocations::class)->revoke($link)`. A revocation that runs while the link is still there is skipped, as for an account linked again.
 
 The revocation is queued (`Keyring\Sso\RevokeProviderToken`) once the transaction the link was deleted in commits, with the token encrypted in the queue, so removing the link never waits on Apple or fails with it, and a link whose delete rolls back keeps working. It's tried 5 times, 1 minute, 5 minutes, 30 minutes and 2 hours apart, then reported to your exception handler. On the `sync` queue it's tried once, and a failure is reported. Revoking a token ends everything the user authorized your app to have at Apple, so a try that runs after the user has linked the same Apple Account again is skipped: it would end the new link's sign-in too. A driver of your own can revoke too, by implementing `Keyring\Contracts\RevokesTokens`.
 
