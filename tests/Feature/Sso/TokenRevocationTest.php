@@ -162,7 +162,7 @@ it('revokes only once the transaction the link went in commits, and not at all w
     $again = Authenticator::factory()->sso('apple', 'someone-else', AppleProvider::ISSUER)->for($this->user, 'authenticatable')->create(['secret' => 'fake-refresh-kept']);
 
     try {
-        DB::transaction(function () use ($again) {
+        DB::transaction(function () use ($again): never {
             $again->delete();
 
             throw new RuntimeException('Rolled back.');
