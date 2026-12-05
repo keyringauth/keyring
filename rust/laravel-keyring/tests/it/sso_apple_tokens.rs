@@ -26,9 +26,24 @@ const SUBJECT: &str = "apple.tokens";
 /// Every notification acted on, for the tests to find theirs by subject.
 static NOTIFIED: Mutex<Vec<ProviderNotification>> = Mutex::new(Vec::new());
 
+/// The subject whose first notification a listener fails.
+const LISTENER_FAILS: &str = "apple.listener-fails";
+
+static FAILED_ONCE: Mutex<bool> = Mutex::new(false);
+
 async fn notified(
     event: laravel::event::Event<ProviderNotified<support::User>>,
 ) -> laravel::Result<()> {
+    if event.notification.subject == LISTENER_FAILS {
+        let mut failed = FAILED_ONCE.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if !*failed {
+            *failed = true;
+
+            return Err(laravel::Error::msg("the listener is down"));
+        }
+    }
+
     NOTIFIED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -305,6 +320,7 @@ async fn the_job_revokes_once_apple_answers_again(app: Application) -> laravel::
     let job = || RevokeProviderToken {
         provider: "apple".to_owned(),
         token: laravel::crypt::encrypt_string("fake-refresh-later").expect("encrypted"),
+        credential_id: None,
     };
 
     app.job(job()).await.assert_failed();
@@ -326,6 +342,7 @@ async fn the_job_has_nothing_to_do_for_a_provider_no_longer_configured(
     app.job(RevokeProviderToken {
         provider: "gone".to_owned(),
         token: laravel::crypt::encrypt_string("fake-refresh-gone").expect("encrypted"),
+        credential_id: None,
     })
     .await
     .assert_succeeded();
@@ -362,30 +379,102 @@ async fn notify(app: &Application, body: Value) -> TestResponse {
         .await
 }
 
+/// Why each of the user's session records ended, `None` for one still
+/// open.
+async fn end_reasons(subject: &str) -> laravel::Result<Vec<Option<String>>> {
+    let email = format!("{subject}@example.test");
+    let id = db::query!("SELECT id FROM users WHERE email = {email}")
+        .scalar::<i64>()
+        .await?
+        .expect("the user")
+        .to_string();
+
+    db::query!("SELECT end_reason FROM keyring_sessions WHERE user_id = {id}")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<Option<String>>("end_reason"))
+        .collect()
+}
+
 #[laravel::test(app = app)]
-async fn a_user_who_left_apple_is_unlinked_without_revoking(
+async fn a_user_who_stopped_using_apple_is_signed_out_and_keeps_the_link_without_its_token(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.revoked";
+    let mut browser = signed_in(&app, &apple, subject).await;
+
+    let answer = notify(
+        &app,
+        apple.notification(ProviderNotification::CONSENT_REVOKED, json!({}), json!({})),
+    )
+    .await;
+
+    answer.assert_ok().assert_exact_json(json!({}));
+    assert_eq!(answer.headers().get_all("set-cookie").iter().count(), 0);
+    browser.get("/user/sessions").await.assert_status(401);
+    assert_eq!(
+        end_reasons(subject).await?,
+        [Some("provider_signed_out".to_owned())]
+    );
+    assert!(link_exists(subject).await?);
+    assert_eq!(stored_secret(subject).await?.0, None);
+    assert!(apple.revoked().is_empty());
+    assert!(notified_about(subject).iter().any(|notification| {
+        notification.signs_out() && !notification.unlinks() && notification.provider == "apple"
+    }));
+    let logged = db::query!("SELECT type FROM keyring_events WHERE type = 'provider_unlinked'")
+        .select()
+        .await?;
+    assert!(logged.is_empty());
+
+    // The link still signs them in.
+    signed_in_at_apple(&mut Browser::new(&app, "Again"), &app, &apple)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_user_who_deleted_their_apple_account_is_unlinked_and_signed_out_even_when_it_was_their_only_way_in(
     app: Application,
 ) -> laravel::Result<()> {
     let apple = apple();
 
-    for kind in [
-        ProviderNotification::CONSENT_REVOKED,
-        ProviderNotification::ACCOUNT_DELETED,
+    for (subject, kind) in [
+        ("apple.deleted", ProviderNotification::ACCOUNT_DELETED),
+        ("apple.deleted-documented", "account-deleted"),
     ] {
-        let subject = format!("apple.left-{kind}");
-        linked_with_token(&subject).await?;
+        let email = format!("{subject}@example.test");
+        db::query!("INSERT INTO users (email, password) VALUES ({email}, NULL)")
+            .insert()
+            .await?;
+        let id = db::query!("SELECT id FROM users WHERE email = {email}")
+            .scalar::<i64>()
+            .await?
+            .expect("the user");
+        AuthenticatorFactory::sso("apple", subject, Apple::ISSUER, None)
+            .create_for(id)
+            .await?;
         apple.sign_in(json!({ "sub": subject }));
+        let mut browser = Browser::new(&app, "Browser");
+        signed_in_at_apple(&mut browser, &app, &apple)
+            .await
+            .assert_ok();
 
-        let answer = notify(&app, apple.notification(kind, json!({}), json!({}))).await;
-        answer.assert_ok();
-        assert_eq!(answer.headers().get_all("set-cookie").iter().count(), 0);
+        notify(&app, apple.notification(kind, json!({}), json!({})))
+            .await
+            .assert_ok()
+            .assert_exact_json(json!({}));
 
-        assert!(!link_exists(&subject).await?);
+        assert!(!link_exists(subject).await?);
+        browser.get("/user/sessions").await.assert_status(401);
         assert!(apple.revoked().is_empty());
-        let notified = notified_about(&subject);
-        assert!(notified.iter().any(|notification| notification.kind == kind
-            && notification.unlinks()
-            && notification.provider == "apple"));
+        assert!(notified_about(subject).iter().any(|notification| {
+            notification.kind == ProviderNotification::ACCOUNT_DELETED && notification.unlinks()
+        }));
     }
 
     let entries =
@@ -400,11 +489,205 @@ async fn a_user_who_left_apple_is_unlinked_without_revoking(
         assert_eq!(severity, "notice");
         assert_eq!(meta["provider"], "apple");
         assert!(meta["name"].is_string());
-        assert!(
-            meta["reason"] == ProviderNotification::CONSENT_REVOKED
-                || meta["reason"] == ProviderNotification::ACCOUNT_DELETED
-        );
+        assert_eq!(meta["reason"], ProviderNotification::ACCOUNT_DELETED);
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_link_made_after_the_event_is_left_alone_however_late_apple_sends_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let sent = laravel::now().timestamp().as_second() - 600;
+
+    for kind in [
+        ProviderNotification::CONSENT_REVOKED,
+        ProviderNotification::ACCOUNT_DELETED,
+    ] {
+        let subject = format!("apple.late-{kind}");
+        let mut browser = signed_in(&app, &apple, &subject).await;
+        let secret = stored_secret(&subject).await?.0;
+
+        for (event, claims) in [
+            (json!({ "event_time": sent * 1000 }), json!({})),
+            (json!({ "event_time": sent }), json!({})),
+            (json!({ "event_time": null }), json!({ "iat": sent })),
+        ] {
+            notify(&app, apple.notification(kind, event, claims))
+                .await
+                .assert_ok();
+        }
+
+        assert!(link_exists(&subject).await?);
+        assert_eq!(stored_secret(&subject).await?.0, secret);
+        browser.get("/user/sessions").await.assert_ok();
+        assert!(notified_about(&subject).is_empty());
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_notification_whose_work_failed_is_acted_on_when_apple_sends_it_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    linked_with_token(LISTENER_FAILS).await?;
+    apple.sign_in(json!({ "sub": LISTENER_FAILS }));
+    let body = apple.notification(ProviderNotification::ACCOUNT_DELETED, json!({}), json!({}));
+
+    notify(&app, body.clone()).await.assert_status(500);
+    assert!(link_exists(LISTENER_FAILS).await?);
+
+    notify(&app, body).await.assert_ok();
+    assert!(!link_exists(LISTENER_FAILS).await?);
+    assert_eq!(notified_about(LISTENER_FAILS).len(), 1);
+
+    Ok(())
+}
+
+fn with_audiences(audiences: Value) -> Application {
+    built(
+        move |provider| {
+            provider
+                .options
+                .insert("notification_audiences".to_owned(), audiences);
+        },
+        |_| {},
+        |builder| {
+            builder.with_events(|events, _| {
+                events.listen(notified);
+            })
+        },
+    )
+}
+
+fn primary_app_id() -> Application {
+    with_audiences(json!([null, "", "com.example.app"]))
+}
+
+#[laravel::test(app = primary_app_id)]
+async fn one_for_a_notification_audience_such_as_the_primary_app_id_is_taken(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.audience";
+    linked_with_token(subject).await?;
+    apple.sign_in(json!({ "sub": subject }));
+    let kind = ProviderNotification::EMAIL_DISABLED;
+
+    notify(
+        &app,
+        apple.notification(kind, json!({}), json!({ "aud": "com.example.app" })),
+    )
+    .await
+    .assert_ok();
+    notify(
+        &app,
+        apple.notification(kind, json!({}), json!({ "aud": "com.example.other" })),
+    )
+    .await
+    .assert_status(400);
+
+    assert_eq!(notified_about(subject).len(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn notification_audiences_that_arent_a_list_of_app_ids_are_refused() {
+    for audiences in [
+        json!("com.example.app"),
+        json!([42]),
+        json!({ "app": "com.example.app" }),
+    ] {
+        let apple = FakeIdentityProvider::apple();
+        let mut provider = apple.provider("apple");
+        provider
+            .options
+            .insert("notification_audiences".to_owned(), audiences);
+
+        let refused = Apple::new(&provider).expect_err("refused");
+
+        assert!(refused.to_string().contains("notification_audiences"));
+    }
+}
+
+#[laravel::test(app = app)]
+async fn one_that_cant_be_checked_as_apples_keys_cant_be_read_is_answered_503(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.down";
+    linked_with_token(subject).await?;
+    apple.sign_in(json!({ "sub": subject }));
+    let body = apple.notification(ProviderNotification::EMAIL_DISABLED, json!({}), json!({}));
+    apple.down();
+
+    notify(&app, body).await.assert_status(503);
+
+    assert!(notified_about(subject).is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_token_is_left_alone_once_the_same_account_is_linked_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.relinked";
+    linked_with_token(subject).await?;
+    let credential = credential_id(Apple::ISSUER, subject);
+    let job = || RevokeProviderToken {
+        provider: "apple".to_owned(),
+        token: laravel::crypt::encrypt_string("fake-refresh-old").expect("encrypted"),
+        credential_id: Some(credential.clone()),
+    };
+
+    // The link it came from is gone, and the account is linked again.
+    app.job(job()).await.assert_succeeded();
+    assert!(apple.revoked().is_empty());
+
+    db::query!("DELETE FROM keyring_authenticators WHERE credential_id = {credential}")
+        .delete()
+        .await?;
+    app.job(job()).await.assert_succeeded();
+    assert_eq!(apple.revoked(), ["fake-refresh-old"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_job_queued_for_a_removed_link_carries_its_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.carried";
+    let mut browser = signed_in(&app, &apple, subject).await;
+    let id = link_id(subject).await?;
+    let queue = laravel::queue::fake();
+
+    browser
+        .delete(&format!("/user/authenticators/{id}"))
+        .await
+        .assert_status(423);
+    browser.get("/confirm").await.assert_ok();
+    browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok();
+    browser
+        .delete(&format!("/user/authenticators/{id}"))
+        .await
+        .assert_ok();
+
+    let credential = credential_id(Apple::ISSUER, subject);
+    queue.assert_pushed_where::<RevokeProviderToken>(|job| {
+        job.credential_id.as_deref() == Some(credential.as_str())
+    });
 
     Ok(())
 }

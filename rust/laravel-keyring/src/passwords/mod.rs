@@ -632,9 +632,9 @@ where
 {
     let (kind, id) = (&account.kind, account.id);
 
-    // A link at a provider that revokes has its refresh token revoked, as
-    // the PHP package's model's `deleted` hook does.
-    crate::sso::revocation::revoke_account(kind, id).await;
+    // A link at a provider that revokes has its refresh token revoked once
+    // it's gone, as the PHP package's model's `deleted` hook does.
+    let links = crate::sso::revocation::kept_by_account(kind, id).await;
 
     let rows = laravel::db::query!(
         "SELECT id, name FROM keyring_authenticators
@@ -672,6 +672,8 @@ where
             .await?;
         }
     }
+
+    crate::sso::revocation::revoke(&links.iter().collect::<Vec<_>>()).await;
 
     Ok(())
 }
