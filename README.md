@@ -108,6 +108,10 @@ Everything described in the documentation is public API: configuration options, 
 
 The rest of `src/`, such as controllers and pipeline internals, may change in any release. The same goes for any class in `Keyring\Support` that the documentation doesn't mention. If you find yourself extending one of these, [Extending Keyring](docs/extending.md) likely has a supported way to do it. If it doesn't, feel free to open an issue.
 
+## Versions and Releases
+
+The PHP package (`keyring/keyring`), the browser package (`@keyringjs/keyring`), the Rust crate (`laravel-keyring`) and the Go module (`keyringauth.com/go`) share one version number, and are released together, even when one of them hasn't changed since the last release. Each is tagged in this repository: `v0.6.0` for the PHP package, `rust/laravel-keyring/v0.6.0` for the crate and `go/keyring/v0.6.0` for the Go module, which `go get` reads as `v0.6.0`. The browser package is published to npm at the same version. The [changelog](CHANGELOG.md) covers all four.
+
 ## Contributing
 
 Thank you for considering contributing to Keyring! You can find the contribution guide in [CONTRIBUTING.md](CONTRIBUTING.md).

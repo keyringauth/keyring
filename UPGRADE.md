@@ -6,6 +6,16 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
+### One Version for Every Package
+
+From 0.6.0, the PHP package, `@keyringjs/keyring`, the `laravel-keyring` crate and the `keyringauth.com/go` module share one version number and are released together. The ports jump to it, so change the version you depend on:
+
+- Rust: `laravel-keyring = { version = "0.6", features = [...] }` in `Cargo.toml`. `"0.2"` doesn't take 0.6.0.
+- JavaScript: `"@keyringjs/keyring": "^0.6.0"` in `package.json`, or `0.6.0` if you pin it exactly. `^0.2.0` doesn't take 0.6.0.
+- Go: `go get keyringauth.com/go@v0.6.0`.
+
+Composer's `^0.5` doesn't take 0.6.0 either, as with any minor release before 1.0, so require `keyring/keyring:^0.6`. See [Versions and Releases](README.md#versions-and-releases).
+
 ### A Reason in Refusals
 
 Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, or a wrong current password to change the password, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).

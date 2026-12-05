@@ -22,7 +22,7 @@ Add the crate's `testing` feature to your dev-dependencies only. Cargo unifies i
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { version = "0.2", features = ["testing"] }
+laravel-keyring = { version = "0.6", features = ["testing"] }
 ```
 
 Refused checks take at least `timebox` (500 ms). `testing::instant_timebox(&app)` has them answer at once, where the PHP package's `InteractsWithKeyring` does it by itself:
