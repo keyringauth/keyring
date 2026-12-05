@@ -1,7 +1,10 @@
 package webauthn
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rand"
 	"errors"
 	"math"
 	"slices"
@@ -63,6 +66,51 @@ func TestCBORIsDecoded(t *testing.T) {
 	}
 	if got, _ := decodeAllCBOR([]byte{0x5f, 0xff}); !slices.Equal(got.([]byte), []byte{}) {
 		t.Errorf("empty chunked bytes are %#v", got)
+	}
+}
+
+func TestCBORNestedDeeperThanThePHPPackageAndRustCrateReadIsRefused(t *testing.T) {
+	// An array in an array, levels deep, with 0 in the innermost.
+	nested := func(levels int) []byte {
+		return append(slices.Repeat([]byte{0x81}, levels), 0x00)
+	}
+	if maxDepth != 16 {
+		t.Fatalf("maxDepth is %d", maxDepth)
+	}
+
+	for name, test := range map[string]struct {
+		data  []byte
+		taken bool
+	}{
+		"16 levels": {nested(16), true},
+		"17 levels": {nested(17), false},
+		// A map's keys and values, and a tag's content, are a level down.
+		"a map's value 16 levels down":   {slices.Concat([]byte{0xa1, 0x00}, nested(15)), true},
+		"a map's value 17 levels down":   {slices.Concat([]byte{0xa1, 0x00}, nested(16)), false},
+		"a map's key 17 levels down":     {slices.Concat([]byte{0xa1}, nested(16), []byte{0x00}), false},
+		"a tag's content 17 levels down": {slices.Concat([]byte{0xc6}, nested(16)), false},
+		// An indefinite string's chunks aren't a level down.
+		"a chunked string 16 levels down": {slices.Concat(slices.Repeat([]byte{0x9f}, 16), []byte{0x5f, 0x41, 'a', 0xff}, slices.Repeat([]byte{0xff}, 16)), true},
+	} {
+		if _, err := decodeAllCBOR(test.data); (err == nil) != test.taken {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// An ES256 key with -5 holding arrays 15 deep is read; 16 deep isn't.
+	x, y := make([]byte, 32), make([]byte, 32)
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key.X.FillBytes(x)
+	key.Y.FillBytes(y)
+	es256 := ES256Key(x, y)
+	withNested := func(levels int) []byte {
+		return slices.Concat([]byte{0xa6}, es256[1:], []byte{0x24}, nested(levels))
+	}
+	if _, err := ParsePublicKey(withNested(15)); err != nil {
+		t.Errorf("15 deep: %v", err)
+	}
+	if _, err := ParsePublicKey(withNested(16)); !errors.Is(err, errKey) {
+		t.Errorf("16 deep: %v", err)
 	}
 }
 
