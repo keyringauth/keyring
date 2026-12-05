@@ -258,6 +258,13 @@ class SendSecurityNotifications
             fn (string $value) => $value !== '',
         );
 
+        // Cloudflare gives Tor's exits the country "T1", which names no place
+        // a reader would know, so the email leaves it out. The risk signals,
+        // which read the locator themselves, still see it.
+        if (($location['country'] ?? null) === 'T1') {
+            unset($location['country']);
+        }
+
         return $location === [] ? null : $location;
     }
 

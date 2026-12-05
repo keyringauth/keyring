@@ -81,6 +81,7 @@ it('leaves out blank parts of a location, and a location with nothing else', fun
 })->with([
     'an empty city' => [['city' => '', 'region' => "\t ", 'country' => 'GB'], ['country' => 'GB']],
     'only blank parts' => [['city' => '', 'country' => ' '], null],
+    'Cloudflare\'s Tor country' => [['country' => 'T1'], null],
 ]);
 
 it('says only the country when that is all the locator knows', function () {
