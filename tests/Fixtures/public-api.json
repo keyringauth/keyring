@@ -40,7 +40,8 @@
             "providers": [],
             "request_for": "10m",
             "cache_for": "1h",
-            "store": null
+            "store": null,
+            "cookie": null
         },
         "changes_middleware": [
             "keyring.fresh:15m"

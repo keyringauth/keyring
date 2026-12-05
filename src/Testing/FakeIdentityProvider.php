@@ -97,6 +97,12 @@ class FakeIdentityProvider
     protected array $appleName = ['firstName' => 'Taylor', 'lastName' => 'Otwell'];
 
     /**
+     * What the fake Apple posts as "user" in place of the name and address,
+     * as set by postsUser().
+     */
+    protected ?string $postedUser = null;
+
+    /**
      * How often Keyring has read its discovery document and its keys.
      */
     public protected(set) int $discoveryFetches = 0;
@@ -264,6 +270,17 @@ class FakeIdentityProvider
     }
 
     /**
+     * Post exactly this as "user" on a user's first sign in with the app,
+     * in place of the JSON Apple would make.
+     */
+    public function postsUser(string $user): static
+    {
+        $this->postedUser = $user;
+
+        return $this;
+    }
+
+    /**
      * The name the fake Apple posts on a user's first sign in with the app.
      */
     public function named(string $firstName, string $lastName): static
@@ -382,7 +399,7 @@ class FakeIdentityProvider
 
         $this->authorized[$subject] = true;
 
-        return ['user' => json_encode(array_filter([
+        return ['user' => $this->postedUser ?? json_encode(array_filter([
             'name' => in_array('name', $scopes, true) ? $this->appleName : null,
             'email' => in_array('email', $scopes, true) ? $this->user['email'] ?? null : null,
         ]), JSON_THROW_ON_ERROR)];

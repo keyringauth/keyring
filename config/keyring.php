@@ -190,6 +190,10 @@ return [
     | documents and signing keys are cached in "store" (null for your
     | default one) for "cache_for".
     |
+    | A provider that posts the user back (Apple) gives the browser a
+    | cookie for each sign in, which ties the POST to it. "cookie" names it,
+    | sso_binding by default, followed by part of the sign in's state.
+    |
     */
 
     'sso' => [
@@ -203,6 +207,7 @@ return [
         'request_for' => '10m',
         'cache_for' => '1h',
         'store' => null,
+        'cookie' => null,
     ],
 
     /*

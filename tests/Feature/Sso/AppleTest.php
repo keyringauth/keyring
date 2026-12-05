@@ -2,14 +2,17 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -27,6 +30,7 @@ use Keyring\Sso\Providers\AppleProvider;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\User;
 use ParagonIE\ConstantTime\Base64UrlSafe;
+use Symfony\Component\HttpFoundation\Cookie as SymfonyCookie;
 
 const APPLE_SUBJECT = '001234.8f2b1c9e0d7a4b6c.0921';
 
@@ -39,42 +43,80 @@ beforeEach(function () {
     $this->user = taylor();
 });
 
-function bindingCookie(): string
+/**
+ * The binding cookies a response gave the browser, by name, as the browser
+ * holds them.
+ *
+ * @return array<string, string>
+ */
+function bindingCookies(TestResponse $response): array
 {
-    return app(CallbackBindings::class)->cookieName('apple');
+    return collect($response->headers->getCookies())
+        ->filter(fn (SymfonyCookie $cookie) => str_contains($cookie->getName(), CallbackBindings::COOKIE.'_') && ! $cookie->isCleared())
+        ->mapWithKeys(fn (SymfonyCookie $cookie) => [$cookie->getName() => $response->getCookie($cookie->getName())->getValue()])
+        ->all();
+}
+
+/**
+ * Cookies as the browser sends them back: encrypted, as the app gave them.
+ *
+ * @param  array<string, string>  $cookies
+ * @return array<string, string>
+ */
+function sentCookies(array $cookies): array
+{
+    return collect($cookies)->mapWithKeys(fn (string $value, string $name) => [
+        $name => encrypt(CookieValuePrefix::create($name, app('encrypter')->getKey()).$value, false),
+    ])->all();
 }
 
 /**
  * Click "Sign in with Apple": Apple's authorization URL, and the binding
  * cookie the browser was given.
  *
- * @return array{string, string}
+ * @return array{string, array<string, string>}
  */
-function startAtApple(string $route = 'keyring.sso.redirect'): array
+function startAtApple(): array
 {
-    $response = test()->get(route($route, 'apple'))->assertRedirect();
+    Cookie::flushQueuedCookies();
+    $response = test()->get(route('keyring.sso.redirect', 'apple'))->assertRedirect();
 
-    return [$response->headers->get('Location'), $response->getCookie(bindingCookie())?->getValue() ?? ''];
+    return [$response->headers->get('Location'), bindingCookies($response)];
 }
 
 /**
  * Apple posting back what approve() or deny() gave, from a browser holding
- * this binding cookie.
+ * these binding cookies and no others.
+ *
+ * @param  array<string, string>  $cookies
  */
-function postFromApple(string $callback, string $cookie): TestResponse
+function postFromApple(string $callback, array $cookies): TestResponse
 {
     parse_str((string) parse_url($callback, PHP_URL_QUERY), $fields);
+    Cookie::flushQueuedCookies();
 
-    return test()->withCookie(bindingCookie(), $cookie)->post(Str::before($callback, '?'), $fields);
+    return test()->call('POST', Str::before($callback, '?'), $fields, sentCookies($cookies));
 }
 
 /**
- * Follow the POST's 303 back to the callback, from a browser holding this
- * binding cookie.
+ * Follow the POST's 303 back to the callback, from a browser holding these
+ * binding cookies and no others.
+ *
+ * @param  array<string, string>  $cookies
  */
-function continueFromApple(TestResponse $post, string $cookie): TestResponse
+function continueFromApple(TestResponse $post, array $cookies, bool $json = false): TestResponse
 {
-    return test()->withCookie(bindingCookie(), $cookie)->get($post->assertStatus(303)->headers->get('Location'));
+    return resumeAt($post->assertStatus(303)->headers->get('Location'), $cookies, $json);
+}
+
+/**
+ * @param  array<string, string>  $cookies
+ */
+function resumeAt(string $url, array $cookies = [], bool $json = false): TestResponse
+{
+    Cookie::flushQueuedCookies();
+
+    return test()->call('GET', $url, [], sentCookies($cookies), [], $json ? ['HTTP_ACCEPT' => 'application/json'] : []);
 }
 
 /**
@@ -94,12 +136,14 @@ function signInAtApple(FakeIdentityProvider $apple): TestResponse
 function appleIdentity(FakeIdentityProvider $apple): Identity
 {
     $url = Keyring::sso()->start('apple', 'login', SSO_CALLBACK);
-    $cookie = Cookie::queued(bindingCookie())->getValue();
+    $state = authorizationQuery($url)['state'];
+    $name = app(CallbackBindings::class)->cookieName($state);
+    $cookie = Cookie::queued($name)->getValue();
     parse_str((string) parse_url($apple->approve($url), PHP_URL_QUERY), $fields);
 
-    $resume = Keyring::sso()->hold(Request::create(SSO_CALLBACK, 'POST', $fields, [bindingCookie() => $cookie]), 'apple');
+    $resume = Keyring::sso()->hold(Request::create(SSO_CALLBACK, 'POST', $fields, [$name => $cookie]), 'apple');
 
-    return Keyring::sso()->complete(Request::create($resume, 'GET', [], [bindingCookie() => $cookie]), 'apple');
+    return Keyring::sso()->complete(Request::create($resume, 'GET', [], [$name => $cookie]), 'apple');
 }
 
 function linkApple(User $user): Authenticator
@@ -126,9 +170,12 @@ describe('sending the user to Apple', function () {
     });
 
     it('gives the browser a cookie that only the callback is sent, from any site', function () {
-        $cookie = test()->get(route('keyring.sso.redirect', 'apple'))->getCookie(bindingCookie());
+        [$url, $cookies] = startAtApple();
+        $name = array_key_first($cookies);
+        $cookie = collect(test()->get(route('keyring.sso.redirect', 'apple'))->headers->getCookies())->firstWhere(fn (SymfonyCookie $cookie) => str_starts_with($cookie->getName(), 'sso_binding_'));
 
-        expect($cookie->getValue())->toHaveLength(43)
+        expect($name)->toBe('sso_binding_'.substr(hash('sha256', authorizationQuery($url)['state']), 0, 16))
+            ->and($cookies[$name])->toHaveLength(43)
             ->and($cookie->getSameSite())->toBe('none')
             ->and($cookie->isSecure())->toBeTrue()
             ->and($cookie->isHttpOnly())->toBeTrue()
@@ -140,7 +187,11 @@ describe('sending the user to Apple', function () {
     it('names the cookie with the prefix a page over plain http cannot set, on https', function () {
         config(['app.url' => 'https://app.test']);
 
-        expect(bindingCookie())->toBe('__Secure-keyring_sso_apple');
+        expect(app(CallbackBindings::class)->cookieName('state'))->toBe('__Secure-sso_binding_'.substr(hash('sha256', 'state'), 0, 16));
+
+        config(['keyring.sso.cookie' => 'post_binding']);
+
+        expect(app(CallbackBindings::class)->cookieName('state'))->toBe('__Secure-post_binding_'.substr(hash('sha256', 'state'), 0, 16));
     });
 
     it('gives no cookie for a provider that sends the user back with a get', function () {
@@ -197,7 +248,6 @@ describe('the form post', function () {
 
     it('takes the post without the session, so the browser keeps its own', function () {
         [$url, $cookie] = startAtApple();
-        Cookie::flushQueuedCookies();
 
         $post = postFromApple($this->apple->approve($url), $cookie);
 
@@ -218,14 +268,14 @@ describe('the form post', function () {
 
         $continued = continueFromApple(postFromApple($this->apple->approve($url), $cookie), $cookie);
 
-        expect($continued->getCookie(bindingCookie(), decrypt: false)->getExpiresTime())->toBeLessThan(now()->getTimestamp());
+        expect($continued->getCookie(array_key_first($cookie), decrypt: false)->getExpiresTime())->toBeLessThan(now()->getTimestamp());
     });
 
     it('refuses a post without the cookie the sign in was started with', function () {
         linkApple($this->user);
         [$url, $cookie] = startAtApple();
 
-        $post = postFromApple($this->apple->approve($url), '');
+        $post = postFromApple($this->apple->approve($url), []);
 
         expect($post->assertStatus(303)->headers->get('Location'))->toBe(route('keyring.sso.callback', 'apple'));
         continueFromApple($post, $cookie)
@@ -292,7 +342,7 @@ describe('the form post', function () {
         linkApple($this->user);
         [, $cookie] = startAtApple();
 
-        $this->withCookie(bindingCookie(), $cookie)->get(route('keyring.sso.callback', ['apple', 'resume' => $key]))->assertSessionHasErrors('email');
+        resumeAt(route('keyring.sso.callback', ['apple', 'resume' => $key]), $cookie)->assertSessionHasErrors('email');
 
         $this->assertGuest();
     })->with([
@@ -304,7 +354,7 @@ describe('the form post', function () {
         linkApple($this->user);
         [$url, $cookie] = startAtApple();
 
-        $this->withCookie(bindingCookie(), $cookie)->get($this->apple->approve($url))->assertSessionHasErrors('email');
+        resumeAt($this->apple->approve($url), $cookie)->assertSessionHasErrors('email');
 
         $this->assertGuest();
     });
@@ -345,6 +395,39 @@ describe('the form post', function () {
             ->assertSessionHasNoErrors();
     });
 
+    it('keeps the cookie to this host when the session cookie is shared with subdomains', function () {
+        config(['session.domain' => '.example.com']);
+        Cookie::flushQueuedCookies();
+
+        $cookie = collect($this->get(route('keyring.sso.redirect', 'apple'))->headers->getCookies())
+            ->first(fn (SymfonyCookie $cookie) => str_starts_with($cookie->getName(), 'sso_binding_'));
+
+        expect($cookie->getDomain())->toBeNull();
+    });
+
+    it('lets a browser have several sign ins at Apple going at once', function () {
+        linkApple($this->user);
+        [$first, $firstCookie] = startAtApple();
+        [, $secondCookie] = startAtApple();
+
+        // The second didn't take the first one's cookie's place.
+        expect(array_keys($firstCookie))->not->toBe(array_keys($secondCookie));
+        continueFromApple(postFromApple($this->apple->approve($first), $firstCookie), $firstCookie)->assertRedirect('/dashboard');
+
+        $this->assertAuthenticatedAs($this->user);
+    });
+
+    it('leaves the cookie alone on a callback without a key, and writes nothing for a key that holds nothing', function () {
+        [, $cookie] = startAtApple();
+        $key = str_repeat('b', 43);
+
+        $plain = resumeAt(route('keyring.sso.callback', 'apple'), $cookie);
+        resumeAt(route('keyring.sso.callback', ['apple', 'resume' => $key]), $cookie);
+
+        expect(collect($plain->headers->getCookies())->map->getName()->all())->not->toContain(array_key_first($cookie))
+            ->and(Cache::store(config('cache.limiter'))->has('keyring:sso:held:'.hash('sha256', $key).':claimed'))->toBeFalse();
+    });
+
     it('answers 404 for a provider that sends the user back with a get', function () {
         new FakeIdentityProvider()->register('fake');
 
@@ -369,12 +452,116 @@ describe('the form post', function () {
 
     it('links an account at Apple, through the post and back', function () {
         $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
-        $url = $this->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'apple', 'password' => 'password'])->assertOk()->json('enrollment.url');
-        $cookie = Cookie::queued(bindingCookie())?->getValue() ?? '';
+        Cookie::flushQueuedCookies();
+        $started = $this->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'apple', 'password' => 'password'])->assertOk();
+        $url = $started->json('enrollment.url');
+        $cookie = bindingCookies($started);
 
         continueFromApple(postFromApple($this->apple->approve($url), $cookie), $cookie)->assertSessionHas('status', 'authenticator-added');
 
         expect($this->user->authenticators()->where('factor', 'sso')->sole()->meta('issuer'))->toBe(AppleProvider::ISSUER);
+    });
+});
+
+describe('coming back to the callback after a detour', function () {
+    beforeEach(function () {
+        Route::get('/settings/danger', fn () => 'danger zone')->middleware(['web', 'auth', 'keyring.fresh:15m']);
+        Route::middleware(['web', 'auth'])->get('/settings/password', fn () => 'choose a new password');
+    });
+
+    /**
+     * Begin linking Apple as the signed-in user: the authorization URL, and
+     * the binding cookie the answer gave.
+     *
+     * @return array{string, array<string, string>}
+     */
+    function beginAppleLink(): array
+    {
+        Cookie::flushQueuedCookies();
+        $started = test()->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'apple', 'password' => 'password'])->assertOk();
+
+        return [$started->json('enrollment.url'), bindingCookies($started)];
+    }
+
+    it('finishes a link once the user has confirmed it\'s them, at the same url', function () {
+        config(['keyring.changes_middleware' => ['keyring.fresh:5m']]);
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+        [$url, $cookie] = beginAppleLink();
+        $this->travel(6)->minutes();
+        $post = postFromApple($this->apple->approve($url), $cookie);
+        $resume = $post->headers->get('Location');
+
+        continueFromApple($post, $cookie)->assertRedirect(route('keyring.confirm.challenge'));
+        expect($this->user->keyring->refresh()->of('sso'))->toBeEmpty();
+
+        $this->post(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertRedirect($resume);
+        resumeAt($resume)->assertSessionHas('status', 'authenticator-added');
+
+        expect($this->user->keyring->refresh()->of('sso'))->toHaveCount(1);
+    });
+
+    it('answers a frontend with a 423, and finishes the link when it comes back with the key', function () {
+        config(['keyring.changes_middleware' => ['keyring.fresh:5m']]);
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+        [$url, $cookie] = beginAppleLink();
+        $this->travel(6)->minutes();
+        $post = postFromApple($this->apple->approve($url), $cookie);
+
+        continueFromApple($post, $cookie, json: true)->assertStatus(423);
+
+        $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertOk();
+        resumeAt($post->headers->get('Location'), json: true)->assertOk()->assertJsonPath('status', 'authenticator-added');
+
+        // Done with, it's gone from the session too.
+        resumeAt($post->headers->get('Location'), json: true)->assertUnprocessable();
+        expect($this->user->keyring->refresh()->of('sso'))->toHaveCount(1);
+    });
+
+    it('confirms a step-up at Apple', function () {
+        config(['keyring.sso.providers.apple.freshness' => 'round_trip']);
+        linkApple($this->user);
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
+
+        $this->get('/settings/danger')->assertRedirect(route('keyring.confirm.challenge'));
+        $link = $this->getJson(route('keyring.confirm.challenge', 'sso'))->assertOk()->json('props.challenge.url');
+        Cookie::flushQueuedCookies();
+        $started = $this->get($link)->assertRedirect();
+
+        continueFromApple(postFromApple($this->apple->approve($started->headers->get('Location')), bindingCookies($started)), bindingCookies($started))
+            ->assertRedirect('http://localhost/settings/danger');
+        $this->get('/settings/danger')->assertOk();
+    });
+
+    it('lets a user held for a new password confirm at Apple', function () {
+        config(['keyring.sso.providers.apple.freshness' => 'round_trip', 'keyring.password_change_url' => '/settings/password']);
+        Route::middleware(['web', 'auth', 'keyring.fresh:15m'])->get('/settings/password', fn () => 'choose a new password');
+        $link = linkApple($this->user);
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
+        Keyring::requirePasswordChange($this->user);
+
+        $this->get('/settings/password')->assertRedirect(route('keyring.confirm.challenge'));
+        Cookie::flushQueuedCookies();
+        $started = $this->get(route('keyring.sso.confirm', ['authenticator' => $link->id]))->assertRedirect();
+
+        continueFromApple(postFromApple($this->apple->approve($started->headers->get('Location')), bindingCookies($started)), bindingCookies($started))
+            ->assertRedirect('http://localhost/settings/password');
+        $this->get('/settings/password')->assertOk();
+    });
+
+    it('signs in after a 429, at the same url', function () {
+        linkApple($this->user);
+        [$url, $cookie] = startAtApple();
+        $post = postFromApple($this->apple->approve($url), $cookie);
+
+        // Someone else at the address used up the limit meanwhile.
+        foreach (range(1, 60) as $ignored) {
+            RateLimiter::hit(md5('keyring-login-options127.0.0.1'));
+        }
+        continueFromApple($post, $cookie)->assertStatus(429);
+
+        RateLimiter::clear(md5('keyring-login-options127.0.0.1'));
+        resumeAt($post->headers->get('Location'))->assertRedirect('/dashboard');
+        $this->assertAuthenticatedAs($this->user);
     });
 });
 
@@ -404,6 +591,14 @@ describe('who Apple says signed in', function () {
         signInAtApple($this->apple->named('Tay', 'O'));
 
         Event::assertDispatched(ProviderIdentityAccepted::class, fn (ProviderIdentityAccepted $event) => $event->identity->name === 'Tay O');
+    });
+
+    it('takes an empty user as none', function () {
+        $this->apple->postsUser('{}');
+
+        $identity = appleIdentity($this->apple);
+
+        expect($identity->name)->toBeNull()->and($identity->claims)->not->toHaveKey('user');
     });
 
     it('takes a name with only one part, and none that is blank', function (array $name, ?string $expected) {

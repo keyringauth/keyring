@@ -204,14 +204,15 @@ it('takes Apple\'s post back at a sign-up callback of the app\'s own', function 
     });
 
     $url = Keyring::sso()->start('apple', 'sign-up', 'http://localhost/sign-up/apple/callback');
-    $cookie = Cookie::queued('keyring_sso_apple')->getValue();
+    $name = app(CallbackBindings::class)->cookieName(authorizationQuery($url)['state']);
+    $cookie = Cookie::queued($name)->getValue();
     parse_str((string) parse_url($apple->approve($url), PHP_URL_QUERY), $posted);
     Cookie::flushQueuedCookies();
 
-    $post = $this->withCookie('keyring_sso_apple', $cookie)->post('/sign-up/apple/callback', $posted)->assertStatus(303);
+    $post = $this->withCookie($name, $cookie)->post('/sign-up/apple/callback', $posted)->assertStatus(303);
 
     expect($post->headers->getCookies())->toBe([]);
-    $this->withCookie('keyring_sso_apple', $cookie)->get($post->headers->get('Location'))->assertOk()->assertSee('Taylor Otwell');
+    $this->withCookie($name, $cookie)->get($post->headers->get('Location'))->assertOk()->assertSee('Taylor Otwell');
 });
 
 it('signs up a Google Workspace account, and announces a method added while the sign up is fresh', function () {
@@ -464,10 +465,11 @@ it('signs in with the Apple config "More Identity Providers" gives', function ()
     $apple->register('apple', [...$config, 'client_id' => FakeIdentityProvider::CLIENT_ID, 'team_id' => FakeIdentityProvider::TEAM_ID, 'key_id' => FakeIdentityProvider::KEY_ID, 'private_key' => $apple->privateKey()]);
 
     $url = Keyring::sso()->start('apple', 'login', SSO_CALLBACK);
-    $cookie = Cookie::queued(app(CallbackBindings::class)->cookieName('apple'))->getValue();
+    $name = app(CallbackBindings::class)->cookieName(authorizationQuery($url)['state']);
+    $cookie = Cookie::queued($name)->getValue();
     parse_str((string) parse_url($apple->approve($url), PHP_URL_QUERY), $posted);
-    $resume = Keyring::sso()->hold(Request::create(SSO_CALLBACK, 'POST', $posted, ['keyring_sso_apple' => $cookie]), 'apple');
-    $identity = Keyring::sso()->complete(Request::create($resume, cookies: ['keyring_sso_apple' => $cookie]), 'apple');
+    $resume = Keyring::sso()->hold(Request::create(SSO_CALLBACK, 'POST', $posted, [$name => $cookie]), 'apple');
+    $identity = Keyring::sso()->complete(Request::create($resume, cookies: [$name => $cookie]), 'apple');
 
     expect($identity->issuer)->toBe('https://appleid.apple.com')
         ->and($identity->name)->toBe('Taylor Otwell')

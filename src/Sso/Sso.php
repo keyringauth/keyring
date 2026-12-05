@@ -230,7 +230,7 @@ class Sso
 
     protected function postsCallback(IdentityProvider $provider): bool
     {
-        return $provider instanceof OAuth2Provider && $provider->responseMode() === 'form_post';
+        return $provider instanceof OAuth2Provider && $provider->postsBack();
     }
 
     /**
@@ -255,10 +255,16 @@ class Sso
     /**
      * What the provider sent back to the callback: its query string, or for
      * one that posts back, what hold() took, for the one-time key the
-     * browser came back with, once. That's then the callback's query
-     * string, so a provider reads it as any other's. Nothing for a key that
-     * isn't this browser's, was used, or expired, or for a callback in the
-     * query string from a provider that only posts back.
+     * browser came back with (CallbackBindings::received()). That's then
+     * the callback's query string, with the key, so a provider reads it as
+     * any other's. Nothing but the key for one that isn't this browser's,
+     * was used, or expired, or for a callback in the query string from a
+     * provider that only posts back.
+     *
+     * Keyring's own, for its callback, its middleware and complete(): your
+     * routes call complete().
+     *
+     * @internal
      *
      * @return array<array-key, mixed>
      *
@@ -270,7 +276,12 @@ class Sso
             return $callback->query->all();
         }
 
-        $callback->query->replace(app(CallbackBindings::class)->redeem($callback, $provider) ?? []);
+        $key = $callback->query(CallbackBindings::KEY);
+
+        $callback->query->replace([
+            ...(app(CallbackBindings::class)->received($callback, $provider) ?? []),
+            ...(is_string($key) ? [CallbackBindings::KEY => $key] : []),
+        ]);
         $callback->attributes->set(self::RECEIVED, $provider);
 
         return $callback->query->all();
@@ -294,6 +305,10 @@ class Sso
 
         $state = $this->received($callback, $provider)['state'] ?? null;
         $request = is_string($state) && $state !== '' ? app(PendingAuthorizations::class)->pull($state) : null;
+
+        if ($this->postsCallback($identityProvider)) {
+            app(CallbackBindings::class)->forget($callback);
+        }
 
         if ($request === null) {
             throw SsoFailed::because(SsoFailure::InvalidState, 'The callback\'s state is missing, unknown, already used or expired.');
