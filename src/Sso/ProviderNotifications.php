@@ -34,7 +34,8 @@ use Throwable;
  * only way in, and logged as provider_unlinked: the account is gone, so
  * they come back through a password reset. Neither touches a link made,
  * or signed in with, after the event happened, which a late copy could
- * otherwise end. A user
+ * otherwise end: then only the sessions that started before the event
+ * end. A user
  * whose relay address stopped or started forwarding mail has that kept on
  * the link. Each dispatches ProviderNotified. A notification for an
  * account nobody linked does nothing.
@@ -121,11 +122,13 @@ class ProviderNotifications
             return;
         }
 
+        $user = $link->user();
+
         if ($notification->signsOut() && $this->predates($notification, $link)) {
+            $this->signOutEarlier($user, $notification);
+
             return;
         }
-
-        $user = $link->user();
 
         $link->getConnection()->transaction(function () use ($user, $link, $notification) {
             match (true) {
@@ -161,6 +164,24 @@ class ProviderNotifications
         $latest = max($link->created_at?->getTimestamp() ?? 0, $link->last_used_at?->getTimestamp() ?? 0);
 
         return $latest > 0 && $notification->happenedBefore($latest - OidcProvider::LEEWAY);
+    }
+
+    /**
+     * For a sign-out older than the link's latest sign in: end only the
+     * sessions that started before it happened, give or take
+     * OidcProvider::LEEWAY, which the provider's sign-out was about. The
+     * ones the user has signed in to since, the link and its new refresh
+     * token stay.
+     */
+    protected function signOutEarlier(Authenticatable $user, ProviderNotification $notification): void
+    {
+        // predates() only says yes to a notification that says when.
+        $before = ($notification->time ?? 0) - OidcProvider::LEEWAY;
+        $count = $this->sessions->because(SessionEndReason::ProviderSignedOut, fn () => $this->sessions->signOutStartedBefore($user, $before));
+
+        if ($count > 0) {
+            SessionsRevoked::dispatch($user, $count);
+        }
     }
 
     /**

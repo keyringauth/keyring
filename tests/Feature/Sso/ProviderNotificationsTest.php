@@ -13,6 +13,7 @@ use Keyring\Enums\Assurance;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\ProviderNotified;
 use Keyring\Events\RegisteredSessionEnded;
+use Keyring\Events\SessionsRevoked;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
@@ -43,11 +44,12 @@ function notifyFromApple(array $body): TestResponse
 }
 
 /**
- * A session of the user's in the registry, signed in an hour ago.
+ * A session of the user's in the registry, signed in an hour ago unless
+ * it says when.
  */
-function sessionOf(User $user, string $id = 'apple-session'): string
+function sessionOf(User $user, string $id = 'apple-session', ?int $signedInAt = null): string
 {
-    app(SessionRegistry::class)->save(new RegisteredSession($id, (string) $user->id, RegisteredSession::typeOf($user), 'web', null, Assurance::AAL1, null, null, now()->subHour()->getTimestamp(), now()->getTimestamp(), now()->addHour()->getTimestamp()));
+    app(SessionRegistry::class)->save(new RegisteredSession($id, (string) $user->id, RegisteredSession::typeOf($user), 'web', null, Assurance::AAL1, null, null, $signedInAt ?? now()->subHour()->getTimestamp(), now()->getTimestamp(), now()->addHour()->getTimestamp()));
 
     return $id;
 }
@@ -100,10 +102,11 @@ it('unlinks and signs out a user who deleted their Apple Account, without revoki
     'as Apple documents it' => 'account-deleted',
 ]);
 
-it('leaves a link made after the event alone, however late Apple sends it', function (string $type) {
+it('leaves a link made after the event alone, however late Apple sends it, and ends only the sessions from before it', function (string $type) {
     Event::fake([ProviderNotified::class]);
-    $session = sessionOf($this->user);
     $sent = now()->subMinutes(10);
+    $before = sessionOf($this->user, 'before-the-event');
+    $since = sessionOf($this->user, 'since-the-event', now()->subMinutes(5)->getTimestamp());
 
     notifyFromApple($this->apple->notification($type, ['event_time' => $sent->getTimestampMs()]))->assertOk();
     notifyFromApple($this->apple->notification($type, ['event_time' => $sent->getTimestamp()]))->assertOk();
@@ -111,9 +114,32 @@ it('leaves a link made after the event alone, however late Apple sends it', func
 
     expect($this->link->fresh())->not->toBeNull()
         ->and($this->link->fresh()->secret)->toBe('fake-refresh-kept')
-        ->and(app(SessionRegistry::class)->find($session)->revokedAt)->toBeNull();
+        ->and(app(SessionRegistry::class)->find($before)->revokedAt)->not->toBeNull()
+        ->and(app(SessionRegistry::class)->find($since)->revokedAt)->toBeNull();
     Event::assertNotDispatched(ProviderNotified::class);
 })->with([ProviderNotification::CONSENT_REVOKED, ProviderNotification::ACCOUNT_DELETED]);
+
+it('ends the sessions from before a late revocation, and keeps the one the user signed in with Apple to since and its token', function () {
+    Event::fake([ProviderNotified::class, SessionsRevoked::class, RegisteredSessionEnded::class]);
+    $this->link->forceFill(['created_at' => now()->subDay()])->save();
+    $revoked = now()->subMinutes(10);
+    $before = sessionOf($this->user, 'before-the-event');
+
+    // They stopped using Apple ten minutes ago, then signed in with it
+    // again, before Apple's notification of the first came.
+    signInAtApple($this->apple)->assertRedirect('/dashboard');
+    $since = app(SessionRegistry::class)->forUser($this->user)->firstWhere('id', '!=', $before)->id;
+    $token = $this->link->fresh()->secret;
+
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED, ['event_time' => $revoked->getTimestampMs()]))->assertOk();
+
+    expect(app(SessionRegistry::class)->find($before)->revokedAt)->not->toBeNull()
+        ->and(app(SessionRegistry::class)->find($since)->revokedAt)->toBeNull()
+        ->and($this->link->fresh()->secret)->toBe($token);
+    Event::assertDispatched(SessionsRevoked::class, fn (SessionsRevoked $event) => $event->count === 1);
+    Event::assertDispatched(RegisteredSessionEnded::class, fn (RegisteredSessionEnded $event) => $event->reason === SessionEndReason::ProviderSignedOut);
+    Event::assertNotDispatched(ProviderNotified::class);
+});
 
 it('keeps a user who signed in with Apple again since signed in, however late Apple sends the revocation', function () {
     Event::fake([ProviderNotified::class]);
@@ -123,7 +149,7 @@ it('keeps a user who signed in with Apple again since signed in, however late Ap
     // They stopped using Apple ten minutes ago, then signed in with it
     // again, before Apple's notification of the first came.
     signInAtApple($this->apple)->assertRedirect('/dashboard');
-    $session = sessionOf($this->user);
+    $session = sessionOf($this->user, signedInAt: now()->getTimestamp());
     $token = $this->link->fresh()->secret;
 
     notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED, ['event_time' => $revoked->getTimestampMs()]))->assertOk();
@@ -136,7 +162,7 @@ it('keeps a user who signed in with Apple again since signed in, however late Ap
 
 it('allows a minute of clock drift either side of the latest sign in with the link', function (int $before, bool $acts) {
     $this->link->forceFill(['created_at' => now()->subDay(), 'last_used_at' => now()->subMinutes(5)])->save();
-    $session = sessionOf($this->user);
+    $session = sessionOf($this->user, signedInAt: now()->subMinutes(5)->getTimestamp());
     $happened = now()->subMinutes(5)->getTimestamp() - $before;
 
     notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED, ['event_time' => $happened]))->assertOk();
