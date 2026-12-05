@@ -127,6 +127,14 @@ use Keyring\Facades\Keyring;
 Keyring::rememberLastLoginMethodWhen(fn (Request $request, User $user, string $method) => $request->cookie('consent') === 'all');
 ```
 
+A consent banner usually sets its cookie from JavaScript, and Laravel's `EncryptCookies` middleware gives `null` for a cookie it didn't encrypt, so the closure above would always say no, without an error. Leave the banner's cookie unencrypted in `bootstrap/app.php`, or ask a consent record you keep on the user instead:
+
+```php
+->withMiddleware(function (Middleware $middleware) {
+    $middleware->encryptCookies(except: ['consent']);
+})
+```
+
 When the closure gives anything but `true`, Keyring doesn't set the cookie, and takes back the one the browser has, so a user who withdraws consent loses it at their next sign in. A closure that throws is reported, and counts as `false`. The sign in itself goes ahead either way. Without a closure, Keyring sets the cookie for every sign in.
 
 To take it back straight away, such as when the user declines in your consent banner, see the next section.

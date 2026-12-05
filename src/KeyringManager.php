@@ -572,6 +572,9 @@ class KeyringManager
      *
      *     Keyring::rememberLastLoginMethodWhen(fn (Request $request) => $request->cookie('consent') === 'all');
      *
+     * A consent cookie set by the page's scripts reads as null unless it's
+     * listed in encryptCookies(except:).
+     *
      * @param  Closure(Request, Authenticatable&Model, string): bool  $callback
      */
     public function rememberLastLoginMethodWhen(Closure $callback): static
