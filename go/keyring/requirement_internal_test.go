@@ -64,3 +64,46 @@ func TestTheDefaultPolicyAsksForASecondFactorOnceTheUserHasOne(t *testing.T) {
 		t.Errorf("for a password and recovery codes the policy asks %+v", got)
 	}
 }
+
+// emailSignedIn is an emailed code that signed in (EmailCodesAsSignIn).
+var emailSignedIn = verification{Factor: "email-code", Categories: []string{address}, At: 1, SignsIn: true}
+
+func TestAnEmailSignInMeetsARequirementForOneFactorOfAnyKindAloneAndAddsNothingBesideAFactor(t *testing.T) {
+	if got := assuranceOf([]verification{emailSignedIn}); got != 1 {
+		t.Errorf("an email sign in alone is AAL%d", got)
+	}
+	if got := assuranceOf([]verification{emailSignedIn, totpProved}); got != 1 {
+		t.Errorf("an email sign in and an app are AAL%d", got)
+	}
+	if got := assuranceOf([]verification{emailSignedIn, passkeyProved}); got != 2 {
+		t.Errorf("an email sign in and a passkey are AAL%d", got)
+	}
+	// A requirement for a kind of factor isn't met by it.
+	if (requirement{Factors: 1, Categories: []string{knowledge}}).isMetBy([]verification{emailSignedIn}) {
+		t.Error("an email sign in proves knowledge")
+	}
+	// Without SignsIn, a proof of the address is no factor at all.
+	if aal1().isMetBy([]verification{{Factor: "email-code", Categories: []string{address}, At: 1}}) {
+		t.Error("an emailed code that's a step meets AAL1")
+	}
+}
+
+func TestAnEmailSignInProgressesARequirementOnlyWhereItWouldBeTheOneFactor(t *testing.T) {
+	if !aal1().wouldProgress(nil, emailSignedIn) {
+		t.Error("an email sign in doesn't progress AAL1 from nothing")
+	}
+	if aal1().wouldProgress([]verification{passwordProved}, emailSignedIn) {
+		t.Error("an email sign in progresses AAL1 the password met")
+	}
+	if aal2().wouldProgress([]verification{totpProved}, emailSignedIn) {
+		t.Error("an email sign in progresses AAL2 beside an app")
+	}
+}
+
+func TestAnEmailSignInIsNeverPlannedFor(t *testing.T) {
+	limited := aal2().limitedTo([]verification{emailSignedIn, totpProved})
+
+	if limited.Factors != 1 || !limited.isMetBy([]verification{totpProved}) {
+		t.Errorf("limited to an email sign in and an app, AAL2 is %+v", limited)
+	}
+}

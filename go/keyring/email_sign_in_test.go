@@ -2,13 +2,17 @@ package keyring_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
 	keyring "keyringauth.com/go"
@@ -202,14 +206,99 @@ func TestAnUnverifiedAccountWithAPasswordIsSentNoCode(t *testing.T) {
 
 func TestThePolicyStillAsksForASecondFactorAfterAnEmailSignIn(t *testing.T) {
 	client, fake := emailSigningIn(t)
-	id := createUser(t, client, "taylor@example.test")
-	addApp(t, client, id, appSecret, "sha1")
+	id := createUserWithoutPassword(t, client, "taylor@example.test", false)
+	addAppAgo(t, client, id, 30)
 	b := browser(client, "Browser 1")
 
 	askForCode(b, "taylor@example.test").AssertOK()
 	typeCode(b, latestCode(t, fake, "taylor@example.test")).AssertStatus(202).AssertJSONPath("page", "challenge")
 	b.GetJSON("/login/challenge").AssertJSONPath("props.factor", "totp")
 	answer(b, "totp", code(client, 0)).AssertOK().AssertJSONPath("status", "authenticated")
+
+	// The code is no factor: only the app counts.
+	if rows := sessionRows(t, client); len(rows) != 1 || rows[0].Assurance != 1 {
+		t.Fatalf("the session is %+v, want one at AAL1", rows)
+	}
+}
+
+func TestAnUnverifiedAccountWithAPasswordIsSentNoCodeWithRegistrationOff(t *testing.T) {
+	client, fake := emailSigningIn(t, func(cfg *keyring.Config) { cfg.Features.EmailVerification = true })
+	id := createUser(t, client, "taylor@example.test")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"email_verified_at": nil}); err != nil {
+		t.Fatal(err)
+	}
+
+	askForCode(browser(client, "Browser 1"), "taylor@example.test").AssertOK()
+
+	if codes := codesTo(fake, "taylor@example.test"); len(codes) != 0 {
+		t.Fatalf("%d codes were sent", len(codes))
+	}
+}
+
+func TestAnEmailSignInThatVerifiesTheAddressSignsOutWhoeverRegisteredIt(t *testing.T) {
+	client, fake := emailSigningInWith(t, quick(hidingRegistration, revealing, signingInByEmailToo).CreateUsersWith(noPasswordRegistrar{}))
+	registrant := browser(client, "Browser 1")
+	registrant.PostJSON("/register", map[string]any{"name": "Ada", "email": "ada@example.test"}).AssertOK().AssertJSONPath("status", "authenticated")
+	owner := browser(client, "Browser 2")
+
+	askForCode(owner, "ada@example.test").AssertOK()
+	typeCode(owner, latestCode(t, fake, "ada@example.test")).AssertOK()
+
+	if !signedIn(t, owner) {
+		t.Fatal("the owner isn't signed in")
+	}
+	ended := 0
+	for _, row := range sessionRows(t, client) {
+		if row.EndReason != nil && *row.EndReason == "revoked" {
+			ended++
+		}
+	}
+	if ended != 1 {
+		t.Fatalf("%d sessions ended as revoked, want the registrant's", ended)
+	}
+}
+
+func TestATypedCodeWithNoCodeOnRecordCountsAGuess(t *testing.T) {
+	client, fake := emailSigningIn(t, func(cfg *keyring.Config) { cfg.Factors.EmailCodes.ExpireAfter = time.Minute })
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	askForCode(b, "taylor@example.test").AssertOK()
+	sent := latestCode(t, fake, "taylor@example.test")
+	client.Travel(2 * time.Minute)
+
+	for range 5 {
+		typeCode(b, sent).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	}
+
+	typeCode(b, sent).AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
+}
+
+// aliasedUsers find an account by its address with any +tag on it, as an
+// application's own users might.
+type aliasedUsers struct {
+	auth.ModelUsers[user]
+}
+
+func (u aliasedUsers) FindForLogin(ctx context.Context, login string) (*user, error) {
+	name, domain, _ := strings.Cut(login, "@")
+	name, _, _ = strings.Cut(name, "+")
+
+	return u.ModelUsers.FindForLogin(ctx, name+"@"+domain)
+}
+
+func TestAnAccountIsSentItsCodesAtMostHoweverItsAddressIsTyped(t *testing.T) {
+	client, fake := emailSigningInWith(t, signingInByEmail(func(cfg *keyring.Config) { cfg.Limits.Codes = 2 }).FindUsersWith(aliasedUsers{}))
+	createUser(t, client, "taylor@example.test")
+
+	// Each address is asked once, under its own limit: the third, for the
+	// same account, is answered the same and sent nothing.
+	for _, typed := range []string{"taylor@example.test", "taylor+a@example.test", "taylor+b@example.test"} {
+		askForCode(browser(client, "Browser 1"), typed).AssertOK()
+	}
+
+	if codes := codesTo(fake, "taylor@example.test"); len(codes) != 2 {
+		t.Fatalf("%d codes were sent, want 2", len(codes))
+	}
 }
 
 func TestStartingAnotherSignInForgetsTheEmailSignIn(t *testing.T) {
@@ -273,4 +362,48 @@ func TestTheEmailSignInRoutesAreMissingUnlessEmailedCodesSignIn(t *testing.T) {
 // signingInByEmailToo has emailed codes sign users in.
 func signingInByEmailToo(cfg *keyring.Config) {
 	cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
+}
+
+func TestGuessesAreCappedAtAnAddressAndItsAccountAtWhatTheirCodesCouldTake(t *testing.T) {
+	k := signingInByEmail()
+	client := newApp(t, k, webRoutes(func(route *routing.Router) {
+		route.Post("/guess", func(r *web.Request) *web.Response {
+			var found *user
+			if r.URL.Query().Get("user") != "" {
+				var err error
+				if found, err = (auth.ModelUsers[user]{}).FindForLogin(r, "taylor@example.test"); err != nil {
+					return web.Fail(err)
+				}
+			}
+			over, err := keyring.GuessingSignInForTest(r, r.URL.Query().Get("address"), found)
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return web.JSON(map[string]bool{"over": over})
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	guess := func(address string, withUser bool) bool {
+		query := "/guess?address=" + address
+		if withUser {
+			query += "&user=1"
+		}
+
+		return client.PostJSON(query, map[string]any{}).AssertOK().JSON[map[string]bool]()["over"]
+	}
+
+	// Three codes of five guesses each.
+	for range 15 {
+		if guess("taylor@example.test", true) {
+			t.Fatal("refused before the cap")
+		}
+	}
+	if !guess("taylor@example.test", true) || !guess("alias@example.test", true) || guess("alias@example.test", false) {
+		t.Fatal("the cap isn't the address's and its account's")
+	}
+
+	b := browser(client, "Browser 1")
+	askForCode(b, "taylor@example.test").AssertOK()
+	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
 }

@@ -2,11 +2,14 @@ package keyring
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"go.laravel.com/crypt"
@@ -39,19 +42,49 @@ type emailSignIn struct {
 	// it, so asking again for the same address keeps it, and the guesses
 	// carry on.
 	ID string `json:"id"`
-	// User is the account the address found, or nil for none.
-	User  *int64 `json:"user"`
+	// User is the account the address found, its ID as JSON, or null for
+	// none, padded to emailSignInUserWidth, so the sign in is the same
+	// length with an account or without: a session the browser holds
+	// itself (the cookie driver) says nothing about which.
+	User  string `json:"user"`
 	Guard string `json:"guard"`
 	// Address is the address typed, normalised as a username is.
 	Address string `json:"address"`
 	// Credentials stand in for the user's password hash and address, as a
-	// pending sign in's do, so a change to either ends it.
-	Credentials *string `json:"credentials"`
+	// pending sign in's do, so a change to either ends it. For an address
+	// with no account, random ones no account has, of the same length.
+	Credentials string `json:"credentials"`
 	// CodeExpiresAt is when the code works until, decoy or real, in Unix
 	// seconds, for the login page to say.
 	CodeExpiresAt *int64 `json:"code_expires_at"`
 	// ExpiresAt is when the sign in ends, in Unix seconds.
 	ExpiresAt int64 `json:"expires_at"`
+}
+
+// emailSignInUserWidth is how wide the user's ID is kept, as padded JSON,
+// as the PHP package's EmailSignIns::USER_WIDTH: wider than any ID a users
+// table holds.
+const emailSignInUserWidth = 64
+
+// emailSignInUser is the user's ID as an email sign in keeps it: JSON,
+// padded with spaces, null for none.
+func emailSignInUser(id *int64) string {
+	encoded := "null"
+	if id != nil {
+		encoded = strconv.FormatInt(*id, 10)
+	}
+
+	return fmt.Sprintf("%-*s", emailSignInUserWidth, encoded)
+}
+
+// userID is the ID of the account the sign in is for, or false for none.
+func (s emailSignIn) userID() (int64, bool) {
+	var id *int64
+	if json.Unmarshal([]byte(strings.TrimSpace(s.User)), &id) != nil || id == nil {
+		return 0, false
+	}
+
+	return *id, true
 }
 
 // pendingEmailSignIn is the email sign in this browser asked a code for,
@@ -69,7 +102,7 @@ func (k *Keyring[U]) pendingEmailSignIn(r *web.Request) *emailSignIn {
 		return nil
 	}
 	var kept emailSignIn
-	if json.Unmarshal([]byte(decrypted), &kept) != nil || kept.ID == "" || kept.Guard != k.config.Guard || kept.ExpiresAt < unixNow(r) {
+	if json.Unmarshal([]byte(decrypted), &kept) != nil || kept.ID == "" || kept.User == "" || kept.Credentials == "" || kept.Guard != k.config.Guard || kept.ExpiresAt < unixNow(r) {
 		return nil
 	}
 
@@ -150,8 +183,19 @@ func (k *Keyring[U]) sendEmailSignInCode(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if err := k.sendingTo(r, address, found); err != nil {
+	// Only someone who may sign in by email is sent a code, or counted as
+	// an account.
+	if found != nil && !k.allowsSignInBy(r, found, true) {
+		found = nil
+	}
+	quiet, err := k.sendingTo(r, address, found)
+	if err != nil {
 		return web.Fail(err)
+	}
+	// The account has had all the codes it gets, however its address was
+	// typed: nothing more is sent, as for an address with no account.
+	if quiet {
+		found = nil
 	}
 
 	settings, _ := k.config.codeSettingsOf("email-code")
@@ -159,8 +203,10 @@ func (k *Keyring[U]) sendEmailSignInCode(r *web.Request) *web.Response {
 	codeExpires := now + seconds(settings.ttl)
 	started := emailSignIn{
 		ID:            str.Random(40),
+		User:          emailSignInUser(nil),
 		Guard:         k.config.Guard,
 		Address:       address,
+		Credentials:   randomCredentials(),
 		CodeExpiresAt: &codeExpires,
 		ExpiresAt:     now + seconds(k.config.PendingLogins),
 	}
@@ -168,14 +214,14 @@ func (k *Keyring[U]) sendEmailSignInCode(r *web.Request) *web.Response {
 		started.ID = pending.ID
 	}
 	if found != nil {
-		id, credentials := idOf(found), credentialsOf(found)
-		started.User, started.Credentials = &id, &credentials
+		id := idOf(found)
+		started.User, started.Credentials = emailSignInUser(&id), credentialsOf(found)
 	}
 
 	// Asking for a code is starting a sign in: one half done is over.
 	forgetPendingLogin(r)
 
-	if found != nil && k.allowsSignInBy(r, found, true) {
+	if found != nil {
 		code, issued, err := k.issueSignInCode(r, settings, started.ID)
 		if err != nil {
 			return web.Fail(err)
@@ -226,39 +272,114 @@ func (k *Keyring[U]) typedAddress(input map[string]any) (string, error) {
 
 // sendingTo counts a code about to be sent to the address, and refuses it
 // with a 429 on the username once it has been sent Limits.Codes in
-// Limits.CodesPer, as the PHP package's Throttle::sendingTo(). It's keyed
-// on the address typed, not its account, so it can't tell an address with
-// an account from one without, in two buckets: browsers that finished a
-// sign in to the address's account since its browsers were last forgotten,
-// and everyone else, so a stranger asking can't use up the owner's codes.
-func (k *Keyring[U]) sendingTo(r *web.Request, address string, found *U) error {
+// Limits.CodesPer, as the PHP package's Throttle::sendingSignIn(). It's
+// keyed on the address typed, not its account, so it can't tell an address
+// with an account from one without, in two buckets: browsers that finished
+// a sign in to the address's account since its browsers were last
+// forgotten, and everyone else, so a stranger asking can't use up the
+// owner's codes.
+//
+// The account the address found (found, when it may sign in by email) is
+// counted too, in the same buckets, as several ways of typing an address
+// may find one account. Over that it reports quiet: send nothing, as for
+// an address with no account, since a 429 there would say it has one.
+func (k *Keyring[U]) sendingTo(r *web.Request, address string, found *U) (quiet bool, err error) {
 	bucket := ""
+	var owner *account
 	if found != nil {
-		known, err := k.signedInBefore(r, accountOf(k.config, found))
+		account := accountOf(k.config, found)
+		owner = &account
+		known, err := k.signedInBefore(r, account)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if known {
 			bucket = "|known"
 		}
 	}
 
-	sum := sha1.Sum([]byte("email-code|address:" + address + bucket))
-	key := "keyring-send:" + hex.EncodeToString(sum[:])
+	key := sendKey("email-code|sign-in|" + address + bucket)
 	sent, err := hit(r, key, k.config.Limits.CodesPer)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if sent <= int64(k.config.Limits.Codes) {
-		return nil
+	if sent > int64(k.config.Limits.Codes) {
+		wait, err := availableIn(r, key)
+		if err != nil {
+			return false, err
+		}
+
+		return false, throttledOn(r, k.config.Username, ReasonThrottled, countdownMessage(wait))
+	}
+	if owner == nil {
+		return false, nil
 	}
 
-	wait, err := availableIn(r, key)
+	sent, err = hit(r, sendKey("email-code|sign-in-account|"+owner.key()+bucket), k.config.Limits.CodesPer)
+
+	return sent > int64(k.config.Limits.Codes), err
+}
+
+// guessingAt counts a guess at a code to sign in with, and reports whether
+// the address it was asked for, or the account that address finds, has had
+// too many, as the PHP package's Throttle::guessingSignIn(): as many as the
+// codes it may be sent in Limits.CodesPer could take, MaxGuesses each.
+// Counted whether or not there's an account, and answered as running out
+// of guesses either way, so it says nothing about which. Without it, each
+// of several ways of typing an address that find one account would bring
+// its own codes' guesses. Browsers that signed in to the account before
+// count apart, as for sending, so guessing elsewhere can't lock the owner
+// out.
+func (k *Keyring[U]) guessingAt(r *web.Request, pending *emailSignIn, settings codeSettings) (bool, error) {
+	user, err := k.pendingUser(r, pending)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	return throttledOn(r, k.config.Username, ReasonThrottled, countdownMessage(wait))
+	bucket := ""
+	counted := []string{settings.key + "|sign-in|" + pending.Address}
+	if user != nil {
+		owner := accountOf(k.config, user)
+		known, err := k.signedInBefore(r, owner)
+		if err != nil {
+			return false, err
+		}
+		if known {
+			bucket = "|known"
+		}
+		counted = append(counted, settings.key+"|sign-in-account|"+owner.key())
+	}
+
+	cap := int64(k.config.Limits.Codes) * int64(settings.maxGuesses)
+	over := false
+	for _, key := range counted {
+		sum := sha1.Sum([]byte(key + bucket))
+		guesses, err := hit(r, "keyring-guess:"+hex.EncodeToString(sum[:]), k.config.Limits.CodesPer)
+		if err != nil {
+			return false, err
+		}
+		over = over || guesses > cap
+	}
+
+	return over, nil
+}
+
+// randomCredentials stand in for an account's credentials in an email sign
+// in for an address with no account: 64 hex characters, as credentialsOf
+// gives, that no account has.
+func randomCredentials() string {
+	random := make([]byte, 32)
+	_, _ = rand.Read(random)
+
+	return hex.EncodeToString(random)
+}
+
+// sendKey is where a sending limit counts, as the PHP package's
+// keyring-send: keys.
+func sendKey(counted string) string {
+	sum := sha1.Sum([]byte(counted))
+
+	return "keyring-send:" + hex.EncodeToString(sum[:])
 }
 
 // issueSignInCode makes a code for the email sign in and keeps it in place
@@ -328,7 +449,16 @@ func (k *Keyring[U]) signInWithEmailCode(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if guesses >= int64(settings.maxGuesses) {
+	// Out of guesses, with an account or without: only asking again, for a
+	// new sign in, goes on from here. The address, and its account, have a
+	// cap of their own across sign ins and browsers.
+	over := guesses >= int64(settings.maxGuesses)
+	if !over {
+		if over, err = k.guessingAt(r, pending, settings); err != nil {
+			return web.Fail(err)
+		}
+	}
+	if over {
 		forgetEmailSignIn(r)
 
 		return k.startAgainAtLogin(r, ReasonTooManyCodes, tooManyCodesMessage)
@@ -401,8 +531,13 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 			if err != nil {
 				return false, err
 			}
+			// With no code on record (it expired, or the store lost it), a
+			// guess still counts, as it does for an address with no
+			// account, so running out of guesses looks the same.
 			if !sent.sentFor(key) {
-				sent = nil
+				_, err := guessed(r, codes, pending.ExpiresAt-unixNow(r))
+
+				return false, err
 			}
 			if right, _, err = checkCode(r, codes, sent, stringField(input, "code"), pending.ExpiresAt-unixNow(r), settings); err != nil {
 				return false, err
@@ -414,10 +549,18 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 		}
 
 		// Used up, so the sign in is over, and the address it went to is
-		// proven.
+		// proven. Whoever registered the address may still be signed in:
+		// their sessions end now it's the owner's. This sign in isn't
+		// registered yet, so it isn't among them.
 		forgetEmailSignIn(r)
 		if k.config.Features.EmailVerification && !emailVerified(user) {
-			if err := k.markVerified(r, user); err != nil {
+			if err := k.recordVerified(r, user); err != nil {
+				return false, err
+			}
+			if _, err := k.signOutEverywhere(r, user, "", reasonRevoked); err != nil {
+				return false, err
+			}
+			if err := event.Dispatch(r, Verified[U]{User: user}); err != nil {
 				return false, err
 			}
 		}
@@ -493,17 +636,27 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 // code was asked for, and they may sign in by email. Anyone else is
 // nobody.
 func (k *Keyring[U]) identifyEmailSignIn(r *web.Request, pending *emailSignIn) (*U, error) {
-	if pending.User == nil || pending.Credentials == nil {
+	user, err := k.pendingUser(r, pending)
+	if err != nil || user == nil || !k.allowsSignInBy(r, user, true) {
+		return nil, err
+	}
+
+	return user, nil
+}
+
+// pendingUser is the account the email sign in was asked for, while it's
+// still there with the password and address it had when the code was
+// sent, as the PHP package's EmailSignIns::user(), or nil.
+func (k *Keyring[U]) pendingUser(r *web.Request, pending *emailSignIn) (*U, error) {
+	id, ok := pending.userID()
+	if !ok {
 		return nil, nil
 	}
-	user, err := k.users.Find(r, strconv.FormatInt(*pending.User, 10))
+	user, err := k.users.Find(r, strconv.FormatInt(id, 10))
 	if err != nil || user == nil {
 		return nil, err
 	}
-	if subtle.ConstantTimeCompare([]byte(*pending.Credentials), []byte(credentialsOf(user))) != 1 {
-		return nil, nil
-	}
-	if !k.allowsSignInBy(r, user, true) {
+	if subtle.ConstantTimeCompare([]byte(pending.Credentials), []byte(credentialsOf(user))) != 1 {
 		return nil, nil
 	}
 

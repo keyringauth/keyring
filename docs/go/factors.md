@@ -184,15 +184,16 @@ cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
 
 It sets `EmailCodes.SignIn`. Every user then has an emailed code, going to the address their account has. Nobody adds or removes it: `POST /user/authenticators/email-code` is a `404`, it isn't among `SignInMethods`' authenticators or enrollable factors, and rows added while emailed codes were a step count for nothing. The user types their address, asks for a code and types it (see [Signing In With an Emailed Code](sign-in-flow.md#signing-in-with-an-emailed-code)). The confirm page offers it too, for a [fresh verification](step-up.md#fresh-verification).
 
-It counts as `keyring.Knowledge`, as the password and a link to an identity provider do, not `keyring.Address`. Whoever reads the inbox could reset the password and pass the same checks, so a code is no weaker than a password and a reset. So:
+It's still `keyring.Address`, never a factor. A requirement for one factor of any kind, such as AAL1, takes a code that signs in as that one factor: it stands in for the password, since whoever reads the inbox could reset that and pass the same checks. Beside a factor it adds nothing. So:
 
-- Signing in with a code alone is AAL1, and Keyring calls it that. A policy can still ask for a second factor after it, such as `keyring.AAL2.Requirement().IfEnrolled()`, the default, for a user with an authenticator app. The code and the app then reach AAL2, as the password and the app would.
-- It's never a second factor, never backed up by recovery codes, and always [established](authenticators.md#established-authenticators).
+- Signing in with a code alone is AAL1, and Keyring calls it that. A policy can still ask for a second factor after it, such as `keyring.AAL2.Requirement().IfEnrolled()`, the default, for a user with an authenticator app.
+- Beside a second factor, only that factor counts. A code and an authenticator app are still AAL1. A code and a passkey that verified the user are AAL2, through the passkey alone. For two factors, offer passkeys, or a password and an authenticator app.
+- It's never a second factor, never backed up by recovery codes, and always [established](authenticators.md#established-authenticators). A policy limited to what a user can prove never plans on it.
 - Every user can sign in with it, so removing a password or a passkey never fails `last_factor` for want of a way in. The policy still applies.
 
-NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1). The case for it here is that the inbox can already reset the password. With [password resets](protected-changes.md#resetting-the-password) off, it's a new way in, which an app turning it on accepts.
+NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), which is why it's never a factor. The case for it as a way in at AAL1 is that the inbox can already reset the password. With [password resets](protected-changes.md#resetting-the-password) off, it's a new way in, which an app turning it on accepts.
 
-A code only lets in an account whose address isn't verified, where registration hides who has an account, when the account has no password: that's a [sign-up without one](sign-in-flow.md#registering-without-a-password), and the code verifies the address. An unverified account with a password is kept out of email sign-in as of any other, since whoever registered it chose that password.
+A code lets in an account whose address isn't verified only when the account has no password stored: that's a [sign-up without one](sign-in-flow.md#registering-without-a-password), and the code verifies the address. An unverified account with any password stored, one `AllowPasswordsWhen` lets it have or not, is never sent a code or signed in by email, whatever registration does, since whoever registered it chose that password. When a code verifies an address, every session of the account ends (`revoked`), so whoever registered it doesn't stay signed in.
 
 ### Recovery Codes
 
@@ -375,7 +376,7 @@ Not available: there are no Eloquent models, so there's no `useAuthenticatorMode
 |---|---|---|---|---|---|
 | `password` | `Factors.Password` | knowledge | yes | no | 40 |
 | `totp` | `Factors.Totp*` | possession | no | yes | 60 |
-| `email-code` | `Factors.EmailCodes`, with `.WithLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor), or knowledge with `EmailCodesAsSignIn()` | only with `EmailCodesAsSignIn()` | yes, one, unless it signs in: then every user has one | 30 |
+| `email-code` | `Factors.EmailCodes`, with `.WithLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor; with `EmailCodesAsSignIn()`, one factor alone, AAL1) | only with `EmailCodesAsSignIn()` | yes, one, unless it signs in: then every user has one | 30 |
 | `recovery` | `Factors.RecoveryCodes` | possession | no | yes, one set | 0 |
 | `passkey` | `Factors.Passkeys` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `sso` | `Factors.SingleSignOn` | knowledge | yes, from the provider's callback | yes, one per linked account | 30 |

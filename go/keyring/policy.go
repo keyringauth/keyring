@@ -211,10 +211,14 @@ type Verification struct {
 	// Keyring counts toward nothing.
 	ProviderAMR []string
 	ProviderACR string
+	// SignsIn is whether it signs in without being a factor: an emailed
+	// code while emailed codes sign in. A requirement for one factor of any
+	// kind takes it as that one, and it adds nothing beside a factor.
+	SignsIn bool
 }
 
 func verificationOf(v verification) Verification {
-	public := Verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested}
+	public := Verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested, SignsIn: v.SignsIn}
 	if v.Authenticator != nil {
 		public.AuthenticatorID = *v.Authenticator
 	}
@@ -237,7 +241,7 @@ func verificationOf(v verification) Verification {
 }
 
 func (v Verification) internal() verification {
-	kept := verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested}
+	kept := verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested, SignsIn: v.SignsIn}
 	if v.AuthenticatorID != "" {
 		id := v.AuthenticatorID
 		kept.Authenticator = &id

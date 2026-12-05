@@ -462,3 +462,18 @@ func SaveDetourForTest[U any](r *web.Request, user *U, url string) {
 func RevokeOthersForTest[U any](ctx context.Context, user *U, except string) (int, error) {
 	return revokeOthers(ctx, accountOf(From[U](ctx).config, user), except, reasonRevoked, unixNow(ctx))
 }
+
+// GuessingSignInForTest counts a guess at a code to sign in with for the
+// address, and the user when there's one, as POST /login/email-code counts
+// it, and reports whether either has had too many.
+func GuessingSignInForTest[U any](r *web.Request, address string, user *U) (bool, error) {
+	k := From[U](r)
+	settings, _ := k.config.codeSettingsOf("email-code")
+	pending := emailSignIn{Address: address, User: emailSignInUser(nil), Credentials: randomCredentials()}
+	if user != nil {
+		id := idOf(user)
+		pending.User, pending.Credentials = emailSignInUser(&id), credentialsOf(user)
+	}
+
+	return k.guessingAt(r, &pending, settings)
+}

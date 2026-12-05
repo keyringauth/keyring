@@ -147,12 +147,14 @@ func EmailCodesAsExtraStep() *EmailCodes {
 // removes it: it's every user's, and goes to the address their account
 // has.
 //
-// Whoever reads the inbox could reset the password and pass the same
-// checks, so a code stands in for the password: it counts as something
-// the user knows, and signing in with it alone is AAL1. NIST SP 800-63B-4
-// doesn't take email as an authenticator at any level (Sec. 3.1.3.1); with
-// password resets off it's a new way in, which an application turning it
-// on accepts. A policy can still ask for a second factor after it.
+// NIST SP 800-63B-4 doesn't take email as an authenticator at any level
+// (Sec. 3.1.3.1), so a code is never a factor: it proves the address.
+// Alone it's AAL1, standing in for the password the inbox could reset
+// anyway; beside a second factor only that factor counts, so a code and an
+// authenticator app are still AAL1, and a code and a passkey that verified
+// the user are AAL2 through the passkey. With password resets off it's a
+// new way in, which an application turning it on accepts. A policy can
+// still ask for a second factor after it.
 //
 //	cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
 func EmailCodesAsSignIn() *EmailCodes {
@@ -333,21 +335,16 @@ func (f CodeFactor[U]) settings() codeSettings {
 }
 
 // emailCodeSettings are emailed codes' settings: a step that proves the
-// address, one per user, called Email, or, signing users in, something they
-// know, as the password is.
+// address, one per user, called Email. Signing users in, it's still proof
+// of the address and never a factor (verification.SignsIn).
 func emailCodeSettings(email EmailCodes) codeSettings {
-	categories := []string{address}
-	if email.SignIn {
-		categories = []string{knowledge}
-	}
-
 	return codeSettings{
 		key:         "email-code",
 		defaultName: "Email",
 		length:      email.Length,
 		ttl:         email.ExpireAfter,
 		maxGuesses:  email.MaxGuesses,
-		categories:  categories,
+		categories:  []string{address},
 		multiple:    false,
 	}
 }
@@ -834,7 +831,10 @@ func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, c
 		return nil
 	}
 
-	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link, SigningIn: signingIn}
+	message := VerificationCode{
+		Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link, SigningIn: signingIn,
+		WithoutPassword: !k.hasPassword(ctx, user),
+	}
 	var mailable mail.Mailable = message
 	if build := k.config.Factors.EmailCodes.Mail; build != nil {
 		var err error
@@ -1135,6 +1135,9 @@ type VerificationCode struct {
 	// ([EmailCodesAsSignIn]), which anyone can ask for with the address:
 	// one nobody asked for says nothing about the password.
 	SigningIn bool
+	// WithoutPassword is whether the user has no password to change, so
+	// they're told to sign out of their other sessions instead.
+	WithoutPassword bool
 }
 
 // String hides the code and the link, so they never reach a log.
@@ -1157,10 +1160,12 @@ func (c VerificationCode) GoString() string {
 func (c VerificationCode) Build() mail.Message {
 	notYou := "If you didn't try to sign in, someone may know your password. Please change it."
 	switch {
-	case c.Enrolling:
-		notYou = "If you didn't ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password."
 	case c.SigningIn:
 		notYou = "If you didn't try to sign in, you can ignore this email. Nobody can sign in without this code."
+	case c.WithoutPassword:
+		notYou = "If you didn't ask for this code, someone may be signed in to your account. Please sign out of your other sessions and check your sign-in methods."
+	case c.Enrolling:
+		notYou = "If you didn't ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password."
 	}
 	first := "Your verification code is " + c.Code
 	expires := "It expires in " + strconv.Itoa(c.Minutes) + " minutes."
