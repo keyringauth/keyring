@@ -1080,13 +1080,11 @@ mod tests {
     /// Requests on connections of their own, which commit as they would in
     /// production.
     fn shared() -> Application {
-        // The migrations are the ones the provider adds, loaded again here.
-        #[allow(clippy::duplicate_mod)]
         let app = crate::test_support::shared(
             Application::configure()
                 .for_testing(env!("CARGO_MANIFEST_DIR"))
                 .with_env("APP_URL", "http://localhost")
-                .with_migrations(db::migrations!("database/migrations")),
+                .with_migrations(crate::provider::migrations()),
         );
         app.freeze_second();
         app

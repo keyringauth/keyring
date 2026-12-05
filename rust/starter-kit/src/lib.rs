@@ -55,6 +55,8 @@ pub fn policy(_user: &User, attempt: &Attempt) -> Requirement {
     Requirement::aal2().if_enrolled()
 }
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 /// The application, configured.
 pub fn app() -> ApplicationBuilder {
     configure(Application::configure())
@@ -113,7 +115,7 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
             // for a user type that derives `MustVerifyEmail`.
             laravel_keyring::http::verification_page::<User>(auth);
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_middleware(|middleware, config| {
             let require_second_factor = config.section::<StarterKit>().require_second_factor;
 

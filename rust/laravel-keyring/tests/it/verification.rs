@@ -3,13 +3,6 @@
 //! isn't verified, which the contract apps' hidden registration never lets
 //! sign in, and a link signed the way Laravel signs one.
 
-// The support module's migrations, for an application of this file's own
-// user type, which the support module's application can't take.
-#![allow(
-    clippy::duplicate_mod,
-    reason = "the users table both applications share"
-)]
-
 use crate::support;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -147,7 +140,7 @@ fn members_with(verified_before_sign_in: bool) -> Application {
             auth.session::<Members>();
             laravel_keyring::http::verification_page::<Member>(auth);
         })
-        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .with_migrations(support::migrations())
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/members/sign-in-as", sign_in_as);
@@ -436,7 +429,7 @@ fn members_changing_emails() -> Application {
                 route.get("/verify-email/{id}/{hash}", own_verification_page);
             });
         })
-        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .with_migrations(support::migrations())
         .refresh_database()
         .create()
 }
@@ -525,7 +518,7 @@ fn own_member_emails() -> Application {
             auth.session::<Members>();
             laravel_keyring::http::verification_page::<Member>(auth);
         })
-        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .with_migrations(support::migrations())
         .refresh_database()
         .create();
     app.freeze_second();
@@ -641,7 +634,7 @@ fn impersonating_members() -> Application {
             auth.session::<Members>();
             laravel_keyring::http::verification_page::<Member>(auth);
         })
-        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .with_migrations(support::migrations())
         .refresh_database()
         .create();
     app.freeze_second();

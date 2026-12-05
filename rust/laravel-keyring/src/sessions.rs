@@ -1980,12 +1980,10 @@ mod tests {
         pause.resume.notified().await;
     }
 
-    // The migrations are the ones the provider adds, loaded again here.
-    #[allow(clippy::duplicate_mod)]
     fn configure() -> laravel::foundation::ApplicationBuilder {
         Application::configure()
             .for_testing(env!("CARGO_MANIFEST_DIR"))
-            .with_migrations(db::migrations!("database/migrations"))
+            .with_migrations(crate::provider::migrations())
     }
 
     fn app() -> Application {

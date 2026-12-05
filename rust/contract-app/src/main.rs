@@ -63,6 +63,8 @@ async fn settings_security() -> laravel::http::Json<serde_json::Value> {
     laravel::http::Json(serde_json::json!({ "page": "settings.security" }))
 }
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 fn main() -> ExitCode {
     let mut env = vec![
         // Bound to this machine alone, whatever the environment says.
@@ -231,7 +233,7 @@ fn main() -> ExitCode {
             // for a user type that derives `MustVerifyEmail`.
             laravel_keyring::http::verification_page::<User>(auth);
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_middleware(|middleware, _| {
             middleware.prepend(MoveClock::default());
             // Inertia, as the PHP app has it, so an Inertia visit gets
