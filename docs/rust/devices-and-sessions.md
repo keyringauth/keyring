@@ -77,6 +77,32 @@ config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Ar
 
 A locator of your own implements `LocatesIps`, whose `locate()` gives a request's `country`, `region`, `city`, `latitude` and `longitude` as far as it knows them. It's asked once per request, so it may call an API. An error is reported, and the location is unknown for that request. A sign in keeps where the request was on its device, which `GET /user/devices` lists and `description` names ("near London"). The PHP package's `Location::of()` isn't public: a [risk signal](risk.md#writing-a-signal) reads the location with `Assessment::location()`.
 
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your application knows where requests come from in production but not on your own machine. `location::FakeLocator` places every request wherever you say, as the PHP package's `Keyring\Testing\FakeLocator`. Put it in `devices.locator`, and only in the local environment:
+
+```rust
+use std::sync::Arc;
+use laravel_keyring::location::FakeLocator;
+
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"
+if config.app.env.is_local() {
+    if let Ok(locations) = std::env::var("KEYRING_FAKE_LOCATIONS") {
+        let locator = FakeLocator::from_string(&locations).expect("KEYRING_FAKE_LOCATIONS");
+        config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Arc::new(locator.randomly()));
+    }
+}
+```
+
+The value is read as the application boots, so a mistake in it, such as `county=GB`, stops it with an `InvalidFakeLocation` that says what's wrong.
+
+`from_string` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, is refused. With one location, every request is there. With several, it takes them in turn, one for each request Keyring locates, or `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`.
+
+> [!WARNING]
+> Never use `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, in the `production` environment it locates nothing and fails with `FakeLocatorInProduction`, which is reported, so every location is unknown.
+
+For tests, see [Locations](testing.md#locations) in Testing.
+
 ### Device Names
 
 `devices.describe_using()` names a browser from its user agent your own way, as `Keyring::describeDevicesUsing()`, wherever Keyring names one (a device, the sessions list, the security log, the security emails and `SessionFingerprintChanged`):

@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -240,4 +243,138 @@ func must[T any](value T, err error) T {
 	}
 
 	return value
+}
+
+// located is where the locator places a request to the test's app.
+func located(t *testing.T, client *laraveltest.Client, locator keyring.LocatesIPs) keyring.Location {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/", nil).WithContext(client.Context())
+	location, err := locator.Locate(&web.Request{Request: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return location
+}
+
+// mustFakeLocator is the locator made, failing the test on an error.
+func mustFakeLocator(t *testing.T) func(*keyring.FakeLocator, error) *keyring.FakeLocator {
+	return func(locator *keyring.FakeLocator, err error) *keyring.FakeLocator {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return locator
+	}
+}
+
+func TestAFakeLocatorPlacesEveryRequestWhereItSaysInTurnOrAtRandom(t *testing.T) {
+	client := newApp(t, quick())
+	leeds := keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}, {Key: "latitude", Value: 53.8}, {Key: "longitude", Value: -1.55}}
+	brazil := keyring.Location{{Key: "country", Value: "BR"}}
+
+	one := mustFakeLocator(t)(keyring.NewFakeLocator(leeds))
+	several := mustFakeLocator(t)(keyring.NewFakeLocator(leeds, brazil))
+	random := mustFakeLocator(t)(keyring.NewFakeLocator(leeds, brazil)).Randomly()
+
+	if got := []keyring.Location{located(t, client, one), located(t, client, one)}; !reflect.DeepEqual(got, []keyring.Location{leeds, leeds}) {
+		t.Errorf("one: %+v", got)
+	}
+	if got := []keyring.Location{located(t, client, several), located(t, client, several), located(t, client, several)}; !reflect.DeepEqual(got, []keyring.Location{leeds, brazil, leeds}) {
+		t.Errorf("several: %+v", got)
+	}
+	countries := map[any]bool{}
+	for range 64 {
+		country, _ := located(t, client, random).Get("country")
+		countries[country] = true
+	}
+	if len(countries) != 2 || !countries["GB"] || !countries["BR"] {
+		t.Errorf("random: %v", countries)
+	}
+}
+
+func TestAFakeLocatorReadsItsLocationsFromText(t *testing.T) {
+	client := newApp(t, quick())
+
+	locator := mustFakeLocator(t)(keyring.FakeLocatorFromString(" city = Leeds , country=GB, latitude=53.8,longitude=-1.55 ;; country=BR; "))
+	if got := located(t, client, locator); !reflect.DeepEqual(got, keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}, {Key: "latitude", Value: 53.8}, {Key: "longitude", Value: -1.55}}) {
+		t.Errorf("%+v", got)
+	}
+
+	locator = mustFakeLocator(t)(keyring.FakeLocatorFromString("country=GB;region=Bahia,country=BR"))
+	located(t, client, locator)
+	if got := located(t, client, locator); !reflect.DeepEqual(got, keyring.Location{{Key: "region", Value: "Bahia"}, {Key: "country", Value: "BR"}}) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestAFakeLocatorSaysWhatIsWrongWithItsLocations(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		make    func() (*keyring.FakeLocator, error)
+		message string
+	}{
+		{"none", func() (*keyring.FakeLocator, error) { return keyring.NewFakeLocator() }, "needs at least one location"},
+		{"nothing in the text", func() (*keyring.FakeLocator, error) { return keyring.FakeLocatorFromString(" ; ") }, "needs at least one location"},
+		{"no country", func() (*keyring.FakeLocator, error) {
+			return keyring.NewFakeLocator(keyring.Location{{Key: "city", Value: "Leeds"}})
+		}, "needs a country"},
+		{"an empty country", func() (*keyring.FakeLocator, error) { return keyring.FakeLocatorFromString("city=Leeds,country") }, "needs a country"},
+		{"an unknown field", func() (*keyring.FakeLocator, error) { return keyring.FakeLocatorFromString("country=GB,town=Leeds") }, "can't have town. It takes: city, region, country, latitude, longitude"},
+		{"a coordinate that isn't a number", func() (*keyring.FakeLocator, error) {
+			return keyring.FakeLocatorFromString("country=GB,latitude=north,longitude=0")
+		}, "latitude must be a number, not [north]"},
+		{"a field twice", func() (*keyring.FakeLocator, error) { return keyring.FakeLocatorFromString("country=GB,country=BR") }, "has country twice, in [country=GB,country=BR]. Separate locations with a semicolon"},
+		{"a latitude alone", func() (*keyring.FakeLocator, error) { return keyring.FakeLocatorFromString("country=GB,latitude=53.8") }, "needs both a latitude and a longitude, or neither"},
+		{"a longitude alone", func() (*keyring.FakeLocator, error) {
+			return keyring.NewFakeLocator(keyring.Location{{Key: "country", Value: "GB"}, {Key: "longitude", Value: -1.55}})
+		}, "needs both a latitude and a longitude, or neither"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := c.make()
+			if !errors.Is(err, keyring.ErrInvalidFakeLocation) || !strings.Contains(err.Error(), c.message) {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+}
+
+// fakeLocations has Keyring place sign ins in Leeds, then in São Paulo.
+func fakeLocations(t *testing.T) func(cfg *keyring.Config) {
+	locator := mustFakeLocator(t)(keyring.FakeLocatorFromString("city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"))
+
+	return func(cfg *keyring.Config) { cfg.Devices.Locator = locator }
+}
+
+func TestAFakeLocatorPlacesEachLocatedRequestInTurn(t *testing.T) {
+	seen := &seenRisks{}
+	client := newApp(t, quick(withDevices, fakeLocations(t)).RiskSignals(keyring.NewCountry{}, keyring.ImpossibleTravel{}).RespondToRisk(seen.respond))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.description", "Unknown device near Leeds")
+
+	// Signing out isn't located, so the next sign in is in Brazil.
+	b.PostJSON("/logout", nil).AssertNoContent()
+	client.Travel(2 * time.Hour)
+	signIn(b, "taylor@example.test", password).AssertStatus(422)
+	if got := seen.reasons(); len(got) == 0 || got[0] != "Signing in from a new country (BR)." {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestAFakeLocatorInProductionIsReportedAndPlacesNothing(t *testing.T) {
+	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
+		cfg.Devices.Locator = mustFakeLocator(t)(keyring.NewFakeLocator(keyring.Location{{Key: "country", Value: "GB"}}))
+	}), laraveltest.Env(map[string]string{"APP_ENV": "production", "APP_URL": "http://example.com"}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
+	client.AssertReported(keyring.ErrFakeLocatorInProduction)
 }
