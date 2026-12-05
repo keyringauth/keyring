@@ -358,7 +358,7 @@ See [Differences From PHP](differences.md#single-sign-on).
 
 ## Testing
 
-`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel for Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests.
+`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel for Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests. `keyringtest.AppleIdentityProvider()` is Apple: its token endpoint only takes a client secret signed with its `PrivateKey()`, `Named` sets the name it posts on a user's first sign-in, it hands out refresh tokens (`RefreshTokens()`), records the ones it's asked to revoke (`Revoked()`, or `FailRevocation` to refuse), and `Notification(kind, event, claims)` gives the body of a server-to-server notification it signed.
 
 Its `Register(name)` goes in Keyring's settings, as the PHP package's `register()`: it adds the provider under that name, turns `Factors.SingleSignOn` on, and, unless you set `SSO.ResolveHosts` yourself, has no host resolve to anything, as the PHP package's `register()` calls `HostResolver::fake()` with no hosts: Keyring never asks DNS, and a host with a dot in its name that has no address counts as outside your network. `Serve(t, client)` answers the application's requests from then on:
 
