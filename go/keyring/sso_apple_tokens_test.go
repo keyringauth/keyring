@@ -179,6 +179,61 @@ func TestAppleRefreshTokensAreKeptAndRevoked(t *testing.T) {
 			t.Errorf("revoked %v", apple.Revoked())
 		}
 	})
+	t.Run("revoking once the transaction the link went in commits, and not when it rolls back", func(t *testing.T) {
+		client, apple, _ := appleApp(t)
+		id := createUser(t, client, "taylor@example.test")
+		appleLink(t, client, id)
+		signInAtApple(t, client, apple, browser(client, "Apple")).AssertOK()
+		k := keyring.From[user](client.Context())
+		taylor := loadUser(t, client, id)
+
+		rolledBack := db.Transaction(client.Context(), func(ctx context.Context) error {
+			if err := k.RevokeLinks(ctx, taylor); err != nil {
+				return err
+			}
+
+			return errors.New("rolled back")
+		})
+		if rolledBack == nil || len(apple.Revoked()) != 0 || len(ssoRows(t, client)) != 1 {
+			t.Fatalf("err %v, revoked %v, rows %v", rolledBack, apple.Revoked(), ssoRows(t, client))
+		}
+
+		err := db.Transaction(client.Context(), func(ctx context.Context) error {
+			if err := k.RevokeLinks(ctx, taylor); err != nil {
+				return err
+			}
+			if len(apple.Revoked()) != 0 {
+				t.Error("revoked before the commit")
+			}
+
+			return nil
+		})
+		if err != nil || !slices.Equal(apple.Revoked(), apple.RefreshTokens()) {
+			t.Errorf("err %v, revoked %v", err, apple.Revoked())
+		}
+	})
+	t.Run("leaving the token alone once the user has linked the same Apple account again", func(t *testing.T) {
+		client, apple, _ := appleApp(t)
+		id := createUser(t, client, "taylor@example.test")
+		appleLink(t, client, id)
+		signInAtApple(t, client, apple, browser(client, "Apple")).AssertOK()
+		jobs := queuetest.New(client)
+		if err := keyring.From[user](client.Context()).RevokeLinks(client.Context(), loadUser(t, client, id)); err != nil {
+			t.Fatal(err)
+		}
+		pushed := jobs.Pushed[keyring.RevokeProviderTokenForTest]()
+		if len(pushed) != 1 || pushed[0].Job.CredentialID != ssoCredential("https://appleid.apple.com", appleSubject) {
+			t.Fatalf("pushed %+v", pushed)
+		}
+
+		// The user links it again before a retry of the job runs.
+		appleLink(t, client, id)
+		client.Attempt(pushed[0].Job).AssertSucceeded()
+
+		if len(apple.Revoked()) != 0 {
+			t.Errorf("revoked %v", apple.Revoked())
+		}
+	})
 	t.Run("saying when Apple's revocation endpoint can't be reached", func(t *testing.T) {
 		apple := keyringtest.AppleIdentityProvider()
 		client := newApp(t, quick(apple.Register("apple")))
@@ -220,22 +275,123 @@ func TestAppleNotifications(t *testing.T) {
 		return client, apple, link, &notified
 	}
 
-	t.Run("unlinking a user who left, without revoking", func(t *testing.T) {
-		for _, kind := range []string{keyring.NotificationConsentRevoked, keyring.NotificationAccountDeleted} {
+	t.Run("signing a user who stopped using Apple out, forgetting the token without revoking, and keeping the link", func(t *testing.T) {
+		client, apple, link, notified := setUp(t)
+		b := signedInBrowser(t, client, "Firefox")
+
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, nil, nil)).AssertOK().AssertExactJSON(map[string]any{})
+
+		if stored, _ := secretOf(t, client, link); len(ssoRows(t, client)) != 1 || stored != "" || len(apple.Revoked()) != 0 {
+			t.Errorf("rows %v, stored %q, revoked %v", ssoRows(t, client), stored, apple.Revoked())
+		}
+		if signedIn(t, b) {
+			t.Error("still signed in")
+		}
+		for _, row := range sessionRows(t, client) {
+			if row.RevokedAt == nil || row.EndReason == nil || *row.EndReason != "provider_signed_out" {
+				t.Errorf("session %+v", row)
+			}
+		}
+		if logged := loggedOf(t, client, "provider_unlinked"); len(logged) != 0 || len(loggedOf(t, client, "sessions_revoked")) != 1 {
+			t.Errorf("logged %+v", logged)
+		}
+		if len(*notified) != 1 || (*notified)[0].AuthenticatorID != link || !(*notified)[0].Notification.SignsOut() || (*notified)[0].Notification.Unlinks() {
+			t.Errorf("notified %+v", *notified)
+		}
+
+		signInAtApple(t, client, apple, browser(client, "Apple")).AssertOK()
+	})
+	t.Run("unlinking and signing out a user who deleted their Apple Account, without revoking, even when it was their only way in", func(t *testing.T) {
+		for _, kind := range []string{keyring.NotificationAccountDeleted, "account-deleted"} {
 			t.Run(kind, func(t *testing.T) {
 				client, apple, link, notified := setUp(t)
+				b := signedInBrowser(t, client, "Firefox")
+				if _, err := db.Table("users").Where("email", "=", "taylor@example.test").Update(client.Context(), db.Values{"password": nil}); err != nil {
+					t.Fatal(err)
+				}
 
-				notify(client, apple.Notification(kind, nil, nil)).AssertOK()
+				notify(client, apple.Notification(kind, nil, nil)).AssertOK().AssertExactJSON(map[string]any{})
 
 				logged := loggedOf(t, client, "provider_unlinked")
 				if len(ssoRows(t, client)) != 0 || len(apple.Revoked()) != 0 || len(logged) != 1 || logged[0].Severity != "notice" ||
-					*logged[0].Meta != `{"name":"Apple (taylor@example.com)","provider":"apple","reason":"`+kind+`"}` {
+					*logged[0].Meta != `{"name":"Apple (taylor@example.com)","provider":"apple","reason":"account-delete"}` {
 					t.Errorf("%s: rows %v, revoked %v, logged %+v", kind, ssoRows(t, client), apple.Revoked(), logged)
 				}
-				if len(*notified) != 1 || (*notified)[0].AuthenticatorID != link || !(*notified)[0].Notification.Unlinks() {
+				if signedIn(t, b) {
+					t.Errorf("%s: still signed in", kind)
+				}
+				if len(*notified) != 1 || (*notified)[0].AuthenticatorID != link || !(*notified)[0].Notification.Unlinks() ||
+					(*notified)[0].Notification.Type != keyring.NotificationAccountDeleted {
 					t.Errorf("%s: notified %+v", kind, *notified)
 				}
 			})
+		}
+	})
+	t.Run("leaving a link made after the event alone, however late Apple sends it", func(t *testing.T) {
+		for _, kind := range []string{keyring.NotificationConsentRevoked, keyring.NotificationAccountDeleted} {
+			t.Run(kind, func(t *testing.T) {
+				client, apple, link, notified := setUp(t)
+				b := signedInBrowser(t, client, "Firefox")
+				sent := nowOf(client) - 600
+
+				notify(client, apple.Notification(kind, map[string]any{"event_time": sent * 1000}, nil)).AssertOK()
+				notify(client, apple.Notification(kind, map[string]any{"event_time": sent}, nil)).AssertOK()
+				notify(client, apple.Notification(kind, map[string]any{"event_time": nil}, map[string]any{"iat": sent})).AssertOK()
+
+				if stored, _ := secretOf(t, client, link); len(ssoRows(t, client)) != 1 || stored == "" || !signedIn(t, b) || len(*notified) != 0 {
+					t.Errorf("%s: rows %v, stored %q, notified %v", kind, ssoRows(t, client), stored, *notified)
+				}
+			})
+		}
+	})
+	t.Run("acting on one whose work failed when Apple sends it again", func(t *testing.T) {
+		calls := 0
+		apple := keyringtest.AppleIdentityProvider()
+		client := newApp(t, quick(apple.Register("apple")), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.Listeners = append(options.Listeners, laravel.ListenAtDispatch(func(_ context.Context, e keyring.ProviderNotified[user]) error {
+				calls++
+				if calls == 1 {
+					return errors.New("the listener failed")
+				}
+
+				return nil
+			}))
+		}))
+		apple.Serve(t, client)
+		appleLink(t, client, createUser(t, client, "taylor@example.test"))
+		body := apple.Notification(keyring.NotificationAccountDeleted, nil, nil)
+
+		notify(client, body).AssertStatus(http.StatusInternalServerError)
+		if len(ssoRows(t, client)) != 1 {
+			t.Fatalf("rows %v", ssoRows(t, client))
+		}
+		notify(client, body).AssertOK()
+
+		if len(ssoRows(t, client)) != 0 || calls != 2 {
+			t.Errorf("rows %v, calls %d", ssoRows(t, client), calls)
+		}
+	})
+	t.Run("taking one for one of the notification audiences, such as the primary App ID", func(t *testing.T) {
+		apple := keyringtest.AppleIdentityProvider()
+		client := newApp(t, quick(apple.Register("apple"), func(cfg *keyring.Config) {
+			cfg.SSO.Providers[0].NotificationAudiences = []string{"", "com.example.app"}
+		}))
+		apple.Serve(t, client)
+		appleLink(t, client, createUser(t, client, "taylor@example.test"))
+
+		notify(client, apple.Notification(keyring.NotificationEmailDisabled, nil, map[string]any{"aud": "com.example.app"})).AssertOK()
+		notify(client, apple.Notification(keyring.NotificationEmailDisabled, nil, map[string]any{"aud": "com.example.other"})).AssertStatus(http.StatusBadRequest)
+		notify(client, apple.Notification(keyring.NotificationEmailDisabled, nil, map[string]any{"aud": ""})).AssertStatus(http.StatusBadRequest)
+	})
+	t.Run("answering 503 when Apple's keys can't be read, so Apple sends it again", func(t *testing.T) {
+		client, apple, _, notified := setUp(t)
+		body := apple.Notification(keyring.NotificationEmailDisabled, nil, nil)
+		apple.Down()
+
+		notify(client, body).AssertStatus(http.StatusServiceUnavailable)
+
+		if len(*notified) != 0 {
+			t.Errorf("notified %v", *notified)
 		}
 	})
 	t.Run("keeping whether a relay address forwards mail on the link", func(t *testing.T) {

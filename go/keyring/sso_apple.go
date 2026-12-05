@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -40,11 +41,16 @@ import (
 //     "false": both are read, and kept in the claims as booleans. A private
 //     relay address (@privaterelay.appleid.com) is verified.
 //   - Apple documents no PKCE, so none is sent, and the nonce is what ties
-//     the code to this sign in. It sends no auth_time and takes neither
-//     prompt=login nor max_age, so its freshness is never, and can't be
-//     reauthenticate.
+//     the code to this sign in. Its ID tokens carry auth_time, though Apple
+//     doesn't document it, but it takes neither prompt=login nor max_age,
+//     so its freshness is never by default, and can't be reauthenticate.
 //   - It revokes a refresh token ([TokenRevoker]) and sends server-to-server
-//     notifications ([NotificationReceiver]).
+//     notifications ([NotificationReceiver]), for the primary App ID the
+//     endpoint is registered on, so their aud may be its bundle ID:
+//     [SSOProvider.NotificationAudiences] lists those taken besides the
+//     client ID.
+//   - [SSOProvider.Issuer] is Apple's unless set, which is only for a
+//     stand-in for Apple, such as the contract suite's.
 
 const (
 	// AppleRelayDomain is the domain of Apple's private relay addresses.
@@ -95,7 +101,7 @@ func newApple(base oauth2) (*apple, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyring: identity provider [%s] has a \"private_key\" that isn't a Sign in with Apple key (a .p8 file, or its contents)", base.name)
 	}
-	provider, err := newOIDC(base, appleIssuer)
+	provider, err := newOIDC(base, cmp.Or(base.config.Issuer, appleIssuer))
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +169,7 @@ func (p *oidc) clientSecret(ctx context.Context) (string, error) {
 		Exp int64  `json:"exp"`
 		Aud string `json:"aud"`
 		Sub string `json:"sub"`
-	}{p.config.TeamID, now, now + appleSecretFor, appleIssuer, p.config.ClientID})
+	}{p.config.TeamID, now, now + appleSecretFor, p.issuer, p.config.ClientID})
 	if err != nil {
 		return "", err
 	}
@@ -298,9 +304,16 @@ func (p *apple) RevokeToken(ctx context.Context, refreshToken string) error {
 
 // Notification is a server-to-server notification: Apple posts
 // {"payload": "<JWT>"}, signed with one of the keys it signs ID tokens
-// with, from Apple, for this application, issued within
-// appleNotificationFor seconds, with the event in its "events" claim, a
-// JSON string. Its jti is its ID, or failing one, the payload's hash.
+// with, from Apple, for this application (the client ID, or one of
+// [SSOProvider.NotificationAudiences]), issued within appleNotificationFor
+// seconds, with the event in its "events" claim, a JSON string. Its jti is
+// its ID, or failing one, the payload's hash. When it happened is the
+// event's event_time, which Apple sends in milliseconds or seconds, or
+// failing that, when it was issued. Apple documents account deletion as
+// account-deleted and has sent account-delete: both are
+// [NotificationAccountDeleted]. When Apple's keys can't be read, the
+// failure is [SSOUnavailable], so the route answers 503 and Apple tries
+// again.
 func (p *apple) Notification(ctx context.Context, body map[string]any) (*ProviderNotification, error) {
 	refuse := func(why string) (*ProviderNotification, error) {
 		return nil, ssoFailed(SSOInvalidToken, "["+p.name+"]: "+why)
@@ -327,7 +340,7 @@ func (p *apple) Notification(ctx context.Context, body map[string]any) (*Provide
 	}
 
 	claims := token.Claims
-	if claims["iss"] != appleIssuer {
+	if claims["iss"] != p.issuer {
 		return refuse("The notification is from another issuer.")
 	}
 	var audience []any
@@ -337,7 +350,11 @@ func (p *apple) Notification(ctx context.Context, body map[string]any) (*Provide
 	case []any:
 		audience = aud
 	}
-	if !slices.Contains(audience, any(p.config.ClientID)) {
+	if !slices.ContainsFunc(audience, func(aud any) bool {
+		named, ok := aud.(string)
+
+		return ok && named != "" && (named == p.config.ClientID || slices.Contains(p.config.NotificationAudiences, named))
+	}) {
 		return refuse("The notification is for another app.")
 	}
 	now := unixNow(ctx)
@@ -365,10 +382,27 @@ func (p *apple) Notification(ctx context.Context, body map[string]any) (*Provide
 	if id == "" {
 		id = sha256Hex(payload)
 	}
-	notification := &ProviderNotification{Provider: p.name, Issuer: appleIssuer, Subject: subject, Type: kind, ID: id, Event: event}
+	if kind == "account-deleted" {
+		kind = NotificationAccountDeleted
+	}
+	notification := &ProviderNotification{Provider: p.name, Issuer: p.issuer, Subject: subject, Type: kind, ID: id, Event: event, Time: issued}
+	if happened, ok := jose.NumericDate(event["event_time"]); ok {
+		notification.Time = appleEventTime(happened)
+	}
 	if email, ok := event["email"].(string); ok {
 		notification.Email = &email
 	}
 
 	return notification, nil
+}
+
+// appleEventTime is an event's time in seconds: Apple sends milliseconds,
+// and its documentation shows seconds. A number past the year 5000 in
+// seconds is taken as milliseconds.
+func appleEventTime(value int64) int64 {
+	if value >= 100_000_000_000 || value <= -100_000_000_000 {
+		return value / 1000
+	}
+
+	return value
 }

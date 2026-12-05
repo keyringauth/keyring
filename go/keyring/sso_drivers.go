@@ -354,7 +354,8 @@ func newOIDC(base oauth2, issuer string) (*oidc, error) {
 }
 
 // SupportsReauthentication: OpenID Connect has auth_time, max_age and
-// prompt=login. Apple sends no auth_time, and takes neither.
+// prompt=login. Apple's ID tokens carry auth_time, though it doesn't
+// document it, but Apple takes neither prompt=login nor max_age.
 func (p *oidc) SupportsReauthentication() bool {
 	return p.kind != "apple"
 }

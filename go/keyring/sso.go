@@ -113,8 +113,15 @@ type SSOProvider struct {
 	// with a cookie of its own.
 	PostsBack bool
 	// Issuer is where an OpenID Connect provider's discovery document is.
-	// Google and Microsoft set their own.
+	// Google and Microsoft set their own. Apple's is
+	// https://appleid.apple.com, and only set it to point Apple's driver at
+	// a stand-in for Apple, such as the contract suite's.
 	Issuer string
+	// NotificationAudiences are Apple's: the App IDs a server-to-server
+	// notification may be for besides ClientID. Apple sends them for the
+	// primary App ID the endpoint is registered on, so give its bundle ID,
+	// such as com.example.app. Empty entries are left out.
+	NotificationAudiences []string
 	// Tenant is Microsoft's: a tenant's ID or domain, organizations,
 	// consumers or common (the default).
 	Tenant string
@@ -614,16 +621,6 @@ func (s SSO) has(name string) bool {
 	_, ok := s.configured(name)
 
 	return ok
-}
-
-// namesPattern matches a configured provider's name, and nothing else.
-func (s SSO) namesPattern() string {
-	quoted := make([]string, 0, len(s.Providers))
-	for _, provider := range s.Providers {
-		quoted = append(quoted, regexp.QuoteMeta(provider.Name))
-	}
-
-	return "(?:" + strings.Join(quoted, "|") + ")"
 }
 
 // names are every configured provider's name, in order.
