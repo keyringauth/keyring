@@ -181,11 +181,11 @@ Location: near Leeds, United Kingdom
 IP address: 203.0.113.7
 ```
 
-When the locator knows only the country, the line is `Location: United Kingdom`. Without a location, the line is left out: with no locator, with one that can't place the request, and with one that fails, which is reported while the email still goes. Cloudflare's `T1`, its country for Tor, isn't a place, so it's left out too.
+When the locator knows only the country, the line is `Location: United Kingdom`. Without a location, the line is left out: with no locator, with one that can't place the request, and with one that fails, which is reported while the email still goes.
 
 The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A kind that's turned off asks nothing.
 
-A notice's `location` is a `location::Location` with only the `city`, `region` and `country` the locator gave as text, each cut to one line, leaving out blank ones, and `None` when nothing's left: coordinates, and whatever else a locator returns, stay off the queue. `place()` gives the line's wording, for an email of your own. A two-letter country code is named in English from the table the PHP package and the Go module share, which `bin/country-names` writes from ICU, so `MK` is `North Macedonia` in every port. A code it doesn't know, or a country the locator gives as a name, is shown as it is.
+A notice's `location` is a `location::Location` with only the `city`, `region` and `country` the locator gave as text, and `None` when nothing's left: coordinates, and whatever else a locator returns, stay off the queue. Since a [header locator](devices-and-sessions.md#locations)'s parts come from the request, each is held to what a place looks like: one line, without control or formatting characters (other than the zero-width joiners some scripts need), and not blank. A `country` must be a two-letter code, which also leaves out Cloudflare's `T1` for Tor. A `city` or `region` must be at most 64 characters, with no `/`, `:` or `@` and no dot between letters or digits, so nothing in the line looks like a link or an address. A part that doesn't fit is left out, and the rest of the location kept. `place()` gives the line's wording, for an email of your own. A two-letter country code is named in English from the table the PHP package and the Go module share, which `bin/country-names` writes from ICU, so `MK` is `North Macedonia` in every port. A code it doesn't know is shown as it is.
 
 ### A Support Contact
 

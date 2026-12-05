@@ -163,8 +163,10 @@ $this->app->bind(HeaderLocator::class, fn () => new HeaderLocator([
 ]));
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies) (Laravel's `TrustProxies`). A request from any other address is placed nowhere, since anyone can send those headers: set your trusted proxies before you set the locator.
+
 > [!WARNING]
-> Only use `HeaderLocator` when requests can't reach your app without passing through that proxy. Anyone can send those headers.
+> Even so, only use it when your origin accepts traffic from the proxy alone (for Cloudflare, from Cloudflare's addresses alone), so nobody can reach your app without passing through it. On Cloudflare, `CF-IPCountry` is always set, but the city and region only with the "Add visitor location headers" managed transform on. Without it, a `CF-IPCity` the client sent may reach your app, so turn the transform on, or map only `country`.
 
 #### Locations in Local Development
 

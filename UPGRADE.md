@@ -17,6 +17,10 @@ These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationExceptio
 
 A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
 
+### `HeaderLocator` Needs a Trusted Proxy
+
+`HeaderLocator` now only reads location headers from a request that came through one of your trusted proxies, and places any other request nowhere. If you use it, trust your proxy's addresses (for Cloudflare, its published ranges) with `$middleware->trustProxies(at: [...])` in `bootstrap/app.php`, or locations, the location risk signals and the `Location` line in emails go quiet. See [Trusted Proxies](docs/security.md#trusted-proxies). In the Rust crate, list them with `trust_proxies`, and in the Go module with `Middleware.Proxies`: there, a request only counts when it still has the `X-Forwarded-For` header the kernel only leaves on a trusted proxy's, which Cloudflare always sends. On Cloudflare, also turn on the "Add visitor location headers" managed transform, and only accept traffic from Cloudflare's addresses at your origin.
+
 ### Locations in Security Emails
 
 If you've set `devices.locator`, Keyring's security emails gain a line saying where the request came from, such as `Location: near Leeds, United Kingdom`, after the device. Without a locator, they're unchanged. A test of yours that compares a whole email will see the new line. See [Where a Sign In Came From](docs/security-log-and-emails.md#where-a-sign-in-came-from).
