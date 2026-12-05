@@ -6,6 +6,8 @@
 - [Showing It on the Login Page](#showing-it-on-the-login-page)
     - [In JavaScript](#in-javascript)
 - [When the Cookie Is httpOnly](#when-the-cookie-is-httponly)
+- [Privacy and Shared Browsers](#privacy-and-shared-browsers)
+- [Caching the Login Page](#caching-the-login-page)
 - [Asking for Consent](#asking-for-consent)
 - [From Your Own Code](#from-your-own-code)
 
@@ -13,7 +15,7 @@
 
 Keyring can remember how each browser last signed in, so your login page can show "Last used" next to that method. A user who signed in with Google last time sees the Google button marked, and a user who used a passkey sees the passkey button marked.
 
-The method is kept in a cookie, not in the database. The login page is shown to a guest, so there's no account to look it up on until they've signed in. The cookie holds only the method's name, such as `password` or `sso:google`, never anything about the account.
+The method is kept in a cookie, not in the database. The login page is shown to a guest, so there's no account to look it up on until they've signed in. The cookie holds only the method's name, such as `password` or `sso:google`: no user ID, address or token. That still says something about whoever signed in last. See [Privacy and Shared Browsers](#privacy-and-shared-browsers).
 
 ## Turning It On
 
@@ -51,7 +53,7 @@ The cookie belongs to the browser, not to an account. When two people sign in on
 
 The `login` page gets a `lastLoginMethod` prop: the method the browser last used, or `null`. With Inertia, it's a page prop. With Blade, it's the `$lastLoginMethod` variable. A [headless frontend](headless.md) gets it in the props of `GET /login`. The prop is only there with the feature on.
 
-The prop is only ever a method your login page still offers. Keyring gives `null` for a factor that isn't registered or can't start a sign in, for a provider the page has no button for, such as one that's no longer in `sso.providers` or one that can't be built, and for any other value, such as one the browser was given by someone else. That makes it safe to compare against your buttons, but render it as text, never as HTML.
+The prop is only ever a method your login page still offers. Keyring gives `null` for a factor that isn't registered or can't start a sign in, for a provider the page has no button for, such as one that's no longer in `sso.providers` or one that can't be built, and for any other value, such as one the browser was given by someone else. That makes it safe to compare against your buttons. Only ever compare it: render it as text, never as HTML, and never use it as an object's key or part of a URL.
 
 A Blade login page may mark the button like this:
 
@@ -96,7 +98,7 @@ if (isLastLoginMethod('sso:google')) {
 | `lastLoginMethod({ cookie? })` | The cookie, decoded, under `__Host-last_login_method`, `__Secure-last_login_method` or `last_login_method`, in that order, or under `cookie` when you named the cookie yourself. `cookie` also takes a list of names, read in the order given, for a name that differs between environments, such as one you prefix with `__Host-` only over HTTPS. `null` when there's none, when it doesn't look like a method's name, or when there's no page to read it from, as when rendering on the server. |
 | `isLastLoginMethod(method, { cookie? })` | Whether `lastLoginMethod()` gives `method`, with the same `cookie`. |
 
-The helpers only check that the value looks like a method's name: a factor key, optionally followed by `:` and a provider's name. They don't check it against the methods you offer, so only compare it. Over HTTPS, they also read the cookie under its name without the prefix, which another subdomain can set, where the server reads only the prefixed one. The prop doesn't have either problem. A frontend on another subdomain can only read the cookie when [`SESSION_DOMAIN`](headless.md#session-cookies) is set to the domain both share, since Keyring sets it for that domain. Without it, ask `GET /login` for the props.
+The helpers only check that the value looks like a method's name: a factor key, optionally followed by `:` and a provider's name, with no `..` and no part that's `__proto__`, `constructor` or `prototype`. They don't check it against the methods you offer, so only compare it, never use it as an object's key or part of a URL. On an HTTPS page, they read only the prefixed names, as the server does, never the plain one another subdomain can set. A name you give in `cookie` is read as you gave it. The prop is checked against what the page offers as well. A frontend on another subdomain can only read the cookie when [`SESSION_DOMAIN`](headless.md#session-cookies) is set to the domain both share, since Keyring sets it for that domain. Without it, ask `GET /login` for the props.
 
 ## When the Cookie Is httpOnly
 
@@ -114,6 +116,18 @@ const lastUsed = props?.lastLoginMethod ?? null
 ```
 
 Either way, the cookie isn't encrypted, since there's nothing secret in it and Keyring checks the value before using it. Switching `http_only` on or off doesn't lose the method a browser has.
+
+## Privacy and Shared Browsers
+
+The cookie says that someone signed in on this browser, and how. On a shared or public computer, the next person to open the login page sees "Last used" next to that method. So can any script on your pages while the cookie isn't httpOnly, and every subdomain when [`SESSION_DOMAIN`](headless.md#session-cookies) is set, since Keyring then shares the cookie with them. For single sign-on, the value carries the provider's key, such as `sso:acme-corp`, which can name the organisation the user belongs to when you configure a provider per customer.
+
+- For apps used on shared devices, or with a provider per tenant, turn on `last_login_method.http_only`, so only the login page's prop has it, and give providers generic keys, such as `sso:saml-1` rather than the customer's name.
+- Signing out leaves the cookie on purpose, since the point is to show it at the next sign in. Take it back with `Keyring::forgetLastLoginMethod()` where you don't want that, such as when a user deletes their account, or signs out everywhere from a page of yours.
+- Ask for consent first where you need it. See [Asking for Consent](#asking-for-consent).
+
+## Caching the Login Page
+
+With the feature on, `GET /login` differs by this cookie. Keyring's answers are sent with `Cache-Control: no-store, private`, but if a CDN or a page cache of yours stores the login page for guests anyway, one guest's "Last used" would be shown to the next. Don't cache it, or vary the cache on the cookie.
 
 ## Asking for Consent
 

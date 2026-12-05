@@ -5,12 +5,13 @@
 - [Leaving the Cookie Unencrypted](#leaving-the-cookie-unencrypted)
 - [What's Remembered](#whats-remembered)
 - [Showing It on the Login Page](#showing-it-on-the-login-page)
+- [Privacy and Shared Browsers](#privacy-and-shared-browsers)
 - [Asking for Consent](#asking-for-consent)
 - [From Your Own Code](#from-your-own-code)
 
 ## Introduction
 
-Keyring can remember how each browser last signed in, so your login page can show "Last used" next to that method, as in the PHP package. The method is kept in a cookie, `last_login_method`, not in the database: the login page is shown to a guest, so there's no account to look it up on yet. The cookie holds only the method's name, such as `password` or `sso:google`.
+Keyring can remember how each browser last signed in, so your login page can show "Last used" next to that method, as in the PHP package. The method is kept in a cookie, `last_login_method`, not in the database: the login page is shown to a guest, so there's no account to look it up on yet. The cookie holds only the method's name, such as `password` or `sso:google`: no user ID, address or token, though it still says someone signed in there, and how.
 
 The [PHP docs](../last-login-method.md) cover the feature in full. This page covers what's different in Go.
 
@@ -26,7 +27,7 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 
 | Setting | Default | Notes |
 |---|---|---|
-| `LastLoginMethod.Cookie` | Empty | The cookie's name. Empty is `last_login_method`, prefixed over HTTPS like the [device cookie](devices-and-sessions.md#keyrings-cookies): `__Host-last_login_method`, or `__Secure-last_login_method`. A name you set is used as written. |
+| `LastLoginMethod.Cookie` | Empty | The cookie's name. Empty is `last_login_method`, prefixed over HTTPS like the [device cookie](devices-and-sessions.md#keyrings-cookies): `__Host-last_login_method`, or `__Secure-last_login_method`. A name you set is used as written. `Register` refuses one another cookie has (the session cookie, or Keyring's device, "remember me" or known-browser cookie, plain or prefixed) while the feature is on. |
 | `LastLoginMethod.CookieLifetime` | 30 days | How long the browser keeps it after each sign in. `Register` refuses anything under a minute while the feature is on. |
 | `LastLoginMethod.HTTPOnly` | `false` | Whether to keep the cookie from JavaScript. With `true`, only the `login` page's prop has it. |
 
@@ -68,6 +69,10 @@ With the feature on, the `login` page gets a `lastLoginMethod` prop: the method 
 The prop is only ever a method the page offers: the password, passkeys while `Factors.Passkeys` is on, a provider single sign-on has a button for, or a primary factor of your own. Anything else gives `null`, as does the cookie under its plain name over HTTPS, which another subdomain could have set.
 
 The `@keyringjs/keyring` package's `lastLoginMethod()` and `isLastLoginMethod()` read the cookie in the browser, as the [PHP docs](../last-login-method.md#in-javascript) describe.
+
+## Privacy and Shared Browsers
+
+The cookie tells the next person on a shared browser, any script on your pages while it isn't httpOnly, and every subdomain when the session cookie is shared with them, that someone signed in there and how, including an identity provider's key that may name an organisation. For shared devices or a provider per tenant, turn on `LastLoginMethod.HTTPOnly` and give providers generic keys. It survives signing out on purpose: call `Keyring.ForgetLastLoginMethod` where you don't want that, such as when a user deletes their account or signs out everywhere. `GET /login` differs by the cookie, so a CDN or page cache mustn't store the login page for guests, or must vary on it. Only ever compare the method: never use it as an object's key or part of a URL. See [Privacy and Shared Browsers](../last-login-method.md#privacy-and-shared-browsers).
 
 ## Asking for Consent
 

@@ -251,7 +251,7 @@ Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a 
 
 | Setting | Default | Notes |
 |---|---|---|
-| `LastLoginMethod.Cookie` | Empty | The cookie's name. Empty is `last_login_method`, prefixed over HTTPS like the device cookie. |
+| `LastLoginMethod.Cookie` | Empty | The cookie's name. Empty is `last_login_method`, prefixed over HTTPS like the device cookie. `Register` refuses one another cookie has while the feature is on. |
 | `LastLoginMethod.CookieLifetime` | 30 days | How long the browser keeps it after each sign in. `Register` refuses one under a minute while `Features.LastLoginMethod` is on. |
 | `LastLoginMethod.HTTPOnly` | `false` | Whether to keep the cookie from JavaScript. |
 

@@ -318,7 +318,7 @@ These only matter with `Features::lastLoginMethod()` on. See [Last Login Method]
 
 | Key | Meaning |
 |---|---|
-| `cookie` | The cookie's name. `null` is `last_login_method`, with the same prefix over HTTPS as the [device cookie](#devices): `__Host-last_login_method`, or `__Secure-last_login_method` when `session.domain` is set or `session.path` isn't `/`. A name you set is used as you wrote it. |
+| `cookie` | The cookie's name. `null` is `last_login_method`, with the same prefix over HTTPS as the [device cookie](#devices): `__Host-last_login_method`, or `__Secure-last_login_method` when `session.domain` is set or `session.path` isn't `/`. A name you set is used as you wrote it. With the feature on, one that another cookie has, the session cookie or Keyring's device, "remember me" or known-browser cookie, plain or prefixed, throws an `InvalidArgumentException` when the app boots, since it would be sent unencrypted. |
 | `cookie_lifetime` | How long the browser keeps the cookie after a sign in. `null` is 30 days. With the feature on, one that isn't a duration, or is under a minute, throws an `InvalidArgumentException` naming the option when the app boots. |
 | `http_only` | Whether to keep the cookie from JavaScript. With `false`, the default, the browser package's `lastLoginMethod()` can read it. With `true`, only the `login` page's prop has it. See [When the Cookie Is httpOnly](last-login-method.md#when-the-cookie-is-httponly). |
 

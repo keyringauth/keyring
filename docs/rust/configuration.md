@@ -249,7 +249,7 @@ See [Impersonation](impersonation.md).
 
 | Setting | Default | Notes |
 |---|---|---|
-| `last_login_method.cookie` | `None` | The cookie's name. `None` is `last_login_method`, prefixed over HTTPS like the device cookie. |
+| `last_login_method.cookie` | `None` | The cookie's name. `None` is `last_login_method`, prefixed over HTTPS like the device cookie. One another cookie has stops the application booting while the feature is on. |
 | `last_login_method.cookie_lifetime` | 30 days | How long the browser keeps it after each sign in. Under a minute stops the application booting while `features.last_login_method` is on. |
 | `last_login_method.http_only` | `false` | Whether to keep the cookie from JavaScript. |
 
