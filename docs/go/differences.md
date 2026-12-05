@@ -170,7 +170,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Answers are capped**: authenticator data or an attestation object over 64 KiB is refused before it's read, and so is a registration with an empty credential ID. webauthn-lib reads any size and only caps a credential ID at 1023 bytes.
 - **Cross-origin answers are refused**: `crossOrigin: true` with no `topOrigin`, and a `topOrigin` of `null`, which webauthn-lib lets through.
 - **Settings are checked at boot**: origins, the relying party ID and algorithm names, where the PHP package throws on the first ceremony.
-- **ML-DSA is available** when listed, through Go's `crypto/mldsa`, whatever the OpenSSL, where the PHP package leaves it out on an OpenSSL older than 3.5. A build against the FIPS 140-3 Go Cryptographic Module v1.0.0 (`GOFIPS140=v1.0.0`) has no ML-DSA, so there Keyring leaves it out in the same way, and a list of nothing else stops the application booting.
+- **ML-DSA is available** when listed, through Go's `crypto/mldsa`, whatever the OpenSSL, where the PHP package leaves it out on an OpenSSL older than 3.5. A build against the FIPS 140-3 Go Cryptographic Module v1.0.0, as `GOFIPS140=v1.0.0` or `certified` selects, has no ML-DSA, so there Keyring leaves it out in the same way, and a list of nothing else stops the application booting.
 - **International hosts** follow the URL Standard's bidi and joiner rules, as browsers do. A few hosts PHP takes stop `Register` with passkeys on.
 - **`Factors.Passkeys` is on by default**, where the PHP package has whatever factors the application lists.
 - **A passkey alone loads its user with `Find`**, not `FindForLogin`, as in the PHP package and the Rust crate. Use `AllowSignInWhen` to keep users out of every factor.

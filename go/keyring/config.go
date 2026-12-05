@@ -362,9 +362,9 @@ type WebAuthn struct {
 	// and its keys fall short of 128 bits of strength. ML-DSA (FIPS 204),
 	// post-quantum, is off unless listed too, as few authenticators make
 	// such keys yet: list it first to prefer it. A build against the FIPS
-	// 140-3 Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0) has no
-	// ML-DSA, so there it's left out, and a list of nothing else stops the
-	// application booting.
+	// 140-3 Go Cryptographic Module v1.0.0, as GOFIPS140=v1.0.0 or
+	// certified selects, has no ML-DSA, so there it's left out, and a list
+	// of nothing else stops the application booting.
 	Algorithms []string
 	// MinimumRSABits is the shortest RSA key RS256 takes, in bits: never
 	// under 2048, whatever it says.
@@ -1146,7 +1146,7 @@ func (c Config) check() error {
 		// As the PHP package throws when OpenSSL is older than 3.5 and
 		// nothing but ML-DSA is listed.
 		if known && len(c.WebAuthn.Algorithms) > 0 && len(passkeyAlgorithms(c.WebAuthn)) == 0 {
-			refuse("WebAuthn.Algorithms lists only ML-DSA, which this build can't check: the FIPS 140-3 Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0) doesn't have it. List ES256 or EdDSA too, or build with another GOFIPS140 setting")
+			refuse("WebAuthn.Algorithms lists only ML-DSA, which this build can't check: the FIPS 140-3 Go Cryptographic Module v1.0.0 (GOFIPS140=v1.0.0 or certified) doesn't have it. List ES256 or EdDSA too, or build with another GOFIPS140 setting")
 		}
 		if c.WebAuthn.Timeout < 0 || c.WebAuthn.LoginOptionsFor < 0 {
 			refuse("WebAuthn.Timeout is %s and WebAuthn.LoginOptionsFor %s: set them to zero or longer", c.WebAuthn.Timeout, c.WebAuthn.LoginOptionsFor)
