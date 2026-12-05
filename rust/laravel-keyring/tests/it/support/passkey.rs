@@ -44,11 +44,16 @@ pub struct VirtualPasskey {
     /// The public key a registration sends, as COSE, in place of this
     /// key's own P-256 one: an RSA key, say. It can't sign for it.
     pub cose_key: Option<Vec<u8>>,
-    /// What a registration's authenticator data has after the public key,
-    /// and whether its flags say it has extensions: nothing and no, unless
-    /// a test changes them.
+    /// What the authenticator data has after the public key at
+    /// registration, or after the count at sign in, and whether its flags
+    /// say it has extensions: nothing and no, unless a test changes them.
     pub after_key: Vec<u8>,
     pub extensions: bool,
+    /// What a registration sends in place of its COSE public key and its
+    /// attestation object, given each as it would be: each sent as it is
+    /// unless a test changes them.
+    pub change_key: fn(Vec<u8>) -> Vec<u8>,
+    pub change_object: fn(Vec<u8>) -> Vec<u8>,
     /// The `none` statement a registration sends: empty, as it should be,
     /// unless a test fills it.
     pub none_statement: std::collections::BTreeMap<serde_cbor_2::Value, serde_cbor_2::Value>,
@@ -84,6 +89,8 @@ impl VirtualPasskey {
             cose_key: None,
             after_key: Vec::new(),
             extensions: false,
+            change_key: |key| key,
+            change_object: |object| object,
             none_statement: std::collections::BTreeMap::new(),
         }
     }
@@ -216,12 +223,11 @@ impl VirtualPasskey {
                 .to_be_bytes(),
         );
         data.extend_from_slice(&self.credential_id);
-        data.extend_from_slice(
-            &self
-                .cose_key
+        data.extend_from_slice(&(self.change_key)(
+            self.cose_key
                 .clone()
                 .unwrap_or_else(|| laravel_keyring::PasskeyRecord::es256_key(&x, &y)),
-        );
+        ));
         data.extend_from_slice(&self.after_key);
 
         let mut object = BTreeMap::new();
@@ -271,7 +277,7 @@ impl VirtualPasskey {
             }
         }
         object.insert(Cbor::Text("authData".into()), Cbor::Bytes(data));
-        let object = serde_cbor_2::to_vec(&Cbor::Map(object)).unwrap();
+        let object = (self.change_object)(serde_cbor_2::to_vec(&Cbor::Map(object)).unwrap());
 
         self.user_handle = options["user"]["id"]
             .as_str()
@@ -319,9 +325,11 @@ impl VirtualPasskey {
             if self.user_present { 0x01 } else { 0 }
                 | if self.user_verified { 0x04 } else { 0 }
                 | if self.backup_eligible { 0x08 } else { 0 }
-                | if self.backed_up { 0x10 } else { 0 },
+                | if self.backed_up { 0x10 } else { 0 }
+                | if self.extensions { 0x80 } else { 0 },
         );
         data.extend_from_slice(&self.counter.to_be_bytes());
+        data.extend_from_slice(&self.after_key);
 
         let mut signed = data.clone();
         signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));

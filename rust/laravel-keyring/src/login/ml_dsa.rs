@@ -12,12 +12,11 @@
 //!
 //! None of them is offered unless `webauthn.algorithms` lists it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use ml_dsa::{
     EncodedVerifyingKey, MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Signature, VerifyingKey,
 };
-use serde::Deserialize;
 use serde_cbor_2::Value as Cbor;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -25,6 +24,7 @@ use url::Url;
 use webauthn_rs_core::proto::CollectedClientData;
 use webauthn_rs_core::proto::origin::origins_match;
 
+use super::cbor::{self, entries};
 use crate::config::KeyringConfig;
 
 /// The COSE key type of an ML-DSA key: AKP, the Algorithm Key Pair.
@@ -138,7 +138,8 @@ pub(crate) fn claims(key: &[u8]) -> bool {
 
 /// An ML-DSA public key as COSE: of type AKP, with an ML-DSA algorithm,
 /// and its public key in `pub` (-1) as bytes exactly as long as that
-/// algorithm's, with no label in it twice, and no tag on those three
+/// algorithm's, with no label in it twice (nor a key twice in any map in
+/// it, as cbor-php reads it), and no tag on those three
 /// labels or their values, as the PHP package's `AkpKey::fromCbor()` reads
 /// one. `None` for anything else.
 pub(crate) fn read(key: &[u8]) -> Option<PublicKey> {
@@ -151,7 +152,13 @@ pub(crate) fn read(key: &[u8]) -> Option<PublicKey> {
         return None;
     }
 
-    let key = once(entries)?;
+    if !cbor::each_key_once(key) {
+        return None;
+    }
+    let key: BTreeMap<Cbor, Cbor> = entries
+        .into_iter()
+        .map(|entry| (entry.label, entry.value))
+        .collect();
 
     if !is_akp(key.get(&Cbor::Integer(1))?) {
         return None;
@@ -166,102 +173,6 @@ pub(crate) fn read(key: &[u8]) -> Option<PublicKey> {
         algorithm,
         public: public.clone(),
     })
-}
-
-/// A CBOR map's labels and their values, when each label is in it once.
-fn labels(map: &[u8]) -> Option<BTreeMap<Cbor, Cbor>> {
-    once(entries(map)?)
-}
-
-/// A map's entries by their labels, when each label is in it once.
-/// serde_cbor_2 keeps the last of a label that's there twice, where the
-/// PHP and Go packages refuse the map, so a key they refuse isn't read
-/// here either. Labels are the same as cbor-php's normalized map has them:
-/// an integer, text or bytes by what they read as (1 and "1" alike),
-/// anything else by its encoding.
-fn once(entries: Vec<Entry>) -> Option<BTreeMap<Cbor, Cbor>> {
-    let mut seen = HashSet::new();
-    let mut labels = BTreeMap::new();
-
-    for Entry { label, value, .. } in entries {
-        let same_as = match &label {
-            Cbor::Integer(number) => number.to_string().into_bytes(),
-            Cbor::Text(text) => text.clone().into_bytes(),
-            Cbor::Bytes(bytes) => bytes.clone(),
-            other => [vec![0], serde_cbor_2::to_vec(other).ok()?].concat(),
-        };
-
-        if !seen.insert(same_as) {
-            return None;
-        }
-
-        labels.insert(label, value);
-    }
-
-    Some(labels)
-}
-
-/// One of a CBOR map's entries, and whether its label or value was tagged:
-/// serde_cbor_2 reads a tagged value as its content, without saying so.
-struct Entry {
-    label: Cbor,
-    value: Cbor,
-    tagged: bool,
-}
-
-/// A CBOR map's entries in the order they came, a label that's there twice
-/// included, when `map` is one untagged map and nothing after it.
-fn entries(map: &[u8]) -> Option<Vec<Entry>> {
-    let (&head, mut rest) = map.split_first()?;
-    if head >> 5 != 5 {
-        return None;
-    }
-    let count = match head & 0x1f {
-        count @ 0..=23 => Some(u64::from(count)),
-        size @ 24..=27 => {
-            let (count, after) = rest.split_at_checked(1 << (size - 24))?;
-            rest = after;
-            Some(
-                count
-                    .iter()
-                    .fold(0, |count, byte| count << 8 | u64::from(*byte)),
-            )
-        }
-        31 => None,
-        _ => return None,
-    };
-
-    // One value, and whether it was tagged, with `rest` moved past it.
-    let item = |rest: &mut &[u8]| -> Option<(Cbor, bool)> {
-        let tagged = *rest.first()? >> 5 == 6;
-        let mut deserializer = serde_cbor_2::Deserializer::from_slice(rest);
-        let value = Cbor::deserialize(&mut deserializer).ok()?;
-        *rest = rest.get(deserializer.byte_offset()..)?;
-
-        Some((value, tagged))
-    };
-
-    let mut entries = Vec::new();
-    loop {
-        match count {
-            Some(count) if entries.len() as u64 == count => break,
-            None if rest.first() == Some(&0xff) => {
-                rest = &rest[1..];
-                break;
-            }
-            _ => {}
-        }
-
-        let (label, label_tagged) = item(&mut rest)?;
-        let (value, value_tagged) = item(&mut rest)?;
-        entries.push(Entry {
-            label,
-            value,
-            tagged: label_tagged || value_tagged,
-        });
-    }
-
-    rest.is_empty().then_some(entries)
 }
 
 /// A key type that's AKP: the integer 7, as the PHP and Go packages read
@@ -384,7 +295,7 @@ pub(crate) fn register(
     // and nothing after it.
     let after_key = auth_data.get(55 + length..)?.strip_prefix(public_key)?;
     let just_extensions = if auth_data.get(32)? & 0x80 != 0 {
-        labels(after_key).is_some()
+        cbor::one_map(after_key) == Some(after_key.len())
     } else {
         after_key.is_empty()
     };

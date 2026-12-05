@@ -2506,3 +2506,71 @@ async fn the_emailed_sign_in_methods_link_starts_from_the_link_root_not_the_host
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_passkey_with_a_key_twice_or_bytes_after_its_key_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    type Change = (&'static str, fn(&mut VirtualPasskey));
+    let changes: [Change; 5] = [
+        // The ES256 key's five labels, then its algorithm again.
+        ("a label twice in the COSE key", |key| {
+            key.change_key = |cose| [vec![0xa6], cose[1..].to_vec(), vec![0x03, 0x26]].concat();
+        }),
+        // `fmt` again at the end of the attestation object.
+        ("a key twice in the attestation object", |key| {
+            key.change_object = |object| {
+                [
+                    vec![0xa4],
+                    object[1..].to_vec(),
+                    b"\x63fmt\x64none".to_vec(),
+                ]
+                .concat()
+            };
+        }),
+        ("a key twice in the extensions", |key| {
+            key.extensions = true;
+            key.after_key = b"\xa2\x61a\x01\x61a\x02".to_vec();
+        }),
+        ("a byte after the key", |key| key.after_key = vec![0]),
+        ("extensions without their flag", |key| {
+            key.after_key = vec![0xa0]
+        }),
+    ];
+
+    for (what, change) in changes {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        let options = passkey_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        change(&mut key);
+        let refused = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": key.attest(&options) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(
+            error(refused, "credential"),
+            "That didn't work. Check it and try again.",
+            "{what}"
+        );
+    }
+
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": VirtualPasskey::new().attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
