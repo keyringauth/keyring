@@ -88,8 +88,8 @@ pub const REMEMBER_FOR: Duration = Duration::from_secs(2 * 86400);
 /// revoking it; the link stays, so they can sign in with the provider
 /// again. A user who deleted their account there is signed out and
 /// unlinked, even when the link was their only way in, and logged as
-/// `provider_unlinked`. Neither touches a link made after the event
-/// happened, which a late copy could otherwise end. A relay address that
+/// `provider_unlinked`. Neither touches a link made, or signed in with,
+/// after the event happened, which a late copy could otherwise end. A relay address that
 /// stopped or started forwarding is kept on the link as
 /// `email_forwarding`. Each dispatches
 /// [`ProviderNotified`](events::ProviderNotified). One for an account
@@ -159,11 +159,7 @@ where
         return Ok(());
     };
 
-    if notification.signs_out()
-        && link
-            .created_at
-            .is_some_and(|created| notification.happened_before(created))
-    {
+    if notification.signs_out() && predates(notification, &link) {
         return Ok(());
     }
 
@@ -234,4 +230,22 @@ where
     }
 
     Ok(())
+}
+
+/// Whether the sign-out happened before the link was last made or signed
+/// in with, as the PHP package's `ProviderNotifications::predates()`: a late
+/// copy of one about an earlier grant, which would sign the user out of the
+/// new one and forget its refresh token. A sign in with the provider stamps
+/// `last_used_at`, so a user who stopped using it and then signed in with it
+/// again keeps the new sign in.
+///
+/// The provider's clock and the application's can disagree, so the event
+/// has to be more than [`LEEWAY`](super::LEEWAY) older than that to be left
+/// alone. Erring that way means a copy that's only just late still signs
+/// the user out, which they undo by signing in again, while one made
+/// seconds after a sign in, by a clock running behind, is never dropped.
+fn predates(notification: &ProviderNotification, link: &Authenticator) -> bool {
+    let latest = link.created_at.max(link.last_used_at);
+
+    latest.is_some_and(|latest| notification.happened_before(latest - super::LEEWAY))
 }

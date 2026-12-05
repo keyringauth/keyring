@@ -530,6 +530,98 @@ async fn a_link_made_after_the_event_is_left_alone_however_late_apple_sends_it(
 }
 
 #[laravel::test(app = app)]
+async fn a_user_who_signed_in_with_apple_again_since_stays_signed_in_however_late_the_revocation_comes(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.again";
+    let id = support::user(&format!("{subject}@example.test")).await?;
+    AuthenticatorFactory::sso("apple", subject, Apple::ISSUER, None)
+        .established()
+        .create_for(id)
+        .await?;
+    apple.sign_in(json!({ "sub": subject }));
+    let revoked = laravel::now().timestamp().as_second() - 600;
+
+    // They stopped using Apple ten minutes ago, then signed in with it
+    // again, before Apple's notification of the first came.
+    let mut browser = Browser::new(&app, "Browser");
+    signed_in_at_apple(&mut browser, &app, &apple)
+        .await
+        .assert_ok();
+    let token = stored_secret(subject).await?.1;
+
+    notify(
+        &app,
+        apple.notification(
+            ProviderNotification::CONSENT_REVOKED,
+            json!({ "event_time": revoked * 1000 }),
+            json!({}),
+        ),
+    )
+    .await
+    .assert_ok();
+
+    assert_eq!(token, apple.refresh_tokens().last().cloned());
+    assert_eq!(stored_secret(subject).await?.1, token);
+    browser.get("/user/sessions").await.assert_ok();
+    assert!(notified_about(subject).is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_minute_of_clock_drift_either_side_of_the_latest_sign_in_is_allowed(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let used = laravel::now()
+        .checked_sub(laravel::time::Span::new().minutes(5))
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    let used_at = used.timestamp().as_second();
+    let leeway = laravel_keyring::sso::LEEWAY;
+
+    // How long before the sign in the event happened, and whether it acts.
+    for (before, acts) in [(leeway + 1, false), (leeway, true), (5, true), (-5, true)] {
+        let subject = format!("apple.drift{before}");
+        let id = support::user(&format!("{subject}@example.test")).await?;
+        AuthenticatorFactory::sso("apple", &subject, Apple::ISSUER, None)
+            .established()
+            .create_for(id)
+            .await?;
+        let credential = credential_id(Apple::ISSUER, &subject);
+        let secret = laravel::crypt::encrypt_string("fake-refresh-kept")?;
+        db::query!(
+            "UPDATE keyring_authenticators SET secret = {secret}, last_used_at = {used}
+            WHERE credential_id = {credential}"
+        )
+        .update()
+        .await?;
+        apple.sign_in(json!({ "sub": subject }));
+
+        notify(
+            &app,
+            apple.notification(
+                ProviderNotification::CONSENT_REVOKED,
+                json!({ "event_time": used_at - before }),
+                json!({}),
+            ),
+        )
+        .await
+        .assert_ok();
+
+        assert_eq!(
+            stored_secret(&subject).await?.0.is_none(),
+            acts,
+            "{before} seconds before"
+        );
+        assert_eq!(notified_about(&subject).len(), usize::from(acts));
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn a_notification_whose_work_failed_is_acted_on_when_apple_sends_it_again(
     app: Application,
 ) -> laravel::Result<()> {
