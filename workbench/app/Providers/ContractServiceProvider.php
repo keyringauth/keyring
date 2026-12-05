@@ -43,7 +43,6 @@ use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
-use Workbench\App\Sso\FormPostProvider;
 use Workbench\App\Factors\Partner;
 use Workbench\App\Factors\TextMessage;
 use Workbench\App\Http\Controllers\SignUpController;
@@ -53,6 +52,7 @@ use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
 use Workbench\App\Pipeline\RefuseBlocked;
 use Workbench\App\Risk\OnlyWhenAsked;
+use Workbench\App\Sso\FormPostProvider;
 
 use function Orchestra\Testbench\default_migration_path;
 
