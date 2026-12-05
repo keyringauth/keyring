@@ -26,6 +26,7 @@ use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
 use Keyring\Login\Verification;
+use Keyring\Sessions\BearerTokens;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\SessionAssurance;
@@ -109,6 +110,7 @@ class Impersonation
         $now = now()->getTimestamp();
 
         $refusal = $this->active($request) ? ImpersonationRefusal::Impersonating : $this->keyring->impersonationRefusal($impersonator, $user);
+        $refusal ??= BearerTokens::carries($request) ? ImpersonationRefusal::Bearer : null;
 
         // Logged on whoever is impersonating, when someone is, rather than
         // the user they're signed in as.

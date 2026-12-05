@@ -1,0 +1,213 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
+use Keyring\Contracts\SessionRegistry;
+use Keyring\Facades\Keyring;
+use Keyring\Features;
+use Keyring\Models\Authenticator;
+use Keyring\Models\SecurityEvent;
+use Keyring\Sessions\BearerTokens;
+use Keyring\Sessions\Sessions;
+use Keyring\Tests\Fixtures\User;
+
+beforeEach(function () {
+    Route::middleware(['web', 'auth'])->get('/home', fn () => ['user' => Auth::id()]);
+    Route::middleware(['web'])->post('/notes', fn () => ['saved' => true]);
+
+    $this->user = taylor();
+});
+
+/**
+ * A request from a client that keeps no cookies and sends its token, or
+ * asks for one. Each runs as if in a process of its own.
+ *
+ * @param  array<string, string>  $cookies
+ */
+function bearer(?string $token = null, array $cookies = []): mixed
+{
+    test()->flushSession();
+    test()->flushHeaders();
+
+    return browser($cookies)->withHeaders(array_filter([
+        'Keyring-Session' => 'bearer',
+        'Authorization' => $token === null ? null : 'Bearer '.$token,
+    ]));
+}
+
+/**
+ * The token a response gave the client.
+ */
+function tokenFrom(TestResponse $response): string
+{
+    $token = $response->headers->get(BearerTokens::HEADER);
+
+    expect($token)->toBeString()->not->toBeEmpty();
+
+    return $token;
+}
+
+/**
+ * Sign in with the password over bearer: the token the sign in gave.
+ */
+function bearerSignIn(): string
+{
+    $guest = tokenFrom(bearer()->getJson('/login'));
+
+    return tokenFrom(bearer($guest)->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk());
+}
+
+it('gives a client that asks a token, and no session cookies', function () {
+    $response = bearer()->getJson('/login')->assertOk();
+
+    expect(tokenFrom($response))->not->toContain('|')
+        ->and($response->headers->get('Cache-Control'))->toContain('no-store')
+        ->and($response->getCookie(config('session.cookie')))->toBeNull()
+        ->and($response->getCookie('XSRF-TOKEN'))->toBeNull();
+});
+
+it('gives no token while the session keeps its ID', function () {
+    $token = tokenFrom(bearer()->getJson('/login'));
+
+    bearer($token)->getJson('/login')->assertOk()->assertHeaderMissing(BearerTokens::HEADER);
+});
+
+it('signs the client in with the token a sign in gives', function () {
+    $guest = tokenFrom(bearer()->getJson('/login'));
+    $token = tokenFrom(bearer($guest)->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk());
+
+    expect($token)->not->toBe($guest);
+
+    bearer($token)->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
+    bearer($guest)->getJson('/home')->assertUnauthorized();
+});
+
+it('lists a bearer session with the others', function () {
+    bearerSignIn();
+
+    expect(app(SessionRegistry::class)->forUser($this->user))->toHaveCount(1);
+});
+
+it('never reads the token from the query string', function () {
+    $token = bearerSignIn();
+
+    bearer()->getJson('/home?token='.urlencode($token).'&access_token='.urlencode($token))->assertUnauthorized();
+});
+
+it('starts a new session for a token that is not the app\'s', function (string $token) {
+    $response = bearer($token)->getJson('/home')->assertUnauthorized();
+
+    expect(tokenFrom($response))->not->toBe($token);
+})->with([
+    'garbage' => 'not-a-token',
+    'something else the app encrypted' => fn () => encrypt(Str::random(40)),
+    'a token for no session ID' => fn () => Crypt::encryptString('keyring-bearer|short'),
+]);
+
+it('prefers the token to a session cookie sent alongside', function () {
+    $token = bearerSignIn();
+
+    // A cookie session signed in as someone else.
+    $other = User::create(['name' => 'Other', 'email' => 'other@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+    test()->flushSession();
+    test()->flushHeaders();
+    $cookie = browser()->postJson('/login', ['email' => 'other@example.com', 'password' => 'password'])->assertOk()
+        ->getCookie(config('session.cookie'))->getValue();
+
+    bearer($token, [config('session.cookie') => $cookie])->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
+    bearer(null, [config('session.cookie') => $cookie])->getJson('/home')->assertUnauthorized();
+});
+
+it('needs no CSRF token over bearer', function () {
+    app()->bind(PreventRequestForgery::class, fn ($app) => new class($app, $app['encrypter']) extends PreventRequestForgery
+    {
+        protected function runningUnitTests()
+        {
+            return false;
+        }
+    });
+
+    $token = tokenFrom(bearer()->getJson('/login'));
+
+    bearer($token)->postJson('/notes')->assertOk();
+    $this->flushHeaders();
+    browser()->postJson('/notes')->assertStatus(419);
+});
+
+it('ends the token when the client signs out', function () {
+    $token = bearerSignIn();
+
+    $response = bearer($token)->postJson('/logout')->assertSuccessful();
+
+    expect(tokenFrom($response))->not->toBe($token);
+    bearer($token)->getJson('/home')->assertUnauthorized();
+});
+
+it('ends the token when the user signs out everywhere', function () {
+    $token = bearerSignIn();
+
+    app(Sessions::class)->signOutEverywhere($this->user);
+
+    bearer($token)->getJson('/home')->assertUnauthorized();
+});
+
+it('refuses to impersonate over bearer', function () {
+    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $user = User::create(['name' => 'User', 'email' => 'user@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+    Keyring::allowImpersonationWhen(fn () => true);
+
+    $guest = tokenFrom(bearer()->getJson('/login'));
+    $challenged = bearer($guest)->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertAccepted();
+    $challenge = $challenged->headers->get(BearerTokens::HEADER) ?? $guest;
+    $token = tokenFrom(bearer($challenge)->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertOk());
+
+    bearer($token)->postJson('/impersonate/'.$user->id)
+        ->assertForbidden()
+        ->assertJson(['status' => 'impersonation-refused']);
+
+    expect(SecurityEvent::query()->where('type', 'impersonation_refused')->sole()->meta['reason'])->toBe('bearer');
+});
+
+it('refuses the cookie session driver', function () {
+    config(['session.driver' => 'cookie']);
+
+    $this->withoutExceptionHandling()->withHeader('Keyring-Session', 'bearer')->getJson('/login');
+})->throws(LogicException::class, 'server');
+
+it('leaves requests alone with the feature off', function () {
+    withFeatures(array_values(array_diff(Features::all(), [Features::bearerTokens()])));
+
+    $response = bearer()->getJson('/login')->assertOk()->assertHeaderMissing(BearerTokens::HEADER);
+
+    expect($response->getCookie(config('session.cookie')))->not->toBeNull();
+});
+
+it('gives a new token when the session rotates, and ends the old one', function () {
+    $token = bearerSignIn();
+
+    $response = bearer($token)->putJson('/user/password', [
+        'current_password' => 'password',
+        'password' => 'a much longer passphrase',
+        'password_confirmation' => 'a much longer passphrase',
+    ])->assertOk();
+
+    $rotated = tokenFrom($response);
+
+    bearer($rotated)->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
+    bearer($token)->getJson('/home')->assertUnauthorized();
+});
+
+it('sends no "remember me" cookies over bearer', function () {
+    $guest = tokenFrom(bearer()->getJson('/login'));
+
+    $response = bearer($guest)->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password', 'remember' => true])->assertOk();
+
+    expect($response->getCookie(Auth::guard()->getRecallerName()))->toBeNull()
+        ->and($response->getCookie(app(Sessions::class)->rememberCookie()))->toBeNull();
+});

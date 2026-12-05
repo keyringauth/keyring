@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Date;
+use Keyring\Sessions\BearerTokens;
 use Keyring\Sessions\ReplacedSessions;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -37,6 +38,10 @@ use Symfony\Component\HttpFoundation\Response;
  * sign-out, a sign in or an impersonation another request makes, though
  * an ID Keyring replaced first can. See ReplacedSessions.
  *
+ * A request with a bearer token (BearerTokens) has its session from the
+ * token instead of the cookie, everything else as above, and gets its new
+ * token in a header rather than cookies.
+ *
  * @mixin StartSession
  */
 trait SkipsReplacedSessions
@@ -52,10 +57,26 @@ trait SkipsReplacedSessions
     {
         $request->attributes->set(ReplacedSessions::STARTED, Date::now()->getTimestamp());
 
+        $bearer = app(BearerTokens::class);
+
+        if ($bearer->wanted($request)) {
+            $bearer->open($request, $this->manager->driver());
+        }
+
         $response = parent::handle($request, $next);
 
-        if ($request->attributes->get(ReplacedSessions::SKIPPED) === true && $response instanceof Response) {
+        if (! $response instanceof Response) {
+            return $response;
+        }
+
+        $skipped = $request->attributes->get(ReplacedSessions::SKIPPED) === true;
+
+        if ($skipped || BearerTokens::carries($request)) {
             $this->removeCookies($response);
+        }
+
+        if (BearerTokens::carries($request)) {
+            $bearer->close($request, $response, $this->manager->driver(), saved: ! $skipped && $request->hasSession());
         }
 
         return $response;
@@ -79,10 +100,27 @@ trait SkipsReplacedSessions
         $request->attributes->set(ReplacedSessions::SENT, $sent);
         $request->attributes->set(ReplacedSessions::SIGNED_IN, $this->replaced()->signedIn($session));
 
-        if ($found === null) {
-            return $session;
+        if ($found !== null) {
+            $this->startReplaced($request, $session, $found);
         }
 
+        // A bearer request proved the session with its token, and a browser
+        // can't add the header to another site's request without asking
+        // first (CORS), so it passes Laravel's CSRF check.
+        if (BearerTokens::carries($request)) {
+            $request->headers->set('X-CSRF-TOKEN', $session->token());
+        }
+
+        return $session;
+    }
+
+    /**
+     * A session started with an ID that was replaced.
+     *
+     * @param  array{at: int, keyring: bool, open: bool}  $found
+     */
+    protected function startReplaced(Request $request, Session $session, array $found): void
+    {
         if ($this->replaced()->sentBefore($request, $found)) {
             // Its session was destroyed on its way, or is a copy that will
             // be saved nowhere: a "remember me" cookie mustn't sign it in
@@ -95,8 +133,6 @@ trait SkipsReplacedSessions
             $session->invalidate();
             $session->regenerateToken();
         }
-
-        return $session;
     }
 
     /**

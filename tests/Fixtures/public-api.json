@@ -239,7 +239,8 @@
         "devices",
         "email-changes",
         "security-log",
-        "impersonation"
+        "impersonation",
+        "bearer-tokens"
     ],
     "emails": [
         "new_device",
