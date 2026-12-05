@@ -55,6 +55,8 @@ use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\SoftDeletingUser;
 use Keyring\Tests\Fixtures\User;
 use Keyring\Tests\Fixtures\WrappedUserProvider;
+use Keyring\WebAuthn\Cose\MLDSA;
+use Keyring\WebAuthn\Cose\MLDSA65;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -946,7 +948,7 @@ describe('keyring:import fortify', function () {
     it('imports an ml-dsa passkey the app does not take, and says which algorithm to list', function () {
         passkeysTable();
         config(['keyring.webauthn.algorithms' => ['ML-DSA-65']]);
-        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, VirtualAuthenticator::mldsa(65))]);
+        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, mlDsaKey(65))]);
         config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA']]);
 
         $this->artisan('keyring:import', ['source' => 'fortify'])
@@ -955,6 +957,31 @@ describe('keyring:import fortify', function () {
 
         expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
     });
+
+    it('imports an ml-dsa passkey on a server whose openssl cannot check it, and does not say to list it', function (array $algorithms) {
+        passkeysTable();
+        config(['keyring.webauthn.algorithms' => ['ML-DSA-65']]);
+        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, mlDsaKey(65))]);
+        config(['keyring.webauthn.algorithms' => $algorithms]);
+
+        $supported = new ReflectionProperty(MLDSA::class, 'supported');
+        $before = $supported->getValue();
+        $supported->setValue(null, [MLDSA65::class => false]);
+
+        try {
+            $this->artisan('keyring:import', ['source' => 'fortify'])
+                ->expectsOutputToContain("1 imported passkey signing with ML-DSA-65 will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User {$this->user->id}.")
+                ->doesntExpectOutputToContain("Add 'ML-DSA-65'")
+                ->assertSuccessful();
+        } finally {
+            $supported->setValue(null, $before);
+        }
+
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+    })->with([
+        'not listed' => [['ES256', 'EdDSA']],
+        'listed' => [['ML-DSA-65', 'ES256', 'EdDSA']],
+    ])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
     it('says nothing about refused passkeys when the app takes every algorithm imported', function () {
         passkeysTable();
