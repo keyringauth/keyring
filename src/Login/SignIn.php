@@ -9,15 +9,16 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use Illuminate\Validation\ValidationException;
 use Keyring\Activity\SecurityLog;
 use Keyring\Changes\FreezeSkips;
 use Keyring\Devices\DeviceManager;
 use Keyring\Enrollment\EnrollmentStore;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\RefusalReason;
 use Keyring\Events\Authenticated;
 use Keyring\Events\Confirmed;
 use Keyring\Events\NewDeviceSignedIn;
+use Keyring\Exceptions\Refused;
 use Keyring\Features;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
@@ -56,7 +57,7 @@ class SignIn
         $user = $attempt->user();
 
         if (! $this->keyring->belongsToGuard($user) || ! $this->keyring->allowsSignIn($user)) {
-            throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
+            throw Refused::because(RefusalReason::InvalidCredentials, [$this->keyring->username() => __('auth.failed')]);
         }
 
         // Signing in on a session that still holds an impersonation, one
@@ -138,7 +139,7 @@ class SignIn
                 $this->out($request, onlyThisBrowser: true);
             }
 
-            throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
+            throw Refused::because(RefusalReason::InvalidCredentials, [$this->keyring->username() => __('auth.failed')]);
         }
 
         Authenticated::dispatch($user, $attempt, $device);

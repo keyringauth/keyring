@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Keyring\Pipeline\Steps;
 
 use Closure;
-use Illuminate\Validation\ValidationException;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\RefusalReason;
+use Keyring\Exceptions\Refused;
 use Keyring\Exceptions\UnregisteredFactor;
 use Keyring\KeyringManager;
 use Keyring\Login\Requirement;
@@ -33,7 +34,7 @@ class DetermineRequirement
         if (($unregistered = $attempt->keyring()->unregistered()) !== []) {
             report(UnregisteredFactor::for($attempt->user(), $unregistered));
 
-            throw ValidationException::withMessages([$context->errorKey() => __('keyring::keyring.unavailable')]);
+            throw Refused::because(RefusalReason::Unavailable, [$context->errorKey() => __('keyring::keyring.unavailable')]);
         }
 
         if ($context->purpose === Purpose::Login || $attempt->requirement === null) {

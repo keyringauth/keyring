@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace Keyring\Http\Responses;
 
-use Illuminate\Validation\ValidationException;
 use Keyring\Contracts\Responses\FailedResponse as FailedResponseContract;
+use Keyring\Enums\RefusalReason;
+use Keyring\Exceptions\Refused;
 use Keyring\Pipeline\Context;
 
 class FailedResponse implements FailedResponseContract
@@ -20,12 +21,12 @@ class FailedResponse implements FailedResponseContract
      */
     public function toResponse($request)
     {
-        throw ValidationException::withMessages([
-            $this->context->errorKey() => match (true) {
-                $this->context->identifying => __('auth.failed'),
-                $this->context->attempt?->exhausted === true => __('keyring::keyring.too_many_codes'),
-                default => __('keyring::keyring.invalid'),
-            },
-        ]);
+        [$reason, $message] = match (true) {
+            $this->context->identifying => [RefusalReason::InvalidCredentials, __('auth.failed')],
+            $this->context->attempt?->exhausted === true => [RefusalReason::TooManyCodes, __('keyring::keyring.too_many_codes')],
+            default => [RefusalReason::InvalidProof, __('keyring::keyring.invalid')],
+        };
+
+        throw Refused::because($reason, [$this->context->errorKey() => $message]);
     }
 }
