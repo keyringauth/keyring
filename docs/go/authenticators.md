@@ -17,6 +17,8 @@
     - [Getting Past the Freeze](#getting-past-the-freeze)
 - [Signing Out Other Sessions](#signing-out-other-sessions)
 - [Accounts Without a Password](#accounts-without-a-password)
+    - [Apps Without Passwords](#apps-without-passwords)
+    - [Passwords for Some Users](#passwords-for-some-users)
 - [From JavaScript](#from-javascript)
 - [From Go](#from-go)
 - [Routes](#routes)
@@ -35,7 +37,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 Without it, users can't set up a sign-in method beyond their password. The rules for adding, removing and freezing are the PHP package's `AuthenticatorChanges`, so an account behaves the same on either side.
 
-The factors a user can add are an authenticator app (`totp`), recovery codes (`recovery`), passkeys (`passkey`, while `Factors.Passkeys` is on), emailed codes (`email-code`, while `Factors.EmailCodes` is set), your own [code factors](factors.md#writing-a-code-factor), and links to identity providers (`sso`, while `Factors.SingleSignOn` is on, see [Single Sign-On](sso.md)). There are no security keys yet.
+The factors a user can add are an authenticator app (`totp`), recovery codes (`recovery`), passkeys (`passkey`, while `Factors.Passkeys` is on), emailed codes (`email-code`, while `Factors.EmailCodes` is a step after the password, [`EmailCodesAsExtraStep`](factors.md#email-codes)), your own [code factors](factors.md#writing-a-code-factor), and links to identity providers (`sso`, while `Factors.SingleSignOn` is on, see [Single Sign-On](sso.md)). There are no security keys yet.
 
 A sign-in method of a factor Keyring for Go doesn't have, such as a security key a PHP application added, isn't listed, renamed or removed here: its routes are a `404`, as the PHP package's are for a factor it doesn't register. It still counts against the account: added recently, it freezes the account, and removing the last factor Go knows keeps the recovery codes. See [Differences From PHP](differences.md#managing-authenticators).
 
@@ -138,19 +140,44 @@ Confirming an enrollment and removing an authenticator both take `sign_out_other
 
 ## Accounts Without a Password
 
-As in the [PHP docs](../authenticators.md#accounts-without-a-password), a user doesn't need a password. One whose `Password` is `""` or a nil `*string` signs in with a passkey or through [single sign-on](sso.md), and manages their sign-in methods through the same routes. Make `Password` a `*string`, as [Installation](installation.md) does, so the column can be `NULL`.
+As in the [PHP docs](../authenticators.md#accounts-without-a-password), a user doesn't need a password. One whose `Password` is `""` or a nil `*string` signs in with a passkey, through [single sign-on](sso.md) or with an [emailed code](factors.md#signing-in-with-an-emailed-code), and manages their sign-in methods through the same routes. Make `Password` a `*string`, as [Installation](installation.md) does, so the column can be `NULL`.
 
-- **Creating one.** [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password and signs it in, fresh enough to add a passkey straight away. [Registration](sign-in-flow.md#registration) is built around a password, as in the PHP package, and there's no sign-up with a passkey alone.
-- **Signing in and confirming.** A passkey reaches [AAL2](policies.md#assurance-levels) alone. A provider sign-in is one proof, like a password. A [fresh verification](step-up.md#fresh-verification) takes a passkey, or a link at a provider whose sign-ins can be fresh, never a recovery code alone. A user whose only way in is a link that's never fresh gets `enroll-first` (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
-- **Adding and removing.** A first second factor needs the fresh verification alone, and removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `IfEnrolled()` needs, is still refused with `last_factor`. Under [`IfEnrolled()`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
+- **Creating one.** [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password and signs it in, fresh enough to add a passkey straight away. With email sign-in on, [registration without a password](sign-in-flow.md#registering-without-a-password) does too, once the new user signs in with their first code.
+- **Signing in and confirming.** A passkey reaches [AAL2](policies.md#assurance-levels) alone. A provider sign-in or an emailed code is one proof, like a password. A [fresh verification](step-up.md#fresh-verification) takes a passkey, an emailed code while they sign in, or a link at a provider whose sign-ins can be fresh, never a recovery code alone. A user whose only way in is a link that's never fresh gets `enroll-first` (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
+- **Adding and removing.** A first second factor needs the fresh verification alone, and removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `IfEnrolled()` needs, is still refused with `last_factor`. While emailed codes sign in, every user can sign in with one, so that refusal only comes from the policy. Under [`IfEnrolled()`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
 - **Adding a password later.** `PUT /user/password` sets a first password with the fresh verification alone, without `current_password`. It isn't established for 7 days and freezes the account until then, as in the PHP package. See [Changing the Password](protected-changes.md#changing-the-password).
-- **Removing a password.** A user can't. The password isn't an authenticator, so `DELETE /user/authenticators/password` is a `404`, and there's no other route for it yet.
+- **Removing a password.** `DELETE /user/password` removes it, with the password typed again, while what's left can sign in. `ForceRemovePassword` removes one from your own code. See [Removing the Password](protected-changes.md#removing-the-password).
 - **Getting back in.** With `Features.ResetPasswords` on, a [reset](protected-changes.md#resetting-the-password) gives the user a password, unlinks every identity provider and keeps second factors.
 - **Holds.** `RequirePasswordChange` reports `false` and does nothing for them, and `BreachedPassword` never holds them.
 
 A copy of a session that has just signed in can add a sign-in method or set a password on such an account, since there's no password to ask for. See [Other Limits](security.md#other-limits).
 
-The password factor is always on in Keyring for Go, so an app can't turn password sign-in off as a PHP app can by leaving `Password` out of its factors. A user without a password who tries `POST /login` is refused as for a wrong password. Apps without passwords, and letting a user turn theirs off, are tracked in [issue #194](https://github.com/keyringauth/keyring/issues/194).
+### Apps Without Passwords
+
+To stop anyone signing in with a password, turn `Factors.Password` off. Users then sign in with passkeys, single sign-on, an emailed code or a primary factor of your own:
+
+```go
+k := keyring.New[models.User](func(cfg *keyring.Config) {
+	cfg.Factors.Password = false
+	cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+})
+```
+
+Nobody's password counts anywhere then, even where the users table still has a hash. `POST /login`, the [password resets](protected-changes.md#resetting-the-password) and `PUT` and `DELETE /user/password` are a `404`, whatever `Features` says. A reset would save a password nobody can sign in with, and unlink every identity provider, which may be the user's only way in. The login page's `canSignInWithPassword` and `canResetPassword` are `false`, and [registration](sign-in-flow.md#registering-without-a-password) takes no password.
+
+### Passwords for Some Users
+
+To turn passwords off for some users only, such as a group that signs in with passkeys, decide who has one with `AllowPasswordsWhen`:
+
+```go
+k.AllowPasswordsWhen(func(ctx context.Context, user *models.User) bool {
+	return !user.PasskeysOnly
+})
+```
+
+For a user it refuses, the password counts for nothing. Signing in with it is refused as a wrong password is, and takes as long. `PUT` and `DELETE /user/password` are a `404`. `POST /forgot-password` answers as always but sends nothing, and a reset link sent before is refused as a bad token. Holds don't apply. `k.AllowsPassword(ctx, user)` asks it from your own code.
+
+The hash stays where it was, so once the function says yes again, the password works again. One taken away with [`ForceRemovePassword`](protected-changes.md#removing-a-password-from-your-own-code) is gone, and the user sets a new one with `PUT /user/password` or a reset. It's asked wherever Keyring looks at a password, so answer from the user you're given rather than with a query.
 
 ## From JavaScript
 

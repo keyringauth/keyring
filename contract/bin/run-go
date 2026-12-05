@@ -10,7 +10,8 @@
 #
 # Builds the contract app in go/contract-app, migrates a SQLite file of its
 # own in a temporary directory, starts it on a free port of 127.0.0.1, waits
-# for it, runs `bun test` against it, and stops it. Needs go, python3 (to
+# for it, runs `bun test` against it, and stops it. Then does the same with
+# the app in passwordless mode for tests/passwordless. Needs go, python3 (to
 # find a free port), curl (to wait for the server), and `bun install` in
 # contract/ first. The server's log is printed when a test fails. Off CI,
 # the build runs at the lowest priority on four cores, so a run leaves the
@@ -25,7 +26,7 @@ cd "$(dirname "$0")/../.."
 # passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
 # runs it. Give an option its value as --option=value,
 # or the value counts as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts tests/challenge.test.ts tests/devices.test.ts tests/remember.test.ts tests/passkey-login.test.ts tests/registration.test.ts tests/email-verification.test.ts tests/password-rules.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/enrollment.test.ts tests/pages.test.ts tests/guest-pages.test.ts tests/policies.test.ts tests/risk.test.ts tests/sso.test.ts tests/email-changes.test.ts tests/impersonation.test.ts tests/own-sign-in.test.ts tests/primary-factors.test.ts tests/sign-in-link.test.ts tests/step-up-idle.test.ts tests/password-hold-enrollment.test.ts tests/ml-dsa-passkeys.test.ts)
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts tests/challenge.test.ts tests/devices.test.ts tests/remember.test.ts tests/passkey-login.test.ts tests/registration.test.ts tests/email-verification.test.ts tests/password-rules.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/enrollment.test.ts tests/pages.test.ts tests/guest-pages.test.ts tests/policies.test.ts tests/risk.test.ts tests/sso.test.ts tests/email-changes.test.ts tests/impersonation.test.ts tests/own-sign-in.test.ts tests/primary-factors.test.ts tests/sign-in-link.test.ts tests/step-up-idle.test.ts tests/password-hold-enrollment.test.ts tests/ml-dsa-passkeys.test.ts tests/password-removal.test.ts)
 
 # Tests in those files the module doesn't pass yet, each as "why|name": a
 # few words on what it waits for, then its full name (the describe blocks'
@@ -36,19 +37,28 @@ passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.t
 pending=(
 )
 
-named=
+# Files in tests/passwordless run against an app in passwordless mode (no
+# password factor, emailed codes that sign in), and skip themselves in the
+# usual one. Every other file runs against the usual app. Named files run in
+# the mode their directory says; with none named, both runs happen, the
+# usual one with the files the module passes, without their pending tests.
+flags=()
+usual=()
+passwordless=()
 pattern=
+
 for argument in "$@"; do
-    [[ $argument != -* ]] && named=1
+    case $argument in
+        tests/passwordless*) passwordless+=("$argument") ;;
+        -*) flags+=("$argument") ;;
+        *) usual+=("$argument") ;;
+    esac
     [[ $argument == -t || $argument == -t=* || $argument == --test-name-pattern* ]] && pattern=1
 done
-if [ -z "$named" ]; then
-    if [ ${#passing[@]} -eq 0 ]; then
-        echo "The Go module passes no contract file yet: name the files to run." >&2
-        exit 1
-    fi
 
-    set -- "$@" "${passing[@]}"
+if [ ${#usual[@]} -eq 0 ] && [ ${#passwordless[@]} -eq 0 ]; then
+    usual=("${passing[@]}")
+    passwordless=(tests/passwordless)
 
     # bun test's -t is a JavaScript regular expression, so a negative
     # lookahead over the whole names leaves the pending tests out.
@@ -63,7 +73,7 @@ if [ -z "$named" ]; then
         done
         echo
 
-        set -- "$@" -t "^(?!(?:$names)\$)"
+        flags+=(-t "^(?!(?:$names)\$)")
     fi
 fi
 
@@ -89,58 +99,89 @@ fi
 # Whichever port the system hands out now. Something else could take it
 # before the server starts, in which case the server fails to and the run
 # stops below.
-port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+free_port() {
+    python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
 
-export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
-export KEYRING_CONTRACT_URL=http://localhost:$port
 # The lowest bcrypt cost, as phpunit.xml sets for Pest: nothing here checks
 # a hash's cost, and the default 12 makes the password tests slow enough on
 # CI's runners to time out.
 export BCRYPT_ROUNDS=4
 # The fake identity provider the suite serves (contract/src/idp.ts), which
 # the app is configured to sign in with.
-idp_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-export KEYRING_CONTRACT_IDP=http://127.0.0.1:$idp_port
+export KEYRING_CONTRACT_IDP=http://127.0.0.1:$(free_port)
 export SERVER_HOST=127.0.0.1
-export SERVER_PORT=$port
 export APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
-# The app's working directory, so nothing it writes lands in the checkout.
-export APP_BASE_PATH=$tmp
 
-"$app" migrate --force >"$log" 2>&1 || { cat "$log"; exit 1; }
+# Start the contract app on a free port with a SQLite file of its own in
+# $1, and wait for it. Sets KEYRING_CONTRACT_URL, KEYRING_CONTRACT_DATABASE
+# and $server.
+start() {
+    local dir=$1
+    local port
+    port=$(free_port)
+    mkdir -p "$dir"
 
-"$app" >>"$log" 2>&1 &
-server=$!
+    export KEYRING_CONTRACT_DATABASE=$dir/contract.sqlite
+    export KEYRING_CONTRACT_URL=http://localhost:$port
+    export SERVER_PORT=$port
+    # The app's working directory, so nothing it writes lands in the
+    # checkout.
+    export APP_BASE_PATH=$dir
 
-ready=
-for _ in $(seq 100); do
-    if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login"; then
-        ready=1
-        break
-    fi
+    "$app" migrate --force >>"$log" 2>&1 || { cat "$log"; exit 1; }
 
-    if ! kill -0 "$server" 2>/dev/null; then
-        echo "The contract app didn't start:" >&2
+    "$app" >>"$log" 2>&1 &
+    server=$!
+
+    local ready=
+    for _ in $(seq 100); do
+        if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login"; then
+            ready=1
+            break
+        fi
+
+        if ! kill -0 "$server" 2>/dev/null; then
+            echo "The contract app didn't start:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+
+        sleep 0.1
+    done
+
+    if [ -z "$ready" ]; then
+        echo "The contract app never answered:" >&2
         cat "$log" >&2
         exit 1
     fi
+}
 
-    sleep 0.1
-done
+stop() {
+    [ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/null
+    server=
+}
 
-if [ -z "$ready" ]; then
-    echo "The contract app never answered:" >&2
-    cat "$log" >&2
-    exit 1
-fi
-
-(cd contract && bun test --timeout=30000 "$@")
-status=$?
-
-if [ $status -ne 0 ]; then
+failed() {
     echo
     echo "The contract app's log:"
     tail -n 200 "$log"
+}
+
+status=0
+
+if [ ${#usual[@]} -gt 0 ]; then
+    start "$tmp/usual"
+    (cd contract && bun test --timeout=30000 "${flags[@]}" "${usual[@]}") || { status=1; failed; }
+    stop
+fi
+
+if [ ${#passwordless[@]} -gt 0 ]; then
+    : >"$log"
+    export KEYRING_CONTRACT_PASSWORDLESS=1 KEYRING_CONTRACT_MODE=passwordless
+    start "$tmp/passwordless"
+    (cd contract && bun test --timeout=30000 "${flags[@]}" "${passwordless[@]}") || { status=1; failed; }
+    stop
 fi
 
 exit $status

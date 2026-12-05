@@ -162,8 +162,25 @@ func (k *Keyring[U]) AllowsSignIn(r *web.Request, user *U) bool {
 
 // allowsSignIn is AllowsSignIn.
 func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
+	return k.allowsSignInBy(r, user, false)
+}
+
+// allowsSignInBy is AllowsSignIn for a sign in that does or doesn't prove
+// the address (provesAddress), as the PHP package's allowsSignIn($user,
+// provesAddress:): an emailed code that signs in proves it, so it lets in
+// an account whose address isn't verified as long as it has no password.
+// Such an account signed up without one, and the code verifies it. One
+// with a password is kept out as any other is: whoever registered it chose
+// that password, and letting the owner in by email would leave it working.
+func (k *Keyring[U]) allowsSignInBy(r *web.Request, user *U, provesAddress bool) bool {
 	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) && (r == nil || !r.HasSession() || !k.followedLinkFor(r, user)) {
-		return false
+		var ctx context.Context = context.Background()
+		if r != nil {
+			ctx = r
+		}
+		if !provesAddress || k.hasPassword(ctx, user) {
+			return false
+		}
 	}
 	if k.signInGate == nil {
 		return true

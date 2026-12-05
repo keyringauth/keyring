@@ -391,9 +391,21 @@ func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, con
 		}
 		stored = append(stored, authenticator{ID: "password", Factor: "password", Name: "Password", CreatedAt: setAt, virtual: true})
 	}
+	// Every user's while emailed codes sign in, with no row of its own, as
+	// the PHP package's EmailCode::asSignIn() gives each user a virtual
+	// one: it goes to the address the account has.
+	signsIn := cfg.emailSignsIn()
+	if signsIn && confirmed {
+		stored = append(stored, emailSignInAuthenticator())
+	}
 	for _, row := range rows {
 		if row.Type != owner.kind {
 			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
+		}
+		// Rows added while emailed codes were a step count for nothing
+		// while they sign in: every user has the one above.
+		if signsIn && row.Factor == "email-code" {
+			continue
 		}
 		if (row.ConfirmedAt != nil) == confirmed {
 			stored = append(stored, row.read(ctx, cfg))
@@ -401,6 +413,13 @@ func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, con
 	}
 
 	return stored, nil
+}
+
+// emailSignInAuthenticator is the emailed code every user signs in with
+// while emailed codes sign in ([EmailCodesAsSignIn]): something they know,
+// as the password is, since whoever reads the inbox could reset that.
+func emailSignInAuthenticator() authenticator {
+	return authenticator{ID: "email-code", Factor: "email-code", Name: "Email", virtual: true, proves: []string{knowledge}, sendsCodes: true}
 }
 
 // read is the row as an authenticator, with what's read from its secret

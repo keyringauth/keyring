@@ -13,7 +13,7 @@
 
 This page takes a Laravel for Go application to a working sign-in: the install, the pages to build, your settings page, and the features and sign-in methods to add next.
 
-Signing in with a password, signing out, challenges and step-up are always on. Unlike the PHP package, registration, resets, password changes, email verification and email changes start off, since they run code of yours or need your user type to verify addresses. The security log is on.
+Signing in with a password (unless you turn [`Factors.Password`](authenticators.md#apps-without-passwords) off), signing out, challenges and step-up are always on. Unlike the PHP package, registration, resets, password changes, email verification and email changes start off, since they run code of yours or need your user type to verify addresses. The security log is on.
 
 ## Installing
 
@@ -77,7 +77,7 @@ Keyring handles the requests, and you build the pages. It renders them as the In
 | `email-verification` | With `Features.EmailVerification`. The verification link opens it, with one button. Only needed if you set `Registration.RevealTaken`. |
 | `email-change` | With `Features.EmailChanges`. The confirm and undo links open it. |
 | `device-report` | With `Features.Devices`. The "this wasn't me" link opens it. |
-| `sign-in-link` | With `keyring.EmailCodesAsExtraStep().WithLink()`. The link beside the code in the sign-in email opens it. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
+| `sign-in-link` | With `keyring.EmailCodesAsExtraStep().WithLink()` or `keyring.EmailCodesAsSignIn().WithLink()`. The link beside the code in the sign-in email opens it. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 The login form posts `email`, `password` and an optional `remember` field to `/login`. Signed-in users go to `Home`, which is `/dashboard` by default (`KEYRING_HOME`). Every page's props are in [Pages](sign-in-flow.md#pages), and they're the PHP package's.
 

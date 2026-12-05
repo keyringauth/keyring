@@ -365,6 +365,14 @@ func OnUpdatingForTest(cleanup func(func()), f func(ctx context.Context)) {
 	cleanup(func() { updatingAuthenticator = previous })
 }
 
+// OnRemovingForTest runs f in each removal of a sign-in method once the
+// lock is held, until the test ends.
+func OnRemovingForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := removingAuthenticator
+	removingAuthenticator = f
+	cleanup(func() { removingAuthenticator = previous })
+}
+
 // MoveRecordQuietlyForTest moves the user's record id as a risk step-up on
 // a signed-in request does, to the address and browser given, and returns
 // the record the session is on now ("" to stay).

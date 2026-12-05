@@ -108,7 +108,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes. `keyring.SecurityLogTypes` lists them. Any other type is your application's own.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes. `keyring.SecurityLogTypes` lists them, `password_removed` and `password_removal_refused` (under the `password` factor, with `reason` `last_factor` or `frozen` in `meta`, capped as a refusal) among them. Any other type is your application's own.
 
 ## "Was This You?" Alerts
 
@@ -148,7 +148,7 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 
 ### Email Types
 
-The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
+The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `password_removed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
 
 `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
 

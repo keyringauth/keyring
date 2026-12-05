@@ -135,7 +135,7 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 
 	// They just chose their password, which counts as knowing it.
 	var proved []verification
-	if passwordOf(user) != "" {
+	if k.hasPassword(r, user) {
 		proved = append(proved, passwordProof(r))
 	}
 	forgetPendingLogin(r)
@@ -192,11 +192,15 @@ func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 		return nil
 	}
 
-	// As much work as creating the account: the hash of its password.
-	if _, err := hash.Make(r, str.Random(32)); err != nil {
-		r.Report(err)
+	// As much work as creating the account: the hash of its password. Not
+	// without passwords, where nothing makes one, and the timebox evens
+	// out the rest.
+	if k.config.Factors.Password {
+		if _, err := hash.Make(r, str.Random(32)); err != nil {
+			r.Report(err)
 
-		return nil
+			return nil
+		}
 	}
 
 	holder, err := k.holderRecovering(r, email)

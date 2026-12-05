@@ -164,6 +164,7 @@ const (
 	reasonReused              endReason = "reused"
 	reasonPasswordChanged     endReason = "password_changed"
 	reasonPasswordReset       endReason = "password_reset"
+	reasonPasswordRemoved     endReason = "password_removed"
 	reasonEmailChanged        endReason = "email_changed"
 	reasonEmailChangeUndone   endReason = "email_change_undone"
 	// reasonNotAllowed is an account the application no longer lets sign
@@ -185,7 +186,7 @@ const (
 var storedEndReasons = []endReason{
 	reasonRevoked, reasonLoggedOut, reasonSignedOutEverywhere, reasonSignedInAgain, reasonDeviceRevoked,
 	reasonDeviceReported, reasonDeviceLimit, reasonSessionLimit, "account_deleted", reasonPasswordChanged,
-	reasonPasswordReset, reasonEmailChanged, reasonEmailChangeUndone, reasonRisk, reasonIdle, reasonExpired,
+	reasonPasswordReset, reasonPasswordRemoved, reasonEmailChanged, reasonEmailChangeUndone, reasonRisk, reasonIdle, reasonExpired,
 	reasonOtherUser, reasonReused, reasonContested, reasonNotAllowed, reasonImpersonationEnded,
 }
 

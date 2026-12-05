@@ -314,7 +314,7 @@ func (k *Keyring[U]) ssoLoginBack(r *web.Request, provider string) *web.Response
 
 	// A sign in that was half done in this browser is over, as the PHP
 	// package's Keyring::attempt() forgets it.
-	forgetPendingLogin(r)
+	startingSignIn(r)
 	remember, _ := identity.Request.Data["remember"].(bool)
 	asked := ticked{remember: remember}
 
@@ -408,7 +408,7 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, passwordOf(user) != "")
+		authenticators, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}

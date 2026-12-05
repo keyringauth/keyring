@@ -5,6 +5,7 @@
     - [Finding the User](#finding-the-user)
     - [Who May Sign In](#who-may-sign-in)
 - [Signing In With a Passkey](#signing-in-with-a-passkey)
+- [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
 - [Starting a Sign In Yourself](#starting-a-sign-in-yourself)
 - [The Challenge Page](#the-challenge-page)
     - [Page Props](#page-props)
@@ -16,6 +17,7 @@
 - [Registration](#registration)
     - [Without Revealing Who Has an Account](#without-revealing-who-has-an-account)
     - [Saying When an Address Is Taken](#saying-when-an-address-is-taken)
+    - [Registering Without a Password](#registering-without-a-password)
 - [Signing Out](#signing-out)
 - [The Verification Pipeline](#the-verification-pipeline)
     - [Customising the Steps](#customising-the-steps)
@@ -35,7 +37,7 @@ A pending attempt lasts `Config.PendingLogins`, 10 minutes by default. It ends e
 
 ## Signing In With a Password
 
-Post `email` (or your `Config.Username` field) and `password` to `/login`, with an optional `remember` for "remember me". A wrong password and an unknown account get the same error on the username field, in at least `Config.Timebox` (500 milliseconds).
+Post `email` (or your `Config.Username` field) and `password` to `/login`, with an optional `remember` for "remember me". A wrong password and an unknown account get the same error on the username field, in at least `Config.Timebox` (500 milliseconds). `POST /login` is a `404` while `Factors.Password` is off (see [Apps Without Passwords](authenticators.md#apps-without-passwords)).
 
 ### Finding the User
 
@@ -73,6 +75,19 @@ A passkey alone loads its user with `Find`, not `FindForLogin`, as the PHP packa
 ## Signing In With a Passkey
 
 A passkey signs in without a username, in two requests, as in the PHP package. `GET /login/passkey/options` returns WebAuthn options under `options`, with no `allowCredentials`, and keeps the challenge in the session for `WebAuthn.LoginOptionsFor`. Then `POST /login/passkey` takes the browser's response as `credential`, and optionally `remember`. The options are limited to `Limits.LoginOptions` (60) a minute from one address. The browser package's `usePasskeyLogin` handles both (see [Frontend](frontend.md#signing-in-with-a-passkey)). Both routes are a `404` while `Factors.Passkeys` is off.
+
+## Signing In With an Emailed Code
+
+While [emailed codes sign in](factors.md#signing-in-with-an-emailed-code) (`EmailCodesAsSignIn()`), a user signs in with a code sent to their address, in two requests, as in the PHP package:
+
+1. `POST /login/email-code/send` with `email` (your `Config.Username` field) asks for a code. Every address gets `200` `{ "status": "code-sent", "message" }`, in at least `Config.Timebox`, whether or not it has an account, and a page visit goes back to the login page with the status. Only an account that may sign in by email is sent a code, after the answer. One that [`AllowSignInWhen`](#who-may-sign-in) keeps out is sent nothing.
+2. `POST /login/email-code` with `code`, and optionally `remember` and `trust`, types it, in the browser that asked. It's answered as `POST /login` is: signed in, a `202` to the challenge page when the [policy](policies.md) asks for a second factor, or a `422` on `code` with `reason` `invalid_credentials`. A code for an address with no account gets the same `422`.
+
+The browser keeps the sign in it asked for in its session, encrypted, for `Config.PendingLogins`. Asking again for the same address keeps it, so its wrong guesses carry on. Asking for another address, or starting any other sign in, forgets it. Without one, or once it has run out of guesses, `POST /login/email-code` answers `422` with `page` `login`, `redirect`, and `reason` `expired` or `too_many_codes`, as the challenge does when an attempt ends.
+
+The codes follow the [email code rules](factors.md#email-codes): `EmailCodes.Length` digits, `ExpireAfter`, `MaxGuesses` wrong guesses, single use, a new code replacing the last. Sending is limited to `Limits.Codes` every `Limits.CodesPer` (three every ten minutes), counted on the address typed rather than its account, so the limit says nothing about whether it has one, in two buckets: browsers that signed in to that account before, and everyone else. A fourth ask is a `429` on `email`.
+
+With `WithLink()`, the email carries a [sign-in link](factors.md#signing-in-from-the-email) that signs in from the browser that asked, as for a challenge.
 
 ## Starting a Sign In Yourself
 
@@ -223,6 +238,8 @@ Don't check whether the address is free yourself. Keyring does that after `Valid
 
 `Create` runs in a database transaction of Keyring's own. If a unique index refuses it, Keyring looks for the address again: taken by then, it's answered as taken, and otherwise it's an error like any other.
 
+With `Factors.Password` off, the action takes no password: see [Registering Without a Password](#registering-without-a-password).
+
 ### Without Revealing Who Has an Account
 
 By default (`Registration.RevealTaken` is `false`), the form never shows whether an address has an account, as OWASP ASVS 5.0.0 (6.3.8) asks, and as the [PHP docs](../sign-in-flow.md#without-revealing-who-has-an-account) describe. Every address gets `200` `{ "status": "registration-received", "message", "page": "login", "redirect" }`, in at least `Config.Timebox`, nobody is signed in, and the emails go out after the answer, off the request: a new user's verification link, another link to an account that was never verified, or the `already_registered` email to a taken address.
@@ -245,6 +262,12 @@ A taken address is a `422` "has already been taken" on `email`, beside the form'
 A new user your `AllowSignInWhen` keeps out, for example until an admin approves them, isn't signed in. They get the `registered` status, naming the login page. There's no separate `signInAfterRegistering()`.
 
 `Registered[U]` is dispatched for a new user either way. It's Keyring's own event, since Laravel for Go has none.
+
+### Registering Without a Password
+
+In an [app without passwords](authenticators.md#apps-without-passwords), your action takes a name and an address and creates the user with no password. Registration then needs [email sign-in](factors.md#signing-in-with-an-emailed-code), or a new account would have no way in: with `Factors.Password` off, `Features.Registration` on and emailed codes not signing in, `Register` stops, as the PHP package throws its `EmailSignInRequired`.
+
+Everything else is as above. While registration hides who has an account, every address gets `registration-received`, in the same time, a free address gets its account and the verification link, and a taken one the `already_registered` email, with no reset link, since resets are off. The new user signs in with an emailed code, which verifies their address, and that sign-in is fresh enough to add a passkey straight away, as a [sign-up with a provider](sso.md#signing-up-with-a-provider) is. With `Registration.RevealTaken` on, a new user is signed in straight away with nothing proved.
 
 ## Signing Out
 
@@ -344,6 +367,17 @@ See [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts) for shari
 
 Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages), and `sign-in-link`'s in [Signing In From the Email](factors.md#signing-in-from-the-email).
 
+The `login` page's props:
+
+| Prop | |
+|---|---|
+| `canResetPassword` | Whether the reset routes are there: `Features.ResetPasswords` with `Factors.Password` on. |
+| `canRegister` | Whether the registration routes are there. |
+| `canSignInWithPassword` | Whether `Factors.Password` is on, so the form takes a password. |
+| `emailSignIn` | `null` unless emailed codes sign in. Otherwise `{ "length", "sent", "expiresAt" }`: how many digits a code has, whether this browser asked for one (for any address), and when that code stops working, as an ISO 8601 date, or `null`. |
+| `status` | A flashed status's message, such as a sign out's, or `null`. |
+| `providers` | The identity providers to offer, while single sign-on is on. |
+
 Each page is the Inertia component `auth/{name}`, such as `auth/login`, rendered with Laravel for Go's `inertia.Render`, unless you name another. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
 
 A JSON request for a page gets `{"page": name, "props": {...}}` instead, as in the PHP package. With [`Config.Pages`](configuration.md#pages) off, anything but JSON gets a `404`. A page you answer with `RenderPage`, below, is the exception to both.
@@ -373,7 +407,9 @@ The paths and names are the PHP package's. They go in the web group, under `Conf
 | Method | URI | Name | Purpose |
 |---|---|---|---|
 | `GET` | `/login` | `login` | The login page. |
-| `POST` | `/login` | `login.store` | Sign in with a password. |
+| `POST` | `/login` | `login.store` | Sign in with a password. A `404` while `Factors.Password` is off. |
+| `POST` | `/login/email-code/send` | `keyring.login.email.send` | Asks for a code to sign in with. Only there while emailed codes sign in. |
+| `POST` | `/login/email-code` | `keyring.login.email` | Signs in with that code. Only there while emailed codes sign in. |
 | `GET` | `/login/passkey/options` | `keyring.login.options` | Options for a sign in without a username. |
 | `GET` | `/login/{factor}/options` | | Options for a sign in with a [primary factor of your own](factors.md#primary-factors) that gives some (`DiscoversUsers`). |
 | `POST` | `/login/{factor}` | `keyring.login.factor` | Sign in with a passkey, or a primary factor of your own. |
@@ -384,7 +420,7 @@ The paths and names are the PHP package's. They go in the web group, under `Conf
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | `keyring.login.send` | Sends a code. |
 | `GET` | `/login/challenge/email-code/link` | `keyring.login.link` | The page an emailed code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. Only there while `EmailCodes.Link` is on. |
-| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign in. Only there while `EmailCodes.Link` is on. |
+| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign in, or that asked for an emailed code to sign in with. Only there while `EmailCodes.Link` is on. |
 | `GET` | `/register` | `register` | The registration page. |
 | `POST` | `/register` | `register.store` | Creates an account. |
 | `POST` | `/logout` | `logout` | Signs out. |

@@ -424,7 +424,7 @@ func (k *Keyring[U]) Policy(ctx context.Context, user *U, attempt Attempt) Requi
 // are before adding the very key a policy asks for. What risk asked for at
 // sign in isn't added.
 func (k *Keyring[U]) RequirementFor(ctx context.Context, user *U, attempt Attempt, reachable bool) (Requirement, error) {
-	authenticators, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), passwordOf(user) != "")
+	authenticators, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
 	if err != nil {
 		return Requirement{}, err
 	}

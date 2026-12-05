@@ -318,7 +318,7 @@ func (k *Keyring[U]) loginWithFactor(r *web.Request) *web.Response {
 // other factor.
 func (k *Keyring[U]) signInWith(r *web.Request, key string) (*web.Response, error) {
 	switch {
-	case key == "password":
+	case key == "password" && k.config.Factors.Password:
 		return k.signInWithPassword(r)
 	case key == "passkey" && k.config.Factors.Passkeys:
 		return k.signInWithPasskey(r)
@@ -340,7 +340,7 @@ func (k *Keyring[U]) signInWith(r *web.Request, key string) (*web.Response, erro
 func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error) {
 	const factor = "sso"
 
-	forgetPendingLogin(r)
+	startingSignIn(r)
 	box := k.startTimebox(r)
 	defer box.wait()
 
@@ -383,7 +383,7 @@ func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error)
 func (k *Keyring[U]) signInWithFactor(r *web.Request, factor *PrimaryFactor[U]) (*web.Response, error) {
 	// A sign in that was half done in this browser is over, as the PHP
 	// package's attempt() forgets it before it starts another.
-	forgetPendingLogin(r)
+	startingSignIn(r)
 
 	input, err := r.Bind[map[string]any]()
 	if err != nil {
@@ -513,7 +513,7 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, passwordOf(user) != "")
+		authenticators, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}
@@ -618,7 +618,7 @@ func (k *Keyring[U]) identifyPrimary(r *web.Request, factor *PrimaryFactor[U], i
 
 	// One of the user's own rows of the factor, as their keyring has it:
 	// anything else names nobody.
-	held, err := loadAuthenticators(r, k.config, accountOf(k.config, user), passwordOf(user) != "")
+	held, err := loadAuthenticators(r, k.config, accountOf(k.config, user), k.hasPassword(r, user))
 	if err != nil {
 		return nil, nil, err
 	}

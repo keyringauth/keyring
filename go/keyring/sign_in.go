@@ -74,7 +74,7 @@ func (k *Keyring[U]) AttemptSSO(r *web.Request, identity *Identity, remember boo
 	}
 
 	// A sign in that was half done in this browser is over.
-	forgetPendingLogin(r)
+	startingSignIn(r)
 	asked := ticked{remember: remember}
 
 	box := k.startTimebox(r)
@@ -168,7 +168,7 @@ var errNoIdentity = errors.New("keyring: no identity was given: pass the one Com
 // account at all.
 func (k *Keyring[U]) SignInAs(r *web.Request, user *U, verified []Proved, remember bool) ([]Alert, error) {
 	owner := accountOf(k.config, user)
-	held, err := loadAuthenticators(r, k.config, owner, passwordOf(user) != "")
+	held, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (k *Keyring[U]) SignInAs(r *web.Request, user *U, verified []Proved, rememb
 		proved = append(proved, proof)
 	}
 
-	forgetPendingLogin(r)
+	startingSignIn(r)
 
 	return k.completeSignIn(r, user, proved, remember, false)
 }
@@ -262,7 +262,7 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 	owner := accountOf(k.config, user)
 	var id string
 	err = changing(ctx, owner, func(ctx context.Context) error {
-		held, err := loadAuthenticators(ctx, k.config, owner, passwordOf(user) != "")
+		held, err := loadAuthenticators(ctx, k.config, owner, k.hasPassword(ctx, user))
 		if err != nil {
 			return err
 		}

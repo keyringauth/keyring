@@ -72,6 +72,10 @@ type Keyring[U any] struct {
 	// signInGate is who may sign in at all, as the application decides it
 	// (AllowSignInWhen), or nil for everyone.
 	signInGate func(ctx context.Context, user *U) bool
+	// passwordGate is who has a password, as the application decides it
+	// (AllowPasswordsWhen), or nil for everyone while Factors.Password is
+	// on.
+	passwordGate func(ctx context.Context, user *U) bool
 	// pipelineChanges are the application's changes to the steps
 	// (Pipeline), and steps the steps they made, as Register left them.
 	pipelineChanges []func(steps Steps[U]) Steps[U]
@@ -178,6 +182,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Listeners(
 		laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice),
 		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
+		laravel.ListenAtDispatch(k.noticedPasswordRemoval),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
 		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
 		laravel.ListenAtDispatch(k.noticedEmailChange), laravel.ListenAtDispatch(k.noticedEmailChangeRevert),
@@ -229,8 +234,10 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			}
 
 			// Forgotten passwords: asking for a link, the page it opens,
-			// and the new password.
-			if k.config.Features.ResetPasswords {
+			// and the new password. None without passwords: a reset would
+			// save one nobody signs in with, and unlink every identity
+			// provider, which may be the user's only way in.
+			if k.config.Features.ResetPasswords && k.config.Factors.Password {
 				route.Get("/forgot-password", k.showForgotPassword).Name("password.request")
 				route.Post("/forgot-password", k.sendResetLink).Middleware(limitForms[U]{}).Name("password.email")
 				route.Get("/reset-password/{token}", k.showResetPassword).Name("password.reset")
@@ -239,6 +246,14 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 			route.Get("/login", k.showLogin).Name("login")
 			route.Post("/login", k.login).Middleware(BlockSession{}).Name("login.store")
+
+			// Signing in with a code emailed to the address typed
+			// (EmailCodesAsSignIn): asking for one, and typing it. Ahead
+			// of /login/{factor}, which is a 404 for email-code.
+			if k.config.emailSignsIn() {
+				route.Post("/login/email-code/send", k.sendEmailSignInCode).Middleware(BlockSession{}).Name("keyring.login.email.send")
+				route.Post("/login/email-code", k.signInWithEmailCode).Middleware(BlockSession{}).Name("keyring.login.email")
+			}
 
 			// The challenge for a sign in that waits for its next factor:
 			// one page per factor, sending a code for the factors that
@@ -404,10 +419,10 @@ func (k *Keyring[U]) checkAccounts(cfg Config) error {
 	if cfg.Features.Registration && k.creator == nil {
 		problems = append(problems, errors.New("keyring: registration is on, so give Keyring the application's CreatesNewUsers with CreateUsersWith"))
 	}
-	if cfg.Features.ResetPasswords && k.resetter == nil {
+	if cfg.Features.ResetPasswords && cfg.Factors.Password && k.resetter == nil {
 		problems = append(problems, errors.New("keyring: password resets are on, so give Keyring the application's ResetsUserPasswords with ResetPasswordsWith"))
 	}
-	if cfg.Features.UpdatePasswords && k.updater == nil {
+	if cfg.Features.UpdatePasswords && cfg.Factors.Password && k.updater == nil {
 		problems = append(problems, errors.New("keyring: password changes are on, so give Keyring the application's UpdatesUserPasswords with UpdatePasswordsWith"))
 	}
 	if cfg.Features.EmailChanges && k.emailValidator == nil {

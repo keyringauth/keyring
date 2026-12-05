@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,11 @@ var errPasswordNotSaved = errors.New("keyring: the password action returned with
 // whatever an earlier hold saved.
 func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
 	user := auth.User[U](r)
+	// Someone the application lets have no password
+	// (Keyring.AllowPasswordsWhen) can't set one.
+	if !k.AllowsPassword(r, user) {
+		return web.Abort(http.StatusNotFound)
+	}
 	normalizePasswords(r)
 	input, err := r.Bind[map[string]any]()
 	if err != nil {

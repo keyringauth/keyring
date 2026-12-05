@@ -197,11 +197,60 @@ func passwordRulesUnder(settings Passwords, app string, production, withMFA bool
 	return rules
 }
 
+// AllowPasswordsWhen decides who has a password, as the PHP package's
+// allowPasswordsWhen(), for an application that turns passwords off for
+// some users (a group that signs in with passkeys alone, say) while
+// Factors.Password is on. For someone it turns away the password counts
+// for nothing, whatever the users table holds: signing in with it is
+// refused as a wrong password is, and takes as long; PUT and DELETE
+// /user/password are a 404; a reset link is never sent, and one sent
+// before is refused as a bad token, since a reset would unlink their
+// identity providers; and [Keyring.RequirePasswordChange] holds nobody.
+//
+// The hash stays where it is: once it says yes again, the password works
+// again, unless [Keyring.ForceRemovePassword] took it away meanwhile. It's
+// asked wherever Keyring looks at a password, so answer from the user
+// you're given rather than with a query.
+func (k *Keyring[U]) AllowPasswordsWhen(allowed func(ctx context.Context, user *U) bool) *Keyring[U] {
+	k.passwordGate = allowed
+
+	return k
+}
+
+// AllowsPassword reports whether the user may have a password, as the PHP
+// package's Keyring::allowsPassword(): Factors.Password is on, and
+// [Keyring.AllowPasswordsWhen] lets them. Whether they have one set is
+// another matter: a user who signed up with an identity provider has
+// none, and sets a first one with PUT /user/password.
+func (k *Keyring[U]) AllowsPassword(ctx context.Context, user *U) bool {
+	if !k.config.Factors.Password {
+		return false
+	}
+
+	return k.passwordGate == nil || k.passwordGate(ctx, user)
+}
+
+// passwordOf is the user's password hash as Keyring counts it: "" for a
+// user who has none, or may not have one (AllowsPassword).
+func (k *Keyring[U]) passwordOf(ctx context.Context, user *U) string {
+	if !k.AllowsPassword(ctx, user) {
+		return ""
+	}
+
+	return passwordOf(user)
+}
+
+// hasPassword reports whether the user has a password that counts, as the
+// PHP package's "has a password": one is stored, and they may have it.
+func (k *Keyring[U]) hasPassword(ctx context.Context, user *U) bool {
+	return k.passwordOf(ctx, user) != ""
+}
+
 // hasSecondFactor reports whether the user has a second factor, as the PHP
 // package's UserKeyring::hasSecondFactor(): their authenticators, recovery
 // codes aside, could prove two kinds of factor.
 func (k *Keyring[U]) hasSecondFactor(ctx context.Context, user *U) (bool, error) {
-	authenticators, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), passwordOf(user) != "")
+	authenticators, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
 	if err != nil {
 		return false, err
 	}

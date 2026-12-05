@@ -126,12 +126,16 @@ func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 		route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
 	}
 
-	// Changing the password signs the others out and gives this session a
-	// new ID, so it shares the limiter and takes the session lock too.
-	if k.config.Features.UpdatePasswords {
+	// Changing or removing the password signs the others out and gives
+	// this session a new ID, so they share the limiter and take the
+	// session lock too. Neither is there without passwords.
+	if k.config.Features.UpdatePasswords && k.config.Factors.Password {
 		route.Put("/user/password", k.changePassword).
 			Middleware(limitSessionChanges[U]{}, BlockSession{}).
 			Name("user-password.update")
+		route.Delete("/user/password", k.removePassword).
+			Middleware(limitSessionChanges[U]{}, BlockSession{}).
+			Name("user-password.destroy")
 	}
 
 	// Asking for a new address, which mails both addresses, so it draws on

@@ -84,7 +84,8 @@ func init() {
 // 800-63B-4 doesn't take email as an authenticator at any level: a code is
 // a step that proves the address, never a factor, so it doesn't raise the
 // session's assurance level, and an account whose only other step it is
-// hasn't got a second factor. Turn them on with [EmailCodesAsExtraStep].
+// hasn't got a second factor. Turn them on with [EmailCodesAsExtraStep],
+// or with [EmailCodesAsSignIn] to have them sign users in.
 type EmailCodes struct {
 	// Length is how many digits each code has: 8, and at least 6.
 	Length int
@@ -107,6 +108,10 @@ type EmailCodes struct {
 	// started, and shows no code. Step-up and enrollment emails carry the
 	// code alone. See sign_in_links.go.
 	Link bool
+	// SignIn has the codes sign users in, in place of the password, as the
+	// PHP package's EmailCode::asSignIn(), rather than being a step after
+	// it: see [EmailCodesAsSignIn].
+	SignIn bool
 }
 
 // WithLink is the settings with the sign-in link on ([EmailCodes.Link]),
@@ -132,6 +137,26 @@ func (e *EmailCodes) WithLink() *EmailCodes {
 //	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
 func EmailCodesAsExtraStep() *EmailCodes {
 	return &EmailCodes{Length: 8, ExpireAfter: LongestCodeLife, MaxGuesses: 5}
+}
+
+// EmailCodesAsSignIn turns emailed codes on as a way to sign in, as the
+// PHP package's EmailCode::asSignIn(): eight digits, good for ten minutes
+// and five wrong guesses, unless the fields say otherwise. Every user can
+// ask for a code at POST /login/email-code/send and type it at POST
+// /login/email-code, and the confirm page offers one too. Nobody adds or
+// removes it: it's every user's, and goes to the address their account
+// has.
+//
+// Whoever reads the inbox could reset the password and pass the same
+// checks, so a code stands in for the password: it counts as something
+// the user knows, and signing in with it alone is AAL1. NIST SP 800-63B-4
+// doesn't take email as an authenticator at any level (Sec. 3.1.3.1); with
+// password resets off it's a new way in, which an application turning it
+// on accepts. A policy can still ask for a second factor after it.
+//
+//	cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+func EmailCodesAsSignIn() *EmailCodes {
+	return &EmailCodes{Length: 8, ExpireAfter: LongestCodeLife, MaxGuesses: 5, SignIn: true}
 }
 
 // CodeFactor is a code factor of the application's own, as a PHP
@@ -308,15 +333,21 @@ func (f CodeFactor[U]) settings() codeSettings {
 }
 
 // emailCodeSettings are emailed codes' settings: a step that proves the
-// address, one per user, called Email.
+// address, one per user, called Email, or, signing users in, something they
+// know, as the password is.
 func emailCodeSettings(email EmailCodes) codeSettings {
+	categories := []string{address}
+	if email.SignIn {
+		categories = []string{knowledge}
+	}
+
 	return codeSettings{
 		key:         "email-code",
 		defaultName: "Email",
 		length:      email.Length,
 		ttl:         email.ExpireAfter,
 		maxGuesses:  email.MaxGuesses,
-		categories:  []string{address},
+		categories:  categories,
 		multiple:    false,
 	}
 }
@@ -863,6 +894,11 @@ func (k *Keyring[U]) sendCode(ctx context.Context, user *U, settings codeSetting
 // secret decrypted.
 func recipientFor(ctx context.Context, to authenticator, settings codeSettings) (CodeRecipient, error) {
 	recipient := CodeRecipient{ID: to.ID, Name: to.Name, ExpiresIn: settings.ttl}
+	if to.virtual {
+		recipient.ID = ""
+
+		return recipient, nil
+	}
 
 	rows, err := db.Table("keyring_authenticators").Select("secret", "meta").Where("id", "=", to.ID).Get[spendableRow](ctx)
 	if err != nil || len(rows) == 0 {
@@ -922,8 +958,10 @@ func verifyCode[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, sh
 		return nil, err
 	}
 
-	if err := markUsed(r, shown.ID); err != nil {
-		return nil, err
+	if !shown.virtual {
+		if err := markUsed(r, shown.ID); err != nil {
+			return nil, err
+		}
 	}
 	proof := shown.wouldProve(unixNow(r))
 
