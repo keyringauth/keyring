@@ -138,16 +138,18 @@ function u2fKey(): VirtualAuthenticator
 
 /**
  * Whether PHP's OpenSSL can check ML-DSA, which it can from 3.5, for the
- * tests that skip without it.
+ * tests that skip without it. With KEYRING_REQUIRE_MLDSA set, as in CI,
+ * they run anyway, so they fail rather than skip where it can't.
  */
 function mlDsaSupported(): bool
 {
-    return MLDSA65::isSupported();
+    return getenv('KEYRING_REQUIRE_MLDSA') || MLDSA65::isSupported();
 }
 
 /**
  * An ML-DSA key at the level, for a dataset that has other keys too. The
- * test is skipped where PHP's OpenSSL can't make one, as it can from 3.5.
+ * test is skipped where PHP's OpenSSL can't make one, as it can from 3.5,
+ * unless KEYRING_REQUIRE_MLDSA is set.
  */
 function mlDsaKey(int $level = 65): VirtualAuthenticator
 {
