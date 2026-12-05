@@ -12,6 +12,7 @@ use Keyring\Contracts\Responses\FailedResponse;
 use Keyring\Contracts\Responses\LockoutResponse;
 use Keyring\Events\Attempting;
 use Keyring\KeyringManager;
+use Keyring\Login\KeptOut;
 use Keyring\Support\Refusal;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -50,7 +51,16 @@ class Verifier
      */
     public function respond(Context $context): Response
     {
-        $context = $this->verify($context);
+        try {
+            $context = $this->verify($context);
+        } catch (KeptOut) {
+            // Answered as a wrong proof is, through the same response, so
+            // an app's own can't tell a right proof for an account it keeps
+            // out from a wrong one. Nothing else is: thrown, it wasn't
+            // counted as one.
+            $context->keptOut = true;
+            $context->fail();
+        }
 
         $contract = match ($context->outcome) {
             Outcome::Complete => AuthenticatedResponse::class,

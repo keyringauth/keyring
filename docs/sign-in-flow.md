@@ -338,7 +338,7 @@ Each outcome is answered by a response class, bound to a contract in `Keyring\Co
 |---|---|---|
 | `AuthenticatedResponse` | Login or confirmation is complete. | Redirects to the intended URL or `home`. JSON: `{"status": "authenticated", "redirect": "...", "alerts": [...]}`, without `alerts` after a confirm. A response of your own reads them from `$request->attributes->get('keyring.alerts')`. |
 | `ChallengeResponse` | Another factor is needed. | Redirects to the challenge page. JSON: `202` with `{"status": "challenge", "page": "challenge", "redirect": "..."}`. `page` is `confirm` for step-up. |
-| `FailedResponse` | The proof was wrong, or the user wasn't found. | `auth.failed` on the username field for a password login (a passkey sign-in has no username field, so it goes on `credential`), otherwise `keyring::keyring.invalid` on the factor's field. JSON also has `reason`: `invalid_credentials`, `invalid_proof`, or `too_many_codes` once a code's guesses are used up. |
+| `FailedResponse` | The proof was wrong, the user wasn't found, or the account was kept out as it signed in. | `auth.failed` on the username field for a password login (a passkey sign-in has no username field, so it goes on `credential`), otherwise `keyring::keyring.invalid` on the factor's field. JSON also has `reason`: `invalid_credentials`, `invalid_proof`, or `too_many_codes` once a code's guesses are used up. |
 | `LockoutResponse` | Too many attempts. | A `429` with `auth.throttle`, `keyring::keyring.locked` when a password reset is the way back in, or `keyring::keyring.factor_locked` for a factor that must be set up again. JSON also has `reason`: `throttled`, `account_locked` or `factor_locked`. |
 | `LogoutResponse` | The user signed out. | Redirects to `/`. JSON: `204`. |
 | `RegisterResponse` | A new user is signed in by [`registration.reveal_taken`](#saying-when-an-address-is-taken). | As `AuthenticatedResponse`. |
@@ -364,7 +364,7 @@ A sign in or step-up that ran out, or used up its guesses, sends a JSON request 
 }
 ```
 
-Refusals of a sign in, a step, a code or an enrollment say why in `reason`. See [Why a Request Was Refused](headless.md#why-a-request-was-refused) for the list. To keep it in a `FailedResponse` or `LockoutResponse` of your own, throw `Keyring\Exceptions\Refused::because()` with a `Keyring\Enums\RefusalReason`, the errors by field, and the status. `Refused` answers a JSON request itself, ahead of your exception handler's `render()` callbacks, as an exception with its own `render()` method does.
+Refusals of a sign in, a step, a code or an enrollment say why in `reason`. See [Why a Request Was Refused](headless.md#why-a-request-was-refused) for the list. To keep it in a `FailedResponse` or `LockoutResponse` of your own, throw `Keyring\Exceptions\Refused::because()` with a `Keyring\Enums\RefusalReason`, the errors by field, and the status. `FailedResponse` also answers a right proof for an account refused as it signs in, one your app [keeps out](#who-may-sign-in) or a change meanwhile ended, where `$context->keptOut` is `true`. Answer it as you answer a wrong proof: anything different tells whoever sent it that the proof was right. `Refused` answers a JSON request itself, ahead of your exception handler's `render()` callbacks, as an exception with its own `render()` method does.
 
 Swap any response with `Keyring::respondWith`, passing a class name or a closure:
 
