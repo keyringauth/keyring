@@ -132,7 +132,7 @@ cargo test --workspace
 cd .. && contract/bin/run-rust
 ```
 
-`bin/ci rust rust-lint rust-checks rust-contract` runs all of it as CI does, along with the feature, starter-kit and publish checks.
+`bin/ci rust rust-lint rust-checks rust-contract` runs all of it as CI does, along with the feature, starter-kit and publish checks. On a pull request, CI runs those jobs and `rust-databases` only when it changes `rust/`, `contract/` or the Rust CI files, or has the `ci: full` label, and `rust-ok` passes when none of them failed.
 
 The integration tests are one binary, `tests/it/main.rs`, with a module for each file in `tests/it/`, as linking a binary for each file was most of what building them cost. `cargo test -p laravel-keyring --test it sessions::` runs one module's tests. The modules share a process, so a factor key a test registers is the whole binary's: give a new test's factors keys no other module uses.
 
