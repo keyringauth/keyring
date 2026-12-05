@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -641,29 +642,40 @@ func TestTheLimitForAnAddressGoesByTheClientIPTheApplicationWorksOut(t *testing.
 }
 
 func TestAClientIPThatIsntAnAddressFallsBackToTheRequests(t *testing.T) {
-	client := newApp(t, quick(tight, fromFlyClientIP))
+	client := newApp(t, quick(tight, fromFlyClientIP, func(cfg *keyring.Config) {
+		// Out of the way, so every 429 is the address's limit.
+		cfg.Limits.Consecutive = 100
+	}))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
 	from := func(header string) *laraveltest.Client {
 		return browser(client, "Browser 1").WithHeader("Fly-Client-IP", header)
 	}
 
-	// Junk that differs each time is still one address, the request's.
-	for _, junk := range []string{"not an address", "1.2.3.4, 5.6.7.8", "999.1.1.1"} {
-		signIn(from(junk), "taylor@example.test", wrong).AssertStatus(422)
+	// Junk that differs each time is still one address, the request's,
+	// which the fourth is over the limit of. An address with a zone is
+	// junk too: the zone is whatever the client wrote.
+	junk := []string{
+		"not an address", "1.2.3.4, 5.6.7.8", "999.1.1.1",
+		"<script>", "::1%<script>", "fe80::1%" + strings.Repeat("a", 5000),
+	}
+	for i, header := range junk {
+		want := 422
+		if i >= 3 {
+			want = 429
+		}
+		signIn(from(header), "taylor@example.test", wrong).AssertStatus(want)
 	}
 
-	signIn(from("<script>"), "taylor@example.test", wrong).AssertStatus(429)
-
 	for _, row := range events(t, client) {
-		if _, err := netip.ParseAddr(text(row.IP)); err != nil {
-			t.Errorf("the %s entry kept %q, want the request's address", row.Type, text(row.IP))
+		if ip, err := netip.ParseAddr(text(row.IP)); err != nil || ip.Zone() != "" {
+			t.Errorf("the %s entry kept %.60q, want the request's address", row.Type, text(row.IP))
 		}
 	}
 }
 
 func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
-	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+	readingWhy := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Errors.Render = func(r *web.Request, err error) *web.Response {
 			if _, ok := errors.AsType[*web.InputError](err); !ok {
 				return nil

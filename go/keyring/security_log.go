@@ -612,10 +612,11 @@ type noteRequest struct {
 func (n noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
 	noted := visitorFrom(r)
 	if n.clientIP != nil {
-		// Only an address: whatever else the function gives, such as a
-		// header a client filled with junk, would key the limits and fill
-		// the log with what that client chose.
-		if ip, err := netip.ParseAddr(n.clientIP(r)); err == nil {
+		// Only an address, and one without a zone: whatever else the
+		// function gives, such as a header a client filled with junk or an
+		// IPv6 address with a zone of its choosing, would key the limits
+		// and fill the log with what that client chose.
+		if ip, err := netip.ParseAddr(n.clientIP(r)); err == nil && ip.Zone() == "" {
 			canonical := ip.Unmap().String()
 			noted.ip, noted.realIP = nullable(canonical), canonical
 		}

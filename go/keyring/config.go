@@ -162,7 +162,7 @@ type Config struct {
 	// reads an address: the rate limits keyed by address, the sessions
 	// list, the devices, the security log and the security emails. Nil
 	// takes r.IP(), as does an answer that isn't an IP address, "" among
-	// them.
+	// them, and an IPv6 address with a zone.
 	ClientIP func(r *web.Request) string
 	// SupportContact is where users can reach the application about their
 	// account, a page's URL or an email address, as the PHP package's

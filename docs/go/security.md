@@ -171,7 +171,7 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 })
 ```
 
-Only read a header your host sets on every request, replacing any a client sent. Whoever can set it chooses their address: they get a fresh per-IP limit with each one, and write what they like as the address in the security log, the sessions list, the devices and the emails. Cloudflare's `CF-Connecting-IP` is only safe to read when your origin accepts requests from Cloudflare's addresses alone, so check the peer (`r.IP()`) is one of them before believing it. An answer that isn't an IP address, an empty one or junk a client sent included, falls back to `r.IP()`. The PHP package has no such setting, since a PHP application has Laravel's trusted proxies read the header instead (see its [Trusted Proxies](../security.md#trusted-proxies)).
+Only read a header your host sets on every request, replacing any a client sent. Whoever can set it chooses their address: they get a fresh per-IP limit with each one, and write what they like as the address in the security log, the sessions list, the devices and the emails. Cloudflare's `CF-Connecting-IP` is only safe to read when your origin accepts requests from Cloudflare's addresses alone, so check the peer (`r.IP()`) is one of them before believing it. An answer that isn't an IP address, an empty one, junk a client sent or an IPv6 address with a zone (`fe80::1%eth0`) included, falls back to `r.IP()`. The PHP package has no such setting, since a PHP application has Laravel's trusted proxies read the header instead (see its [Trusted Proxies](../security.md#trusted-proxies)).
 
 ### Secure Cookies
 
