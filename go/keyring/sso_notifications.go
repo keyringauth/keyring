@@ -97,10 +97,10 @@ func (n ProviderNotification) HappenedBefore(unix int64) bool {
 // it, as the PHP package's event: for consent-revoked, the user is signed
 // out and the link's refresh token forgotten, for account-delete, they're
 // signed out and the link is deleted once the event's listeners are done
-// (logged as provider_unlinked),
-// and for email-disabled and email-enabled, the link's meta says whether
-// the relay address forwards mail (email_forwarding). Listen for the email
-// ones to ask the user for an address that reaches them.
+// (logged as provider_unlinked), and for email-disabled and email-enabled,
+// the link's meta says whether the relay address forwards mail
+// (email_forwarding). Listen for the email ones to ask the user for an
+// address that reaches them.
 type ProviderNotified[U any] struct {
 	User            *U
 	AuthenticatorID string
@@ -114,8 +114,7 @@ type ProviderNotified[U any] struct {
 // linked, so the provider stops sending it. One that isn't the provider's
 // is a 400, and one that can't be checked because the provider's keys
 // can't be read, or whose copy is still being acted on, is a 503, so the
-// provider sends it again. A provider that
-// sends none is a 404.
+// provider sends it again. A provider that sends none is a 404.
 func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 	built, err := k.config.SSO.provider(provider)
 	if err != nil {
