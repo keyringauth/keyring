@@ -179,15 +179,16 @@ Keyring::factors([WebAuthn::passkeys(), EmailCode::asSignIn()->withLink(), Recov
 
 Every user can then sign in with one, without adding anything. The user posts their address to `POST /login/email-code/send`, then the code to `POST /login/email-code`. The answers are the same whether or not the address has an account. See [Signing In With an Emailed Code](sign-in-flow.md#signing-in-with-an-emailed-code). A step-up can be confirmed with a code too.
 
-NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1). An email sign-in is AAL1, and Keyring says so. It counts as knowledge, as the password it stands in for does, because whoever reads the inbox can already reset the password and get past the same checks. So it's no weaker than a password with resets on. With resets off, it's a way in that wasn't there before. Keep that in mind when you turn it on.
+NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), so an emailed code is never a factor here either. Its category stays `Category::Address`. Alone, an email sign-in is AAL1: it stands in for the password, since whoever reads the inbox can already reset the password and get past the same checks, so it's no weaker than a password with resets on. Beside a second factor it adds nothing, and only that factor counts. With resets off, it's a way in that wasn't there before. Keep that in mind when you turn it on.
 
 What follows:
 
 - Codes keep the limits above: eight digits by default, ten minutes at most, five wrong guesses, one use, stored as a keyed hash.
-- A policy still asks for a second factor after it. With an established authenticator app, a user signs in with a code and then the app, and that session is AAL2, as a password and the app would be.
+- A policy still asks for a second factor after it. With an established authenticator app, a user signs in with a code and then the app, but that session is AAL1, since only the app counts. A user-verified passkey reaches AAL2 on its own, with or without a code before it. If routes need two factors, offer passkeys, or a password and an authenticator app.
+- It meets a requirement for one factor of any kind, such as `Requirement::aal1()`, and nothing more. It never meets a requirement for a category, such as `including(Category::Knowledge)`.
 - It's never a second factor, never comes with recovery codes, and doesn't count when adding a second factor.
 - Users can't add or remove it. `POST /user/authenticators/email-code` answers `404`, and every user has one `email-code` authenticator with no ID, as they have the password.
-- A first email sign-in verifies the address, since the code went there. An unverified account that has a password can't sign in this way, because whoever registered the address chose that password. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
+- A first email sign-in verifies the address, since the code went there, and signs out the account's other sessions. An unverified account with a password stored can't sign in this way, because whoever registered the address chose that password. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
 
 `asSignIn()` and `asExtraStep()` are two ways of registering the same factor, so an app has one or the other. When you switch to `asSignIn()`, email code rows users added before are ignored.
 
@@ -386,7 +387,7 @@ Keyring::useAuthenticatorModel(Authenticator::class);
 | `password` | `Password` | knowledge | yes | no | 40 |
 | `totp` | `Totp` | possession | no | yes | 60 |
 | `email-code` | `EmailCode::asExtraStep()`, with `->withLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
-| `email-code` | [`EmailCode::asSignIn()`](#signing-in-with-an-emailed-code), with `->withLink()` | knowledge | yes | no, every user has one | 35 |
+| `email-code` | [`EmailCode::asSignIn()`](#signing-in-with-an-emailed-code), with `->withLink()` | address (not a factor, but one sign-in alone) | yes | no, every user has one | 35 |
 | `recovery` | `RecoveryCodes` | possession | no | yes, one set | 0 |
 | `passkey` | `WebAuthn::passkeys()` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `security-key` | `WebAuthn::securityKeys()` | possession, plus inherence when the user was verified | no | yes | 90 |

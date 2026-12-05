@@ -9,9 +9,12 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Keyring\Contracts\CreatesNewUsers;
+use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
+use Keyring\Enums\Category;
 use Keyring\Exceptions\EmailSignInRequired;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\EmailCode;
@@ -20,9 +23,12 @@ use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Login\EmailSignIns;
+use Keyring\Login\Requirement;
+use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
 use Keyring\Notifications\AlreadyRegistered;
 use Keyring\Notifications\VerificationCode;
+use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Support\EncryptedSession;
 use Keyring\Tests\Fixtures\User;
@@ -52,6 +58,27 @@ function emailedSignIn(User $user): array
     return $sent;
 }
 
+function otherSession(User $user): string
+{
+    $now = now()->getTimestamp();
+
+    app(SessionRegistry::class)->save(new RegisteredSession(
+        id: $id = Str::random(40),
+        userId: (string) $user->getKey(),
+        userType: RegisteredSession::typeOf($user),
+        guard: 'web',
+        deviceId: null,
+        assurance: Assurance::AAL1,
+        ip: '198.51.100.1',
+        userAgent: 'Other device',
+        authenticatedAt: $now,
+        lastActivityAt: $now,
+        expiresAt: $now + 86400,
+    ));
+
+    return $id;
+}
+
 function askForCode(string $email = 'taylor@example.com'): TestResponse
 {
     return test()->postJson(route('keyring.login.email.send'), ['email' => $email]);
@@ -74,7 +101,7 @@ class CreateUserWithoutPassword implements CreatesNewUsers
 }
 
 describe('signing in with an emailed code', function () {
-    it('sends a code to the address, which signs in at AAL1 as a knowledge factor', function () {
+    it('sends a code to the address, which signs in at AAL1 without being a factor', function () {
         askForCode()->assertOk()->assertExactJson(['status' => 'code-sent', 'message' => 'We sent you a new code.']);
 
         Notification::assertSentTo($this->user, VerificationCode::class, fn (VerificationCode $notification) => $notification->signingIn
@@ -94,7 +121,10 @@ describe('signing in with an emailed code', function () {
         askForCode('nobody@example.com')->assertOk()->assertExactJson(['status' => 'code-sent', 'message' => 'We sent you a new code.']);
 
         Notification::assertNothingSent();
-        expect(app(EmailSignIns::class)->current())->toMatchArray(['user' => null, 'address' => 'nobody@example.com']);
+        $pending = app(EmailSignIns::class)->current();
+
+        expect($pending['address'])->toBe('nobody@example.com')
+            ->and(app(EmailSignIns::class)->user($pending))->toBeNull();
     });
 
     it('sends a page visit back to the login page with the status', function () {
@@ -193,14 +223,43 @@ describe('signing in with an emailed code', function () {
             ->and(app(EncryptedSession::class)->get(EmailSignIns::KEY))->toBeNull();
     });
 
-    it('still asks for a second factor the policy wants', function () {
-        Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+    it('still asks for a second factor the policy wants, which alone is all that counts', function () {
+        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
 
         askForCode();
 
         $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])
             ->assertStatus(202)
             ->assertJsonPath('page', 'challenge');
+
+        $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertOk();
+
+        expect(app(SessionAssurance::class)->level())->toBe(Assurance::AAL1);
+    });
+
+    it('meets a requirement for one factor of any kind alone, and adds nothing beside a factor', function () {
+        $email = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp(), signsIn: true);
+        $step = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp());
+        $totp = new Verification('totp', 'a', [Category::Possession], at: now()->getTimestamp());
+
+        expect(Requirement::aal1()->isMetBy([$email]))->toBeTrue()
+            ->and(Requirement::aal1()->isMetBy([$step]))->toBeFalse()
+            ->and(Requirement::aal1()->including(Category::Knowledge)->isMetBy([$email]))->toBeFalse()
+            ->and(Requirement::aal2()->isMetBy([$email, $totp]))->toBeFalse()
+            ->and(Requirement::factors(2)->isMetBy([$email, $totp]))->toBeFalse()
+            ->and(Requirement::aal1()->wouldProgress([], $email))->toBeTrue()
+            ->and(Requirement::aal1()->wouldProgress([$totp], $email))->toBeFalse()
+            ->and(Requirement::aal2()->ifEnrolled()->limitedTo([$email, $totp])->toArray())->toMatchArray(['factors' => 1, 'steps' => 0, 'categories' => ['possession']])
+            ->and(Verification::fromArray($email->toArray())->signsIn)->toBeTrue()
+            ->and(unserialize(serialize($email))->signsIn)->toBeTrue()
+            ->and($step->toArray())->not->toHaveKey('signs_in');
+    });
+
+    it('lets a user with a password sign in with it, or the code, alone', function () {
+        DB::table('users')->where('id', $this->user->id)->update(['password' => Hash::make('password')]);
+        Keyring::factors([Password::class, EmailCode::asSignIn()]);
+
+        $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk();
     });
 
     it('lets in an unverified account with no password, and verifies it', function () {
@@ -221,6 +280,68 @@ describe('signing in with an emailed code', function () {
         askForCode()->assertOk();
 
         Notification::assertNothingSent();
+    });
+
+    it('keeps out an unverified account with a password even where registration says when an address is taken', function () {
+        revealTakenAddresses();
+        DB::table('users')->where('id', $this->user->id)->update(['email_verified_at' => null, 'password' => Hash::make('password')]);
+
+        askForCode()->assertOk();
+
+        Notification::assertNothingSent();
+    });
+
+    it('keeps out an unverified account with a password the app no longer lets it have', function () {
+        Keyring::factors([Password::class, EmailCode::asSignIn()]);
+        Keyring::allowPasswordsWhen(fn () => false);
+        DB::table('users')->where('id', $this->user->id)->update(['email_verified_at' => null, 'password' => Hash::make('password')]);
+
+        askForCode()->assertOk();
+
+        Notification::assertNothingSent();
+    });
+
+    it('signs out whoever registered the address once its owner verifies it by email', function () {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        $other = otherSession($this->user);
+
+        askForCode();
+        $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])->assertOk();
+
+        expect(app(SessionRegistry::class)->find($other)->revokedAt)->not->toBeNull();
+    });
+
+    it('counts guesses once the code has expired, as for an address with no account', function () {
+        config(['keyring.pending_logins.keep_for' => '1h']);
+        askForCode();
+        $this->travel(11)->minutes();
+
+        foreach (range(1, 5) as $guess) {
+            $this->postJson(route('keyring.login.email'), ['code' => '0000000'.$guess])->assertUnprocessable();
+        }
+
+        $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'too_many_codes');
+    });
+
+    it('keeps a sign-in of the same shape and length with an account or without', function () {
+        taylor(['name' => 'Other', 'email' => 'other@example.com', 'id' => 7]);
+        askForCode('other@example.com');
+        $known = app(EmailSignIns::class)->current();
+        askForCode('nobod@example.com');
+        $unknown = app(EmailSignIns::class)->current();
+
+        expect(array_keys($unknown))->toBe(array_keys($known))
+            ->and(array_map(fn ($value) => strlen((string) $value), $unknown))->toEqual(array_map(fn ($value) => strlen((string) $value), $known));
+    });
+
+    it('sends an account three codes however its address is typed, then nothing, with the same answer', function () {
+        Keyring::findUsersUsing(fn ($request) => User::query()->where('email', 'taylor@example.com')->first());
+
+        foreach (['taylor@example.com', 'taylor@example.com', 'alias@example.com', 'other@example.com'] as $email) {
+            askForCode($email)->assertOk();
+        }
+
+        Notification::assertSentToTimes($this->user, VerificationCode::class, 3);
     });
 
     it('finishes from the link\'s button, in the browser that asked', function () {

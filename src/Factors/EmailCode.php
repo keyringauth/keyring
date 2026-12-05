@@ -18,11 +18,13 @@ use Keyring\Contracts\PrimaryFactor;
 use Keyring\Enrollment\Enrollment;
 use Keyring\Enums\Category;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\SessionEndReason;
 use Keyring\Facades\Keyring;
 use Keyring\Login\Attempt;
 use Keyring\Login\EmailSignIns;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
+use Keyring\Sessions\Sessions;
 use Keyring\Support\Duration;
 use Keyring\Support\Input;
 use Keyring\Support\MailText;
@@ -49,12 +51,11 @@ use function Illuminate\Support\defer;
  *
  * EmailCode::asSignIn() makes it a way to sign in instead: anyone with an
  * address asks for a code there and types it, with no password. NIST still
- * doesn't take email as an authenticator, so that sign in is AAL1. It
- * counts as knowledge, as the password it stands in for does: whoever reads
- * the inbox could reset the password and pass the same checks, so it's no
- * weaker than a password with resets. A policy can still ask for a second
- * factor after it. Every user has one, without adding it, and it isn't a
- * step beside the password any more.
+ * doesn't take email as an authenticator, so it's still never a factor:
+ * alone it's AAL1, standing in for the password the inbox could reset, and
+ * beside a second factor only that factor counts (Verification::$signsIn).
+ * A policy can still ask for a second factor after it. Every user has one,
+ * without adding it, and it isn't a step beside the password any more.
  */
 class EmailCode extends CodeFactor implements PrimaryFactor
 {
@@ -101,8 +102,8 @@ class EmailCode extends CodeFactor implements PrimaryFactor
 
     /**
      * Accept a code emailed to the account's address as a way to sign in,
-     * knowing NIST doesn't take email as an authenticator: AAL1, standing
-     * in for the password as an identity provider does. Every user can, at
+     * knowing NIST doesn't take email as an authenticator: AAL1 alone, and
+     * never a factor beside another. Every user can, at
      * POST /login/email-code/send and POST /login/email-code, and confirm a
      * step-up with one. The same limits as asExtraStep().
      */
@@ -186,7 +187,17 @@ class EmailCode extends CodeFactor implements PrimaryFactor
         // asked, counted against it alone.
         $owner = $this->attemptCodesById($pending);
 
-        ['valid' => $valid] = $this->check($owner, $this->codes()->current($owner), (string) Input::get($request, 'code'), Duration::seconds(config('keyring.pending_logins.keep_for')));
+        $sent = $this->codes()->current($owner);
+
+        // With no code on record (it expired, or the store lost it), a
+        // guess still counts, as it does for an address with no account.
+        if ($sent === null) {
+            $this->guessedFor($pending);
+
+            return null;
+        }
+
+        ['valid' => $valid] = $this->check($owner, $sent, (string) Input::get($request, 'code'), Duration::seconds(config('keyring.pending_logins.keep_for')));
 
         if (! $valid) {
             return null;
@@ -197,7 +208,11 @@ class EmailCode extends CodeFactor implements PrimaryFactor
         // The code went to the address, so it's proven, as a reset proves it.
         $user = $authenticator->user();
 
+        // Whoever registered the address may still be signed in: their
+        // sessions end now it's the owner's.
         if ($user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail() && $user->markEmailAsVerified()) {
+            app(Sessions::class)->because(SessionEndReason::Revoked, fn () => app(Sessions::class)->signOutEverywhere($user));
+
             event(new Verified($user));
         }
 
@@ -338,11 +353,13 @@ class EmailCode extends CodeFactor implements PrimaryFactor
     }
 
     /**
-     * Proof that the inbox can be read, not of something the user has.
+     * Proof that the inbox can be read, not of something the user has, and
+     * never a factor, whether it's a step after the password or signs in
+     * (when its verification signs in, Verification::$signsIn).
      */
     public function categories(Authenticator $authenticator): array
     {
-        return $this->signIn ? [Category::Knowledge] : [Category::Address];
+        return [Category::Address];
     }
 
     /**

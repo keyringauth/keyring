@@ -453,16 +453,25 @@ class Throttle
      * codes, so someone asking for codes elsewhere can't use up the owner's.
      * Over the limit, a 429 on the username field.
      *
+     * The account the address finds is counted too, in the same buckets,
+     * as several ways of typing it may find one account. Over that, it
+     * answers true, quietly: send nothing, as for an address with no
+     * account, since a 429 there would say the account exists.
+     *
      * @throws ValidationException
      */
-    public function sendingSignIn(string $factor, string $address, (Authenticatable&Model)|null $user, Request $request): void
+    public function sendingSignIn(string $factor, string $address, (Authenticatable&Model)|null $user, Request $request): bool
     {
-        $known = $user !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $this->accountOf($user)));
-        $key = 'keyring-send:'.sha1($factor.'|sign-in|'.$address.($known ? '|known' : ''));
+        $account = $user === null ? null : $this->accountOf($user);
+        $bucket = $account !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account)) ? '|known' : '';
+        $key = 'keyring-send:'.sha1($factor.'|sign-in|'.$address.$bucket);
+        $per = Duration::seconds(config('keyring.limits.codes_per'));
 
-        if ($this->limiter->hit($key, Duration::seconds(config('keyring.limits.codes_per'))) > (int) config('keyring.limits.codes')) {
+        if ($this->limiter->hit($key, $per) > (int) config('keyring.limits.codes')) {
             throw static::exception($this->keyring->username(), $this->limiter->availableIn($key));
         }
+
+        return $account !== null && $this->limiter->hit('keyring-send:'.sha1($factor.'|sign-in-account|'.$account.$bucket), $per) > (int) config('keyring.limits.codes');
     }
 
     /**

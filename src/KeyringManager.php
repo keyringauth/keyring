@@ -423,17 +423,22 @@ class KeyringManager
      * registered an address that it was free. Until then they can only sign
      * in from the browser that followed their verification link, or, when
      * the account has no password, with a code emailed to the address
-     * ($provesAddress, an email sign-in), which verifies it. One with a
-     * password stays out of that: whoever registered it chose the password,
-     * and the owner signing in by email would leave it working.
+     * ($provesAddress, an email sign-in), which verifies it.
+     *
+     * An unverified account with any password stored, one the app lets it
+     * have or not, never signs in by email, whether or not registration
+     * hides who has an account: whoever registered the address chose that
+     * password, and the owner signing in by email would leave it working.
      */
     public function allowsSignIn(Authenticatable&Model $user, bool $provesAddress = false): bool
     {
-        if ($this->hidesRegisteredAddresses()
-            && $user instanceof MustVerifyEmail
-            && ! $user->hasVerifiedEmail()
-            && ! app(VerificationLink::class)->followedFor($user)
-            && (! $provesAddress || $this->hasPassword($user))) {
+        $unverified = $user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail();
+
+        if ($provesAddress && $unverified && filled($user->getAuthPassword())) {
+            return false;
+        }
+
+        if ($this->hidesRegisteredAddresses() && $unverified && ! $provesAddress && ! app(VerificationLink::class)->followedFor($user)) {
             return false;
         }
 

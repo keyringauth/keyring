@@ -64,7 +64,9 @@ class EmailSignInController
             $user = $this->keyring->findUser($request);
             $user = $user !== null && $this->maySignIn($user) ? $user : null;
 
-            $this->throttle->sendingSignIn($factor->key(), $address, $user, $request);
+            if ($this->throttle->sendingSignIn($factor->key(), $address, $user, $request)) {
+                $user = null;
+            }
 
             $expiresAt = now()->addSeconds($factor->ttl())->getTimestamp();
             $pending = $this->signIns->start($address, $user, $expiresAt);
