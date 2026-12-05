@@ -315,7 +315,7 @@ fn config() -> KeyringConfig {
 /// The request an entry is written in: its address and browser, noted by
 /// [`note_request`] at the start of each request in the `web` group, and
 /// read by entries and emails written anywhere in it, listeners included.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Visitor {
     /// The address as Keyring keeps it (`record_ips_using`).
     pub ip: Option<String>,
@@ -331,6 +331,20 @@ pub(crate) struct Visitor {
     /// written in a listener says where the request came from, asking
     /// `devices.locator` only then, and at most once a request.
     pub request: Option<Arc<Request>>,
+}
+
+// By hand, so the request's copy, with its cookies and credentials, never
+// reaches a log through `{:?}`.
+impl std::fmt::Debug for Visitor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Visitor")
+            .field("ip", &self.ip)
+            .field("real_ip", &self.real_ip)
+            .field("user_agent", &self.user_agent)
+            .field("impersonated", &self.impersonated)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1619,6 +1633,25 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_visitor_never_shows_the_requests_copy_in_debug() {
+        let request = laravel::axum::http::Request::builder()
+            .uri("/")
+            .header("cookie", "session=secret-cookie")
+            .header("authorization", "Bearer secret-token")
+            .body(laravel::axum::body::Body::empty())
+            .unwrap();
+        let visitor = super::Visitor {
+            ip: Some("203.0.113.9".into()),
+            request: Some(std::sync::Arc::new(Request::from_http(request))),
+            ..super::Visitor::default()
+        };
+        let shown = format!("{visitor:?}");
+
+        assert!(shown.contains("203.0.113.9"));
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+
     use super::*;
 
     #[test]
