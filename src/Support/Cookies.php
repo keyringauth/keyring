@@ -10,10 +10,10 @@ use Symfony\Component\HttpFoundation\Cookie as SymfonyCookie;
 
 /**
  * Keyring's own cookies: the device cookie, the one that ties "remember
- * me" to its session, and the last login method's. They are SameSite=Lax,
- * and httpOnly unless queued otherwise. Wherever the app is served over
- * HTTPS they are Secure too, and named with the prefix that has the browser
- * hold them to it.
+ * me" to its session, the known-browser cookie, and the last login
+ * method's. They are SameSite=Lax, and httpOnly unless queued otherwise.
+ * Wherever the app is served over HTTPS they are Secure too, and named
+ * with the prefix that has the browser hold them to it.
  */
 final class Cookies
 {

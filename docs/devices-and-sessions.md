@@ -545,7 +545,7 @@ Keyring sets cookies of its own. The device cookie identifies the browser. The "
 | Served over HTTPS, with `session.domain` set or `session.path` other than `/` | `__Secure-known_device` | `__Secure-remembered_session` | `__Secure-known_browser` |
 | Served over plain HTTP, as on `http://localhost` | `known_device` | `remembered_session` | `known_browser` |
 
-With [`Features::lastLoginMethod()`](last-login-method.md) on, Keyring sets a third cookie, `last_login_method`, with the same prefixes. Unlike the other two, JavaScript can read it unless you turn on `last_login_method.http_only`, and it isn't encrypted. It only holds the name of a sign-in method.
+With [`Features::lastLoginMethod()`](last-login-method.md) on, a finished sign-in also gives the browser the last login method cookie, `last_login_method`, with the same prefixes. Unlike the others, JavaScript can read it unless you turn on `last_login_method.http_only`, and it isn't encrypted. It only holds the name of a sign-in method.
 
 The names say what the cookies are for, not what sets them. OWASP's Session Management Cheat Sheet recommends that, since a name that reveals the software also tells an attacker what to look for. Laravel's session cookie is yours to name (`SESSION_COOKIE`). See [Secure Cookies](security.md#secure-cookies).
 

@@ -51,6 +51,7 @@ return [
         // Features::devices(),
         // Features::emailChanges(),
         // Features::impersonation(),
+        // Features::lastLoginMethod(),
     ],
 
     /*

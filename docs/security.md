@@ -220,7 +220,7 @@ The failures in a row and the held locks are in your database, so the cap holds;
 - Laravel's session ID is never stored by Keyring or written to the security log.
 - Devices are recognised by a random httpOnly cookie stored as a hash. A device is never a factor; it only feeds your policy and risk signals.
 - Keyring's device and "remember me" cookies are httpOnly and `SameSite=Lax`. Once the app is served over HTTPS (`APP_URL` is `https`, or `session.secure` is on), they're `Secure` and prefixed `__Host-`, or `__Secure-` when cookies are shared with subdomains or kept to a path. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
-- With `Features::lastLoginMethod()` on, a third cookie names the method the browser last signed in with, such as `passkey`. JavaScript can read it unless `last_login_method.http_only` is on, so it holds nothing about the account, and Keyring only uses a value the login page offers. See [Last Login Method](last-login-method.md).
+- With `Features::lastLoginMethod()` on, another cookie names the method the browser last signed in with, such as `passkey`. JavaScript can read it unless `last_login_method.http_only` is on, so it holds nothing about the account, and Keyring only uses a value the login page offers. See [Last Login Method](last-login-method.md).
 - Signing out everywhere also stops trusting other devices and cancels pending email changes.
 - A device is trusted only after a login that reached AAL2, never after the password alone or an emailed code. A device never takes a cookie value the browser sent, and the first sign-in from a browser, a login that reaches AAL2, and any grant of trust give the device a new value, and a repeat password-only sign-in on a known device keeps its token. So a cookie placed before sign-in can't make a browser recognised.
 - Every device stops being trusted when the password changes, an authenticator is removed, an email change is applied, or a signed-in request places a risk lock. A lock from a login attempt doesn't do this (see [Signing In](#signing-in)).
@@ -354,7 +354,7 @@ Keyring sets headers and cookies on its own responses. Everything else a browser
 |---|---|---|
 | HTTPS on every request, and HSTS | Builds links from `APP_URL` and keeps its cookies to HTTPS once `APP_URL` is `https` | Redirect HTTP, or send `Strict-Transport-Security` |
 | Trusted proxies behind a load balancer | Reads the client address and scheme from the request Laravel gives it | Decide which proxies to trust |
-| `SESSION_SECURE_COOKIE=true` | Makes its two cookies `Secure` with the `__Host-` prefix | Change Laravel's session, CSRF or "remember me" cookies |
+| `SESSION_SECURE_COOKIE=true` | Makes its cookies `Secure` with the `__Host-` prefix | Change Laravel's session, CSRF or "remember me" cookies |
 | A `Content-Security-Policy` with `frame-ancestors` | Sends `X-Frame-Options: DENY` unless yours already say who may frame | Send a policy. Your layout decides what it must allow |
 | `nosniff` on your own responses | Sends it, plus `no-store`, `DENY`, a referrer policy and an opener policy, on every Keyring response | Add headers to routes that aren't Keyring's |
 | A bot check, if your forms need one | Limits how often anything can be tried, and makes every refusal take as long as the next | Tell people from scripts |
@@ -419,7 +419,7 @@ Keyring's cookies don't depend on this, since they go by `APP_URL`. Trust only p
 
 ### Secure Cookies
 
-Set `SESSION_SECURE_COOKIE=true` in production. Laravel then marks its session, CSRF and "remember me" cookies `Secure` on every response. Keyring reads the same setting, with `APP_URL`, for its own two cookies, which need nothing else from you. They're named `__Host-known_device` and `__Host-remembered_session`, or `__Secure-` when `SESSION_DOMAIN` is set or `SESSION_PATH` isn't `/`. Names you set yourself (`devices.cookie`, `sessions.remember_cookie`) are used as written, so the prefix is yours to add. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
+Set `SESSION_SECURE_COOKIE=true` in production. Laravel then marks its session, CSRF and "remember me" cookies `Secure` on every response. Keyring reads the same setting, with `APP_URL`, for its own cookies, which need nothing else from you. They're named `__Host-known_device`, `__Host-remembered_session`, `__Host-known_browser` (with devices off) and `__Host-last_login_method` (with `Features::lastLoginMethod()` on), or `__Secure-` when `SESSION_DOMAIN` is set or `SESSION_PATH` isn't `/`. Names you set yourself (`devices.cookie`, `sessions.remember_cookie`, `last_login_method.cookie`) are used as written, so the prefix is yours to add. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
 
 Laravel's session cookie is yours to name, so give it the prefix too:
 
@@ -721,7 +721,7 @@ This section explains where Keyring's choices come from. A row that departs from
 | `nosniff` and a referrer policy on every Keyring response | ASVS 3.4.4, 3.4.5 |
 | `X-Frame-Options: DENY` on every Keyring response unless the app's policy says who may frame | OWASP Clickjacking Defense Cheat Sheet; ASVS 3.4.6 asks for `frame-ancestors`, which is your policy |
 | `Secure` cookies with the `__Host-` prefix | ASVS 3.3.1, 3.3.3; OWASP Session Management Cheat Sheet |
-| Cookie names that say what the cookie is for (`known_device`, `remembered_session`, `known_browser`) | OWASP Session Management Cheat Sheet, on fingerprinting by session ID names |
+| Cookie names that say what the cookie is for (`known_device`, `remembered_session`, `known_browser`, `last_login_method`) | OWASP Session Management Cheat Sheet, on fingerprinting by session ID names |
 | No referrer from pages whose URL holds a token | OWASP Forgot Password Cheat Sheet |
 | Emailed links act only on a `POST`, with the token in its body | ASVS 3.5.3 and 14.2.1 (the link itself carries its token once); OWASP CSRF Prevention Cheat Sheet |
 | Passwords, codes, credentials and tokens are read from the body, never a `POST`'s query string | ASVS 14.2.1, 15.3.7 |
