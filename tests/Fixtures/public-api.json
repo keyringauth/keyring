@@ -206,6 +206,7 @@
         "keyring.sso.callback": "GET /auth/{provider}/callback",
         "keyring.sso.confirm": "GET /confirm/sso/redirect",
         "keyring.sso.hold": "POST /auth/{provider}/callback",
+        "keyring.sso.notifications": "POST /auth/{provider}/notifications",
         "keyring.sso.redirect": "GET /auth/{provider}/redirect",
         "login": "GET /login",
         "login.store": "POST /login",
@@ -469,6 +470,15 @@
             "startsLogin(): bool",
             "verify(Keyring\\Login\\Attempt $attempt, Keyring\\Models\\Authenticator $authenticator, Illuminate\\Http\\Request $request): ?Keyring\\Login\\Verification"
         ],
+        "Keyring\\Contracts\\ReceivesNotifications": [
+            "authorizationUrl(Keyring\\Sso\\AuthorizationRequest $request): string",
+            "freshness(): Keyring\\Enums\\SsoFreshness",
+            "identify(Keyring\\Sso\\AuthorizationRequest $request, Illuminate\\Http\\Request $callback): Keyring\\Sso\\Identity",
+            "label(): string",
+            "name(): string",
+            "notification(array $body): Keyring\\Sso\\ProviderNotification",
+            "supportsReauthentication(): bool"
+        ],
         "Keyring\\Contracts\\ResetsUserPasswords": [
             "reset(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, array $input): void"
         ],
@@ -688,6 +698,11 @@
             "authenticator",
             "identity",
             "purpose",
+            "user"
+        ],
+        "Keyring\\Events\\ProviderNotified": [
+            "authenticator",
+            "notification",
             "user"
         ],
         "Keyring\\Events\\RateLimited": [

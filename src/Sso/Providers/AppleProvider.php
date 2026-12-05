@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Keyring\Sso\Providers;
 
 use InvalidArgumentException;
+use Keyring\Contracts\ReceivesNotifications;
 use Keyring\Contracts\RevokesTokens;
 use Keyring\Enums\SsoFailure;
 use Keyring\Enums\SsoFreshness;
@@ -12,6 +13,8 @@ use Keyring\Exceptions\SsoFailed;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\Identity;
 use Keyring\Sso\Metadata;
+use Keyring\Sso\ProviderNotification;
+use Keyring\Sso\SignedToken;
 use OpenSSLAsymmetricKey;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use Throwable;
@@ -41,7 +44,7 @@ use Throwable;
  * - The subject is the user's ID for the app's team, the same for every
  *   Services ID and app the team has.
  */
-class AppleProvider extends OidcProvider implements RevokesTokens
+class AppleProvider extends OidcProvider implements ReceivesNotifications, RevokesTokens
 {
     public const string ISSUER = 'https://appleid.apple.com';
 
@@ -55,6 +58,12 @@ class AppleProvider extends OidcProvider implements RevokesTokens
      * request it's made for. Apple takes up to six months.
      */
     public const int SECRET_FOR = 300;
+
+    /**
+     * Seconds a server-to-server notification is taken for after Apple
+     * issued it, as it sends one again until it's answered.
+     */
+    public const int NOTIFICATION_FOR = 86400;
 
     /**
      * Apple's error for a user who cancelled.
@@ -220,6 +229,65 @@ class AppleProvider extends OidcProvider implements RevokesTokens
         if ($response->failed()) {
             throw SsoFailed::because(SsoFailure::ProviderError, "[{$this->name}] refused to revoke the token ({$response->status()}).");
         }
+    }
+
+    /**
+     * A server-to-server notification: Apple posts {"payload": "<JWT>"},
+     * signed with one of the keys it signs ID tokens with, from Apple, for
+     * this app, issued within NOTIFICATION_FOR, with the event in its
+     * "events" claim, a JSON string. Its "jti" is its ID, or failing one,
+     * the payload's hash.
+     */
+    public function notification(array $body): ProviderNotification
+    {
+        $payload = $body['payload'] ?? null;
+
+        if (! is_string($payload)) {
+            $this->refuse('The notification has no payload.');
+        }
+
+        try {
+            $token = SignedToken::parse($payload);
+        } catch (InvalidArgumentException $e) {
+            $this->refuse('The notification is unreadable: '.$e->getMessage());
+        }
+
+        if (! in_array($token->algorithm(), SignedToken::ALGORITHMS, true) || ! $this->signedByProvider($token)) {
+            $this->refuse('The notification is not signed by any of the provider\'s keys.');
+        }
+
+        $claims = $token->claims;
+        $audience = is_string($claims['aud'] ?? null) ? [$claims['aud']] : ($claims['aud'] ?? null);
+        $issued = static::time($claims['iat'] ?? null);
+        $now = now()->getTimestamp();
+
+        if (($claims['iss'] ?? null) !== self::ISSUER) {
+            $this->refuse('The notification is from another issuer.');
+        }
+
+        if (! is_array($audience) || ! in_array($this->clientId(), $audience, true)) {
+            $this->refuse('The notification is for another app.');
+        }
+
+        if ($issued === null || $issued - static::LEEWAY > $now || $issued < $now - static::NOTIFICATION_FOR) {
+            $this->refuse('The notification is too old, or from the future.');
+        }
+
+        $event = is_string($claims['events'] ?? null) ? json_decode($claims['events'], true, 8) : ($claims['events'] ?? null);
+
+        if (! is_array($event) || ! is_string($event['type'] ?? null) || ! is_string($event['sub'] ?? null) || $event['sub'] === '' || strlen($event['sub']) > 255) {
+            $this->refuse('The notification names no event, or no user.');
+        }
+
+        return new ProviderNotification(
+            provider: $this->name,
+            issuer: self::ISSUER,
+            subject: $event['sub'],
+            type: $event['type'],
+            id: is_string($claims['jti'] ?? null) && $claims['jti'] !== '' ? $claims['jti'] : hash('sha256', $payload),
+            email: is_string($event['email'] ?? null) ? $event['email'] : null,
+            event: $event,
+        );
     }
 
     /**

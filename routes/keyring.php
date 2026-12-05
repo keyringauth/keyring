@@ -23,6 +23,7 @@ use Keyring\Http\Controllers\SessionController;
 use Keyring\Http\Controllers\SignInLinkController;
 use Keyring\Http\Controllers\SingleSignOnController;
 use Keyring\Http\Middleware\AuthenticateSession as KeyringAuthenticateSession;
+use Keyring\Http\Middleware\RequirePasswordChange;
 use Keyring\Http\Middleware\RequireSignInLinks;
 use Keyring\Http\Middleware\ValidatePostedSignature;
 
@@ -213,9 +214,20 @@ if ($sso) {
     // started with ties the POST to the browser instead (CallbackBindings).
     Route::post('/auth/{provider}/callback', [SingleSignOnController::class, 'hold'])
         ->where('provider', '[A-Za-z0-9_-]+')
-        ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class])
+        ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class, RequirePasswordChange::class])
         ->middleware('throttle:keyring-login-options')
         ->name('keyring.sso.hold');
+
+    // Where a provider sends its server-to-server notifications (Apple's,
+    // when a user stops using it with the app, deletes their account or
+    // turns their relay address off or on). They come from the provider's
+    // servers, so without the session or the CSRF token, and each is a
+    // JWT the provider signed.
+    Route::post('/auth/{provider}/notifications', [SingleSignOnController::class, 'notify'])
+        ->where('provider', '[A-Za-z0-9_-]+')
+        ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class, RequirePasswordChange::class])
+        ->middleware('throttle:keyring-provider-notifications')
+        ->name('keyring.sso.notifications');
 }
 
 // The link in a verification email, for whoever opens it. A browser that

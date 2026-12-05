@@ -607,6 +607,43 @@ class FakeIdentityProvider
     }
 
     /**
+     * A server-to-server notification from the fake Apple, as the body it
+     * posts: {"payload": "<JWT>"}, signed as its ID tokens are, for the
+     * client, issued now, with the event of this type for the user who
+     * signs in next. $event adds to the event or replaces part of it, and
+     * $claims the JWT's claims (null leaves one out).
+     *
+     * @param  array<string, mixed>  $event
+     * @param  array<string, mixed>  $claims
+     * @return array{payload: string}
+     */
+    public function notification(string $type, array $event = [], array $claims = []): array
+    {
+        $now = now()->getTimestamp();
+
+        $kept = $this->claims;
+        $this->claims = [];
+
+        $payload = $this->idToken(array_filter([
+            'iss' => $this->tokenIssuer(),
+            'aud' => self::CLIENT_ID,
+            'iat' => $now,
+            'jti' => Str::random(22),
+            'events' => json_encode(array_filter([
+                'type' => $type,
+                'sub' => $this->user['sub'] ?? null,
+                'event_time' => $now * 1000,
+                ...$event,
+            ], fn (mixed $value) => $value !== null), JSON_THROW_ON_ERROR),
+            ...$claims,
+        ], fn (mixed $value) => $value !== null));
+
+        $this->claims = $kept;
+
+        return ['payload' => $payload];
+    }
+
+    /**
      * Have the fake Apple's revocation endpoint answer with this status,
      * or, given null, revoke again.
      */

@@ -13,6 +13,7 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Contracts\ReceivesNotifications;
 use Keyring\Enrollment\EnrollmentStore;
 use Keyring\Enums\Purpose;
 use Keyring\Enums\SsoFailure;
@@ -34,6 +35,7 @@ use Keyring\Pipeline\Context;
 use Keyring\Pipeline\Verifier;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\PendingAuthorizations;
+use Keyring\Sso\ProviderNotifications;
 use LogicException;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
@@ -152,6 +154,33 @@ class SingleSignOnController
         abort_unless($this->keyring->sso()->postsBack($provider), 404);
 
         return redirect($this->keyring->sso()->hold($request, $provider), 303);
+    }
+
+    /**
+     * Where a provider that sends server-to-server notifications (Apple)
+     * posts them: checked to be the provider's, and acted on once
+     * (ProviderNotifications). Answered 200 for one acted on, a copy, or
+     * one for an account nobody linked, so the provider stops sending it,
+     * and 400 for one that isn't the provider's. Runs without the session.
+     */
+    public function notify(Request $request, string $provider): Response
+    {
+        $this->factor($provider);
+        $identityProvider = $this->keyring->sso()->provider($provider);
+
+        abort_unless($identityProvider instanceof ReceivesNotifications, 404);
+
+        try {
+            $notification = $identityProvider->notification($request->all());
+        } catch (SsoFailed $e) {
+            report_unless($e->expected(), $e);
+
+            return new JsonResponse(['message' => 'The notification was refused.'], 400);
+        }
+
+        app(ProviderNotifications::class)->handle($notification);
+
+        return new JsonResponse([]);
     }
 
     /**
