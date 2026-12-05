@@ -137,7 +137,7 @@ impl Middleware for EndUnsavedSignIns {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         let record = SignInRecord::default();
         request.extensions_mut().insert(record.clone());
-        let left = LeftToAnother::default();
+        let left = LeftToAnother::arrived();
         request.extensions_mut().insert(left.clone());
 
         let mut response = next.run(request).await;

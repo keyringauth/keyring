@@ -627,6 +627,136 @@ fn cookie_sessions() -> Application {
     configured_with(|_| {}, vec![("SESSION_DRIVER", "cookie")])
 }
 
+/// Claim the end of the impersonation the browser is on as another request
+/// would, holding `claim`, once it's over.
+async fn end_claimed_elsewhere(
+    app: &Application,
+    browser: &mut Browser<'_>,
+    claim: Value,
+) -> laravel::Result<()> {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let sessions = browser.get("/user/sessions").await.json();
+    let handle = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["current"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+    let mut derived = [0_u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, encrypter.keys().next().unwrap())
+        .expand(b"keyring:impersonation-ends", &mut derived)
+        .unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&derived).unwrap();
+    mac.update(handle.as_bytes());
+    let key = format!(
+        "keyring:impersonation-ended:{}",
+        hex::encode(mac.finalize().into_bytes())
+    );
+
+    app.travel(Duration::from_secs(61 * 60));
+    laravel::cache::add(&key, claim, Duration::from_secs(24 * 60 * 60)).await?;
+
+    Ok(())
+}
+
+fn now() -> i64 {
+    laravel::now().timestamp().as_second()
+}
+
+/// A request that lost the end of the impersonation to a claim holding what
+/// `claim` makes of the time the impersonation ended, which is signed out on
+/// a new session, as before.
+async fn signed_out_on_a_new_session_after(
+    app: &Application,
+    claim: impl FnOnce(i64) -> Value,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(app).await?;
+    let claim = claim(now() + 61 * 60);
+    end_claimed_elsewhere(app, &mut browser, claim).await?;
+
+    let answer = browser.get("/user/sessions").await;
+
+    assert_signed_out(answer);
+    assert!(sets_cookie(answer, &laravel::config().session.cookie));
+
+    Ok(())
+}
+
+// Not a time a request could have claimed it at, or one long before this
+// request was sent: signed out on a new session, as before.
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_that_lost_the_end_to_a_claim_of_an_older_version_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |_| json!(true)).await
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_that_lost_the_end_to_a_claim_that_isnt_a_time_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |_| json!("soon")).await
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_that_lost_the_end_to_a_claim_ahead_of_the_clock_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |now| json!(now + 60)).await
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_sent_long_after_the_claim_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |now| json!(now - 30)).await
+}
+
+// A sign out signs out, whatever ended the impersonation on its way.
+#[laravel::test(app = app)]
+async fn a_sign_out_signs_out_rather_than_going_back_when_the_impersonation_is_over_by_then(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    assert_signed_out(browser.post("/logout", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_status(401);
+    let ended = logged(taylor, "impersonation_ended").await?;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["reason"], "signed_out");
+
+    Ok(())
+}
+
+// Another request of the browser's ended it just before, and went back to
+// the admin: the browser may keep that one's session cookie, so the
+// session it went back to ends too.
+#[laravel::test(app = cookie_sessions)]
+async fn a_sign_out_that_lost_the_end_signs_out_the_session_another_request_went_back_to(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    let mut copy = Browser::new(&app, "Admin's browser");
+    for (name, value) in browser.cookies() {
+        copy.hold(&name, &value);
+    }
+    app.travel(Duration::from_secs(61 * 60));
+    assert_back(browser.get("/user/sessions").await);
+
+    assert_signed_out(copy.post("/logout", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_status(401);
+
+    Ok(())
+}
+
 // A browser that never got the other request's answer isn't left on a
 // session that keeps ending.
 #[laravel::test(app = cookie_sessions)]

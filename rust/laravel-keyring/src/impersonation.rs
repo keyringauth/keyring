@@ -64,16 +64,29 @@ const CLAIMED_WITHIN: i64 = 10;
 /// one's, so [`EndUnsavedSignIns`](crate::http::EndUnsavedSignIns) takes
 /// its session and XSRF cookies off, and its signed-out answer clears what
 /// the browser stored but not its cache, which Chromium would wait on.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct LeftToAnother(Arc<std::sync::atomic::AtomicBool>);
+///
+/// It notes when the request arrived, before the session lock, as the PHP
+/// package's `ReplacedSessions::STARTED`.
+#[derive(Debug, Clone)]
+pub(crate) struct LeftToAnother {
+    left: Arc<std::sync::atomic::AtomicBool>,
+    started: i64,
+}
 
 impl LeftToAnother {
+    pub(crate) fn arrived() -> Self {
+        Self {
+            left: Arc::default(),
+            started: unix_now(),
+        }
+    }
+
     fn leave(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.left.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn left(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
+        self.left.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -1049,6 +1062,15 @@ where
         reason = ImpersonationEndReason::ImpersonatorSessionEnded;
     }
 
+    // A sign out signs the browser out, whatever ended the impersonation on
+    // its way: it never goes back.
+    let signing_out = signs_out(request, &config);
+
+    if back.is_some() && signing_out {
+        back = None;
+        reason = ImpersonationEndReason::SignedOut;
+    }
+
     if let Some(current) = &current {
         sessions::end(&current.id, EndReason::ImpersonationEnded, now).await?;
     }
@@ -1078,9 +1100,16 @@ where
             cookie.leave();
         }
 
-        if let Some(handle) = handle.as_deref()
-            && claimed_just_now(handle, encrypter).await
+        // That one may have gone back. A sign out still signs out: the
+        // session it went back to ends too.
+        if signing_out && let Some(own) = &own {
+            end_where_it_went(own, impersonator.as_ref(), &config).await?;
+        }
+
+        if !signing_out
+            && let Some(handle) = handle.as_deref()
             && let Some(left) = request.extension::<LeftToAnother>()
+            && claimed_just_now(handle, left.started, encrypter).await
         {
             left.leave();
         }
@@ -1445,13 +1474,25 @@ where
 
     session.forget(KEY);
 
-    // Whoever else finds it over, a stale copy of the session say, leaves
-    // it to this one: it's announced once, not again as lost.
-    if announce && claim(parked.handle.as_deref(), parked.expires_at, encrypter).await {
-        events::dispatch(ended(impersonator, user)).await?;
+    if !announce {
+        return Ok(());
     }
 
-    Ok(())
+    // Whoever else finds it over, a stale copy of the session say, leaves
+    // it to this one: it's announced once, not again as lost.
+    if claim(parked.handle.as_deref(), parked.expires_at, encrypter).await {
+        return events::dispatch(ended(impersonator, user)).await;
+    }
+
+    // Another request ended it first, a stop say, and may have gone back.
+    // The browser may keep that one's session cookie, so the session it
+    // went back to ends too: a sign out signs out.
+    end_where_it_went(
+        &parked.session,
+        impersonator.as_ref(),
+        &crate::http::config(),
+    )
+    .await
 }
 
 /// Why the impersonation this request is part of has to end now, if it
@@ -1595,16 +1636,72 @@ async fn claim(
     .unwrap_or(true)
 }
 
-/// Whether the end of the impersonation with this handle was claimed in
-/// the last few seconds ([`CLAIMED_WITHIN`]), so the request that claimed
-/// it may still be on its way to the browser, as the PHP package's
-/// `claimedJustNow()`.
-async fn claimed_just_now(handle: &str, encrypter: &laravel::crypt::Encrypter) -> bool {
+/// Whether the end of the impersonation with this handle was claimed no
+/// more than a few seconds ([`CLAIMED_WITHIN`]) before the request
+/// `started`, so the request that claimed it may still be on its way to
+/// the browser, as the PHP package's `claimedJustNow()`. A claim time ahead
+/// of the clock by more than a second, or anything but a time, counts as
+/// no answer.
+async fn claimed_just_now(
+    handle: &str,
+    started: i64,
+    encrypter: &laravel::crypt::Encrypter,
+) -> bool {
     laravel::cache::get::<i64>(&claim_key(handle, encrypter))
         .await
         .ok()
         .flatten()
-        .is_some_and(|at| unix_now() < at + CLAIMED_WITHIN)
+        .is_some_and(|at| at <= unix_now() + 1 && started < at + CLAIMED_WITHIN)
+}
+
+/// Whether the request is Keyring's sign out, `POST /logout`.
+fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
+    request.method() == laravel::http::Method::POST
+        && request.current_route().is_some_and(|route| {
+            crate::urls::is_route(
+                route.uri(),
+                route.handler(),
+                &crate::urls::path_in(&config.prefix, "/logout"),
+            )
+        })
+}
+
+/// End the session the impersonator's parked one has become by now, where
+/// another request went back to it, for a sign out that lost the end to
+/// that request, as the PHP package's `endWhereItWent()`: the browser may
+/// keep that one's session cookie. Under the impersonator's lock, so a move
+/// still on its way lands first and is followed, or finds its record ended.
+async fn end_where_it_went<U>(
+    own: &str,
+    impersonator: Option<&U>,
+    config: &KeyringConfig,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let now = unix_now();
+
+    match impersonator {
+        Some(impersonator) => {
+            if let Some(parked) = sessions::find(own).await? {
+                sessions::end_latest(
+                    &Account::of(impersonator, config)?,
+                    &parked,
+                    EndReason::LoggedOut,
+                    now,
+                )
+                .await?;
+            }
+        }
+        None => {
+            if let Some(latest) = sessions::latest(own).await? {
+                sessions::end(&latest.id, EndReason::LoggedOut, now).await?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Give up a claim this request couldn't see through, so the next request

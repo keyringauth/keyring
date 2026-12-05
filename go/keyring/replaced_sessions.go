@@ -615,7 +615,9 @@ func (s skippingStore) Write(ctx context.Context, id string, payload []byte, wri
 }
 
 func (s skippingStore) Destroy(ctx context.Context, id string) error {
-	if skipping(ctx) {
+	// One that left the browser's session to another request still ends
+	// the session it was sent with, as it would have saved: its old ID.
+	if skipping(ctx) && !impersonationLeft(ctx) {
 		return nil
 	}
 

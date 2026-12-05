@@ -454,3 +454,21 @@ func SaveDetourForTest[U any](r *web.Request, user *U, url string) {
 func RevokeOthersForTest[U any](ctx context.Context, user *U, except string) (int, error) {
 	return revokeOthers(ctx, accountOf(From[U](ctx).config, user), except, reasonRevoked, unixNow(ctx))
 }
+
+// ClaimImpersonationEndForTest claims the end of the impersonation with
+// this handle as another request would, holding claim, a Unix time or
+// anything else.
+func ClaimImpersonationEndForTest(ctx context.Context, handle string, claim any) {
+	key, err := impersonationEndKey(ctx, handle)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := cache.Add(ctx, key, claim, 24*time.Hour); err != nil {
+		panic(err)
+	}
+}
+
+// NowForTest is the time Keyring takes as now, in Unix seconds.
+func NowForTest(ctx context.Context) int64 {
+	return unixNow(ctx)
+}

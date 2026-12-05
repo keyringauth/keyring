@@ -990,6 +990,12 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	if back != nil && parked.Parked.touched(k.config, unixNow(r)).loweredToAAL1().lapse(k.config, unixNow(r)) != "" {
 		back, reason = nil, endedImpersonatorSessionEnded
 	}
+	// A sign out signs the browser out, whatever ended the impersonation on
+	// its way: it never goes back.
+	signingOut := r.RouteIs("logout")
+	if back != nil && signingOut {
+		back, reason = nil, endedSignedOut
+	}
 
 	now := unixNow(r)
 	if current != nil {
@@ -1019,7 +1025,14 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	if !claimImpersonationEnd(r, handle, expiresAt) {
 		r.Session().Invalidate()
 		noteImpersonationSettled(r)
-		if impersonationEndClaimedJustNow(r, handle) {
+		// That one may have gone back. A sign out still signs out: the
+		// session it went back to ends too.
+		if signingOut && own != "" {
+			if err := k.endWhereItWent(r, own, impersonator); err != nil {
+				return endedLost, err
+			}
+		}
+		if !signingOut && impersonationEndClaimedJustNow(r, handle) {
 			noteImpersonationLeft(r)
 		}
 
@@ -1307,13 +1320,20 @@ func (k *Keyring[U]) impersonationSignedOut(r *web.Request, parked *parkedImpers
 	r.Session().Forget(impersonationKey)
 	noteImpersonationSettled(r)
 
+	if !announce {
+		return nil
+	}
+
 	// Whoever else finds it over, a stale copy of the session say, leaves it
 	// to this one: it's announced once, not again as lost.
-	if announce && claimImpersonationEnd(r, parked.Handle, parked.ExpiresAt) {
+	if claimImpersonationEnd(r, parked.Handle, parked.ExpiresAt) {
 		return event.Dispatch(r, ended)
 	}
 
-	return nil
+	// Another request ended it first, a stop say, and may have gone back.
+	// The browser may keep that one's session cookie, so the session it
+	// went back to ends too: a sign out signs out.
+	return k.endWhereItWent(r, parked.Session, impersonator)
 }
 
 // impersonationEnding is why the impersonation this request is part of has
@@ -1441,17 +1461,50 @@ func claimImpersonationEnd(r *web.Request, handle string, expiresAt int64) bool 
 }
 
 // impersonationEndClaimedJustNow reports whether the end of the
-// impersonation with this handle was claimed in the last few seconds
-// (replacedSentWithin), so the request that claimed it may still be on its
-// way to the browser, as the PHP package's claimedJustNow().
+// impersonation with this handle was claimed no more than a few seconds
+// (replacedSentWithin) before this request started, so the request that
+// claimed it may still be on its way to the browser, and Keyring's watch
+// on the session (which notes when the request started) will keep this
+// one's cookies off its answer, as the PHP package's claimedJustNow(). A
+// claim time ahead of the clock by more than a second, or anything but a
+// time, counts as no answer.
 func impersonationEndClaimedJustNow(r *web.Request, handle string) bool {
+	o := overlapOf(r)
+	if o == nil {
+		return false
+	}
+	o.mu.Lock()
+	started := o.started
+	o.mu.Unlock()
 	key, err := impersonationEndKey(r, handle)
 	if err != nil {
 		return false
 	}
 	at, found, err := cache.Get[int64](r, key)
 
-	return err == nil && found && unixNow(r) < at+replacedSentWithin
+	return err == nil && found && at <= unixNow(r)+1 && started < at+replacedSentWithin
+}
+
+// endWhereItWent ends the session the impersonator's parked one has become
+// by now, where another request went back to it, for a sign out that lost
+// the end to that request, as the PHP package's endWhereItWent(): the
+// browser may keep that one's session cookie. Under the impersonator's
+// lock, so a move still on its way lands first and is followed, or finds
+// its record ended.
+func (k *Keyring[U]) endWhereItWent(r *web.Request, own string, impersonator *U) error {
+	now := unixNow(r)
+	if impersonator != nil {
+		_, err := endLatest(r, accountOf(k.config, impersonator), own, reasonLoggedOut, now)
+
+		return err
+	}
+	latest, err := latestRecord(r, own)
+	if err != nil || latest == nil {
+		return err
+	}
+	_, err = endSession(r, latest.ID, reasonLoggedOut, now)
+
+	return err
 }
 
 // unclaimImpersonationEnd gives up a claim this request couldn't see
