@@ -12,6 +12,7 @@ use Cose\Algorithm\Manager;
 use Cose\Algorithm\Signature\ECDSA\ES256;
 use Cose\Algorithm\Signature\EdDSA\Ed25519;
 use Cose\Algorithm\Signature\RSA\RS256;
+use Cose\Key\Ec2Key;
 use Cose\Key\Key;
 use Cose\Key\RsaKey;
 use Cose\Key\RsaKeyValidator;
@@ -57,7 +58,6 @@ use Webauthn\PublicKeyCredentialParameters;
 use Webauthn\PublicKeyCredentialRequestOptions;
 use Webauthn\PublicKeyCredentialRpEntity;
 use Webauthn\PublicKeyCredentialUserEntity;
-use Webauthn\U2FPublicKey;
 
 /**
  * The WebAuthn plumbing: building options, (de)serializing and validating
@@ -366,9 +366,9 @@ class Ceremonies
     public function algorithms(): Manager
     {
         $algorithms = array_filter(array_map(fn (mixed $name) => match ($name) {
-            'ES256' => ES256::create(),
+            'ES256' => $this->supports('ES256') ? ES256::create() : null,
             'EdDSA' => $this->supports('EdDSA') ? Ed25519::create() : null,
-            'RS256' => RS256::create($this->rsaKeys()),
+            'RS256' => $this->supports('RS256') ? RS256::create($this->rsaKeys()) : null,
             'ML-DSA-44' => $this->supports('ML-DSA-44') ? MLDSA44::create() : null,
             'ML-DSA-65' => $this->supports('ML-DSA-65') ? MLDSA65::create() : null,
             'ML-DSA-87' => $this->supports('ML-DSA-87') ? MLDSA87::create() : null,
@@ -382,8 +382,10 @@ class Ceremonies
 
     /**
      * Whether this server can check signatures made with an algorithm, as
-     * "webauthn.algorithms" names it: EdDSA needs PHP's sodium extension,
-     * and ML-DSA OpenSSL 3.5 or newer. False for a name it doesn't know.
+     * "webauthn.algorithms" names it: ES256 and RS256 always, EdDSA with
+     * PHP's sodium extension, and ML-DSA with OpenSSL 3.5 or newer. False
+     * for a name it doesn't know. The one place that decides it: both
+     * algorithms() and the import command ask here.
      */
     public function supports(string $name): bool
     {
@@ -458,22 +460,41 @@ class Ceremonies
     }
 
     /**
+     * Whether a key is stored as FIDO U2F stores one: a bare uncompressed
+     * P-256 point, 65 bytes starting 0x04, rather than a COSE key. Read as
+     * ES256, it only signs in through the appid extension, which Keyring
+     * doesn't send: without it the browser signs over the relying party ID's
+     * hash, where the library looks for the origin's. Registration never
+     * stores one; only an import can bring one in.
+     */
+    public function storedAsU2F(CredentialRecord $record): bool
+    {
+        return strlen($record->credentialPublicKey) === 65 && $record->credentialPublicKey[0] === "\x04";
+    }
+
+    /**
      * A key's public half as the COSE key it's stored as, or null when it
      * can't be read as one that names its algorithm. A FIDO U2F key, stored
      * as a bare uncompressed P-256 point (65 bytes starting 0x04), is read
-     * as the ES256 key it is, as the library reads it to check a signature.
-     * An ML-DSA key whose
-     * public key isn't the length its algorithm's are can't be, nor one
-     * whose key type, algorithm or public key isn't written as the CBOR
-     * type COSE gives it (see AkpKey::fromCbor()).
+     * as the ES256 key it is, as the library reads it to check a signature
+     * (see storedAsU2F()). An ML-DSA key whose public key isn't the length its
+     * algorithm's are can't be, nor one whose key type, algorithm or public
+     * key isn't written as the CBOR type COSE gives it (see
+     * AkpKey::fromCbor()).
      */
     protected function coseKey(CredentialRecord $record): ?Key
     {
         try {
             $publicKey = $record->credentialPublicKey;
 
-            if (strlen($publicKey) === 65 && U2FPublicKey::isU2FKey($publicKey)) {
-                $publicKey = U2FPublicKey::convertToCoseKey($publicKey);
+            if ($this->storedAsU2F($record)) {
+                return Key::create([
+                    Key::TYPE => Key::TYPE_EC2,
+                    Key::ALG => ES256::ID,
+                    Ec2Key::DATA_CURVE => Ec2Key::CURVE_P256,
+                    Ec2Key::DATA_X => substr($publicKey, 1, 32),
+                    Ec2Key::DATA_Y => substr($publicKey, 33, 32),
+                ]);
             }
 
             $decoded = Decoder::create()->decode(StringStream::create($publicKey));
