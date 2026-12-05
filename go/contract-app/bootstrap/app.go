@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 	"go.laravel.com/middleware"
+	"go.laravel.com/web"
 
 	keyring "keyringauth.com/go"
 	"keyringauth.com/go/useragent"
@@ -62,6 +63,11 @@ func Options() laravel.Options {
 		// whose name doesn't, as the PHP app has it.
 		AllowImpersonationWhen(func(_ context.Context, impersonator, user *models.User) bool {
 			return strings.HasPrefix(impersonator.Name, "Admin") && !strings.HasPrefix(user.Name, "Admin")
+		}).
+		// Nobody whose name starts with "Private" has their sign in
+		// remembered, as the PHP app has it.
+		RememberLastLoginMethodWhen(func(_ *web.Request, user *models.User, _ string) bool {
+			return !strings.HasPrefix(user.Name, "Private")
 		})
 
 	return laravel.Options{

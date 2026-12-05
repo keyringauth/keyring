@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { type Answer, Browser } from '../src/browser'
-import { codeFor, signInWithPassword } from '../src/flows'
+import { codeFor, confirm, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, type User } from '../src/hooks'
 import { type Account, PROVIDER, signIn } from '../src/idp'
 
@@ -8,7 +8,8 @@ import { type Account, PROVIDER, signIn } from '../src/idp'
 // what started it, the factor's key or "sso:" and the provider, which the
 // page's scripts can read and the login page gives back as its
 // lastLoginMethod prop, as long as the page still offers that method. The
-// app serves plain HTTP, so the cookie keeps its plain name.
+// app serves plain HTTP, so the cookie keeps its plain name. Each app says
+// no for a user whose name starts with "Private", as a consent record would.
 
 const COOKIE = 'last_login_method'
 
@@ -62,6 +63,43 @@ describe('remembering the method', () => {
     const answer = await new Browser().post('/login', { email: user.email, password: 'not the password' })
 
     expect(answer.status).toBe(422)
+    expect(answer.set).not.toHaveProperty(COOKIE)
+  })
+
+  test('the app saying no sets nothing, and takes back the cookie the browser had', async () => {
+    const user = await createUser({ name: 'Private Pat' })
+    const browser = new Browser()
+    browser.cookies.set(COOKIE, { name: COOKIE, value: 'passkey', httpOnly: false, secure: false, sameSite: 'lax' })
+
+    const answer = await signInWithPassword(browser, user)
+
+    expect(answer.set[COOKIE]).toBeNull()
+    expect(browser.cookies.has(COOKIE)).toBe(false)
+  })
+
+  test('a step-up sets nothing', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+
+    const answer = await confirm(browser, { password: user.password })
+
+    expect(answer.status).toBe(200)
+    expect(answer.set).not.toHaveProperty(COOKIE)
+  })
+
+  test('impersonating someone sets nothing', async () => {
+    const admin = await createUser({ name: 'Admin Ada' })
+    const { secret } = await addTotp(admin)
+    const user = await createUser({ name: 'Taylor' })
+    const browser = new Browser()
+    expect((await browser.post('/login', { email: admin.email, password: admin.password })).status).toBe(202)
+    expect((await browser.post('/login/challenge/totp', { code: await codeFor(browser, secret) })).status).toBe(200)
+
+    const answer = await browser.post(`/impersonate/${user.id}`)
+
+    expect(answer.status).toBe(200)
+    expect(answer.body.status).toBe('impersonation-started')
     expect(answer.set).not.toHaveProperty(COOKIE)
   })
 

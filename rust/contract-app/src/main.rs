@@ -120,6 +120,13 @@ fn main() -> ExitCode {
                     // As the PHP app: anyone whose name starts with
                     // "Banished" may never sign in.
                     .allow_sign_in_when(|user: &User| !user.name.starts_with("Banished"))
+                    // As the PHP app: nobody whose name starts with
+                    // "Private" has their sign in remembered.
+                    .remember_last_login_method_when(
+                        |_: &laravel::http::Request, user: &User, _: &str| {
+                            !user.name.starts_with("Private")
+                        },
+                    )
                     // As the PHP app: a policy closure and a pipeline step
                     // only users with certain names notice.
                     .policy(policies::policy)
