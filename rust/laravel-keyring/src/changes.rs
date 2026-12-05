@@ -220,6 +220,18 @@ where
     .await
 }
 
+/// The user's unconfirmed authenticators, which only a forced removal takes.
+async fn load_unconfirmed<U>(
+    user: &U,
+    config: &KeyringConfig,
+) -> laravel::Result<Vec<Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    authenticators::load_unconfirmed(config, user.auth_id().to_i64()?).await
+}
+
 /// Whether the account counts on it: a factor, or recovery codes with some
 /// left, that it has had for `established_after`, or a step to an address
 /// of its own ([`Factor::brings_its_own_address`]) it has had that long,
@@ -1246,6 +1258,7 @@ where
     let mut chosen: Vec<Authenticator> = load(user, &config)
         .await?
         .into_iter()
+        .chain(load_unconfirmed(user, &config).await?)
         .filter(|authenticator| {
             !authenticator.is_virtual()
                 && factor.is_none_or(|factor| authenticator.factor.key() == factor)
@@ -1280,8 +1293,12 @@ where
 
     let removed = holding(&account, || async {
         let all = load(user, config).await?;
+        // An unconfirmed one goes too, as the PHP package's forceRemove()
+        // takes any the user owns, gauged against the confirmed ones.
+        let unconfirmed = load_unconfirmed(user, config).await?;
         let Some(authenticator) = all
             .iter()
+            .chain(&unconfirmed)
             .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
         else {
             return Ok(Vec::new());

@@ -132,10 +132,45 @@ func TestForcingOffEveryOneOfNoFactorIsRefusedRatherThanRemovingEveryOne(t *test
 
 	removed, err := keyring.From[user](client.Context()).ForceRemoveAuthenticators(client.Context(), taylor(t, client), "")
 
-	if err == nil || len(removed) != 0 {
-		t.Errorf("it removed %+v (%v), want it refused", removed, err)
+	if err == nil || !strings.Contains(err.Error(), "ForceRemoveAllAuthenticators") || len(removed) != 0 {
+		t.Errorf("it removed %+v (%v), want it refused, naming ForceRemoveAllAuthenticators", removed, err)
 	}
 	if left := factorsOf(t, client, id); !slices.Equal(left, []string{"totp"}) {
+		t.Errorf("the user has %v left", left)
+	}
+	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 0 {
+		t.Errorf("the log has %d removals", len(logged))
+	}
+}
+
+func TestForcingOffUnconfirmedOnesTakesThemToo(t *testing.T) {
+	client := newApp(t, quick())
+	mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	addTotp(t, client, id, 0)
+	app := addAuthenticator(t, client, id, db.Values{"factor": "totp", "name": "Unconfirmed", "confirmed_at": nil})
+	addAuthenticator(t, client, id, db.Values{"factor": "passkey", "name": "Unconfirmed", "confirmed_at": nil})
+	k := keyring.From[user](client.Context())
+
+	removed, err := k.ForceRemoveAuthenticator(client.Context(), taylor(t, client), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0].ID != app {
+		t.Errorf("it removed %+v, want the unconfirmed app", removed)
+	}
+	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 1 {
+		t.Errorf("the log has %d removals", len(logged))
+	}
+
+	rest, err := k.ForceRemoveAllAuthenticators(client.Context(), taylor(t, client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rest) != 2 {
+		t.Errorf("it removed %+v, want the app and the unconfirmed passkey", rest)
+	}
+	if left := factorsOf(t, client, id); len(left) != 0 {
 		t.Errorf("the user has %v left", left)
 	}
 }

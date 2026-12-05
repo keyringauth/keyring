@@ -55,6 +55,24 @@ async fn link(id: i64, subject: &str) -> laravel::Result<String> {
     Ok(row)
 }
 
+/// An authenticator whose enrollment was never confirmed.
+async fn unconfirmed(id: i64, factor: &str) -> laravel::Result<String> {
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Unconfirmed', {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
+}
+
 async fn left(id: i64) -> laravel::Result<Vec<String>> {
     db::query!(
         "SELECT factor FROM keyring_authenticators WHERE authenticatable_id = {id} ORDER BY factor"
@@ -184,6 +202,28 @@ async fn every_one_of_no_factor_is_refused_rather_than_removing_every_one(
     }));
     assert_eq!(left(id).await?, ["totp"]);
     assert!(logged().await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn unconfirmed_ones_go_too(_app: Application) -> laravel::Result<()> {
+    let (id, user) = taylor().await?;
+    let _notifications = notification::fake();
+    totp(id, MORPH_CLASS).await?;
+    let app = unconfirmed(id, "totp").await?;
+    unconfirmed(id, "passkey").await?;
+
+    let removed = force_remove_authenticator(&user, &app).await?;
+
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].id, Some(app));
+    assert_eq!(logged().await?, ["authenticator_removed"]);
+
+    let rest = force_remove_all_authenticators(&user).await?;
+
+    assert_eq!(rest.len(), 2);
+    assert!(left(id).await?.is_empty());
 
     Ok(())
 }
