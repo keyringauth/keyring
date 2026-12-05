@@ -13,6 +13,7 @@
     - [Is It Still Signed In?](#is-it-still-signed-in)
     - [Hearing About Ended Sessions](#hearing-about-ended-sessions)
     - [Sweeping Ended Sessions](#sweeping-ended-sessions)
+    - [Bearer Sessions](#bearer-sessions)
 - [Remember Me](#remember-me)
     - [A Cookie Used Twice](#a-cookie-used-twice)
 - [Timeouts](#timeouts)
@@ -145,6 +146,10 @@ Laravel for Go has no way to destroy another browser's session by its ID, so end
 
 Keyring for Go has no public API yet to list or end sessions from your own code, as the PHP package's `Sessions` and `SessionRegistry` do. See [Differences From PHP](differences.md#not-available-yet).
 
+### Bearer Sessions
+
+With `Features.BearerTokens` on, a client can carry its session in an `Authorization: Bearer` header instead of the session cookie. See [Bearer Tokens](headless.md#bearer-tokens). A bearer session is listed, ended and timed out like any other, and signing out everywhere else ends it: its next request is answered `401` `signed-out`. Every change that gives a cookie session a new ID gives a bearer client a new token in the `Keyring-Session-Token` header.
+
 ### Is It Still Signed In?
 
 Not available yet. The PHP package's `Sessions::stillSignedIn()` has no Go counterpart. See [Differences From PHP](differences.md#not-available-yet).
@@ -174,6 +179,8 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. The swee
 Laravel for Go doesn't say when its guard signed a browser in from its cookie, so Keyring tells by the session ID changing. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered once the request is done.
 
 Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout` uses `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
+
+Over a [bearer token](headless.md#bearer-tokens), `"remember": true` still marks the record remembered, which gives it the longer idle limit, but sets no cookie, so nothing brings the session back once it ends.
 
 A browser can't carry "remember me" between a PHP and a Go application sharing a database: Laravel for Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie reads the same on both.
 
@@ -255,6 +262,8 @@ Keyring schedules it every day at `PruneAt`, `03:00` UTC, through Laravel for Go
 
 The cookies are the PHP package's, with the same names and prefixes: the device cookie (`known_device`), the "remember me" cookie (`remembered_session`), and, with devices off, the known-browser cookie (`known_browser`). Over HTTPS (`APP_URL` starts with `https://`, or the session cookie is always `Secure`) they're `Secure` and named `__Host-...`, or `__Secure-...` when the session cookie is shared with subdomains or kept to a path, as the [PHP docs](../devices-and-sessions.md#keyrings-cookies) describe. They're encrypted as Laravel encrypts cookies, `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain. `Devices.Cookie` and `Sessions.RememberCookie` set names of your own, used exactly as given. `Devices.CookieLifetime` (400 days) is how long the browser keeps the device cookie.
 
+A [bearer request](headless.md#bearer-tokens) ignores the session, `XSRF-TOKEN`, `remember_web` and `remembered_session` cookies, and its answer sets none of them. The device cookie still works for a client that keeps cookies.
+
 A browser that still holds the device cookie under its plain name from before the app moved to HTTPS is found by it, and given its token back under the new name, as in the PHP package.
 
 ## The Session Middleware
@@ -279,7 +288,7 @@ On each signed-in request, it signs the user out if the record was revoked, has 
 
 ### Your Own StartSession
 
-Keyring places the session lock and the wrapper for [overlapping requests](#requests-that-overlap-a-sign-in) around the `web` group's `StartSession`. A `StartSession` your application adds to another group, or lists on a route, isn't covered: Laravel for Go runs a package's middleware changes before the application's. A session store of your own is covered when it's registered by name (`laravel.Options.SessionStores`) and named in `SESSION_DRIVER`. One given to a `StartSession` that replaces the web group's keeps the lock but not the wrapper, which is reported once.
+Keyring places the session lock, the wrapper for [overlapping requests](#requests-that-overlap-a-sign-in) and, with `Features.BearerTokens`, what reads [bearer tokens](headless.md#bearer-tokens) around the `web` group's `StartSession`. The lock keys on a bearer session's ID as it does on a cookie's. A `StartSession` your application adds to another group, or lists on a route, isn't covered: Laravel for Go runs a package's middleware changes before the application's. A session store of your own is covered when it's registered by name (`laravel.Options.SessionStores`) and named in `SESSION_DRIVER`. One given to a `StartSession` that replaces the web group's keeps the lock but not the wrapper, which is reported once.
 
 ## Writing a Driver
 

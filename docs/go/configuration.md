@@ -74,6 +74,7 @@ cfg.Features.ManageAuthenticators = true
 cfg.Features.Devices = true
 cfg.Features.EmailChanges = true
 cfg.Features.Impersonation = true
+cfg.Features.BearerTokens = true
 ```
 
 Signing in and out, challenges and step-up are always on. Everything else is a `bool` in `Features`, which adds its routes only once it's on. **Registration, resets, email verification, password changes and email changes start off**, unlike the PHP package, whose config turns them on, since each runs code of yours. `SecurityLog` starts on. Turn one on and give Keyring what it needs:
@@ -88,6 +89,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `ManageAuthenticators` | With `Registration` on, `EmailVerification` too, or `AllowEnrollmentWhen()`. |
 | `Impersonation` | `AllowImpersonationWhen()`. Until then nobody may. |
 | `SecurityLog` | Nothing. Off, entries go to the application's log instead. |
+| `BearerTokens` | A session driver that keeps sessions on the server, not `cookie`. Adds no routes: it lets a client carry its session in a header. See [Bearer Tokens](headless.md#bearer-tokens). |
 
 Single sign-on is a factor rather than a feature: `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](#single-sign-on).
 

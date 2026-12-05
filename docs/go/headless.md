@@ -21,6 +21,10 @@
     - [Step-Up](#step-up)
     - [The Pages Emailed Links Open](#the-pages-emailed-links-open)
     - [Rendering on the Server](#rendering-on-the-server)
+- [Bearer Tokens](#bearer-tokens)
+    - [Turning Them On](#turning-them-on)
+    - [Asking for a Token](#asking-for-a-token)
+    - [CORS for Bearer Tokens](#cors-for-bearer-tokens)
 - [What Doesn't Work](#what-doesnt-work)
 
 ## Introduction
@@ -29,7 +33,7 @@ This guide is for a frontend that Laravel for Go doesn't serve, such as a Nuxt a
 
 ## Choosing a Layout
 
-As in the [PHP guide](../headless.md#choosing-a-layout): the frontend and the application have to be on one site, such as `app.example.com` and `api.example.com`, so the browser sends the session cookie.
+As in the [PHP guide](../headless.md#choosing-a-layout): the frontend and the application have to be on one site, such as `app.example.com` and `api.example.com`, so the browser sends the session cookie. A frontend on another site, or a mobile app, can carry the session in a header instead, with [bearer tokens](#bearer-tokens).
 
 ## Configuring Laravel
 
@@ -147,12 +151,57 @@ See the [PHP guide](../headless.md#the-pages-emailed-links-open). The headers Ke
 
 See the [PHP guide](../headless.md#rendering-on-the-server).
 
+## Bearer Tokens
+
+A client that can't keep the session cookie, such as a frontend on another site or a mobile app, can carry its session in a header instead. The token is the session cookie in another form: it names the same server-side session, so signing in, step-up, the sessions list and signing out work as they do with cookies.
+
+### Turning Them On
+
+Turn on `Features.BearerTokens`:
+
+```go
+keyring.New[models.User](func(cfg *keyring.Config) {
+    cfg.Features.BearerTokens = true
+})
+```
+
+Bearer tokens need a session driver that keeps sessions on the server, such as `database` or `redis`. A bearer request with the `cookie` driver fails with a `500` saying so.
+
+### Asking for a Token
+
+The client's first request sends `Keyring-Session: bearer`. The answer carries the token in the `Keyring-Session-Token` header. Send it back on every request after that:
+
+```http
+Authorization: Bearer <token>
+```
+
+Keep the newest token you're given. A new one comes back whenever the session gets a new ID: on signing in, stepping up, signing out, changing the password and every other change that moves the session. A request that doesn't change it gets no header. A token that doesn't decrypt starts a fresh guest session and is answered with a new token.
+
+Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token. The device cookie still works for a client that keeps cookies.
+
+> [!NOTE]
+> "Remember me" is accepted, but sets no cookie, so nothing brings a bearer session back once it ends. Impersonating someone over a bearer token is refused with the `bearer` reason. See [Impersonation](impersonation.md#bearer-tokens).
+
+### CORS for Bearer Tokens
+
+A browser frontend on another site needs CORS to allow the two request headers and to let it read the token:
+
+```go
+m.Global.Replace(middleware.HandleCORS{
+    Paths:          []string{"*"},
+    AllowedOrigins: []string{"https://app.example.org"},
+    AllowedHeaders: []string{"Authorization", "Keyring-Session", "Content-Type", "Accept"},
+    ExposedHeaders: []string{"Keyring-Session-Token"},
+})
+```
+
+Leave `AllowCredentials` off: a bearer client sends no cookies. Keep the token where your frontend keeps other secrets, and out of URLs and logs.
+
 ## What Doesn't Work
 
 As in the [PHP guide](../headless.md#what-doesnt-work):
 
-- **Different sites.** The frontend and the application must be on [one site](#choosing-a-layout).
-- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in with Laravel for Go's session guard.
+- **Different sites, with cookies.** A frontend on another site has to use [bearer tokens](#bearer-tokens).
 - **Going back after signing in, confirming or enrolling.** Keyring only goes back to pages on its own origins, so keep the page the user was going to in the frontend.
 - **Guest pages for a signed-in browser.** Keyring redirects a signed-in browser at its guest pages to the route named `dashboard`, else `home`, else the site's root, a JSON request too, rather than answering it. Check whether the user is signed in first.
 - **Clearing the browser's data on sign out.** `Clear-Site-Data` only clears what the browser keeps for the application's origin. Clear what the frontend kept itself.

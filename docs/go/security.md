@@ -97,6 +97,8 @@ As in the PHP package, with these differences, each down to Laravel for Go:
 
 Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout` gives the user a new one, and not while impersonating them.
 
+[Bearer tokens](headless.md#bearer-tokens) (`Features.BearerTokens`, off) are the session ID encrypted with `APP_KEY`, so they hold nothing the server doesn't already keep, and a session ID from the store makes no token without the key. They're read from the `Authorization` header alone, never the query string, body or a cookie, and never logged. A bearer request ignores the request's session cookies and skips the CSRF check: it proved the session with its token, and a browser can't add `Authorization` or `Keyring-Session` to another site's request without a CORS preflight. A token that doesn't decrypt starts a fresh session, never an error. Each new session ID gives a new token, with `Cache-Control: no-store, private`.
+
 ### Account Changes
 
 As in the PHP package, except that Laravel for Go has no model events: the password, the address and `Config.Protected` only stay inside Keyring's flows where your user model's `Updating` hook calls `Keyring.GuardChanges`, which `Register` checks the user type has. See [Protected Attributes](protected-changes.md#protected-attributes).
@@ -205,7 +207,7 @@ The Go port adds no cipher or hash of its own. Everything belongs to Laravel for
 
 | Key | Used For |
 |---|---|
-| `APP_KEY` (and `APP_PREVIOUS_KEYS`) | Encrypting pending logins, authenticators' secrets, flashed results and Keyring's cookies, as Laravel encrypts them. Keys derived from it (HKDF) for recovery codes, sent codes, session handles, reserved addresses and passkey user handles. Signing verification and "this wasn't me" links, as Laravel signs them. |
+| `APP_KEY` (and `APP_PREVIOUS_KEYS`) | Encrypting pending logins, authenticators' secrets, flashed results, Keyring's cookies and bearer tokens, as Laravel encrypts them. Keys derived from it (HKDF) for recovery codes, sent codes, session handles, reserved addresses and passkey user handles. Signing verification and "this wasn't me" links, as Laravel signs them. |
 
 Use the PHP side's `APP_KEY` when the two share a database.
 
@@ -264,6 +266,7 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 - **No attested keys.** Security keys and attestation aren't ported yet, so nothing reaches AAL3.
 - **Four security emails** (`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected`) aren't sent yet. The log entries are written.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
+- **Bearer tokens and `OriginOnly`.** A bearer request passes `ValidateCSRFToken` with the session's token, which `OriginOnly: true` doesn't read, so with it a bearer request is refused (`403`) unless it sends `Sec-Fetch-Site: same-origin`.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
 - **Risk locks** a PHP application placed aren't seen here, and the other way round, as the two write cache values differently.
 

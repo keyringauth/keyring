@@ -849,6 +849,15 @@ type Features struct {
 	// package's Features::manageAuthenticators(). Off, as in the PHP
 	// package's config.
 	ManageAuthenticators bool
+	// BearerTokens lets a client that can't keep the session cookie, such
+	// as a mobile app or a frontend on another site, carry its session in
+	// a header instead: it asks with "Keyring-Session: bearer", gets a
+	// token in the Keyring-Session-Token response header, and sends it
+	// back as "Authorization: Bearer <token>", as the PHP package's
+	// Features::bearerTokens(). It needs a session store that keeps
+	// sessions on the server, not the cookie driver. Off, as in the PHP
+	// package's config: the headers are ignored.
+	BearerTokens bool
 }
 
 // configFromEnv returns Keyring's settings as the PHP package's config
