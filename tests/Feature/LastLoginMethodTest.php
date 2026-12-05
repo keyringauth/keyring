@@ -133,6 +133,22 @@ describe('remembering the method', function () {
         expect(lastMethodCookie($response)->getValue())->toBe('sso:fake');
     });
 
+    it('remembers a single sign-on by its provider once the second factor is proved, a request later', function () {
+        Http::preventStrayRequests();
+        Keyring::factors([Password::class, SingleSignOn::class, Totp::class, RecoveryCodes::class]);
+        $idp = new FakeIdentityProvider()->register('fake');
+        reloadRoutes();
+        Authenticator::factory()->sso('fake', '248289761001')->for($this->user, 'authenticatable')->create();
+        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+
+        $url = $this->get(route('keyring.sso.redirect', 'fake'))->assertRedirect()->headers->get('Location');
+        $first = $this->get($idp->signIn(['sub' => '248289761001'])->approve($url))->assertRedirect(route('keyring.login.challenge'));
+        $second = $this->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertRedirect('/dashboard');
+
+        expect(lastMethodCookie($first))->toBeNull()
+            ->and(lastMethodCookie($second)->getValue())->toBe('sso:fake');
+    });
+
     it('remembers the first factor, once the second is proved too', function () {
         Keyring::factors([Password::class, Totp::class, RecoveryCodes::class]);
         $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();

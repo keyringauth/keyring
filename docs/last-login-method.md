@@ -39,6 +39,8 @@ Keyring sets the cookie when a sign in completes, with the method that started i
 | An [identity provider](sso.md) | `sso:` and the provider's name, such as `sso:google` |
 | A [factor of your own](factors.md) that starts a sign in | its key |
 
+For an identity provider, the name is the provider the user's link was made with, not the button they pressed this time. The two only differ when two providers in `sso.providers` share an issuer, such as `google` and a `google-quick` that asks less often: someone who linked their account through `google` and signs in with `google-quick` gets `sso:google`, so the hint marks the other button. Both buttons sign them in to the same account.
+
 When a sign in also asks for a second factor, the cookie still names the first one, and it's only set once the second one is proved too. Registration that signs the new user in counts as a sign in with the password they chose.
 
 Nothing else changes the cookie. A wrong password, a sign in left at the challenge page, a [step-up](step-up.md), linking an account at a provider, [impersonating](impersonation.md), and "remember me" signing someone back in all leave it as it was. Signing out leaves it too, since the point is to show it at the next sign in.
