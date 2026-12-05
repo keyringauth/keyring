@@ -18,11 +18,13 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Starting and stopping an impersonation. Both clear what the browser
- * cached and stored for the site, as signing out does: none of one
- * account's pages stay for the other to see. An Inertia visit is told to
- * load the next page in full, as the session middleware does when an
- * impersonation ends by itself, rather than swapping it into a page that
- * was the other account's.
+ * stored for the site: none of one account's data stays for the other's
+ * pages. Not its HTTP cache, as signing out does: Chromium would hold the
+ * answer, and the new session cookie on it, back until the cache was
+ * cleared (clearSiteStorage()). An Inertia visit is told to load the next
+ * page in full, as the session middleware does when an impersonation ends
+ * by itself, rather than swapping it into a page that was the other
+ * account's.
  */
 class ImpersonationController
 {

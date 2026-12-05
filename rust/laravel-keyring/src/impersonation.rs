@@ -52,6 +52,39 @@ pub(crate) const KEY: &str = "keyring.impersonation";
 /// takes back without changing anyone's remember token.
 const REMEMBER_COOKIE: &str = "remember_web";
 
+/// How many seconds after another request claimed an impersonation's end
+/// its answer may still be on its way to the browser, as the PHP package's
+/// `ReplacedSessions::SENT_WITHIN`.
+const CLAIMED_WITHIN: i64 = 10;
+
+/// Marks a request that left the browser's session to another of its
+/// requests, which ended the impersonation just before and hands the
+/// browser the session it goes on with, as the PHP package's
+/// `ReplacedSessions::LEFT`: its answer may reach the browser after that
+/// one's, so [`EndUnsavedSignIns`](crate::http::EndUnsavedSignIns) takes
+/// its session and XSRF cookies off, and its signed-out answer clears what
+/// the browser stored but not its cache, which Chromium would wait on.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LeftToAnother(Arc<std::sync::atomic::AtomicBool>);
+
+impl LeftToAnother {
+    fn leave(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn left(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Whether the request left the browser's session to another
+/// ([`LeftToAnother`]).
+pub(crate) fn left_to_another(request: &Request) -> bool {
+    request
+        .extension::<LeftToAnother>()
+        .is_some_and(LeftToAnother::left)
+}
+
 /// Why Keyring wouldn't start an impersonation, as the PHP package's
 /// `ImpersonationRefusal`. `Disabled` and `NoCallback` mean the application
 /// hasn't set it up yet, rather than that this impersonator was turned
@@ -1028,15 +1061,28 @@ where
 
     // Another request ended it first. This request's copy of the session
     // is a stale one, so it's emptied, to be signed out rather than end it
-    // again, and nothing else is touched, "remember me" cookies included:
-    // whichever answer the browser keeps last, the other request's leaves
-    // it signed in.
+    // again, and nothing else is touched, "remember me" cookies included.
+    // When the other request claimed it just now, its answer may still be
+    // on its way, and hands the browser the session it goes on with, so
+    // this one's session cookie isn't sent: it may reach the browser after
+    // the other's, and would sign the browser out. Its old ID was
+    // destroyed, so the browser holding it on until the other answer
+    // arrives leads nowhere. A copy sent later gets the new, empty session,
+    // so a browser that never got the other answer isn't left on one that
+    // keeps ending.
     if !claim(handle.as_deref(), expires_at, encrypter).await {
         session.forget(KEY);
         session.invalidate()?;
 
         if let Some(cookie) = request.extension::<crate::remember::LeaveAlone>() {
             cookie.leave();
+        }
+
+        if let Some(handle) = handle.as_deref()
+            && claimed_just_now(handle, encrypter).await
+            && let Some(left) = request.extension::<LeftToAnother>()
+        {
+            left.leave();
         }
 
         return Ok(ImpersonationEndReason::Lost);
@@ -1542,11 +1588,23 @@ async fn claim(
 
     laravel::cache::add(
         &claim_key(handle, encrypter),
-        true,
+        unix_now(),
         Duration::from_secs(lasts),
     )
     .await
     .unwrap_or(true)
+}
+
+/// Whether the end of the impersonation with this handle was claimed in
+/// the last few seconds ([`CLAIMED_WITHIN`]), so the request that claimed
+/// it may still be on its way to the browser, as the PHP package's
+/// `claimedJustNow()`.
+async fn claimed_just_now(handle: &str, encrypter: &laravel::crypt::Encrypter) -> bool {
+    laravel::cache::get::<i64>(&claim_key(handle, encrypter))
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|at| unix_now() < at + CLAIMED_WITHIN)
 }
 
 /// Give up a claim this request couldn't see through, so the next request

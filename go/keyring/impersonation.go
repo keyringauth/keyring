@@ -1008,9 +1008,20 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	// Another request ended it first. This request's copy of the session
 	// is a stale one, so it's emptied, to be signed out rather than end it
 	// again, and nothing else is touched, "remember me" cookies included.
+	// When the other request claimed it just now, its answer may still be
+	// on its way, and hands the browser the session it goes on with, so
+	// this one's is neither saved nor sent back: it may reach the browser
+	// after the other's, and its new session cookie would sign the browser
+	// out. Its old ID was destroyed, so the browser holding it on until the
+	// other answer arrives leads nowhere. A copy sent later gets the new,
+	// empty session, so a browser that never got the other answer isn't
+	// left on one that keeps ending.
 	if !claimImpersonationEnd(r, handle, expiresAt) {
 		r.Session().Invalidate()
 		noteImpersonationSettled(r)
+		if impersonationEndClaimedJustNow(r, handle) {
+			noteImpersonationLeft(r)
+		}
 
 		return endedLost, nil
 	}
@@ -1419,7 +1430,7 @@ func claimImpersonationEnd(r *web.Request, handle string, expiresAt int64) bool 
 		return true
 	}
 	lasts := max(0, expiresAt-unixNow(r)) + int64(config.From(r).Session.Lifetime/time.Second) + 60
-	claimed, err := cache.Add(r, key, true, time.Duration(lasts)*time.Second)
+	claimed, err := cache.Add(r, key, unixNow(r), time.Duration(lasts)*time.Second)
 	if err != nil {
 		laravel.Report(r, err)
 
@@ -1427,6 +1438,20 @@ func claimImpersonationEnd(r *web.Request, handle string, expiresAt int64) bool 
 	}
 
 	return claimed
+}
+
+// impersonationEndClaimedJustNow reports whether the end of the
+// impersonation with this handle was claimed in the last few seconds
+// (replacedSentWithin), so the request that claimed it may still be on its
+// way to the browser, as the PHP package's claimedJustNow().
+func impersonationEndClaimedJustNow(r *web.Request, handle string) bool {
+	key, err := impersonationEndKey(r, handle)
+	if err != nil {
+		return false
+	}
+	at, found, err := cache.Get[int64](r, key)
+
+	return err == nil && found && unixNow(r) < at+replacedSentWithin
 }
 
 // unclaimImpersonationEnd gives up a claim this request couldn't see

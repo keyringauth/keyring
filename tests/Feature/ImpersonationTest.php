@@ -62,6 +62,7 @@ use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Sessions\Sessions;
 use Keyring\Sessions\Sweep;
+use Keyring\Support\KeyedHash;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\PlainFormRequest;
 use Keyring\Tests\Fixtures\User;
@@ -290,6 +291,25 @@ function cookiesOf(TestResponse $response): array
     $id = $response->getCookie(config('session.cookie'))->getValue();
 
     return [config('session.cookie') => $id, $id => $response->getCookie($id)->getValue()];
+}
+
+/**
+ * The browser's cookies from while impersonating, with another request
+ * of its having claimed the end of the impersonation $ago seconds ago.
+ *
+ * @return array<string, string>
+ */
+function endClaimedElsewhere(int $ago): array
+{
+    $during = cookiesOf(test()->get('/whoami')->assertOk());
+    $key = 'keyring:impersonation-ended:'.KeyedHash::make(KeyedHash::IMPERSONATION_ENDS, session(Impersonation::KEY)['handle']);
+
+    test()->travel(61)->minutes();
+    cache()->store(config('cache.limiter'))->add($key, now()->getTimestamp() - $ago, 86400);
+    test()->flushSession();
+    Auth::forgetGuards();
+
+    return $during;
 }
 
 describe('who may impersonate', function () {
@@ -1815,6 +1835,37 @@ describe('two requests ending it', function () {
         expect($ended)->toHaveCount(1)
             ->and(SecurityEvent::query()->where('type', 'impersonation_ended')->count())->toBe(2);
     })->with(['database', 'cache']);
+
+    // Another of the browser's requests claimed the end just now, and is
+    // still on its way to giving the browser its session back. This one's
+    // answer may reach the browser after that one's, so it gives it no
+    // cookies of its own, and doesn't clear the cache, which Chromium waits
+    // on.
+    it('leaves the browser\'s session to the request that claimed the end just now', function (bool $json) {
+        onTheCookieDriver();
+        $own = impersonating();
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 2));
+        $lost = $json ? $lost->getJson('/whoami')->assertUnauthorized()->assertJson(['status' => 'signed-out']) : $lost->get('/whoami')->assertRedirect(route('login'));
+
+        $lost->assertHeader('Clear-Site-Data', '"storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->toBeNull()
+            ->and($lost->getCookie('XSRF-TOKEN'))->toBeNull()
+            ->and(record($own)->revokedAt)->toBeNull();
+    })->with(['json' => [true], 'a page visit' => [false]]);
+
+    // A browser that never got the other answer isn't left on a session
+    // that keeps ending.
+    it('signs out a copy sent long after the end was claimed, on a new session', function () {
+        onTheCookieDriver();
+        impersonating();
+
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 30))->getJson('/whoami')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->not->toBeNull()
+            ->and($lost->getCookie('XSRF-TOKEN'))->not->toBeNull();
+    });
 
     it('ends it once when two requests find it over together, and only one revokes it', function () {
         $ended = impersonationsEnded();

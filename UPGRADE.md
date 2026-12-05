@@ -22,7 +22,8 @@ A `FailedResponse` of your own now also answers a sign in refused as it complete
 Starting and stopping an impersonation, and the `409` of one that ended by itself, now send `Clear-Site-Data: "storage"`, without `"cache"`, which held the response and its new session cookie back for seconds in Chromium. Signing out is unchanged.
 
 - A test that asserts `"cache", "storage"` on those responses needs `"storage"`.
-- A route of your own that calls `Keyring::impersonate()` or `Keyring::stopImpersonating()` and sends `"cache", "storage"` should send `"storage"` too. See [How It Works](docs/impersonation.md#how-it-works).
+- A route of your own that calls `Keyring::impersonate()` or `Keyring::stopImpersonating()` and sends `"cache", "storage"` should send `"storage"` too, keeping `"cache", "storage"` for a stop that signed the browser out. See [How It Works](docs/impersonation.md#how-it-works).
+- What the browser cached of your app's own answers is no longer cleared when an impersonation starts or stops. Send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`, so the browser never shows one account's copy to the other. Laravel's default `no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
 
 ## From 0.5.0 to 0.5.1
 

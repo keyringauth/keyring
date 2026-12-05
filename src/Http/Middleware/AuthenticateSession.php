@@ -479,7 +479,7 @@ class AuthenticateSession
             $request->session()->flash('status', 'signed-out');
 
             // As on sign out: nothing the session cached stays in the browser.
-            return $this->clearSiteData($request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
+            return $this->clearSiteDataOnSignOut($request, $request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
         }
 
         return $this->keyring->response(SignedOutResponse::class, reason: $reason)->toResponse($request);

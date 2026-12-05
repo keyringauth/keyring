@@ -252,6 +252,20 @@ describe('stopping', () => {
     expect(await signedIn(admin.browser)).toBe(true)
   })
 
+  test('signs out when the admin\'s own session has ended meanwhile, clearing the cache too', async () => {
+    const { admin } = await impersonating()
+    // Elsewhere, half a minute on, so the code is a new one.
+    const elsewhere = new Browser().travel(30)
+    await signInWithCode(elsewhere, admin.user, admin.secret)
+    expect((await elsewhere.delete('/user/sessions')).status).toBe(200)
+
+    const answer = await admin.browser.delete('/impersonate')
+
+    expectSignedOut(answer)
+    expect(answer.headers.get('clear-site-data')).toBe('"cache", "storage"')
+    expect(await signedIn(admin.browser)).toBe(false)
+  })
+
   test('comes back with the second factor to prove again', async () => {
     const { admin } = await impersonating()
     await admin.browser.delete('/impersonate')

@@ -247,7 +247,7 @@ The failures in a row and the held locks are in your database, so the cap holds;
 
 ### Links and Headers
 
-- Every Keyring response is sent with `Cache-Control: no-store, private` and `X-Content-Type-Options: nosniff`, and sign out also sends `Clear-Site-Data`.
+- Every Keyring response is sent with `Cache-Control: no-store, private` and `X-Content-Type-Options: nosniff`. Signing out and the `signed-out` answers send `Clear-Site-Data: "cache", "storage"`, and starting or stopping an [impersonation](impersonation.md#how-it-works) `Clear-Site-Data: "storage"`, which leaves what the browser cached of your app's own answers. Send `no-store` on pages and API answers that differ for each account. Laravel's default `Cache-Control: no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
 - Emailed links and the callback URL Keyring sends identity providers are built from `APP_URL`, never from the request that caused them, so neither `Host` nor an `X-Forwarded-Prefix` from your proxy reaches a link.
 - Signed links are signed over the path and query only, and are checked with `keyring.signed:relative`, which is Laravel's `signed` middleware with refused links logged. A forged `Host` can't redirect them.
 - Pages opened from emailed links carry the token in their URL, so they're sent with `Referrer-Policy: no-referrer`, and nothing they load learns that URL. A failed form still finds its way back.

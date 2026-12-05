@@ -244,7 +244,7 @@ impl KeyringResponse {
 
                 // As on sign out: nothing the session cached stays in the
                 // browser.
-                clear_site_data(response)
+                clear_site_data_on_sign_out(request, response)
             }
             Self::SignInToVerify => {
                 let login = crate::urls::url("/login");
@@ -639,6 +639,20 @@ pub(crate) fn clear_site_data(response: Response) -> Response {
 /// own answers are sent with `no-store`, so there's little cached to hide.
 pub(crate) fn clear_site_storage(response: Response) -> Response {
     response.with_header("clear-site-data", "\"storage\"")
+}
+
+/// Clear the site's data on a signed-out answer: what the browser cached and
+/// stored, or only what it stored when another of its requests hands it the
+/// session it goes on with ([`LeftToAnother`](crate::impersonation::LeftToAnother)),
+/// as when that one ended an impersonation first, as the PHP package's
+/// `clearSiteDataOnSignOut()`. This answer signs nothing out then, so it
+/// mustn't be held back as one with "cache" is.
+pub(crate) fn clear_site_data_on_sign_out(request: &Request, response: Response) -> Response {
+    if crate::impersonation::left_to_another(request) {
+        clear_site_storage(response)
+    } else {
+        clear_site_data(response)
+    }
 }
 
 /// What Inertia answers with a full page visit to the URL, rather than
