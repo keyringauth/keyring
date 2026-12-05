@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Keyring\Changes;
 
+use ArgumentCountError;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -12,6 +13,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Keyring\Contracts\Enrollable;
 use Keyring\Contracts\PrimaryFactor;
 use Keyring\Enums\Category;
@@ -554,21 +556,64 @@ class AuthenticatorChanges
     }
 
     /**
-     * Remove every one of the user's authenticators, or every one of a
-     * factor, such as "sso" for the accounts linked at identity providers,
-     * as forceRemove() removes each: one at a time, each in its own lock.
+     * Remove every one of the user's authenticators of a factor, such as
+     * "sso" for the accounts linked at identity providers, as forceRemove()
+     * removes each: one at a time, each in its own lock. An empty factor is
+     * refused, as a mistake rather than every one: forceRemoveAll() removes
+     * every one.
+     *
+     * @return list<Authenticator>
+     *
+     * @throws InvalidArgumentException for an empty factor
+     */
+    public function forceRemoveFactor(Authenticatable&Model $user, string $factor): array
+    {
+        if ($factor === '') {
+            throw new InvalidArgumentException('forceRemoveFactor() needs a factor; use forceRemoveAll() to remove every one.');
+        }
+
+        return $this->forceRemoveEach($user, $factor);
+    }
+
+    /**
+     * Remove every one of the user's authenticators, as forceRemove()
+     * removes each: one at a time, each in its own lock. It takes no
+     * factor: one passed anyway, as an earlier shape of it took, is refused
+     * rather than ignored, which would remove every one.
+     *
+     * @return list<Authenticator>
+     *
+     * @throws ArgumentCountError when given a factor
+     */
+    public function forceRemoveAll(Authenticatable&Model $user): array
+    {
+        if (func_num_args() > 1) {
+            throw new ArgumentCountError('forceRemoveAll() takes no factor; use forceRemoveFactor() to remove every one of a factor.');
+        }
+
+        return $this->forceRemoveEach($user, null);
+    }
+
+    /**
+     * Remove each of the user's authenticators, or each of a factor, as
+     * forceRemove() removes it. Unconfirmed ones too, as forceRemove()
+     * takes them. The factor is compared here rather than in the query, so
+     * it matches exactly, as the Rust and Go ports match it, whatever the
+     * database's collation.
      *
      * @return list<Authenticator>
      */
-    public function forceRemoveAll(Authenticatable&Model $user, ?string $factor = null): array
+    protected function forceRemoveEach(Authenticatable&Model $user, ?string $factor): array
     {
         // Recovery codes last, so they go with the last factor they back
         // up, as they would if the user removed it, rather than on their own.
         $ids = $this->keyring->authenticatorModel()::query()
             ->ownedBy($user)
-            ->when($factor !== null, fn ($query) => $query->where('factor', $factor))
             ->orderByRaw('factor = ?', [RecoveryCodes::KEY])
             ->orderBy('id')
+            ->toBase()
+            ->get(['id', 'factor'])
+            ->filter(fn (object $row) => $factor === null || $row->factor === $factor)
             ->pluck('id');
 
         return $ids->flatMap(fn (string $id) => $this->forceRemove($user, $id))->values()->all();

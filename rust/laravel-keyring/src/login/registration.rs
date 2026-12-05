@@ -32,6 +32,7 @@ use webauthn_rs_core::proto::{
 };
 
 use super::authenticators::Authenticator;
+use super::cbor;
 use super::factor::Factor;
 use super::ml_dsa;
 use super::passkeys::{self, Issued};
@@ -399,6 +400,10 @@ fn check(
         // only a key that ignored the options gets this far.
         if profile.require_attestation {
             return Registration::NotAccepted;
+        }
+        // `none` says nothing, as the PHP and Go packages read it.
+        if !statement.empty {
+            return Registration::Invalid;
         }
 
         let Some(challenge) = decode(&options.challenge) else {
@@ -870,10 +875,17 @@ struct Statement {
     certificates: Vec<Vec<u8>>,
     /// `alg`, the algorithm the statement is signed with.
     algorithm: Option<i128>,
+    /// Whether `attStmt` is empty, as `none` has it.
+    empty: bool,
 }
 
 impl Statement {
     fn read(bytes: &[u8]) -> Option<Self> {
+        // serde_cbor_2 would read a key that's there twice as its last,
+        // where the PHP and Go packages refuse the object.
+        if !cbor::each_key_once(bytes) {
+            return None;
+        }
         let Cbor::Map(object) = serde_cbor_2::from_slice::<Cbor>(bytes).ok()? else {
             return None;
         };
@@ -914,6 +926,7 @@ impl Statement {
             auth_data: auth_data.clone(),
             certificates,
             algorithm,
+            empty: statement.is_empty(),
         })
     }
 }
@@ -931,8 +944,13 @@ struct AuthenticatorData {
 impl AuthenticatorData {
     /// The relying party's hash, the flags, the count, then the attested
     /// credential data: the AAGUID, the credential ID's length and the ID,
-    /// and the public key as CBOR.
+    /// and the public key as CBOR. Then the extensions, when the flags say
+    /// there are some, and nothing after them, with no key twice in any map,
+    /// as the PHP and Go packages read it, for every key.
     fn read(bytes: &[u8]) -> Option<Self> {
+        if !cbor::authenticator_data(bytes) {
+            return None;
+        }
         let flags = *bytes.get(32)?;
         let aaguid = uuid::Uuid::from_slice(bytes.get(37..53)?).ok()?;
         let length = usize::from(u16::from_be_bytes([*bytes.get(53)?, *bytes.get(54)?]));

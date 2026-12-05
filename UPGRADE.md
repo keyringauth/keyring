@@ -27,6 +27,22 @@ Your own templates and notification classes are left alone. `$notice->when` stil
 
 If you published Keyring's translations, you don't need to add `notice_time`: a language whose copy leaves it out gets your fallback language's line, or Keyring's `llll` when that has none either.
 
+### Forced Removal in the Rust Crate
+
+`laravel_keyring::force_remove_authenticators()` no longer takes an `Option`: a `None` passed by mistake removed every sign-in method. It takes the factor itself, and refuses an empty one with an error. To remove every one, call `force_remove_all_authenticators()`:
+
+```rust
+// Before (0.2.1)
+force_remove_authenticators(&user, Some("sso")).await?;
+force_remove_authenticators(&user, None).await?;
+
+// After
+force_remove_authenticators(&user, "sso").await?;
+force_remove_all_authenticators(&user).await?;
+```
+
+The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. So do their `PATCH` and `DELETE /user/authenticators/{authenticator}`, which answered `404` for one before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1

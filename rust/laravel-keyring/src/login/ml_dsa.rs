@@ -12,6 +12,8 @@
 //!
 //! None of them is offered unless `webauthn.algorithms` lists it.
 
+use std::collections::BTreeMap;
+
 use ml_dsa::{
     EncodedVerifyingKey, MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Signature, VerifyingKey,
 };
@@ -22,6 +24,7 @@ use url::Url;
 use webauthn_rs_core::proto::CollectedClientData;
 use webauthn_rs_core::proto::origin::origins_match;
 
+use super::cbor::{self, entries};
 use crate::config::KeyringConfig;
 
 /// The COSE key type of an ML-DSA key: AKP, the Algorithm Key Pair.
@@ -119,28 +122,43 @@ pub(crate) struct PublicKey {
 }
 
 /// Whether a COSE key claims to be an ML-DSA one: of type AKP, or naming an
-/// ML-DSA algorithm. Such a key is checked here, and refused when
-/// [`read`] can't read it.
+/// ML-DSA algorithm, under any copy of the label when it's there twice.
+/// Such a key is checked here, and refused when [`read`] can't read it.
 pub(crate) fn claims(key: &[u8]) -> bool {
-    let Ok(Cbor::Map(key)) = serde_cbor_2::from_slice::<Cbor>(key) else {
+    let Some(entries) = entries(key) else {
         return false;
     };
 
-    key.get(&Cbor::Integer(1)).is_some_and(is_akp)
-        || key
-            .get(&Cbor::Integer(3))
-            .and_then(integer)
-            .and_then(MlDsa::of)
-            .is_some()
+    entries.iter().any(|entry| match entry.label {
+        Cbor::Integer(1) => is_akp(&entry.value),
+        Cbor::Integer(3) => integer(&entry.value).and_then(MlDsa::of).is_some(),
+        _ => false,
+    })
 }
 
 /// An ML-DSA public key as COSE: of type AKP, with an ML-DSA algorithm,
 /// and its public key in `pub` (-1) as bytes exactly as long as that
-/// algorithm's. `None` for anything else.
+/// algorithm's, with no label in it twice (nor a key twice in any map in
+/// it, as cbor-php reads it), and no tag on those three
+/// labels or their values, as the PHP package's `AkpKey::fromCbor()` reads
+/// one. `None` for anything else.
 pub(crate) fn read(key: &[u8]) -> Option<PublicKey> {
-    let Cbor::Map(key) = serde_cbor_2::from_slice::<Cbor>(key).ok()? else {
+    let entries = entries(key)?;
+
+    if entries
+        .iter()
+        .any(|entry| entry.tagged && matches!(entry.label, Cbor::Integer(1 | 3 | -1)))
+    {
         return None;
-    };
+    }
+
+    if !cbor::each_key_once(key) {
+        return None;
+    }
+    let key: BTreeMap<Cbor, Cbor> = entries
+        .into_iter()
+        .map(|entry| (entry.label, entry.value))
+        .collect();
 
     if !is_akp(key.get(&Cbor::Integer(1))?) {
         return None;
@@ -241,7 +259,8 @@ pub(crate) struct Made {
 /// [`check_common`] checks, then attested credential data whose
 /// credential ID is the answer's, isn't too long and isn't one of
 /// `excluded`, and an ML-DSA key of an algorithm `allowed` lists, whose
-/// public key is as long as that algorithm's.
+/// public key is as long as that algorithm's, with nothing after it but
+/// the extensions the flags say are there.
 pub(crate) fn register(
     raw_id: &[u8],
     client_data: &[u8],
@@ -268,6 +287,20 @@ pub(crate) fn register(
         || credential_id != raw_id
         || excluded.iter().any(|excluded| excluded == credential_id)
     {
+        return None;
+    }
+
+    // The key, then extensions only when the flag says there are some, as
+    // the PHP and Go packages read authenticator data: one map of them,
+    // and nothing after it.
+    let after_key = auth_data.get(55 + length..)?.strip_prefix(public_key)?;
+    let just_extensions = if auth_data.get(32)? & 0x80 != 0 {
+        cbor::one_map(after_key) == Some(after_key.len())
+    } else {
+        after_key.is_empty()
+    };
+
+    if !just_extensions {
         return None;
     }
 
@@ -378,8 +411,6 @@ pub(crate) fn record_claims(record: &Map<String, Value>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use ml_dsa::{KeyExport, Keypair, Signer, SigningKey};
 
     use super::*;
@@ -447,6 +478,171 @@ mod tests {
         assert!(!claims(&cose(Cbor::Integer(2), -7, vec![1; 32])));
     }
 
+    /// A COSE key as CBOR, its entries in this order, a label twice if
+    /// they have one twice.
+    fn cose_entries(entries: &[(Cbor, Cbor)]) -> Vec<u8> {
+        let mut key = vec![0xa0 | u8::try_from(entries.len()).unwrap()];
+        for (label, value) in entries {
+            key.extend(serde_cbor_2::to_vec(label).unwrap());
+            key.extend(serde_cbor_2::to_vec(value).unwrap());
+        }
+
+        key
+    }
+
+    #[test]
+    fn a_key_with_a_label_in_it_twice_is_refused() {
+        let kty = (Cbor::Integer(1), Cbor::Integer(7));
+        let alg = (Cbor::Integer(3), Cbor::Integer(-48));
+        let public = (Cbor::Integer(-1), Cbor::Bytes(vec![1; 1312]));
+
+        assert!(read(&cose_entries(&[kty.clone(), alg.clone(), public.clone()])).is_some());
+
+        for twice in [
+            // The same value again, or another one, which serde_cbor_2
+            // would keep in place of the first.
+            vec![kty.clone(), alg.clone(), public.clone(), alg.clone()],
+            vec![
+                kty.clone(),
+                (Cbor::Integer(3), Cbor::Integer(-7)),
+                public.clone(),
+                alg.clone(),
+            ],
+            vec![
+                kty.clone(),
+                alg.clone(),
+                (Cbor::Integer(-1), Cbor::Bytes(vec![2; 1312])),
+                public.clone(),
+            ],
+            // 1 written as text is the same label as 1, as cbor-php reads it.
+            vec![
+                kty.clone(),
+                alg.clone(),
+                public.clone(),
+                (Cbor::Text("1".into()), Cbor::Integer(7)),
+            ],
+            // A label no one reads, twice.
+            vec![
+                kty.clone(),
+                alg.clone(),
+                public.clone(),
+                (Cbor::Integer(-2), Cbor::Null),
+                (Cbor::Integer(-2), Cbor::Null),
+            ],
+        ] {
+            let key = cose_entries(&twice);
+
+            assert!(read(&key).is_none(), "{twice:?}");
+            // Still this module's to refuse, not webauthn-rs-core's to read.
+            assert!(claims(&key), "{twice:?}");
+        }
+
+        // An ML-DSA algorithm, then one that isn't: claimed, so refused
+        // here, though serde_cbor_2 keeps the last, an EC2 key's.
+        let ml_dsa_first = cose_entries(&[
+            alg.clone(),
+            (Cbor::Integer(3), Cbor::Integer(-7)),
+            (Cbor::Integer(1), Cbor::Integer(2)),
+        ]);
+        assert!(claims(&ml_dsa_first));
+        assert!(read(&ml_dsa_first).is_none());
+
+        // "01" isn't 1, as cbor-php reads it.
+        assert!(
+            read(&cose_entries(&[
+                kty,
+                alg,
+                public,
+                (Cbor::Text("01".into()), Cbor::Null)
+            ]))
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn a_key_with_a_tag_on_its_type_algorithm_or_public_key_is_refused() {
+        // Tag 6, which no one gives a meaning to, before one value.
+        let tag = |value: &Cbor| [vec![0xc6], serde_cbor_2::to_vec(value).unwrap()].concat();
+        let entry = |label: &Cbor, value: &Cbor| {
+            [
+                serde_cbor_2::to_vec(label).unwrap(),
+                serde_cbor_2::to_vec(value).unwrap(),
+            ]
+            .concat()
+        };
+        let (kty, alg, public) = (
+            (Cbor::Integer(1), Cbor::Integer(7)),
+            (Cbor::Integer(3), Cbor::Integer(-48)),
+            (Cbor::Integer(-1), Cbor::Bytes(vec![1; 1312])),
+        );
+        let key = |entries: [Vec<u8>; 3]| [vec![0xa3], entries.concat()].concat();
+
+        let untagged = key([
+            entry(&kty.0, &kty.1),
+            entry(&alg.0, &alg.1),
+            entry(&public.0, &public.1),
+        ]);
+        assert!(read(&untagged).is_some());
+        // An indefinite-length map is read too.
+        let mut indefinite = untagged.clone();
+        indefinite[0] = 0xbf;
+        indefinite.push(0xff);
+        assert!(read(&indefinite).is_some());
+
+        for (what, tagged) in [
+            (
+                "kty",
+                key([
+                    [serde_cbor_2::to_vec(&kty.0).unwrap(), tag(&kty.1)].concat(),
+                    entry(&alg.0, &alg.1),
+                    entry(&public.0, &public.1),
+                ]),
+            ),
+            (
+                "alg",
+                key([
+                    entry(&kty.0, &kty.1),
+                    [serde_cbor_2::to_vec(&alg.0).unwrap(), tag(&alg.1)].concat(),
+                    entry(&public.0, &public.1),
+                ]),
+            ),
+            (
+                "pub",
+                key([
+                    entry(&kty.0, &kty.1),
+                    entry(&alg.0, &alg.1),
+                    [serde_cbor_2::to_vec(&public.0).unwrap(), tag(&public.1)].concat(),
+                ]),
+            ),
+            (
+                "a label",
+                key([
+                    [tag(&kty.0), serde_cbor_2::to_vec(&kty.1).unwrap()].concat(),
+                    entry(&alg.0, &alg.1),
+                    entry(&public.0, &public.1),
+                ]),
+            ),
+            ("the key", [vec![0xc6], untagged.clone()].concat()),
+        ] {
+            assert!(read(&tagged).is_none(), "{what} tagged");
+        }
+
+        // A tag on a label nothing reads is the PHP package's to ignore too.
+        let mut other = vec![0xa4];
+        other.extend(&untagged[1..]);
+        other.extend(
+            [
+                serde_cbor_2::to_vec(&Cbor::Integer(-2)).unwrap(),
+                tag(&Cbor::Null),
+            ]
+            .concat(),
+        );
+        assert!(read(&other).is_some());
+
+        // Nor anything after the map.
+        assert!(read(&[untagged, vec![0]].concat()).is_none());
+    }
+
     #[test]
     fn only_a_pure_signature_with_an_empty_context_verifies() {
         let key = SigningKey::<MlDsa44>::from_seed(&[7; 32].into());
@@ -491,6 +687,8 @@ mod tests {
         excluded: Vec<Vec<u8>>,
         allowed: Vec<MlDsa>,
         signer: SigningKey<MlDsa44>,
+        /// What the authenticator data has after the key at registration.
+        after_key: Vec<u8>,
         /// What the stored record holds, at sign-in.
         stored_id: Vec<u8>,
         stored_public: Vec<u8>,
@@ -523,6 +721,7 @@ mod tests {
                 excluded: vec![vec![8; 16]],
                 allowed: vec![MlDsa::MlDsa44],
                 signer,
+                after_key: Vec::new(),
                 stored_id: vec![9; 16],
                 stored_public: public,
                 stored_counter: 0,
@@ -592,6 +791,7 @@ mod tests {
             );
             data.extend_from_slice(&self.credential_id);
             data.extend_from_slice(&public_key);
+            data.extend_from_slice(&self.after_key);
 
             register(
                 &self.raw_id,
@@ -739,7 +939,22 @@ mod tests {
         assert_eq!(made.counter, 1);
 
         let mut changes = common_changes();
-        changes.extend::<[Change; 6]>([
+        changes.extend::<[Change; 11]>([
+            ("a byte after the key", |c| c.after_key = vec![0]),
+            ("extensions without the flag", |c| {
+                c.after_key = serde_cbor_2::to_vec(&Cbor::Map(BTreeMap::new())).unwrap();
+            }),
+            ("the extensions flag without extensions", |c| {
+                c.flags |= 0x80
+            }),
+            ("extensions that aren't a map", |c| {
+                c.flags |= 0x80;
+                c.after_key = serde_cbor_2::to_vec(&Cbor::Array(Vec::new())).unwrap();
+            }),
+            ("a byte after the extensions", |c| {
+                c.flags |= 0x80;
+                c.after_key = vec![0xa0, 0];
+            }),
             ("a raw ID that isn't the attested credential's", |c| {
                 c.raw_id = vec![10; 16];
             }),
@@ -765,6 +980,12 @@ mod tests {
             change(&mut ceremony);
             assert!(ceremony.register().is_none(), "{what} was taken");
         }
+
+        // Extensions the flag says are there are fine.
+        let mut ceremony = Ceremony::registration();
+        ceremony.flags |= 0x80;
+        ceremony.after_key = cose_entries(&[(Cbor::Text("credProtect".into()), Cbor::Integer(2))]);
+        assert!(ceremony.register().is_some());
     }
 
     #[test]
