@@ -222,12 +222,12 @@ use App\Models\User;
 use HosmelQ\NameOfPerson\PersonName;
 use Keyring\Facades\Keyring;
 
-Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User
+Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User && $notifiable->hasVerifiedEmail()
     ? PersonName::fromFull($notifiable->name ?? '')?->first
     : null);
 ```
 
-Every email Keyring builds now opens with "Hello Taylor," for Taylor Smith, and with Laravel's "Hello!" for anyone else.
+Every email Keyring builds now opens with "Hello Taylor," for Taylor Smith, and with Laravel's "Hello!" for anyone else, and for an account whose address isn't verified yet: anyone can register with someone else's address, and the name they typed shouldn't greet its owner.
 
 Three things to know:
 

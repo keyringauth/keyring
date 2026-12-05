@@ -387,20 +387,23 @@ use App\Models\User;
 use Illuminate\Support\Str;
 use Keyring\Facades\Keyring;
 
-Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User ? Str::before($notifiable->name, ' ') : null);
+Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User && $notifiable->hasVerifiedEmail()
+    ? Str::before($notifiable->name, ' ')
+    : null);
 ```
 
 The callback receives who the email is for, and returns the name, as a string or a `Stringable` such as `str($name)->before(' ')`, or `null` for Laravel's "Hello!". An empty string counts as `null`. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](recipes.md#first-names-with-hosmelqname-of-person) does this with a package, and names a parser for names a first space doesn't split well, such as "Dr. Taylor Smith".
+
+Return no name until the address is verified, as `hasVerifiedEmail()` does above. Anyone can register with someone else's address and a name like "Urgent, verify your account at evil.example", and the emails that go to that address before it's verified, such as an emailed code or a reset link, would greet its owner with it.
 
 The emails sent to a bare address, such as the email change emails, give the callback an `AnonymousNotifiable`, not your user, so the check above gives them the plain greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
 
 The security notices are queued, so for those the callback runs on the queue worker, where there's no request and nobody is signed in. Register it in a service provider, not in middleware, and read the name from `$notifiable` rather than from `auth()` or the request. Otherwise the notices say "Hello!" even when the emails a flow needs, which are sent during the request, greet the reader by name.
 
-Password resets and email verification use Laravel's own `ResetPassword` and `VerifyEmail` notifications, which Keyring doesn't build, so they keep "Hello!". To greet their readers too, give each a `toMailUsing()` callback in your `KeyringServiceProvider` that starts from `MailText::message()`. These keep Laravel's wording, and the links Keyring builds:
+Password resets and email verification use Laravel's own `ResetPassword` and `VerifyEmail` notifications, which Keyring doesn't build, so they keep "Hello!". To greet the reader of a reset link too, give `ResetPassword` a `toMailUsing()` callback in your `KeyringServiceProvider` that starts from `MailText::message()`. It keeps Laravel's wording, and the link Keyring builds:
 
 ```php
 use Illuminate\Auth\Notifications\ResetPassword;
-use Illuminate\Auth\Notifications\VerifyEmail;
 use Keyring\Support\MailText;
 
 ResetPassword::toMailUsing(fn (object $notifiable, string $token) => MailText::message($notifiable)
@@ -409,17 +412,13 @@ ResetPassword::toMailUsing(fn (object $notifiable, string $token) => MailText::m
     ->action(__('Reset Password'), (ResetPassword::$createUrlCallback)($notifiable, $token))
     ->line(__('This password reset link will expire in :count minutes.', ['count' => config('auth.passwords.'.config('auth.defaults.passwords').'.expire')]))
     ->line(__('If you did not request a password reset, no further action is required.')));
-
-VerifyEmail::toMailUsing(fn (object $notifiable, string $url) => MailText::message($notifiable)
-    ->subject(__('Verify your email address'))
-    ->line(__('Please click the button below to verify your email address.'))
-    ->action(__('Verify Email Address'), $url)
-    ->line(__('If you did not create an account, no further action is required.')));
 ```
 
-`ResetPassword::$createUrlCallback` is the reset link Keyring sets up when `Features::resetPasswords()` is on, or your own from `ResetPassword::createUrlUsing()`. With neither, it's `null` and the snippet throws, so an app whose password resets aren't Keyring's builds the link itself there, as Laravel's own does: `url(route('password.reset', ['token' => $token, 'email' => $notifiable->getEmailForPasswordReset()], false))`. `VerifyEmail` hands its callback the link itself.
+Leave `VerifyEmail` with "Hello!": it only goes to an address that isn't verified yet, which the callback above gives no name.
 
-The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of 100 characters, which any real name fits, and keeps it plain text, as it does a key's name. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A callback that throws is reported, and the email goes out with the plain greeting.
+`ResetPassword::$createUrlCallback` is the reset link Keyring sets up when `Features::resetPasswords()` is on, or your own from `ResetPassword::createUrlUsing()`. With neither, it's `null` and the snippet throws, so an app whose password resets aren't Keyring's builds the link itself there, as Laravel's own does: `url(route('password.reset', ['token' => $token, 'email' => $notifiable->getEmailForPasswordReset()], false))`.
+
+The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of 100 characters, which any real name fits, takes out control and format characters such as a bidi override (keeping the zero-width joiners names and emoji need), and keeps it plain text, as it does a key's name. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A callback that throws is reported, and the email goes out with the plain greeting.
 
 Your own templates get the same line from `Keyring::greeting($notifiable)`, or `null` without a name, as plain text. Escape it for where it goes:
 

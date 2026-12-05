@@ -171,7 +171,8 @@ Keyring's emails open straight with what happened: they don't have Laravel's not
 
 ```go
 keyring.New[models.User]().GreetUsing(func(ctx context.Context, user *models.User, address string) string {
-    if user == nil {
+    // Not a bare address, nor an address nobody has verified yet.
+    if user == nil || user.EmailVerifiedAt == nil {
         return ""
     }
     first, _, _ := strings.Cut(user.Name, " ")
@@ -182,16 +183,18 @@ keyring.New[models.User]().GreetUsing(func(ctx context.Context, user *models.Use
 
 The function receives who the email is for, and returns the name, or `""` for no greeting, which is what every email has until you give one. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](../recipes.md#first-names-with-hosmelqname-of-person) has the PHP side's advice on names a first space doesn't split well.
 
+Return no name until the address is verified, as the check on `EmailVerifiedAt` does above. Anyone can register with someone else's address and a name like "Urgent, verify your account at evil.example", and the emails that go to that address before it's verified, such as an emailed code or a reset link, would greet its owner with it.
+
 The emails sent to a bare address, such as the email change emails and the note to an address registered again, give the function a `nil` user and the address, as the PHP package gives its callback an `AnonymousNotifiable`, so the function above gives them no greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
 
 The security notices are queued, but Keyring for Go builds the greeting as it queues them, so the function runs in the request, where the PHP package runs it on the queue worker. Read the name from the user all the same, so both sides greet alike.
 
-The reset and verification links have Laravel's wording, which Keyring's own emails for them keep, without a greeting, as the PHP package's Laravel notifications keep "Hello!". To greet their readers too, use the `Greeting` your `Notifications.AccountMail` is given:
+The reset and verification links have Laravel's wording, which Keyring's own emails for them keep, without a greeting, as the PHP package's Laravel notifications keep "Hello!". To greet the reader of a reset link too, use the `Greeting` your `Notifications.AccountMail` is given. Leave `verify_email` without one: it only goes to an address that isn't verified yet, which the function above gives no name.
 
 ```go
 cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountEmail) mail.Mailable {
     message := email.Build()
-    if email.Greeting != "" && (email.Type == "reset_password" || email.Type == "verify_email") {
+    if email.Greeting != "" && email.Type == "reset_password" {
         message.Text = email.Greeting + "\n\n" + message.Text
         message.HTML = "<p>" + html.EscapeString(email.Greeting) + "</p>\n" + message.HTML
     }
@@ -200,7 +203,7 @@ cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountE
 }
 ```
 
-The greeting is "Hello :name,", in English, as Laravel for Go has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A function that panics is reported, and the email goes out without a greeting.
+The greeting is "Hello :name,", in English, as Laravel for Go has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, takes out control and format characters such as a bidi override (keeping the zero-width joiners names and emoji need), and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A function that panics is reported, and the email goes out without a greeting.
 
 Your own emails get the same line as `Greeting` on the value they're given (`SecurityNotice`, `AccountEmail` and `VerificationCode`), `""` without a name, or from `Greeting(ctx, user, address)`. It's plain text: escape it in HTML, and in a Markdown template keep it from being read as Markdown.
 

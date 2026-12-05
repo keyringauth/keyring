@@ -191,6 +191,8 @@ use laravel_keyring::notifications::Notifiable;
 config.section_mut::<KeyringConfig>().notifications.greet_using(|notifiable: Notifiable<'_>| {
     notifiable
         .user::<User>()
+        // Not a bare address, nor an address nobody has verified yet.
+        .filter(|user| user.email_verified_at.is_some())
         .and_then(|user| user.name.split(' ').next())
         .map(str::to_owned)
 });
@@ -198,11 +200,13 @@ config.section_mut::<KeyringConfig>().notifications.greet_using(|notifiable: Not
 
 The closure receives who the email is for, a `Notifiable`, and returns the name, or `None` for no greeting, which is what every email has until you give one. An empty name counts as `None`. `notifiable.user::<User>()` is your user, as your own type. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](../recipes.md#first-names-with-hosmelqname-of-person) has the PHP side's advice on names a first space doesn't split well.
 
+Return no name until the address is verified, as the check on `email_verified_at` does above. Anyone can register with someone else's address and a name like "Urgent, verify your account at evil.example", and the emails that go to that address before it's verified, such as an emailed code or a reset link, would greet its owner with it.
+
 The emails sent to a bare address, such as the email change emails and the note to an address registered again, give the closure `Notifiable::Address`, with `notifiable.address()`, not your user, so the closure above gives them no greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
 
 Laravel for Rust builds an email as it queues it, so the closure runs in the request, for the security notices too, where the PHP package runs it on the queue worker. Read the name from the user all the same, so both sides greet alike.
 
-The reset and verification links have Laravel's wording, which Keyring's own emails for them keep, without a greeting, as the PHP package's Laravel notifications keep "Hello!". To greet their readers too, give each an email of your own that uses the `greeting` it's given:
+The reset and verification links have Laravel's wording, which Keyring's own emails for them keep, without a greeting, as the PHP package's Laravel notifications keep "Hello!". To greet the reader of a reset link too, give it an email of your own that uses the `greeting` it's given. Leave the verification link without one: it only goes to an address that isn't verified yet, which the closure above gives no name.
 
 ```rust
 config.section_mut::<KeyringConfig>().notifications.reset_link(|link| {
@@ -218,7 +222,7 @@ config.section_mut::<KeyringConfig>().notifications.reset_link(|link| {
 });
 ```
 
-The greeting is "Hello :name,", in English, as Laravel for Rust has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A closure that panics is reported, and the email goes out without a greeting.
+The greeting is "Hello :name,", in English, as Laravel for Rust has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, takes out control and format characters such as a bidi override (keeping the zero-width joiners names and emoji need), and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A closure that panics is reported, and the email goes out without a greeting. That needs panics to unwind, as they do by default: built with `panic = "abort"`, a panic in the closure ends the process instead.
 
 Your own emails get the same line as `greeting` on the value they're given, such as `SecurityNotice::greeting` or `EmailChangeNotice::greeting`, `None` without a name, or from `notifications::greeting(notifiable)`. It's plain text: escape it in HTML, and in a Markdown template keep it from being read as Markdown.
 
