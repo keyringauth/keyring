@@ -72,8 +72,17 @@ describe('lastLoginMethod', () => {
     expect(lastLoginMethod()).toBe('passkey')
   })
 
+  test('on an HTTPS page, reads only the prefixed names, never the plain one another subdomain could set', () => {
+    restore = standIn({ document: { cookie: 'last_login_method=passkey' }, location: { protocol: 'https:' } })
+    expect(lastLoginMethod()).toBeNull()
+
+    restore()
+    restore = standIn({ document: { cookie: 'last_login_method=passkey; __Secure-last_login_method=password' }, location: { protocol: 'https:' } })
+    expect(lastLoginMethod()).toBe('password')
+  })
+
   test('is null for a value no sign-in method could have', () => {
-    for (const value of ['%3Cscript%3E', 'sso%3A', 'sso%3Agoo%20gle', 'pass%20word', 'a%3Ab%3Ac']) {
+    for (const value of ['%3Cscript%3E', 'sso%3A', 'sso%3Agoo%20gle', 'pass%20word', 'a%3Ab%3Ac', '__proto__', 'constructor', 'prototype', 'sso%3A__proto__', 'sso%3Aconstructor', 'magic..link', '..']) {
       restore()
       withCookies(`last_login_method=${value}`)
 
