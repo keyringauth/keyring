@@ -14,9 +14,10 @@ permissions:
 
 # The PHP, js and contract jobs run on every pull request. The Rust and Go
 # jobs only run on one that changes their port, the contract both are held
-# to, or this file (see the changes job), and on every push to main. A pull
-# request labelled "ci: full" runs them all: add the label, then push or
-# re-run the workflow.
+# to, or the CI files (see the changes job), and on every push to main. A
+# pull request labelled "ci: full" runs them all: add the label, then push
+# or re-run all jobs. Re-running only the failed jobs keeps the changes
+# job's answer from before, so it doesn't see the label.
 
 # A newer push to a pull request replaces the run before it.
 concurrency:
@@ -26,7 +27,7 @@ concurrency:
 jobs:
   # Which ports the pull request changes: rust and go are "true" when the
   # Rust or Go jobs have to run. Read from GitHub when the job runs, not from
-  # the event, so a re-run sees a "ci: full" label added since. Pushes to
+  # the event, so re-running all jobs sees a "ci: full" label added since. Pushes to
   # main run everything. A pull request of 3,000 files or more runs
   # everything too: GitHub lists no more than that.
   #
@@ -57,9 +58,9 @@ jobs:
 
             if [ "$full" = false ]; then
               # A renamed file counts at its old path and its new one.
-              files=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files" --jq '.[] | .filename, .previous_filename // empty')
+              files=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files?per_page=100" --jq '.[] | .filename, .previous_filename // empty')
 
-              grep -qE '^(rust/|contract/|\.github/actions/(setup-rust|save-rust-cache)/|\.github/workflows/tests\.yml$)' <<< "$files" || rust=false
+              grep -qE '^(rust/|contract/|\.github/actions/|\.github/workflows/tests\.yml$)' <<< "$files" || rust=false
               grep -qE '^(go/|contract/|\.github/workflows/tests\.yml$)' <<< "$files" || go=false
             fi
           fi
@@ -271,9 +272,9 @@ jobs:
   # tested here, formatted and lint-free in rust-lint, built as applications
   # and crates.io get it in rust-checks, and held to the files of the HTTP
   # contract it passes so far, served by its own contract app, in
-  # rust-contract. This one keeps the name "rust": main requires a check by
-  # that name. Like every Rust job, it runs when the changes job says the
-  # pull request needs it, and rust-ok sums them up.
+  # rust-contract. This one is named "rust", the name main's branch
+  # protection has required. Like every Rust job, it runs when the changes
+  # job says the pull request needs it, and rust-ok sums them up.
   #
   # Each job keeps a cache of its own, of what its builds share, except
   # where two jobs build the same thing: this job and rust-databases both
@@ -433,10 +434,12 @@ jobs:
   # of the Rust jobs' own. A skipped matrix job is reported under its
   # unexpanded name, "rust (${{ matrix.connection }})", so "rust (pgsql)" and
   # "rust (mysql)" would wait for ever on a pull request that skips them.
-  # A run that's replaced by a newer push doesn't get this far.
+  # It runs even when the run is cancelled, and fails then, so a run
+  # cancelled by hand can't leave it skipped, which would pass. A run a
+  # newer push replaced shows it failed on its own, older commit.
   rust-ok:
     needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-databases]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -528,7 +531,7 @@ jobs:
   # The same as rust-ok, for the Go jobs, so main can require them too.
   go-ok:
     needs: [changes, go, go-databases]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:
       - env:

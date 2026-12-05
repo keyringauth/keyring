@@ -22,21 +22,23 @@ it('keeps each port\'s copy of the common passwords the same as the package\'s',
 ]);
 
 it('gives every migration a twin of the same name in each port', function (string $port, string $extension, array $own) {
-    $names = fn (string $pattern, string $extension) => array_map(
+    // Only files with a migration's name count, so a port's helpers beside
+    // them, such as migrations.go, are left out.
+    $names = fn (string $pattern, string $extension) => preg_grep('/^\d{4}_\d\d_\d\d_\d{6}_/', array_map(
         fn (string $path) => basename($path, $extension),
         glob(__DIR__."/../../{$pattern}") ?: [],
-    );
+    ));
 
-    $package = $names('database/migrations/*.php', '.php');
+    $package = array_values($names('database/migrations/*.php', '.php'));
     $twins = array_diff($names("{$port}/*{$extension}", $extension), $own);
 
     expect($package)->not->toBeEmpty()
         ->and(array_values(array_diff($package, $twins)))->toBe([], "These migrations have no twin in {$port}: port each under the same name")
         ->and(array_values(array_diff($twins, $package)))->toBe([], "{$port} has these migrations the package hasn't: remove them from the port, or add them to its own here");
 })->with([
-    // Beside migrations.go, which registers them, the Go port has one of its
-    // own: Laravel's password_reset_tokens, which a PHP application has from
-    // Laravel's first migration and a Laravel for Go one doesn't.
-    'go' => ['go/keyring/migrations', '.go', ['migrations', '2026_12_03_000001_create_password_reset_tokens_table_if_missing']],
+    // The Go port has one of its own: Laravel's password_reset_tokens, which
+    // a PHP application has from Laravel's first migration and a Laravel for
+    // Go one doesn't.
+    'go' => ['go/keyring/migrations', '.go', ['2026_12_03_000001_create_password_reset_tokens_table_if_missing']],
     'rust' => ['rust/laravel-keyring/database/migrations', '.rs', []],
 ]);

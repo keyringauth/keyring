@@ -43,7 +43,7 @@ createdb keyring_go_test
 cd go/keyring && KEYRING_TEST_DATABASE_URL='postgres://postgres@127.0.0.1/keyring_go_test?sslmode=disable' go test ./...
 ```
 
-On a pull request, CI runs the Rust jobs only when it changes `rust/`, `contract/`, the Rust actions in `.github/actions/` or `.github/workflows/tests.yml`, and the Go jobs only when it changes `go/`, `contract/` or the workflow. The PHP, JavaScript and contract jobs run on every pull request, and everything runs on pushes to `main`. To run all of it on a pull request that wouldn't, add the `ci: full` label, then push or re-run the workflow. `rust-ok` and `go-ok` pass when none of their port's jobs failed, skipped ones included. The ports keep copies of the package's migrations and common passwords, which `tests/Unit/PortsTest.php` checks from the PHP suite, so a new migration or a rebuilt password list fails there until it's ported or copied.
+On a pull request, CI runs the Rust jobs only when it changes `rust/`, `contract/`, `.github/actions/` or `.github/workflows/tests.yml`, and the Go jobs only when it changes `go/`, `contract/` or the workflow. The PHP, JavaScript and contract jobs run on every pull request, and everything runs on pushes to `main`. To run all of it on a pull request that wouldn't, add the `ci: full` label, then push or re-run all jobs (re-running only the failed ones doesn't see the label). `rust-ok` and `go-ok` pass when none of their port's jobs failed, skipped ones included. The ports keep copies of the package's migrations and common passwords, which `tests/Unit/PortsTest.php` checks from the PHP suite, so a new migration or a rebuilt password list fails there until it's ported or copied.
 
 ## Writing Docs
 
