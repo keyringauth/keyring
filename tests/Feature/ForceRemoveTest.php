@@ -90,7 +90,7 @@ it('removes every authenticator of one factor, or every one the user has', funct
     $codes = Authenticator::factory()->recoveryCodes()->for($this->user, 'authenticatable')->create();
     $theirs = Authenticator::factory()->sso(subject: '3')->for(taylor(['email' => 'other@example.com']), 'authenticatable')->create();
 
-    $links = app(AuthenticatorChanges::class)->forceRemoveAll($this->user, 'sso');
+    $links = app(AuthenticatorChanges::class)->forceRemoveFactor($this->user, 'sso');
 
     expect(collect($links)->pluck('id')->sort()->values()->all())->toBe(collect([$google->id, $github->id])->sort()->values()->all())
         ->and(Authenticator::query()->pluck('id')->sort()->values()->all())->toBe(collect([$totp->id, $codes->id, $theirs->id])->sort()->values()->all());
@@ -101,6 +101,15 @@ it('removes every authenticator of one factor, or every one the user has', funct
         ->and(Authenticator::query()->pluck('id')->all())->toBe([$theirs->id])
         // One for each link and one for the app, whose recovery codes went with it.
         ->and(loggedTypes())->toHaveCount(3);
+});
+
+it('refuses to remove every one of no factor rather than removing every one', function () {
+    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+
+    expect(fn () => app(AuthenticatorChanges::class)->forceRemoveFactor($this->user, ''))
+        ->toThrow(InvalidArgumentException::class, 'forceRemoveAll()')
+        ->and(Authenticator::query()->pluck('id')->all())->toBe([$totp->id])
+        ->and(loggedTypes())->toBe([]);
 });
 
 it('removes one of a factor the app doesn\'t have, as one it counts on', function () {

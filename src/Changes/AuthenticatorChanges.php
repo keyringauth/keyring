@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Keyring\Contracts\Enrollable;
 use Keyring\Contracts\PrimaryFactor;
 use Keyring\Enums\Category;
@@ -554,13 +555,43 @@ class AuthenticatorChanges
     }
 
     /**
-     * Remove every one of the user's authenticators, or every one of a
-     * factor, such as "sso" for the accounts linked at identity providers,
-     * as forceRemove() removes each: one at a time, each in its own lock.
+     * Remove every one of the user's authenticators of a factor, such as
+     * "sso" for the accounts linked at identity providers, as forceRemove()
+     * removes each: one at a time, each in its own lock. An empty factor is
+     * refused, as a mistake rather than every one: forceRemoveAll() removes
+     * every one.
+     *
+     * @return list<Authenticator>
+     *
+     * @throws InvalidArgumentException for an empty factor
+     */
+    public function forceRemoveFactor(Authenticatable&Model $user, string $factor): array
+    {
+        if ($factor === '') {
+            throw new InvalidArgumentException('forceRemoveFactor() needs a factor; use forceRemoveAll() to remove every one.');
+        }
+
+        return $this->forceRemoveEach($user, $factor);
+    }
+
+    /**
+     * Remove every one of the user's authenticators, as forceRemove()
+     * removes each: one at a time, each in its own lock.
      *
      * @return list<Authenticator>
      */
-    public function forceRemoveAll(Authenticatable&Model $user, ?string $factor = null): array
+    public function forceRemoveAll(Authenticatable&Model $user): array
+    {
+        return $this->forceRemoveEach($user, null);
+    }
+
+    /**
+     * Remove each of the user's authenticators, or each of a factor, as
+     * forceRemove() removes it.
+     *
+     * @return list<Authenticator>
+     */
+    protected function forceRemoveEach(Authenticatable&Model $user, ?string $factor): array
     {
         // Recovery codes last, so they go with the last factor they back
         // up, as they would if the user removed it, rather than on their own.
