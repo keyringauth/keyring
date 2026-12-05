@@ -215,6 +215,16 @@ describe('remembering the method', function () {
         expect(lastMethodCookie($response)->getValue())->toBe('password');
     });
 
+    it('still signs in when the cookie can\'t be set, and reports why', function () {
+        Exceptions::fake();
+        config(['keyring.last_login_method.cookie' => '']);
+
+        signInWithPasswordFrom(browserWithLastMethod())->assertRedirect('/dashboard');
+
+        $this->assertAuthenticatedAs($this->user);
+        Exceptions::assertReported(InvalidArgumentException::class);
+    });
+
     it('remembers nothing with the feature off', function () {
         withFeatures(array_values(array_diff(Features::all(), [Features::lastLoginMethod()])));
 

@@ -33,25 +33,34 @@ class LastLoginMethod
 
     /**
      * Once a sign in completes, remember what started it, unless the app
-     * says not to, in which case the browser's cookie goes too. A callback
-     * that throws is reported and counts as a no: the user is already
-     * signed in, and that mustn't fail over a hint.
+     * says not to, in which case the browser's cookie goes too. Anything
+     * that throws on the way, the app's callback included, is reported and
+     * sets nothing: the user is already signed in, and that mustn't fail
+     * over a hint.
      */
     public function signedIn(Authenticated $event): void
     {
-        $verification = $event->attempt->verifications[0] ?? null;
-
-        if (! Features::enabled(Features::lastLoginMethod()) || $verification === null) {
-            return;
+        if (Features::enabled(Features::lastLoginMethod())) {
+            rescue(fn () => $this->remember($event));
         }
+    }
 
+    /**
+     * Set the cookie for the sign in, or take it back when the app says
+     * not to. A callback that throws counts as a no.
+     */
+    protected function remember(Authenticated $event): void
+    {
+        $verification = $event->attempt->verifications[0] ?? null;
         $user = $event->attempt->user();
 
-        $method = $verification->factor === SingleSignOn::KEY
-            ? SingleSignOn::KEY.':'.$this->keyring->authenticatorModel()::query()->ownedBy($user)->find($verification->authenticator)?->meta('provider')
-            : $verification->factor;
+        $method = match (true) {
+            $verification === null => null,
+            $verification->factor === SingleSignOn::KEY => SingleSignOn::KEY.':'.$this->keyring->authenticatorModel()::query()->ownedBy($user)->find($verification->authenticator)?->meta('provider'),
+            default => $verification->factor,
+        };
 
-        if (! $this->offered($method)) {
+        if ($method === null || ! $this->offered($method)) {
             return;
         }
 
