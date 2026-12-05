@@ -365,12 +365,17 @@ describe('removing an authenticator', () => {
     expect(refused.body).toEqual({ message: expect.any(String), errors: { password: [expect.any(String)] }, reason: 'throttled' })
   })
 
-  test('an unconfirmed one is the user\'s to remove too', async () => {
+  test('an unconfirmed one is the user\'s to rename and remove too', async () => {
     const user = await createUser()
     const id = await addEmailCode(user, { unconfirmed: true })
     const browser = new Browser()
     // Nothing unconfirmed is asked for: the password alone signs in.
     await signInWithPassword(browser, user)
+
+    const renamed = await browser.patch(`/user/authenticators/${id}`, { name: 'Renamed' })
+
+    expect(renamed.status).toBe(200)
+    expect(renamed.body.authenticator).toMatchObject({ id, name: 'Renamed' })
 
     const removed = await browser.delete(`/user/authenticators/${id}`, {})
 
