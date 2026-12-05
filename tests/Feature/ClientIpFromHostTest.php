@@ -19,6 +19,10 @@ final class ClientIpFromHost
 
         if (filter_var($ip, FILTER_VALIDATE_IP) !== false) {
             $request->headers->set('X-Forwarded-For', $ip);
+        } else {
+            // A request that came some other way keeps nothing a client
+            // could have sent.
+            $request->headers->remove('X-Forwarded-For');
         }
 
         return $next($request);
@@ -52,11 +56,14 @@ it('gives the host\'s address as the request\'s, over https, whatever the client
     'every proxy' => ['*'],
 ]);
 
-it('leaves the forwarded address alone when the host\'s header isn\'t an address', function () {
+it('drops what the client forwarded when the host\'s header isn\'t an address', function (array $headers) {
     config(['trustedproxy.proxies' => ['10.0.0.10']]);
 
     $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.10'])
-        ->withHeaders(['Fly-Client-IP' => 'junk', 'X-Forwarded-For' => '198.51.100.4'])
+        ->withHeaders($headers + ['X-Forwarded-For' => '198.51.100.4'])
         ->getJson('/whoami')
-        ->assertJsonPath('ip', '198.51.100.4');
-});
+        ->assertJsonPath('ip', '10.0.0.10');
+})->with([
+    'not an address' => [['Fly-Client-IP' => 'junk']],
+    'missing' => [[]],
+]);

@@ -43,6 +43,20 @@ force_remove_all_authenticators(&user).await?;
 
 The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. So do their `PATCH` and `DELETE /user/authenticators/{authenticator}`, which answered `404` for one before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
 
+### `PasswordReset` in the Rust Crate
+
+`laravel_keyring::events::PasswordReset` now carries whether the reset proves the account's address, in a field of its own, so it can't be built as a struct literal. If your code dispatches one, make it with `PasswordReset::new(user)`:
+
+```rust
+// Before (0.2.1)
+laravel::event::dispatch(PasswordReset { user }).await?;
+
+// After
+laravel::event::dispatch(PasswordReset::new(user)).await?;
+```
+
+Listeners read `event.user` as before.
+
 ### Published Config
 
 If you published `config/keyring.php`, you may add the `last_login_method` section. Leaving it out is the same.
