@@ -169,6 +169,7 @@ Gives the user an emailed code as a sign-in method (`email-code`), confirmed, as
 | Field | |
 |---|---|
 | `email` | Required. |
+| `unconfirmed` | Optional, `true` or `false`. With `true`, the row is left unconfirmed (`confirmed_at` empty), as an app's own code might leave one: nothing asks for it or counts it. |
 
 ```json
 { "id": "01jd..." }
@@ -414,6 +415,7 @@ Every route needs a verification from the last 15 minutes: more than that after 
 - For a user with an app and recovery codes, signed in with both, `POST /user/authenticators/recovery` answers eight new `codes`, and confirming them (`{}`) answers the set with `remaining: 8` and `replace: false`. The old codes stop working and the new ones sign in. For a user with no second factor, confirming recovery codes is a `422` on `authenticator`.
 - `PATCH /user/authenticators/{id}` `{ "name", "default": true }`: `200` `{ "status": "authenticator-updated", "message", "authenticator" }`. `default` for recovery codes is a `422` on `default`.
 - `DELETE /user/authenticators/{id}` of the last second factor needs `password`: without it or with a wrong one, a `422` on `password` (`reason` `invalid_proof` for a wrong one). The sixth try in a minute, even with the right one, is a `429` on `password` with `reason` `throttled`. With it, `200` `{ "status": "authenticator-removed", "message" }`, the recovery codes go too, the log has `authenticator_removed`, and the password alone signs in.
+- An unconfirmed authenticator ([email code hook](#post-_keyring-testemail-code) with `unconfirmed`) isn't asked for, so the password alone signs in, and it's still the user's to remove: `DELETE /user/authenticators/{id}` is `200` `authenticator-removed`, logged as `authenticator_removed`, and a second `DELETE` a `404`.
 - Another user's authenticator is a `404` for `PATCH` and `DELETE`, each written as `access_refused`.
 - The freeze: a user with an app and codes they've had for a while adds a passkey, and then removing the app is a `422` on `authenticator` with `frozen` `{ "reason": "new-authenticator", "until", "skip": [] }`, and so is renaming it. The new passkey can be removed.
 - A user with an app and a passkey they've had for a while signs in with the passkey and adds a second app. Removing the first app is refused with `frozen.skip` `["passkey"]`. `POST /user/authenticators/passkey/proof-options` `{ "action": "remove", "target" }` answers `options` whose `allowCredentials` is that passkey. Its answer to options for another change is a `422` on `proof`; its answer to these, as `proof` `{ "factor": "passkey", "credential" }`, removes the app.
