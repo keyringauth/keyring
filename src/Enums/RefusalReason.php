@@ -15,7 +15,7 @@ enum RefusalReason: string
 {
     /** The username and password, or the first factor, matched no account. */
     case InvalidCredentials = 'invalid_credentials';
-    /** The answer to a step, a confirm or an enrollment was wrong, or the password to add or remove a sign-in method. */
+    /** The answer to a step, a confirm or an enrollment was wrong, or the password to add or remove a sign-in method, or the current password to change it. */
     case InvalidProof = 'invalid_proof';
     /** Too many wrong codes for one sign in or enrollment. */
     case TooManyCodes = 'too_many_codes';

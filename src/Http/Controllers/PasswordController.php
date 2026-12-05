@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Keyring\Http\Controllers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Keyring\Changes\PasswordChanges;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Contracts\Responses\StatusResponse;
 use Keyring\Contracts\UpdatesUserPasswords;
+use Keyring\Enums\RefusalReason;
+use Keyring\Exceptions\Refused;
 use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
 use Keyring\KeyringManager;
 use Keyring\Login\Detours;
@@ -40,8 +43,14 @@ class PasswordController
         // Users who only sign in with passkeys have no password to type.
         Input::validate($request, [
             'sign_out_others' => ['sometimes', 'boolean'],
-            'current_password' => Rule::when(filled($user->getAuthPassword()), ['required', 'string', new CurrentPassword($user)]),
+            'current_password' => Rule::when(filled($user->getAuthPassword()), ['required', 'string']),
         ]);
+
+        // A wrong one is a wrong proof, as a wrong password to add a
+        // sign-in method is, so its JSON says why.
+        if (filled($user->getAuthPassword()) && Validator::make(Input::all($request), ['current_password' => new CurrentPassword($user)])->fails()) {
+            throw Refused::because(RefusalReason::InvalidProof, ['current_password' => __('validation.current_password')]);
+        }
 
         // Asked before the change, which lifts the hold.
         $held = $holds->holds($user);

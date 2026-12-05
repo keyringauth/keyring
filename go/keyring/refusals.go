@@ -19,7 +19,8 @@ const (
 	// factor, that matched no account.
 	becauseInvalidCredentials = "invalid_credentials"
 	// becauseInvalidProof is a wrong answer to a step, a confirm or an
-	// enrollment.
+	// enrollment, or a wrong password to add or remove a sign-in method or
+	// to change the password.
 	becauseInvalidProof = "invalid_proof"
 	// becauseTooManyCodes is too many wrong codes for one sign in or
 	// enrollment.

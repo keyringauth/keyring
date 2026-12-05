@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Request;
+use Keyring\Enums\Assurance;
 use Keyring\Exceptions\Refused;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
@@ -77,6 +78,25 @@ it('says a wrong second factor is an invalid proof, and one at its cap is locked
         ->assertStatus(429)
         ->assertJsonPath('reason', 'factor_locked')
         ->assertJsonPath('errors.code.0', __('keyring::keyring.factor_locked'));
+});
+
+it('says a wrong current password for a change is an invalid proof, as one for adding a factor is', function () {
+    $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+    $new = ['password' => 'a much longer passphrase', 'password_confirmation' => 'a much longer passphrase'];
+
+    $this->putJson(route('user-password.update'), ['current_password' => 'not-the-password', ...$new])
+        ->assertUnprocessable()
+        ->assertExactJson([
+            'message' => __('validation.current_password'),
+            'errors' => ['current_password' => [__('validation.current_password')]],
+            'reason' => 'invalid_proof',
+        ]);
+
+    // One not sent is field validation, which says nothing.
+    $this->putJson(route('user-password.update'), $new)
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('current_password')
+        ->assertJsonMissingPath('reason');
 });
 
 it('says a rate limiter on the routes refused as throttled', function () {

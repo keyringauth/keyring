@@ -12,10 +12,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
+use Keyring\Enums\RefusalReason;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Events\PasswordChanged;
 use Keyring\Events\PasswordReset;
+use Keyring\Exceptions\Refused;
 use Keyring\Factors\SingleSignOn;
 use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
@@ -108,7 +110,7 @@ class PasswordChanges
 
         $overChecked = function (Authenticatable&Model $stored, Closure $write) use ($checked, $user): void {
             if (! hash_equals($checked, (string) $stored->getAuthPassword())) {
-                throw ValidationException::withMessages(['current_password' => __('validation.current_password')]);
+                throw Refused::because(RefusalReason::InvalidProof, ['current_password' => __('validation.current_password')]);
             }
 
             $write();

@@ -464,7 +464,7 @@ When Keyring refuses a sign in, a step, a code or an enrollment, its `422` or `4
 | `reason` | Status | When |
 |---|---|---|
 | `invalid_credentials` | `422` | The username and password, a passkey alone, a linked identity provider or another first factor matched no account. An address nobody has gets the same. |
-| `invalid_proof` | `422` | A wrong answer to a second factor, a step-up or an enrollment, such as a wrong code, or a wrong password to add or remove a sign-in method. |
+| `invalid_proof` | `422` | A wrong answer to a second factor, a step-up or an enrollment, such as a wrong code, a wrong password to add or remove a sign-in method, or a wrong current password to change it. |
 | `too_many_codes` | `422` | Too many wrong codes. A sign in or step-up has to start again, at the `page` the answer names. An enrollment can start again in 15 minutes. |
 | `expired` | `422` | A sign in, step-up, enrollment or link to an identity provider ran out of time. Start again. |
 | `unavailable` | `422` | The account needs a sign-in method your app doesn't have. |

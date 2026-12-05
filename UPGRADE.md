@@ -8,7 +8,7 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### A Reason in Refusals
 
-Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).
+Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, or a wrong current password to change the password, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).
 
 - A client or test that matches the whole body, such as Pest's `assertExactJson()`, needs the new key.
 - `@keyringjs/keyring`'s headless `Answer` has a new `reason` field. Code of yours that builds an `Answer` itself, such as a mock, needs it, `null` where there's none.

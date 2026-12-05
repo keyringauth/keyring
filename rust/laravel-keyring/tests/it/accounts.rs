@@ -318,6 +318,42 @@ async fn the_current_password_again_is_refused_before_anything_changes(
 }
 
 #[laravel::test(app = resets)]
+async fn a_wrong_current_password_is_an_invalid_proof(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // As a wrong password to add a sign-in method is.
+    browser
+        .put(
+            "/user/password",
+            change_form("not the password", "a much longer passphrase"),
+        )
+        .await
+        .assert_unprocessable()
+        .assert_exact_json(json!({
+            "message": "The password is incorrect.",
+            "errors": { "current_password": ["The password is incorrect."] },
+            "reason": "invalid_proof",
+        }));
+    // One not sent is field validation, which says nothing of why.
+    browser
+        .put(
+            "/user/password",
+            json!({ "password": "a much longer passphrase", "password_confirmation": "a much longer passphrase" }),
+        )
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.current_password.0",
+            "The current password field is required.",
+        )
+        .assert_json_missing_path("reason");
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
 async fn a_new_password_bcrypt_would_cut_short_is_refused(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;
     let mut browser = Browser::new(&app, "Browser 1");

@@ -31,7 +31,7 @@ use crate::user::IntegerId;
 
 const UNCHANGED: &str = "That is your current password. Choose another.";
 const HELD: &str = "You can't go back to that password. Choose another.";
-const WRONG_CURRENT: &str = "The password is incorrect.";
+pub(crate) const WRONG_CURRENT: &str = "The password is incorrect.";
 
 /// Hold the user until they choose a new password, as the PHP package's
 /// `Keyring::requirePasswordChange()`, for evidence that someone else knows
@@ -277,7 +277,11 @@ where
         }
 
         if hash_of(&stored) != checked {
-            return Err(invalid("current_password", WRONG_CURRENT));
+            return Err(crate::changes::invalid_because(
+                crate::http::RefusalReason::InvalidProof,
+                "current_password",
+                WRONG_CURRENT,
+            ));
         }
 
         // A flow that may change the password and nothing else.

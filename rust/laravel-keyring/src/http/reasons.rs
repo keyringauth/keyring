@@ -25,7 +25,9 @@ use serde_json::json;
 pub enum RefusalReason {
     /// The username and password, or the first factor, matched no account.
     InvalidCredentials,
-    /// The answer to a step, a confirm or an enrollment was wrong.
+    /// The answer to a step, a confirm or an enrollment was wrong, or the
+    /// password to add or remove a sign-in method, or the current password
+    /// to change it.
     InvalidProof,
     /// Too many wrong codes for one sign in or enrollment.
     TooManyCodes,

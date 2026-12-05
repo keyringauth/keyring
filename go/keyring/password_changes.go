@@ -119,6 +119,7 @@ func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
 	}
 
 	var current *string
+	wrongCurrent := false
 	if hashed := passwordOf(user); hashed != "" {
 		switch typed := input["current_password"].(type) {
 		case nil:
@@ -128,7 +129,7 @@ func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
 			case typed == "":
 				errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field is required."}})
 			case !hash.Check(forVerifying(typed, hashed), hashed):
-				errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{wrongCurrentMessage}})
+				wrongCurrent = true
 			default:
 				current = &typed
 			}
@@ -138,6 +139,11 @@ func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
 	}
 	if errs != nil {
 		return web.Fail(&web.InputError{Fields: errs})
+	}
+	// A wrong one is a wrong proof, as a wrong password to add a sign-in
+	// method is, so its JSON says why.
+	if wrongCurrent {
+		return web.Fail(refusedBecause(becauseInvalidProof, "current_password", wrongCurrentMessage))
 	}
 
 	// Asked before the change, which lifts the hold.
@@ -279,7 +285,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			}
 
 			if passwordOf(stored) != checked {
-				return invalidOn("current_password", wrongCurrentMessage)
+				return refusedBecause(becauseInvalidProof, "current_password", wrongCurrentMessage)
 			}
 			table, err := userTable(ctx, owner)
 			if err != nil {
