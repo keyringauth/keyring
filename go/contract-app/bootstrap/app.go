@@ -146,8 +146,9 @@ func Keyring(cfg *keyring.Config) {
 	cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
 	// The fake identity provider the suite serves (contract/src/idp.ts),
 	// as an OpenID Connect provider named "contract", as the PHP app has
-	// it, and again as "contract-post", which posts the user back
-	// (response_mode=form_post), as Apple does. Its issuer is on 127.0.0.1,
+	// it, again as "contract-post", which posts the user back
+	// (response_mode=form_post), as Apple does, and its stand-in for Apple
+	// as "contract-apple". Its issuer is on 127.0.0.1,
 	// which Keyring lets use plain HTTP and fetch from.
 	cfg.Factors.SingleSignOn = true
 	if issuer := os.Getenv("KEYRING_CONTRACT_IDP"); issuer != "" {
@@ -157,6 +158,14 @@ func Keyring(cfg *keyring.Config) {
 		posting.Label = "Contract (post)"
 		posting.PostsBack = true
 		cfg.SSO.Providers = []keyring.SSOProvider{contract, posting}
+		// Its stand-in for Apple, with Keyring's own driver, signing its
+		// client secrets with the key bin/run-go made.
+		if key := os.Getenv("KEYRING_CONTRACT_APPLE_KEY"); key != "" {
+			apple := keyring.AppleProvider("contract-apple", "com.keyring.contract.web", keyring.AppleKey{TeamID: "CONTRACT01", KeyID: "CONTRACTK1", PrivateKey: key})
+			apple.Issuer = issuer + "/apple"
+			apple.NotificationAudiences = []string{"com.keyring.contract"}
+			cfg.SSO.Providers = append(cfg.SSO.Providers, apple)
+		}
 	}
 	cfg.Devices.Describe = func(agent string) string {
 		if strings.Contains(agent, "KeyringContractApp/") {
