@@ -72,10 +72,10 @@ it('says what is wrong with a fake locator\'s locations', function (Closure $mak
     'a longitude alone' => [fn () => new FakeLocator(['country' => 'GB', 'longitude' => -1.55]), 'needs both a latitude and a longitude, or neither'],
 ]);
 
-it('asks the configured locator in production, whoever binds a fake one', function () {
+it('asks the configured locator outside local and testing, whoever binds a fake one', function (string $environment) {
     $locator = new FakeLocator(['country' => 'GB']);
     $request = Request::create('/', server: ['HTTP_CF_IPCOUNTRY' => 'BR']);
-    app()->detectEnvironment(fn () => 'production');
+    app()->detectEnvironment(fn () => $environment);
 
     expect($locator->locate($request))->toBeNull();
 
@@ -86,14 +86,20 @@ it('asks the configured locator in production, whoever binds a fake one', functi
     app()->detectEnvironment(fn () => 'testing');
 
     expect($locator->locate($request))->toBe(['country' => 'GB']);
-});
+})->with(['production', 'Production', 'prod', 'staging', 'preview', '']);
 
-it('refuses, to be reported, when the configured locator in production is a fake one too', function () {
-    app()->detectEnvironment(fn () => 'production');
+it('places requests in local and testing, however APP_ENV is spelled', function (string $environment) {
+    app()->detectEnvironment(fn () => $environment);
+
+    expect(new FakeLocator(['country' => 'GB'])->locate(Request::create('/')))->toBe(['country' => 'GB']);
+})->with(['local', 'Local', 'testing', 'TESTING']);
+
+it('refuses, to be reported, when the configured locator outside local and testing is a fake one too', function () {
+    app()->detectEnvironment(fn () => 'staging');
     config(['keyring.devices.locator' => DefaultFakeLocator::class]);
 
     new FakeLocator(['country' => 'GB'])->locate(Request::create('/'));
-})->throws(LogicException::class, 'A FakeLocator is bound in production');
+})->throws(LogicException::class, 'A FakeLocator is bound outside the local and testing environments');
 
 class DefaultFakeLocator extends FakeLocator
 {
