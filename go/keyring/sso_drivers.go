@@ -931,7 +931,11 @@ func (p *oidc) acceptedIssuer(ctx context.Context, claims map[string]any) (strin
 // signedByProvider reports whether one of the provider's keys signed the
 // token. A key ID that isn't among them may be a key the provider has only
 // just started signing with, so the keys are read again, as often as
-// refetchKeysEvery allows.
+// refetchKeysEvery allows. When they were read again too recently, the
+// token can't be checked yet, which fails as SSOUnavailable rather than as
+// a token that's no good, as the PHP package's
+// OidcProvider::signedByProvider(): a notification is sent again, and a
+// sign in can be tried again, once the keys can be read.
 func (p *oidc) signedByProvider(ctx context.Context, token *jose.Token) (bool, error) {
 	endpoint, err := p.endpoint(ctx, "jwks_uri")
 	if err != nil {
@@ -952,8 +956,11 @@ func (p *oidc) signedByProvider(ctx context.Context, token *jose.Token) (bool, e
 	}
 
 	keys, err = p.sso.refreshKeys(p.fetching(ctx, endpoint), endpoint)
-	if err != nil || keys == nil {
+	if err != nil {
 		return false, err
+	}
+	if keys == nil {
+		return false, ssoFailed(SSOUnavailable, "["+p.name+"]: The token names a key that isn't among the provider's, which were read again too recently to look once more.")
 	}
 
 	return p.signedByOneOf(ctx, token, keys)

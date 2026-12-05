@@ -494,6 +494,24 @@ func TestAppleNotifications(t *testing.T) {
 			t.Errorf("notified %v", *notified)
 		}
 	})
+	t.Run("answering 503 to one naming a key Apple's keys were read for in the last minute, so Apple sends it again", func(t *testing.T) {
+		client, apple, link, notified := setUp(t)
+		client.FreezeSecond()
+		apple.SignedWithUnpublishedKey()
+
+		// The keys are read again for it, and don't have it.
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, nil, nil)).AssertStatus(http.StatusBadRequest)
+		// They can't be read again yet, so it can't be checked.
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, nil, nil)).AssertStatus(http.StatusServiceUnavailable)
+		// A minute on, they're read again.
+		client.Travel(61 * time.Second)
+		defer client.TravelBack()
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, nil, nil)).AssertStatus(http.StatusBadRequest)
+
+		if _, kept := secretOf(t, client, link); kept != "fake-refresh-kept" || len(*notified) != 0 {
+			t.Errorf("kept %q, notified %v", kept, *notified)
+		}
+	})
 	t.Run("keeping whether a relay address forwards mail on the link", func(t *testing.T) {
 		client, apple, link, notified := setUp(t)
 

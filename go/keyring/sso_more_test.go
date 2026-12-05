@@ -566,14 +566,17 @@ func TestANewKeyIsReadOnceAndMadeUpKeyIDsAtMostOnceAMinute(t *testing.T) {
 		t.Fatal(err)
 	}
 	madeUp := account{subject: "sub-1", signWith: stranger, header: map[string]any{"kid": "made-up"}}
-	assertSSOFailed(t, signInWith(madeUp).AssertUnprocessable(), keyring.SSOInvalidToken, "not signed by any")
+	// Within the minute the keys aren't read again, so it can't be
+	// checked yet.
+	assertSSOFailed(t, signInWith(madeUp).AssertUnprocessable(), keyring.SSOUnavailable, "read again too recently")
 	if p.keyReads != 2 {
 		t.Errorf("read the keys %d times within the minute", p.keyReads)
 	}
 
+	// A minute on they are, and haven't got it.
 	client.Travel(61 * time.Second)
 	defer client.TravelBack()
-	signInWith(madeUp).AssertUnprocessable()
+	assertSSOFailed(t, signInWith(madeUp).AssertUnprocessable(), keyring.SSOInvalidToken, "not signed by any")
 	signInWith(madeUp).AssertUnprocessable()
 	if p.keyReads != 3 {
 		t.Errorf("read the keys %d times, want 3", p.keyReads)
