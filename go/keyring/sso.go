@@ -51,6 +51,11 @@ type SSO struct {
 	CacheFor time.Duration
 	// Store is the cache store they're kept in, "" for the default one.
 	Store string
+	// Cookie names the cookie a provider that posts the user back (Apple)
+	// has a browser hold for each sign in, which ties the POST to it,
+	// before the part of the sign in's state that ends it: sso_binding
+	// when it's empty, the PHP package's keyring.sso.cookie.
+	Cookie string
 	// ResolveHosts is every address a host name has, for telling whether
 	// an endpoint a provider names points back inside the server's
 	// network, as the PHP package's HostResolver. Nil asks DNS; a test
@@ -61,7 +66,7 @@ type SSO struct {
 }
 
 // Extend registers a driver of the application's own, or replaces one of
-// Keyring's (oidc, google, microsoft or github), as the PHP package's
+// Keyring's (oidc, google, microsoft, github or apple), as the PHP package's
 // Keyring::sso()->extend(): a provider whose Driver is driver is built by
 // resolve, given its entry in Providers. The provider it builds has to say
 // it's named as it's configured, and the entry's Freshness wins over its
@@ -79,18 +84,34 @@ func (s *SSO) Extend(driver string, resolve func(provider SSOProvider) (Identity
 // constructors do: a provider that can't work fails its routes with a
 // server error, and is left off the login page. Build one with
 // [OIDCProvider], [GoogleProvider], [MicrosoftProvider], [GitHubProvider],
-// or for a driver given to [SSO.Extend], set Driver to its name.
+// [AppleProvider], or for a driver given to [SSO.Extend], set Driver to
+// its name.
 type SSOProvider struct {
 	// Name is its name in the routes and the session: letters, digits, -
 	// and _.
 	Name string
-	// Driver is oidc, google, microsoft, github, or one registered with
-	// [SSO.Extend].
-	Driver   string
+	// Driver is oidc, google, microsoft, github, apple, or one registered
+	// with [SSO.Extend].
+	Driver string
+	// ClientID is the client's ID: Apple's Services ID.
 	ClientID string
 	// ClientSecret is "" for a public client, which proves itself with
-	// PKCE alone.
+	// PKCE alone. Apple's driver signs a secret of its own for each
+	// request, so it takes none.
 	ClientSecret string
+	// TeamID, KeyID and PrivateKey are Apple's: the team's ID, the ID of
+	// its Sign in with Apple key, and the key, the .p8 file's contents
+	// (its line breaks may be written \n) or its path. Set them with
+	// [AppleProvider].
+	TeamID     string
+	KeyID      string
+	PrivateKey string
+	// PostsBack has an oidc provider post the user back
+	// (response_mode=form_post), as Apple's driver does, which the PHP
+	// package's drivers do by overriding OAuth2Provider::postsBack(). The
+	// callback then comes as a POST, which Keyring ties to the browser
+	// with a cookie of its own.
+	PostsBack bool
 	// Issuer is where an OpenID Connect provider's discovery document is.
 	// Google and Microsoft set their own.
 	Issuer string
@@ -153,12 +174,15 @@ func GitHubProvider(name, clientID, clientSecret string) SSOProvider {
 
 // String keeps the client secret out of logs.
 func (p SSOProvider) String() string {
-	secret := ""
+	secret, key := "", ""
 	if p.ClientSecret != "" {
 		secret = "[redacted]"
 	}
+	if p.PrivateKey != "" {
+		key = "[redacted]"
+	}
 
-	return fmt.Sprintf("SSOProvider{Name: %q, Driver: %q, ClientID: %q, ClientSecret: %q, Issuer: %q}", p.Name, p.Driver, p.ClientID, secret, p.Issuer)
+	return fmt.Sprintf("SSOProvider{Name: %q, Driver: %q, ClientID: %q, ClientSecret: %q, Issuer: %q, TeamID: %q, KeyID: %q, PrivateKey: %q}", p.Name, p.Driver, p.ClientID, secret, p.Issuer, p.TeamID, p.KeyID, key)
 }
 
 // GoString keeps the client secret out of %#v.
@@ -318,6 +342,10 @@ type Identity struct {
 	// Claims are everything the provider sent about the user, as it sent
 	// it.
 	Claims map[string]any
+	// RefreshToken is the token endpoint's refresh token, which Keyring
+	// keeps on the link, encrypted, for a provider that revokes
+	// ([TokenRevoker]). It's never in an event, nor written out.
+	RefreshToken string `json:"-"`
 }
 
 // AuthorizationRequest is a user sent to an identity provider and not back
@@ -399,6 +427,36 @@ type IdentityProvider interface {
 	// is the one its state named, already taken from the session. A
 	// failure is an [*SSOFailed].
 	Identify(ctx context.Context, request AuthorizationRequest, query CallbackQuery) (*Identity, error)
+}
+
+// PostsBack is a provider that may send the user back with a POST from its
+// own site (response_mode=form_post), as Apple does, rather than a GET.
+// Keyring then gives the browser a cookie for each sign in, takes the POST
+// at POST /auth/{provider}/callback without the session, and sends the
+// browser on to the GET callback with a one-time key, as the PHP package's
+// CallbackBindings. Keyring's oidc and apple drivers have it.
+type PostsBack interface {
+	PostsBack() bool
+}
+
+// TokenRevoker is a provider that can be told to forget the application's
+// authorization for a user, as the PHP package's Contracts\RevokesTokens:
+// Keyring keeps the refresh token it gave at each sign in on the link,
+// encrypted, and revokes it from the queue whenever the link goes. Apple's
+// driver is one. A failure is an [*SSOFailed].
+type TokenRevoker interface {
+	RevokeToken(ctx context.Context, refreshToken string) error
+}
+
+// NotificationReceiver is a provider that tells the application, server to
+// server, when a user stops using it with the application or changes what
+// it shares, as the PHP package's Contracts\ReceivesNotifications. Keyring
+// takes them at POST /auth/{provider}/notifications. Notification is the
+// one a request's parsed body holds, once it's checked to be the
+// provider's, for this application and recent; a failure is an
+// [*SSOFailed]. Apple's driver is one.
+type NotificationReceiver interface {
+	Notification(ctx context.Context, body map[string]any) (*ProviderNotification, error)
 }
 
 // CallbackQuery is a callback's query string as PHP reads it: each name
@@ -556,6 +614,16 @@ func (s SSO) has(name string) bool {
 	_, ok := s.configured(name)
 
 	return ok
+}
+
+// namesPattern matches a configured provider's name, and nothing else.
+func (s SSO) namesPattern() string {
+	quoted := make([]string, 0, len(s.Providers))
+	for _, provider := range s.Providers {
+		quoted = append(quoted, regexp.QuoteMeta(provider.Name))
+	}
+
+	return "(?:" + strings.Join(quoted, "|") + ")"
 }
 
 // names are every configured provider's name, in order.

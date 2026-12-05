@@ -96,7 +96,7 @@ func TestDetailsAreWrittenAsJsonEncodeWritesThem(t *testing.T) {
 func TestEveryTypeOfKeyringsHasThePHPPackagesSeverity(t *testing.T) {
 	for entryType, want := range map[string]Severity{
 		"signed_in": SeverityInfo, "signed_out": SeverityInfo, "session_ended": SeverityInfo, "sessions_revoked": SeverityInfo,
-		"new_device": SeverityNotice, "recovery_code_used": SeverityNotice,
+		"new_device": SeverityNotice, "recovery_code_used": SeverityNotice, "provider_unlinked": SeverityNotice,
 		"factor_failed": SeverityWarning, "second_factor_failed": SeverityWarning, "locked_out": SeverityWarning,
 		"account_locked": SeverityWarning, "refusals_limited": SeverityWarning,
 		"clone_suspected": SeverityCritical, "verification_refused": SeverityCritical,
@@ -106,8 +106,8 @@ func TestEveryTypeOfKeyringsHasThePHPPackagesSeverity(t *testing.T) {
 			t.Errorf("SeverityOf(%s) is %s, want %s", entryType, got, want)
 		}
 	}
-	if len(SecurityLogTypes) != 43 || len(slices.Compact(slices.Sorted(slices.Values(SecurityLogTypes)))) != 43 {
-		t.Errorf("there are %d types, want the PHP package's 43", len(SecurityLogTypes))
+	if len(SecurityLogTypes) != 44 || len(slices.Compact(slices.Sorted(slices.Values(SecurityLogTypes)))) != 44 {
+		t.Errorf("there are %d types, want the PHP package's 44", len(SecurityLogTypes))
 	}
 }
 

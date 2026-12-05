@@ -169,6 +169,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	k.config = cfg
 
 	app.Services(k)
+	// Revoking a provider's refresh token, from the queue, when its link
+	// goes.
+	app.Jobs(revokeProviderToken{})
 	app.Migrations(migrations.All...)
 	app.Commands(k.commands()...)
 	app.Schedule(k.schedule)

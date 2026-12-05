@@ -13,6 +13,7 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
@@ -67,6 +68,47 @@ func (k *Keyring[U]) ssoCallbackRoutes(route *routing.Router) {
 		Where("provider", ssoProviderPattern).
 		Middleware(BlockSession{}).
 		Name("keyring.sso.callback")
+
+	// What a provider posts from its own site, and its servers: without
+	// the session, its lock or the CSRF check (a session cookie sent back
+	// would replace the browser's, and only a page of the application's
+	// own could send the token). A route for each provider configured, so
+	// an application's own POST routes under /auth stay its own, and a POST
+	// for a name Keyring doesn't configure finds only the GET callback's
+	// path: a 405.
+	sessionless := route.Without(SessionlessMiddleware[U]()...)
+	for _, name := range k.config.SSO.names() {
+		if !ssoNamePattern.MatchString(name) {
+			continue
+		}
+		path := "/auth/" + name
+		// Where a provider that posts back (Apple, with
+		// response_mode=form_post) sends the user. The cookie the sign in
+		// was started with ties the POST to the browser instead
+		// (sso_bindings.go).
+		sessionless.Post(path+"/callback", func(r *web.Request) *web.Response { return k.ssoHold(r, name) }).
+			Middleware(limitPostedLoginOptions[U]{})
+		// Where a provider sends its server-to-server notifications
+		// (Apple's, when a user stops using it with the application,
+		// deletes their account or turns their relay address off or on),
+		// each a JWT it signed.
+		sessionless.Post(path+"/notifications", func(r *web.Request) *web.Response { return k.ssoNotify(r, name) }).
+			Middleware(limitProviderNotifications[U]{})
+	}
+}
+
+// SessionlessMiddleware is what a route a provider posts to leaves off, as
+// Keyring's own POST /auth/{provider}/callback and /notifications do: the
+// session, its lock and what Keyring wraps around it, the CSRF check, and
+// Keyring's middleware that reads the session. Give it to an application's
+// own POST route that calls [Keyring.HoldSSO]:
+//
+//	route.Post("/sign-up/apple/callback", holdApple).Without(keyring.SessionlessMiddleware[models.User]()...)
+func SessionlessMiddleware[U any]() []web.Middleware {
+	return []web.Middleware{
+		middleware.StartSession{}, &middleware.StartSession{}, sessionLock{}, endUnsavedSignIns{}, noteSessionStart{},
+		middleware.ValidateCSRFToken{}, AuthenticateSession[U]{}, RequirePasswordChange[U]{},
+	}
 }
 
 // ssoProviderOf is the provider the route names: a 404 when it isn't
@@ -199,7 +241,11 @@ func (k *Keyring[U]) ssoCallback(r *web.Request) *web.Response {
 		return refused
 	}
 
-	state, _ := callbackQuery(r.URL.RawQuery).String("state")
+	received, err := k.receivedSSO(r, provider)
+	if err != nil {
+		return web.Fail(err)
+	}
+	state, _ := received.String("state")
 	var pending *AuthorizationRequest
 	if state != "" {
 		pending = findPendingSSO(r, state)
@@ -396,6 +442,9 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 				return false, err
 			}
 			if err := saveLinkMeta(r, *found, meta, true); err != nil {
+				return false, err
+			}
+			if err := k.keepRefreshToken(r, found.ID, identity); err != nil {
 				return false, err
 			}
 			accepted := ProviderIdentityAccepted[U]{User: user, AuthenticatorID: found.ID, Identity: identity.withoutSecrets(), Purpose: ssoLogin}
@@ -631,6 +680,9 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 			return web.Fail(err)
 		}
 		if err := saveLinkMeta(r, linked.authenticator, meta, false); err != nil {
+			return web.Fail(err)
+		}
+		if err := k.keepRefreshToken(r, linked.ID, identity); err != nil {
 			return web.Fail(err)
 		}
 		forgetEnrollment(r, "sso")

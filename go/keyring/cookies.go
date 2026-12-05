@@ -30,6 +30,11 @@ import (
 type cookieJar struct {
 	mu      sync.Mutex
 	cookies []*http.Cookie
+	// raw are cookies sent exactly as they are, in their own Set-Cookie
+	// headers, as the application's settings would otherwise give an
+	// unset Domain the session cookie's: a provider's binding cookie
+	// (sso_bindings.go), which is this host's alone.
+	raw []*http.Cookie
 }
 
 type cookieJarKey struct{}
@@ -50,6 +55,16 @@ func (j *cookieJar) queue(c *http.Cookie) {
 	j.cookies = append(j.cookies, c)
 }
 
+// queueRaw gives the browser the cookie exactly as it is, in place of one
+// queued under its name and path before.
+func (j *cookieJar) queueRaw(c *http.Cookie) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	j.raw = slices.DeleteFunc(j.raw, func(queued *http.Cookie) bool { return queued.Name == c.Name && queued.Path == c.Path })
+	j.raw = append(j.raw, c)
+}
+
 // unqueue takes back a cookie queued under the name, if one was.
 func (j *cookieJar) unqueue(name string) {
 	j.mu.Lock()
@@ -67,6 +82,10 @@ func (j *cookieJar) attach(res *web.Response) *web.Response {
 		res.WithCookie(c)
 	}
 	j.cookies = nil
+	for _, c := range j.raw {
+		res.Header.Add("Set-Cookie", c.String())
+	}
+	j.raw = nil
 
 	return res
 }

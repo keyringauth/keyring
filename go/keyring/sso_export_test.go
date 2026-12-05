@@ -20,3 +20,7 @@ func ExhaustConfirmForTest[U any](r *web.Request, user *U) error {
 
 	return saveAttempt(r, *current)
 }
+
+// RevokeProviderTokenForTest is the job that revokes a link's refresh
+// token at its provider.
+type RevokeProviderTokenForTest = revokeProviderToken

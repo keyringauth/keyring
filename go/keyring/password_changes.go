@@ -559,6 +559,7 @@ func (k *Keyring[U]) unlinkIdentityProviders(ctx context.Context, user *U) error
 	}
 
 	for _, found := range links {
+		revokeLinkTokens(ctx, []string{found.ID})
 		removed, err := db.Table("keyring_authenticators").Where("id", "=", found.ID).Delete(ctx)
 		if err != nil {
 			return err
