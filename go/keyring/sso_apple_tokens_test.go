@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -340,6 +341,52 @@ func TestAppleNotifications(t *testing.T) {
 
 				if stored, _ := secretOf(t, client, link); len(ssoRows(t, client)) != 1 || stored == "" || !signedIn(t, b) || len(*notified) != 0 {
 					t.Errorf("%s: rows %v, stored %q, notified %v", kind, ssoRows(t, client), stored, *notified)
+				}
+			})
+		}
+	})
+	t.Run("keeping a user who signed in with Apple again since signed in, however late the revocation comes", func(t *testing.T) {
+		client, apple, link, notified := setUp(t)
+		if _, err := db.Table("keyring_authenticators").Where("id", "=", link).Update(client.Context(), db.Values{"created_at": time.Unix(nowOf(client)-86400, 0).UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		revoked := nowOf(client) - 600
+
+		// They stopped using Apple ten minutes ago, then signed in with it
+		// again, before Apple's notification of the first came.
+		b := browser(client, "Apple")
+		signInAtApple(t, client, apple, b).AssertOK()
+		_, token := secretOf(t, client, link)
+
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, map[string]any{"event_time": revoked * 1000}, nil)).AssertOK()
+
+		tokens := apple.RefreshTokens()
+		if _, kept := secretOf(t, client, link); kept != token || token != tokens[len(tokens)-1] || !signedIn(t, b) || len(*notified) != 0 {
+			t.Errorf("kept %q, token %q, notified %v", kept, token, *notified)
+		}
+	})
+	t.Run("allowing a minute of clock drift either side of the latest sign in with the link", func(t *testing.T) {
+		// How long before the sign in the event happened, and whether it
+		// acts.
+		cases := []struct {
+			before int64
+			acts   bool
+		}{{keyring.SSOLeewayForTest + 1, false}, {keyring.SSOLeewayForTest, true}, {5, true}, {-5, true}}
+		for _, c := range cases {
+			t.Run(strconv.FormatInt(c.before, 10), func(t *testing.T) {
+				client, apple, link, notified := setUp(t)
+				used := nowOf(client) - 300
+				_, err := db.Table("keyring_authenticators").Where("id", "=", link).Update(client.Context(), db.Values{
+					"created_at": time.Unix(used-86400, 0).UTC(), "last_used_at": time.Unix(used, 0).UTC(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				notify(client, apple.Notification(keyring.NotificationConsentRevoked, map[string]any{"event_time": used - c.before}, nil)).AssertOK()
+
+				if stored, _ := secretOf(t, client, link); (stored == "") != c.acts || (len(*notified) == 1) != c.acts {
+					t.Errorf("stored %q, notified %v", stored, *notified)
 				}
 			})
 		}

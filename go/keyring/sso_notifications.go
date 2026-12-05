@@ -146,7 +146,7 @@ func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 // so they can sign in with the provider again. A user who deleted their
 // account there is signed out and unlinked, even when the link was their
 // only way in, and logged as provider_unlinked. Neither touches a link
-// made after the event happened. A relay address that stopped or started
+// made, or signed in with, after the event happened. A relay address that stopped or started
 // forwarding mail is kept on the link. A notification for an account
 // nobody linked does nothing.
 func (k *Keyring[U]) handleNotification(ctx context.Context, notification ProviderNotification) error {
@@ -187,7 +187,7 @@ func (k *Keyring[U]) actOnNotification(ctx context.Context, notification Provide
 	if err != nil || link == nil || link.Type != k.config.AuthenticatableType {
 		return err
 	}
-	if notification.SignsOut() && link.CreatedAt != nil && notification.HappenedBefore(link.CreatedAt.Unix()) {
+	if notification.SignsOut() && predates(notification, link.authenticator) {
 		return nil
 	}
 	user, err := k.users.Find(ctx, strconv.FormatInt(link.AuthenticatableID, 10))
@@ -228,6 +228,30 @@ func (k *Keyring[U]) actOnNotification(ctx context.Context, notification Provide
 	}
 
 	return nil
+}
+
+// predates reports whether the sign-out happened before the link was last
+// made or signed in with, as the PHP package's
+// ProviderNotifications::predates(): a late copy of one about an earlier
+// grant, which would sign the user out of the new one and forget its
+// refresh token. A sign in with the provider stamps last_used_at, so a
+// user who stopped using it and then signed in with it again keeps the new
+// sign in.
+//
+// The provider's clock and the application's can disagree, so the event
+// has to be more than ssoLeeway seconds older than that to be left alone.
+// Erring that way means a copy that's only just late still signs the user
+// out, which they undo by signing in again, while one made seconds after a
+// sign in, by a clock running behind, is never dropped.
+func predates(notification ProviderNotification, link authenticator) bool {
+	var latest int64
+	for _, at := range []*time.Time{link.CreatedAt, link.LastUsedAt} {
+		if at != nil {
+			latest = max(latest, at.Unix())
+		}
+	}
+
+	return latest > 0 && notification.HappenedBefore(latest-ssoLeeway)
 }
 
 // unlinkNotified deletes the link without revoking its token, which the
