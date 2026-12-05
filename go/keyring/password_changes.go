@@ -267,7 +267,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 	written := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		taken := time.Now()
 
-		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+		err := holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			changingPassword(ctx)
 			var err error
 			if stored, err = k.findUser(ctx, owner.id); err != nil {
@@ -311,14 +311,6 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 				if err := k.markUnsettled(ctx, owner, checked, viaChange, ""); err != nil {
 					laravel.Report(ctx, err)
 				}
-				// A first password it may still set is dated as one that
-				// was, outside the transaction its failure rolls back.
-				if checked == "" {
-					now := storedNow(ctx)
-					if err := datePassword(db.Outside(ctx), owner, &now); err != nil {
-						laravel.Report(ctx, err)
-					}
-				}
 			}
 
 			// Read back last of all, under the hold, so what follows a save
@@ -352,6 +344,20 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 
 			return failed
 		})
+
+		// A first password a change stopped early may still set is dated
+		// as one that was, still under the lock on the user but after the
+		// transaction its failure rolls back.
+		if stopped && checked == "" {
+			ctx, cancel := detached(ctx)
+			defer cancel()
+			now := storedNow(ctx)
+			if err := datePassword(ctx, owner, &now); err != nil {
+				laravel.Report(ctx, err)
+			}
+		}
+
+		return err
 	})
 
 	// Whether the password changed: the action's write stands (it didn't
