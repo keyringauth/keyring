@@ -4,6 +4,12 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Other Bearer Tokens Keep the Cookie Session
+
+With `Features::bearerTokens()` on (`features.bearer_tokens` in Rust, `Features.BearerTokens` in Go), an `Authorization: Bearer` header that isn't one of Keyring's tokens no longer makes the request a bearer one. It keeps its session cookie and is CSRF-checked as a cookie request, and its answer carries no `Keyring-Session-Token`. If a client of yours sent such a header without `Keyring-Session: bearer` and counted on getting a guest session and a token back, have it send `Keyring-Session: bearer` too, as the browser package already does. Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on.
+
 ## From 0.6.0 to 0.6.1
 
 ### Passwordless Sign-In

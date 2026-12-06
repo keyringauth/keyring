@@ -1,6 +1,16 @@
 # Release Notes
 
-## v0.6.1 - 2026-12-06
+## Unreleased
+
+### Sessions
+
+- With bearer tokens on, an `Authorization: Bearer` header that holds no token of the app's, such as a Sanctum token or an API gateway's JWT, now leaves the request a cookie request: its cookies are kept, the CSRF check is a cookie request's, and its answer carries no token. Only a token that decrypts and whose keyed hash checks out, under `APP_KEY` or a previous key, makes a bearer request on its own. Before, any such header had the request's cookies ignored and started a new guest session, so a request carrying another token lost its cookie session. A request that also sends `Keyring-Session: bearer` still gets a new guest session and a token, and a token of the app's whose session has ended is still signed out, whatever cookies come with it. See [Bearer Tokens](docs/headless.md#bearer-tokens) and [the upgrade guide](UPGRADE.md#other-bearer-tokens-keep-the-cookie-session).
+- A bearer request now passes origin-only CSRF checks, `preventRequestForgery(originOnly: true)`, as it passes the token check: Keyring's `StartSession` sets its `Sec-Fetch-Site` to `same-origin` beside its `X-CSRF-TOKEN`. Before, every bearer request that changed anything was refused with a `403` there. A bearer request carries no cookies, so there's nothing for another site's page to ride on. Cookie requests, one with a forged or foreign token included, are checked as ever.
+
+### HTTP Contract, Rust and Go
+
+- The Rust crate and the Go module do both: a foreign `Authorization` header leaves the request to its cookies, and a bearer request passes `PreventRequestForgery::new().origin_only()` and `ValidateCSRFToken{OriginOnly: true}`. The contract suite checks foreign tokens in `bearer-tokens.test.ts`.
+
 
 ### Signing In
 

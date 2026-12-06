@@ -268,7 +268,6 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 - **No attested keys.** Security keys and attestation aren't ported yet, so nothing reaches AAL3.
 - **Four security emails** (`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected`) aren't sent yet. The log entries are written.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
-- **Bearer tokens and `OriginOnly`.** A bearer request passes `ValidateCSRFToken` with the session's token, which `OriginOnly: true` doesn't read, so with it a bearer request is refused (`403`) unless it sends `Sec-Fetch-Site: same-origin`.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
 - **Risk locks** a PHP application placed aren't seen here, and the other way round, as the two write cache values differently.
 
