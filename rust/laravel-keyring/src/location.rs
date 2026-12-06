@@ -48,9 +48,15 @@ pub trait LocatesIps: Debug + Send + Sync + 'static {
 }
 
 /// Reads the location headers a proxy adds, Cloudflare's by default, as the
-/// PHP package's `HeaderLocator`. Only trust these when requests can't
-/// reach the application without going through the proxy. Without such
-/// headers, locations are simply unknown.
+/// PHP package's `HeaderLocator`, and only from a request that came through
+/// one of the application's trusted proxies (`trust_proxies`): anyone can
+/// send these headers, so a request from anywhere else is placed nowhere.
+/// The kernel removes `X-Forwarded-For` from a request whose peer isn't a
+/// trusted proxy, so a request that still has one came through one;
+/// Cloudflare always sends it. Even then, only trust the headers when
+/// requests can't reach the application without going through the proxy,
+/// and when the proxy sets them itself rather than passing on what a
+/// client sent. Without such headers, locations are simply unknown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderLocator {
     /// Location field, header name.
@@ -83,8 +89,13 @@ impl HeaderLocator {
         }
     }
 
-    /// The location the headers give, as [`LocatesIps::locate`] would.
+    /// The location the headers give, as [`LocatesIps::locate`] would:
+    /// `None` for a request that didn't come through a trusted proxy.
     pub fn read(&self, request: &Request) -> Option<Location> {
+        if !request.headers().contains_key("x-forwarded-for") {
+            return None;
+        }
+
         let mut location = Location::new();
 
         for (field, header) in &self.headers {
@@ -506,7 +517,17 @@ fn numeric(value: &Value) -> Option<f64> {
 mod tests {
     use super::*;
 
+    /// A request with these headers, as one through a trusted proxy is,
+    /// with the `X-Forwarded-For` the kernel only leaves on those.
     fn request(headers: &[(&str, &[u8])]) -> Request {
+        let mut forwarded = vec![("X-Forwarded-For", b"203.0.113.9".as_slice())];
+        forwarded.extend_from_slice(headers);
+
+        unproxied(&forwarded)
+    }
+
+    /// A request with these headers alone.
+    fn unproxied(headers: &[(&str, &[u8])]) -> Request {
         let mut builder = laravel::axum::http::Request::builder().uri("/");
         for (name, value) in headers {
             builder = builder.header(
@@ -696,6 +717,13 @@ mod tests {
             Value::Object(location),
             serde_json::json!({ "country": "GB", "city": "London", "latitude": 51.5072, "longitude": -0.1276 })
         );
+    }
+
+    #[test]
+    fn a_request_that_didnt_come_through_a_trusted_proxy_is_placed_nowhere() {
+        let request = unproxied(&[("CF-IPCountry", b"GB"), ("CF-IPCity", b"London")]);
+
+        assert_eq!(HeaderLocator::cloudflare().read(&request), None);
     }
 
     #[test]

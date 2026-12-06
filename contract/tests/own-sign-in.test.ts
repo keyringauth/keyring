@@ -12,8 +12,12 @@ import { type Account, signIn } from '../src/idp'
 // with the policy, risk and "remember me" as Keyring's own routes have them.
 
 const SIGNALS = 'X-Keyring-Test-Signals'
-const LONDON = { 'CF-IPCountry': 'GB', 'CF-IPCity': 'London', 'CF-IPLatitude': '51.5072', 'CF-IPLongitude': '-0.1276' }
-const NEW_YORK = { 'CF-IPCountry': 'US', 'CF-IPCity': 'New York', 'CF-IPLatitude': '40.7128', 'CF-IPLongitude': '-74.0060' }
+// Cloudflare's location headers come through the contract app's trusted
+// proxy, on 127.0.0.1, which says so with X-Forwarded-For: a locator only
+// believes them from a trusted proxy.
+const PROXY = { 'X-Forwarded-For': '127.0.0.1' }
+const LONDON = { ...PROXY, 'CF-IPCountry': 'GB', 'CF-IPCity': 'London', 'CF-IPLatitude': '51.5072', 'CF-IPLongitude': '-0.1276' }
+const NEW_YORK = { ...PROXY, 'CF-IPCountry': 'US', 'CF-IPCity': 'New York', 'CF-IPLatitude': '40.7128', 'CF-IPLongitude': '-74.0060' }
 
 let accounts = 0
 

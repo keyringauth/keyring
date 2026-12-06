@@ -14,7 +14,9 @@ use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Lang;
+use Keyring\Support\CountryNames;
 use Keyring\Support\MailText;
+use Locale;
 
 /**
  * What every security notice shares. To send one somewhere else or from
@@ -48,7 +50,11 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
      * so escape them for wherever you show them. $when is $at as English
      * text, in the timezone $at was made in: whenFor() is the time as the
      * email shows it. $contact is "support_contact" from config/keyring.php:
-     * a URL or an address.
+     * a URL or an address. $location is where the locator placed the
+     * request, when it could: its city, region and country, whichever it
+     * knew. place() says it in words.
+     *
+     * @param  array<string, mixed>|null  $location
      */
     public function __construct(
         public string $when,
@@ -60,6 +66,7 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
         public ?string $reasons = null,
         public ?string $url = null,
         public ?string $contact = null,
+        public ?array $location = null,
     ) {}
 
     /**
@@ -72,6 +79,64 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
     public static function toMailUsing(?Closure $callback): void
     {
         self::$toMailCallback = $callback;
+    }
+
+    /**
+     * Where the request came from, as the email says it: "near Leeds,
+     * United Kingdom", or "United Kingdom" when the country is all the
+     * locator knew, or null. An IP address only places someone roughly, so a
+     * town is "near". A country code is named in the app's language: in
+     * English from Keyring's own table, and in another with ext-intl.
+     */
+    public function place(): ?string
+    {
+        $text = fn (string $field) => is_string($value = $this->location[$field] ?? null) && trim($value) !== '' ? trim($value) : null;
+
+        $town = $text('city') ?? $text('region');
+        $country = ($country = $text('country')) === null ? null : $this->countryName($country);
+
+        if ($town === null) {
+            return $country;
+        }
+
+        return $country === null
+            ? $this->keyringLine('keyring::keyring.near', ['place' => $town])
+            : $this->keyringLine('keyring::keyring.near_in', ['place' => $town, 'country' => $country]);
+    }
+
+    /**
+     * A line of Keyring's own translations. Keyring ships English alone, so
+     * an app in another language, with a fallback that isn't English, would
+     * get the key back for a line its copy leaves out: Keyring's English
+     * stands in. Lang::has() decides, rather than comparing the line to its
+     * key, which a handleMissingKeysUsing() callback may have changed.
+     *
+     * @param  array<string, string>  $replace
+     */
+    protected function keyringLine(string $key, array $replace): string
+    {
+        return __($key, $replace, Lang::has($key) ? null : 'en');
+    }
+
+    /**
+     * A two-letter country code's name in the app's language ("GB" is
+     * "United Kingdom"). English comes from Keyring's own table, the one
+     * the Rust crate and the Go module name countries with, so every port
+     * and every host's ICU says the same. Another language needs ext-intl,
+     * and without it gets the English name. A code neither knows, and
+     * anything that isn't a code, is shown as the locator gave it.
+     */
+    protected function countryName(string $country): string
+    {
+        if (preg_match('/^[A-Za-z]{2}$/', $country) !== 1) {
+            return $country;
+        }
+
+        $locale = app()->getLocale();
+
+        return extension_loaded('intl') && preg_match('/^en($|[_-])/i', $locale) !== 1
+            ? (Locale::getDisplayRegion('-'.$country, $locale) ?: $country)
+            : CountryNames::ENGLISH[strtoupper($country)] ?? $country;
     }
 
     /**
@@ -171,7 +236,7 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
 
         $message = MailText::message($notifiable)->subject($this->subject())->line(MailText::plain($this->intro()));
 
-        $details = array_filter([__('When') => $this->whenFor($notifiable), __('Device') => $this->device, __('IP address') => $this->ip]);
+        $details = array_filter([__('When') => $this->whenFor($notifiable), __('Device') => $this->device, __('Location') => $this->place(), __('IP address') => $this->ip]);
 
         foreach ($details as $label => $value) {
             $message->line(MailText::plain("{$label}: {$value}"));

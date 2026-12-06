@@ -40,7 +40,27 @@ Starting and stopping an impersonation, and the `409` of one that ended by itsel
 - Keyring's `POST /logout` now always signs out, even when the impersonation is over by the time it arrives, where it went back to the impersonator before. A sign-out route of your own gets the same once it's listed in the new `impersonation.sign_out_routes` (route names). If you published `config/keyring.php`, you may add it; leaving it out is the same as an empty list.
 - What the browser cached of your app's own answers is no longer cleared when an impersonation starts or stops. Send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`, so the browser never shows one account's copy to the other. Laravel's default `no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
 
-### Times in Security Emails
+### `HeaderLocator` Needs a Trusted Proxy
+
+`HeaderLocator` now only reads location headers from a request that came through one of your trusted proxies, and places any other request nowhere. If you use it, trust your proxy's addresses (for Cloudflare, its published ranges) with `$middleware->trustProxies(at: [...])` in `bootstrap/app.php`, or locations, the location risk signals and the `Location` line in emails go quiet. See [Trusted Proxies](docs/security.md#trusted-proxies). In the Rust crate, list them with `trust_proxies`, and in the Go module with `Middleware.Proxies`: there, a request only counts when it still has the `X-Forwarded-For` header the kernel only leaves on a trusted proxy's, which Cloudflare always sends. On Cloudflare, also turn on the "Add visitor location headers" managed transform, and only accept traffic from Cloudflare's addresses at your origin.
+
+### Times and Locations in Security Emails
+
+If you've set `devices.locator`, Keyring's security emails gain a line saying where the request came from, such as `Location: near Leeds, United Kingdom`, after the device. Without a locator, they're unchanged. A test of yours that compares a whole email will see the new line. See [Where a Sign In Came From](docs/security-log-and-emails.md#where-a-sign-in-came-from).
+
+Your own templates and notification classes are left alone. A class of yours that Keyring builds receives `location` only if its constructor takes it. To show the line in a template written with `SecurityNotice::toMailUsing()`, use `$notice->place()`. A class that extends `SecurityNotice` and declares its own `$location` property or `place()` method needs to rename it, or match the new one: `public ?array $location`, and `place(): ?string`.
+
+Keyring now asks the locator on more requests: each one that sends a security notice, such as a password change, a failed second factor or a new sign-in method, where it only asked on sign ins before. It's still asked at most once per request, and a sign in asks no more than it did. A notice you've turned off asks nothing. If your locator calls a paid or rate-limited API, expect a lookup for each notice sent, or use a local database such as MaxMind's (see [Locations With stevebauman/location](docs/recipes.md#locations-with-stevebaumanlocation)).
+
+The Rust crate and the Go module add the same line, and ask the locator on the same requests. In the Rust crate, `SecurityNotice` has a new public field, `location`, so a `SecurityNotice { ... }` you build yourself, in a test say, needs `location: None`.
+
+Keyring ships its translations in English only. If your app sends email in another language, translate both new lines, or the emails mix English in, such as `Location: near Leeds, Verenigd Koninkrijk`:
+
+- `Location`, a new string for your `lang/{locale}.json`, as `When`, `Device` and `IP address` are.
+- `near_in` (`near :place, :country`), in your copy of `keyring.php` for that language, published with `php artisan vendor:publish --tag=keyring-lang` to `lang/vendor/keyring/{locale}/keyring.php`.
+
+An English app needs neither: a line a published copy leaves out comes from Keyring's.
+
 
 The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An app in `en` or `en_US` sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. Other English locales get their region's own, such as `Thu, 3 Dec 2026 19:41` in `en_GB` and `Dec 3, 2026 19:41`, with no weekday, in `en_IN`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
 
@@ -65,6 +85,20 @@ force_remove_all_authenticators(&user).await?;
 ```
 
 The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. So do their `PATCH` and `DELETE /user/authenticators/{authenticator}`, which answered `404` for one before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
+
+### `PasswordReset` in the Rust Crate
+
+`laravel_keyring::events::PasswordReset` now carries whether the reset proves the account's address, in a field of its own, so it can't be built as a struct literal. If your code dispatches one, make it with `PasswordReset::new(user)`:
+
+```rust
+// Before (0.2.1)
+laravel::event::dispatch(PasswordReset { user }).await?;
+
+// After
+laravel::event::dispatch(PasswordReset::new(user)).await?;
+```
+
+Listeners read `event.user` as before.
 
 ### Published Config
 

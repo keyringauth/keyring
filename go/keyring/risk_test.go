@@ -38,8 +38,10 @@ const (
 	firefoxOnWindows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0"
 )
 
-// from is the browser sending these headers too.
+// from is the browser sending these headers too, through the trusted
+// proxy a HeaderLocator reads them from.
 func from(b *laraveltest.Client, headers map[string]string) *laraveltest.Client {
+	b = b.WithHeader("X-Forwarded-For", testPeer)
 	for name, value := range headers {
 		b = b.WithHeader(name, value)
 	}

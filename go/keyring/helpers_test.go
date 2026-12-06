@@ -69,12 +69,21 @@ func newApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) 
 	return laraveltest.New(t, laravel.Options{
 		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
 		Packages: []laravel.Package{k},
+		// The test client's own address is a trusted proxy, so a request
+		// with X-Forwarded-For came through one, as a HeaderLocator needs.
+		// No test sends one otherwise.
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			m.Proxies = []string{testPeer}
+		},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
 			{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
 		},
 	}, with...)
 }
+
+// testPeer is the address the test client sends from.
+const testPeer = "192.0.2.1"
 
 // quick is Keyring for a test: refusals aren't held back, so the tests
 // don't wait out the timebox, unless a test changes it back.

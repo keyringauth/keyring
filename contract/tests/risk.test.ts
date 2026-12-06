@@ -11,8 +11,12 @@ import { createUser, type LoggedEvent, mailTo, securityLog, type SentMail, type 
 
 const SIGNALS = 'X-Keyring-Test-Signals'
 
-const LONDON = { 'CF-IPCountry': 'GB', 'CF-IPCity': 'London', 'CF-IPLatitude': '51.5072', 'CF-IPLongitude': '-0.1276' }
-const NEW_YORK = { 'CF-IPCountry': 'US', 'CF-IPCity': 'New York', 'CF-IPLatitude': '40.7128', 'CF-IPLongitude': '-74.0060' }
+// Cloudflare's location headers come through the contract app's trusted
+// proxy, on 127.0.0.1, which says so with X-Forwarded-For: a locator only
+// believes them from a trusted proxy.
+const PROXY = { 'X-Forwarded-For': '127.0.0.1' }
+const LONDON = { ...PROXY, 'CF-IPCountry': 'GB', 'CF-IPCity': 'London', 'CF-IPLatitude': '51.5072', 'CF-IPLongitude': '-0.1276' }
+const NEW_YORK = { ...PROXY, 'CF-IPCountry': 'US', 'CF-IPCity': 'New York', 'CF-IPLatitude': '40.7128', 'CF-IPLongitude': '-74.0060' }
 
 const SAFARI_ON_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15'
 const FIREFOX_ON_WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0'
@@ -84,7 +88,7 @@ describe('locations', () => {
 
     await signIn(browser, user, LONDON)
     expect((await browser.post('/logout')).status).toBe(204)
-    await signIn(browser, user, { 'CF-IPCountry': 'XX' })
+    await signIn(browser, user, { ...PROXY, 'CF-IPCountry': 'XX' })
 
     const [device] = (await browser.get('/user/devices')).body.devices
 

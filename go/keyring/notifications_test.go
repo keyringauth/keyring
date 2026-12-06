@@ -406,3 +406,15 @@ func TestAUserWithNoAddressIsSentNothing(t *testing.T) {
 	}
 	client.AssertNothingReported()
 }
+
+func TestWhateverAUserNamedAKeyIsEscapedInTheHTML(t *testing.T) {
+	email := keyring.SecurityNotice{Type: "authenticator_added", When: "Monday", Name: `<a href="https://evil.test">key</a>`}.Build()
+
+	if !strings.Contains(email.HTML, "<p>&#34;&lt;a href=&#34;https://evil.test&#34;&gt;key&lt;/a&gt;&#34; was added") || strings.Contains(email.HTML, `<a href="https://evil.test">`) {
+		t.Errorf("the HTML is %q", email.HTML)
+	}
+	// The plain text shows it as it was named.
+	if !strings.HasPrefix(email.Text, `"<a href="https://evil.test">key</a>" was added`) {
+		t.Errorf("the text is %q", email.Text)
+	}
+}

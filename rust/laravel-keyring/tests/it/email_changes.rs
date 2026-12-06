@@ -1203,6 +1203,63 @@ async fn the_user_sees_the_time_in_their_timezone_and_the_address_it_replaced_in
     Ok(())
 }
 
+fn changes_located() -> Application {
+    support::configure(|keyring| {
+        keyring.features.email_changes = true;
+        keyring.devices.locator = Some(std::sync::Arc::new(
+            laravel_keyring::location::FakeLocator::new([
+                json!({ "city": "Leeds", "country": "GB" }),
+            ])
+            .unwrap(),
+        ));
+    })
+    .create()
+}
+
+#[laravel::test(app = changes_located)]
+async fn the_copy_for_the_address_that_may_have_taken_the_account_leaves_out_where_the_owner_was(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
+
+    let id = user(NEW).await?;
+    let change = PhpChange {
+        owner: id,
+        from: OLD,
+        to: NEW,
+        n: 1,
+        needs_current: false,
+        applied_ago: Some(60),
+        created_ago: 120,
+        signed_in_ago: Some(600),
+    }
+    .store()
+    .await?;
+    let notifications = laravel::notification::fake();
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            &format!("/email-changes/{change}/revert"),
+            json!({ "token": "revert-1" }),
+        )
+        .await
+        .assert_ok();
+
+    notifications.assert_sent_where::<SecurityNotice>(|sent| {
+        sent.notification().kind == NoticeKind::EmailChangeReverted
+            && sent.notification().place().as_deref() == Some("near Leeds, United Kingdom")
+    });
+    let copies = mail.queued::<laravel::mail::Message>();
+    let copy = copies
+        .iter()
+        .find(|email| email.has_to(NEW))
+        .expect("the copy for the new address");
+    assert!(copy.text().is_some_and(|text| !text.contains("Location")));
+
+    Ok(())
+}
+
 #[laravel::test(app = changes)]
 async fn a_change_that_needs_both_addresses_waits_for_the_second(
     app: Application,

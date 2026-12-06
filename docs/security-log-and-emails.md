@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Where a Sign In Came From](#where-a-sign-in-came-from)
     - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Greeting the Reader by Name](#greeting-the-reader-by-name)
@@ -340,11 +341,30 @@ The security notices, each sent to the user. Each notice receives the named cons
 | `email_changed` | An email change was applied. Sent to both addresses. | |
 | `email_change_reverted` | An email change was undone. | |
 
-Every notice also gets `at` (when it happened, as a date), `when` (the same moment as English text, in the same timezone as `at`, the way older releases showed it), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
+Every notice also gets `at` (when it happened, as a date), `when` (the same moment as English text, in the same timezone as `at`, the way older releases showed it), `device`, `ip`, `location` ([where the request came from](#where-a-sign-in-came-from)) and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device`, `ip` and `location`, since that address may belong to whoever took over the account.
 
 Most notices tell the user who didn't do it to change their password and check their sign-in methods. `authenticator_added` and `recovery_codes_generated` also say to sign out everywhere, since someone else may be signed in. With `authenticators_url` set, both have a "Review your sign-in methods" button. The link is built from `APP_URL`, carries no token, and does nothing until the owner is signed in on that page.
 
 Values such as `name`, `device` and `reasons` can contain what a user or browser sent. Keyring cuts each to one line of at most 500 characters. Its own emails pass them through `Keyring\Support\MailText::plain`, since Laravel reads mail lines as Markdown, and a name could otherwise add a link. Do the same in your own `MailMessage` lines, and escape them anywhere else you show them.
+
+### Where a Sign In Came From
+
+An IP address alone doesn't tell most people whether a sign in was theirs. With a [locator](devices-and-sessions.md#locations), Keyring's emails also say roughly where the request came from, after the device:
+
+```text
+When: Fri, Dec 4, 2026 9:12 AM
+Device: Firefox on Windows
+Location: near Leeds, United Kingdom
+IP address: 203.0.113.7
+```
+
+When the locator knows only the country, the line is `Location: United Kingdom`. An IP address only places someone roughly, so a town is "near". Without a location, the line is left out. That's the case with the default `NullLocator`, with a locator that can't place the request, and with one that throws, which is reported while the email still goes.
+
+The location is the request's, as [`Location::of($request)`](devices-and-sessions.md#locations) gives it, so the locator is still asked at most once per request. A sign in that records a device asks it nothing more. Other requests that send a notice, such as a password change, are located too, and a notice you've turned off asks nothing. Each notice gets it as `location`, an array of whichever of `city`, `region` and `country` the locator knew, or `null` when none is left. Since a [header locator](devices-and-sessions.md#locations)'s parts come from the request, each is held to what a place looks like: one line, without control or formatting characters (other than the zero-width joiners some scripts need), and not blank. A `country` must be a two-letter code, which also leaves out Cloudflare's `T1` for Tor. A `city` or `region` must be at most 64 characters, with no `/`, `:` or `@` and no dot between letters or digits, so nothing in the line looks like a link or an address. A part that doesn't fit is left out, and the rest of the location kept. Coordinates, and anything else your locator returns, are left out too, since a queued notice is stored in your queue and, if it fails, in `failed_jobs`. `$notice->place()` gives the line's wording, or `null`.
+
+A two-letter country code, such as `GB`, is named in the email's language. In English, the name comes from Keyring's own table, which the Rust crate and the Go module use too, so every port and every server names a country the same way: `MK` is `North Macedonia` and `TR` is `Türkiye` whatever ICU the server has. `bin/country-names` writes the table from ICU's English names. In another language, the name comes from PHP's `intl` extension, so a Dutch email says `Verenigd Koninkrijk`. `intl` isn't required: without it, an email in another language names the country in English. A code the table doesn't know is shown as the locator gave it. To reword the line, or to send it in another language, translate `Location` in your `lang/{locale}.json`, and `near :place, :country` (`near :place` when there's a town but no country) in `keyring::keyring.near_in` and `keyring::keyring.near`, in a copy [published](configuration.md#messages-and-translations) to `lang/vendor/keyring/{locale}/keyring.php`. Keyring ships English only, so an app in another language that leaves these out gets them in English.
+
+The IP address line follows [`Keyring::recordIpsUsing()`](recipes.md#storing-less-about-requests), as the security log, devices and sessions do: when it returns `null`, the emails show no address. The location is looked up from the real address, as a device's is, so to keep it out of emails and devices alike, leave `devices.locator` unset.
 
 ### Times in Emails
 
@@ -503,6 +523,7 @@ SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (
         'intro' => $notice->intro(),
         'when' => $notice->whenFor($notifiable),
         'device' => $notice->device,
+        'location' => $notice->place(),
         'ip' => $notice->ip,
         'actionText' => $notice->action(),
         'actionUrl' => $notice->action() === null ? null : $notice->url,

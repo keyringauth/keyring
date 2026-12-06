@@ -150,6 +150,8 @@ The array can hold `country`, `region`, `city`, `latitude` and `longitude`. Impo
 
 If the locator throws, the location is treated as unknown for that request, the exception goes to `report()`, and the sign-in carries on.
 
+The security emails say where a sign in came from, such as "Location: near Leeds, United Kingdom". See [Where a Sign In Came From](security-log-and-emails.md#where-a-sign-in-came-from).
+
 `Keyring\Devices\HeaderLocator` reads location headers that a proxy or CDN adds. By default it reads Cloudflare's: `CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`. For another proxy, set `devices.locator` to `HeaderLocator::class` and bind it with your own map of location fields to header names:
 
 ```php
@@ -161,8 +163,10 @@ $this->app->bind(HeaderLocator::class, fn () => new HeaderLocator([
 ]));
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies) (Laravel's `TrustProxies`). A request from any other address is placed nowhere, since anyone can send those headers: set your trusted proxies before you set the locator.
+
 > [!WARNING]
-> Only use `HeaderLocator` when requests can't reach your app without passing through that proxy. Anyone can send those headers.
+> Even so, only use it when your origin accepts traffic from the proxy alone (for Cloudflare, from Cloudflare's addresses alone), so nobody can reach your app without passing through it. On Cloudflare, `CF-IPCountry` is always set, but the city and region only with the "Add visitor location headers" managed transform on. Without it, a `CF-IPCity` the client sent may reach your app, so turn the transform on, or map only `country`.
 
 #### Locations in Local Development
 
