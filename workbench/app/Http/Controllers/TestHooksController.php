@@ -259,6 +259,20 @@ class TestHooksController
     }
 
     /**
+     * Give the user a new name, which is what the app's own rules (who may
+     * sign in, who may have a password, the policy) go by.
+     */
+    public function name(Request $request): JsonResponse
+    {
+        $user = $this->owner($request);
+        $name = $request->validate(['name' => ['required', 'string', 'max:255']])['name'];
+
+        $user->forceFill(['name' => $name])->save();
+
+        return new JsonResponse(['name' => $name], 201);
+    }
+
+    /**
      * A one-time token for the app's own `partner` factor, naming the user.
      */
     public function partnerToken(Request $request): JsonResponse

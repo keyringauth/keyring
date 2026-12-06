@@ -22,6 +22,7 @@ pub fn routes(route: &mut Router) {
         route.post("/session-records", session_records);
         route.post("/mail", mail);
         route.post("/password-hold", password_hold);
+        route.post("/name", rename);
         route.post("/partner-token", crate::partner::issue);
     });
 }
@@ -79,6 +80,37 @@ async fn password_hold(request: Request) -> laravel::Result<Response> {
     let held = laravel_keyring::require_password_change(&user, input.reason.as_deref()).await?;
 
     Ok(Response::new(Json(json!({ "held": held }))).with_status(StatusCode::CREATED))
+}
+
+#[laravel::input]
+struct Rename {
+    email: Option<String>,
+    name: Option<String>,
+}
+
+/// `POST /_keyring-test/name`: give the user a new name, which the app's own
+/// rules go by (who may sign in, who may have a password, the policy), as
+/// the PHP app's hook renames them.
+async fn rename(request: Request) -> laravel::Result<Response> {
+    let input: Rename = request.parse()?;
+    let name = match input.name {
+        Some(name) if !name.is_empty() && name.chars().count() <= 255 => name,
+        _ => {
+            return Err(InvalidInput::new()
+                .with("name", "The name field is required.")
+                .into());
+        }
+    };
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(missing) => return Ok(missing),
+    };
+
+    db::query!("UPDATE users SET name = {name} WHERE id = {id}")
+        .update()
+        .await?;
+
+    Ok(Response::new(Json(json!({ "name": name }))).with_status(StatusCode::CREATED))
 }
 
 #[laravel::input]

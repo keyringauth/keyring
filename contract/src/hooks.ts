@@ -188,6 +188,15 @@ export async function requirePasswordChange(user: User, reason?: string): Promis
 }
 
 /**
+ * Give the user a new name. The contract apps' own rules go by it: who may
+ * sign in, who may have a password (not someone whose name starts with
+ * `Keyless`), and the policy, so renaming turns them on and off.
+ */
+export async function rename(user: Pick<User, 'email'>, name: string): Promise<void> {
+  await hook<{ name: string }>('/name', { email: user.email, name })
+}
+
+/**
  * A one-time token for the app's own `partner` factor, naming the user:
  * good for one sign in at `POST /login/partner`, within ten minutes.
  */
