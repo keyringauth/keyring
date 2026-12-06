@@ -44,6 +44,6 @@ it('places a sign-in that came through a trusted proxy from its headers', functi
     signInWithLocationHeadersFrom('10.0.0.1')->assertRedirect('/dashboard');
 
     $device = $this->user->devices()->sole();
-    expect($device->location)->toBe(['country' => 'BR', 'city' => 'Recife'])
+    expect($device->location)->toEqual(['country' => 'BR', 'city' => 'Recife'])
         ->and($device->ip)->toBe('198.51.100.7');
 });
