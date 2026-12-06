@@ -9,7 +9,7 @@ pub(crate) mod skips;
 
 use std::future::Future;
 
-use laravel::auth::Authenticatable;
+use laravel::auth::{Authenticatable, UserProvider};
 use laravel::db;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
@@ -1071,8 +1071,13 @@ fn leaves_no_second_factor(
 /// account counts on is refused while it's frozen, unless `ignore_freeze`
 /// says otherwise, and freezes it in turn. One that isn't established can
 /// always go, so the owner can remove one someone else added.
-pub(crate) async fn remove<U>(
-    user: &U,
+///
+/// The user is found again under the lock, so a password another session
+/// removed since this request began isn't counted on to sign in with; one
+/// that's gone meanwhile is signed out (`401`).
+pub(crate) async fn remove<P>(
+    users: &P,
+    user: &P::User,
     id: &str,
     password: Option<&str>,
     ignore_freeze: bool,
@@ -1080,8 +1085,8 @@ pub(crate) async fn remove<U>(
     config: &KeyringConfig,
 ) -> Result<Authenticator, Refused>
 where
-    U: Authenticatable,
-    U::Id: IntegerId,
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
 {
     let account = Account::of(user, config)?;
 
@@ -1107,6 +1112,10 @@ where
 
     let removed =
         holding(&account, || async {
+            let Some(user) = users.find(&user.auth_id()).await? else {
+                return Err(laravel::abort(401));
+            };
+            let user = &user;
             let all = load(user, config).await?;
             // An unconfirmed one is the user's to remove too, gauged against
             // the confirmed ones.
@@ -1141,7 +1150,7 @@ where
             // can come between.
             if !password_checked
                 && leaves_no_second_factor(&all, &authenticator, config)
-                && crate::passwords::has_password(&*user)
+                && crate::passwords::has_password(user)
                 && config.registers(&Factor::Password)
             {
                 return Err(invalid("password", PASSWORD_TO_REMOVE));
@@ -1654,6 +1663,19 @@ mod tests {
         )
     }
 
+    /// The same, with Keyring's default config, which asking the policy
+    /// reads.
+    fn configured() -> Application {
+        test_support::shared(
+            Application::configure()
+                .for_testing(env!("CARGO_MANIFEST_DIR"))
+                .with_config(|config, _| {
+                    config.set(KeyringConfig::default());
+                })
+                .with_migrations(crate::provider::migrations()),
+        )
+    }
+
     // The PHP package changes sign-in methods under a row lock on the user
     // (`RowLock::hold()`), and a change here waits for it, so neither comes
     // between the other's check and its write.
@@ -1779,6 +1801,142 @@ mod tests {
 
         assert!(matches!(refused, Err(Refused::Error(_))));
         assert_eq!(is_default(&first).await?, Some(true));
+
+        Ok(())
+    }
+
+    /// A user as a request found them, with a password.
+    #[derive(Clone)]
+    struct AsFound {
+        id: i64,
+        password: Option<laravel::hash::PasswordHash>,
+    }
+
+    impl Authenticatable for AsFound {
+        type Id = i64;
+
+        fn auth_id(&self) -> i64 {
+            self.id
+        }
+
+        fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+            self.password.as_ref()
+        }
+
+        fn remember_token(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    /// The users as they are now: none has a password any more, and the
+    /// one `gone` names is no more.
+    struct Now {
+        gone: Option<i64>,
+    }
+
+    impl UserProvider for Now {
+        type User = AsFound;
+
+        async fn find(&self, id: &i64) -> laravel::Result<Option<AsFound>> {
+            Ok((self.gone != Some(*id)).then_some(AsFound {
+                id: *id,
+                password: None,
+            }))
+        }
+
+        async fn find_for_login(&self, _login: &str) -> laravel::Result<Option<AsFound>> {
+            Ok(None)
+        }
+
+        async fn update_password(
+            &self,
+            _user: &AsFound,
+            _password: &laravel::hash::PasswordHash,
+        ) -> laravel::Result<()> {
+            Ok(())
+        }
+
+        async fn update_remember_token(
+            &self,
+            _user: &AsFound,
+            _token: &str,
+        ) -> laravel::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn request() -> laravel::http::Request {
+        laravel::http::Request::from_http(laravel::axum::http::Request::new(
+            laravel::axum::body::Body::empty(),
+        ))
+    }
+
+    async fn as_found_with_an_app() -> laravel::Result<(AsFound, String)> {
+        let id = test_support::fresh_id();
+        let app = app_for(&Owner(id), true).await?;
+        let password = laravel::hash::make("correct horse battery staple").await?;
+
+        Ok((
+            AsFound {
+                id,
+                password: Some(password),
+            },
+            app,
+        ))
+    }
+
+    // Another session removed the password after this request found the
+    // user: the app is all that signs in, so it stays.
+    #[laravel::test(app = configured)]
+    async fn removing_counts_the_password_as_it_is_now_not_as_the_request_found_it(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let config = KeyringConfig::default();
+        let (user, totp) = as_found_with_an_app().await?;
+
+        let refused = remove(
+            &Now { gone: None },
+            &user,
+            &totp,
+            None,
+            false,
+            &request(),
+            &config,
+        )
+        .await
+        .expect_err("the removal was refused");
+
+        let Refused::Error(error) = refused else {
+            panic!("refused for another reason");
+        };
+        let errors = error.downcast_ref::<InvalidInput>().expect("invalid input");
+        assert_eq!(errors.errors()["authenticator"], [LAST_FACTOR]);
+        assert!(owned(&user, &totp, &config).await?.is_some());
+
+        Ok(())
+    }
+
+    #[laravel::test(app = configured)]
+    async fn removing_for_a_user_gone_since_the_request_found_them_is_unauthenticated(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let config = KeyringConfig::default();
+        let (user, totp) = as_found_with_an_app().await?;
+        let now = Now {
+            gone: Some(user.id),
+        };
+
+        let refused = remove(&now, &user, &totp, None, false, &request(), &config)
+            .await
+            .expect_err("the removal was refused");
+
+        let Refused::Error(error) = refused else {
+            panic!("refused for another reason");
+        };
+        assert_eq!(error.status(), 401);
+        assert!(owned(&user, &totp, &config).await?.is_some());
 
         Ok(())
     }

@@ -450,7 +450,15 @@ class AuthenticatorChanges
             && $this->leavesNoSecondFactor($this->keyring->for($user), $owned)
             && $this->ensurePasswordStandsAlone($user, $password);
 
-        [$authenticator, $removed, $frozen] = RowLock::hold($user, function () use ($user, $id, $ignoreFreeze, $passwordChecked) {
+        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $passwordChecked) {
+            if (! $stored instanceof Authenticatable) {
+                throw new AuthenticationException;
+            }
+
+            // The user as stored, under the lock: a password set or removed
+            // since the request loaded them is the one that counts.
+            $user->setRawAttributes($stored->getAttributes(), sync: true);
+
             $authenticator = $this->owned($user, $id);
 
             if ($authenticator === null) {

@@ -847,6 +847,31 @@ func TestTheOnlyWayToSignInIsKept(t *testing.T) {
 	}
 }
 
+func TestRemovingOneAsksThePolicyAboutTheUserAsTheLockFindsThem(t *testing.T) {
+	k := quick(managingAuthenticators, func(cfg *keyring.Config) { cfg.Limits.Forms = 0 }).Require(func(_ context.Context, u *user, _ keyring.Attempt) keyring.Requirement {
+		if u.Name == "Locked" {
+			return keyring.AAL2.Requirement()
+		}
+
+		return keyring.AAL2.Requirement().IfEnrolled()
+	})
+	client := managingUnder(t, k, nil)
+	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 30)
+	b := withApp(t, client, app)
+	// The user's policy changes after the request loaded them, as the lock
+	// is held: the password alone no longer meets it.
+	keyring.OnRemovingForTest(t.Cleanup, func(ctx context.Context) {
+		if _, err := db.Table("users").Where("id", "=", id).Update(ctx, db.Values{"name": "Locked"}); err != nil {
+			t.Error(err)
+		}
+	})
+
+	assertErrorOn(t, b.DeleteJSON("/user/authenticators/"+app, map[string]any{"password": password}), "authenticator",
+		"You need to keep at least one way to sign in that meets your account's security requirements.")
+	rowOf2(t, client, app)
+}
+
 func TestAnUnconfirmedOneIsTheUsersToRename(t *testing.T) {
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")

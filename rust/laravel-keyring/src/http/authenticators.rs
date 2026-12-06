@@ -706,7 +706,7 @@ where
     let others = sign_out_others(&input);
     let owned_before = others && changes::owned(&user, &id, &config).await?.is_some();
 
-    match changes::remove(&user, &id, password, proved, &request, &config).await {
+    match changes::remove(&*users, &user, &id, password, proved, &request, &config).await {
         Ok(_) => {
             after_change(&*users, &user, &session, &request, &config, None, others).await?;
 

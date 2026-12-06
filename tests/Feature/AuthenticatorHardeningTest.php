@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\ValidationException;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\FreezeSkips;
 use Keyring\Enrollment\EnrollmentStore;
@@ -17,6 +19,27 @@ use Keyring\Tests\Fixtures\User;
 
 beforeEach(function () {
     $this->user = taylor();
+});
+
+it('removes one with the user as stored, so a password gone since the request loaded them isn\'t counted', function () {
+    $passkey = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+    $loaded = $this->user->fresh();
+    // Another session removed the password meanwhile.
+    $this->user->forceFill(['password' => null])->saveQuietly();
+
+    expect(fn () => app(AuthenticatorChanges::class)->remove($loaded, $passkey->id))
+        ->toThrow(fn (ValidationException $e) => expect($e->errors())->toHaveKey('authenticator'));
+
+    expect($passkey->fresh())->not->toBeNull()
+        ->and($loaded->password)->toBeNull();
+});
+
+it('refuses a removal for a user who is gone', function () {
+    $passkey = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create();
+    $loaded = $this->user->fresh();
+    User::query()->whereKey($this->user->getKey())->delete();
+
+    expect(fn () => app(AuthenticatorChanges::class)->remove($loaded, $passkey->id))->toThrow(AuthenticationException::class);
 });
 
 it('refuses removals that would leave the account below its policy once recovery codes go too', function () {
