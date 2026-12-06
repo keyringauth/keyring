@@ -2,6 +2,7 @@ package keyring
 
 import (
 	"context"
+	"crypto/hmac"
 	"errors"
 	"net/http"
 	"regexp"
@@ -19,7 +20,9 @@ import (
 // BearerTokens: the session cookie, carried in a header by a client that
 // can't keep cookies, such as a frontend on another site or a mobile app.
 //
-// A token is the session's ID, encrypted with the application's key, so it
+// A token is the session's ID, signed with a key derived from the
+// application's (the keyed hash's "bearer-tokens" purpose) and encrypted
+// with it, so it
 // names the same session a cookie would, and everything Keyring does with
 // sessions works on it as it is: the registry record, rotating the ID,
 // signing out, the replaced IDs and the session lock. The server keeps
@@ -39,9 +42,9 @@ const (
 	bearerAsk = "Keyring-Session"
 	// bearerHeader is the response header a new token comes back in.
 	bearerHeader = "Keyring-Session-Token"
-	// bearerPrefix is what every token's plaintext starts with, so nothing
-	// else Keyring or the application encrypts is taken for one.
-	bearerPrefix = "keyring-bearer|"
+	// bearerPurpose is the keyed hash's purpose a token's ID is signed
+	// for, as the PHP package's KeyedHash::BEARER_TOKENS.
+	bearerPurpose = "bearer-tokens"
 )
 
 // bearerToken is the PHP package's pattern for the Authorization header.
@@ -78,24 +81,39 @@ func wantsBearer(r *web.Request, token string) bool {
 	return token != "" || strings.EqualFold(r.Header.Get(bearerAsk), "bearer")
 }
 
-// issueBearer is the token for a session ID.
-func issueBearer(encrypter *crypt.Encrypter, id string) string {
-	return encrypter.EncryptString(bearerPrefix + id)
+// issueBearer is the token for a session ID: "<mac>|<id>", encrypted,
+// where mac is the ID's keyed hash under the current key.
+func issueBearer(encrypter *crypt.Encrypter, id string) (string, error) {
+	mac, err := keyedHash(encrypter.Keys()[0], bearerPurpose, id)
+	if err != nil {
+		return "", err
+	}
+
+	return encrypter.EncryptString(mac + "|" + id), nil
 }
 
 // sessionIDOfToken is the session ID a token names, or "" for one that
-// isn't the application's, under its key or a previous one.
+// isn't the application's, under its key or a previous one. The ID is
+// signed with a key of its own, so a value the application encrypts for
+// anyone who asks, such as one put in a form, is never a token, and can't
+// fix a browser to a session ID of someone else's choosing.
 func sessionIDOfToken(encrypter *crypt.Encrypter, token string) string {
 	plain, err := encrypter.DecryptString(token)
 	if err != nil {
 		return ""
 	}
-	id, ok := strings.CutPrefix(plain, bearerPrefix)
-	if !ok || !session.ValidID(id) {
+	mac, id, _ := strings.Cut(plain, "|")
+	if !session.ValidID(id) {
 		return ""
 	}
+	for _, key := range encrypter.Keys() {
+		expected, err := keyedHash(key, bearerPurpose, id)
+		if err == nil && hmac.Equal([]byte(mac), []byte(expected)) {
+			return id
+		}
+	}
 
-	return id
+	return ""
 }
 
 // bearerSessions puts the session a token names where StartSession looks
@@ -151,7 +169,11 @@ func (b bearerSessions) Handle(r *web.Request, next web.Next) *web.Response {
 	saved := savedSessionID(res, name)
 	takeOffCookies(res, cookies)
 	if saved != "" && saved != sent {
-		res.WithHeader(bearerHeader, issueBearer(encrypter, saved)).WithHeader("Cache-Control", "no-store, private")
+		issued, err := issueBearer(encrypter, saved)
+		if err != nil {
+			return web.Fail(err)
+		}
+		res.WithHeader(bearerHeader, issued).WithHeader("Cache-Control", "no-store, private")
 	}
 
 	return res

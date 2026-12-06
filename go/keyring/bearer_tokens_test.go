@@ -1,11 +1,16 @@
 package keyring_test
 
 import (
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
@@ -151,13 +156,20 @@ func TestBearerTokenThatIsntOneStartsAFreshSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	key := encrypter.Keys()[0]
 	for name, token := range map[string]string{
-		"garbage":             "not-a-token",
-		"the ID unencrypted":  id,
-		"without the prefix":  encrypter.EncryptString(id),
-		"not a session ID":    encrypter.EncryptString("keyring-bearer|../../etc/passwd"),
-		"tampered with":       signedIn.token[:len(signedIn.token)-4] + "AAA=",
-		"another encrypter's": another.EncryptString("keyring-bearer|" + id),
+		"garbage":            "not-a-token",
+		"the ID unencrypted": id,
+		"the ID encrypted":   encrypter.EncryptString(id),
+		// What the application encrypts for anyone who asks, shaped as an
+		// earlier token was, mustn't fix a client to a chosen session.
+		"an app-encrypted keyring-bearer|<id>":   encrypter.EncryptString("keyring-bearer|" + id),
+		"a mac for another purpose":              encrypter.EncryptString(keyedHashOf(t, key, "session-handles", id) + "|" + id),
+		"a mac under another key":                encrypter.EncryptString(keyedHashOf(t, another.Keys()[0], "bearer-tokens", id) + "|" + id),
+		"a mac for another ID":                   encrypter.EncryptString(keyedHashOf(t, key, "bearer-tokens", session.NewID()) + "|" + id),
+		"a signed value that isn't a session ID": encrypter.EncryptString(keyedHashOf(t, key, "bearer-tokens", "../../etc/passwd") + "|../../etc/passwd"),
+		"tampered with":                          signedIn.token[:len(signedIn.token)-4] + "AAA=",
+		"another encrypter's":                    mustIssue(t, another, id),
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := &bearerClient{t: t, client: browser(client, "App"), token: token}
@@ -168,6 +180,85 @@ func TestBearerTokenThatIsntOneStartsAFreshSession(t *testing.T) {
 			assertNoSessionCookies(t, client, res)
 		})
 	}
+}
+
+// keyedHashOf is the module's keyed hash: HMAC-SHA256 in hex, keyed with
+// HKDF-SHA256 of key for the purpose, as the PHP package's KeyedHash.
+func keyedHashOf(t testing.TB, key []byte, purpose, value string) string {
+	t.Helper()
+
+	derived, err := hkdf.Key(sha256.New, key, nil, "keyring:"+purpose, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, derived)
+	mac.Write([]byte(value))
+
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// mustIssue is the token encrypter would issue for id.
+func mustIssue(t testing.TB, encrypter *crypt.Encrypter, id string) string {
+	t.Helper()
+
+	token, err := keyring.IssueBearerForTest(encrypter, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return token
+}
+
+func TestBearerTokenIsTheSignedIDAndKeepsWorkingAfterTheKeyRotates(t *testing.T) {
+	old := crypt.GenerateKey(crypt.AES256CBC)
+	before, err := crypt.New(old, crypt.AES256CBC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.NewID()
+	token := mustIssue(t, before, id)
+
+	plain, err := before.DecryptString(token)
+	if err != nil || plain != keyedHashOf(t, before.Keys()[0], "bearer-tokens", id)+"|"+id {
+		t.Errorf("the token is %q, want <mac>|<id>", plain)
+	}
+
+	rotated, err := crypt.New(crypt.GenerateKey(crypt.AES256CBC), crypt.AES256CBC, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keyring.BearerSessionIDForTest(rotated, token); got != id {
+		t.Errorf("after the key rotated, the token names %q, want %q", got, id)
+	}
+
+	dropped, err := crypt.New(crypt.GenerateKey(crypt.AES256CBC), crypt.AES256CBC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keyring.BearerSessionIDForTest(dropped, token); got != "" {
+		t.Errorf("once the old key is gone, the token still names %q", got)
+	}
+}
+
+func TestBearerRequestIsntSignedInByRememberMeCookies(t *testing.T) {
+	client := newApp(t, bearing())
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser")
+	res := b.PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": password, "remember": true})
+	res.AssertOK()
+
+	// Only the "remember me" pair, which signs a cookie request back in.
+	remembered := browser(client, "Browser")
+	for _, name := range []string{"remember_web", "remembered_session"} {
+		set := res.Cookie(name)
+		if set == nil {
+			t.Fatalf("the sign in set no %s cookie", name)
+		}
+		remembered.SetCookie(set.Name, cookie.Encrypt(encrypterOf(t, client), set.Name, set.Value))
+	}
+
+	(&bearerClient{t: t, client: remembered}).get("/user/sessions").AssertStatus(401)
+	remembered.GetJSON("/user/sessions").AssertOK()
 }
 
 func TestBearerTokenWinsOverTheSessionCookie(t *testing.T) {

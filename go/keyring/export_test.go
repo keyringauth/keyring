@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.laravel.com/cache"
+	"go.laravel.com/crypt"
 	"go.laravel.com/web"
 )
 
@@ -453,4 +454,14 @@ func SaveDetourForTest[U any](r *web.Request, user *U, url string) {
 // many ended.
 func RevokeOthersForTest[U any](ctx context.Context, user *U, except string) (int, error) {
 	return revokeOthers(ctx, accountOf(From[U](ctx).config, user), except, reasonRevoked, unixNow(ctx))
+}
+
+// IssueBearerForTest is the bearer token for a session ID.
+func IssueBearerForTest(encrypter *crypt.Encrypter, id string) (string, error) {
+	return issueBearer(encrypter, id)
+}
+
+// BearerSessionIDForTest is the session ID a bearer token names, or "".
+func BearerSessionIDForTest(encrypter *crypt.Encrypter, token string) string {
+	return sessionIDOfToken(encrypter, token)
 }

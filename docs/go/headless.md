@@ -175,7 +175,7 @@ The client's first request sends `Keyring-Session: bearer`. The answer carries t
 Authorization: Bearer <token>
 ```
 
-Keep the newest token you're given. A new one comes back whenever the session gets a new ID: on signing in, stepping up, signing out, changing the password and every other change that moves the session. A request that doesn't change it gets no header. A token that doesn't decrypt starts a fresh guest session and is answered with a new token.
+Keep the newest token you're given. A new one comes back whenever the session gets a new ID: on signing in, stepping up, signing out, changing the password and every other change that moves the session. A request that doesn't change it gets no header. A token that isn't one of your app's starts a fresh guest session and is answered with a new token.
 
 Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token. The device cookie still works for a client that keeps cookies.
 

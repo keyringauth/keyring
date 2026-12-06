@@ -97,7 +97,7 @@ As in the PHP package, with these differences, each down to Laravel for Go:
 
 Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout` gives the user a new one, and not while impersonating them.
 
-[Bearer tokens](headless.md#bearer-tokens) (`Features.BearerTokens`, off) are the session ID encrypted with `APP_KEY`, so they hold nothing the server doesn't already keep, and a session ID from the store makes no token without the key. They're read from the `Authorization` header alone, never the query string, body or a cookie, and never logged. A bearer request ignores the request's session cookies and skips the CSRF check: it proved the session with its token, and a browser can't add `Authorization` or `Keyring-Session` to another site's request without a CORS preflight. A token that doesn't decrypt starts a fresh session, never an error. Each new session ID gives a new token, with `Cache-Control: no-store, private`.
+[Bearer tokens](headless.md#bearer-tokens) (`Features.BearerTokens`, off) are the session ID, signed with a key derived from `APP_KEY` for tokens alone and then encrypted with it, so they hold nothing the server doesn't already keep, and a session ID from the store makes no token without the key. A value your app encrypts for anyone who asks is never taken for a token, so nobody can mint one for a session ID they chose. A token keeps working while its key is in `APP_PREVIOUS_KEYS`. They're read from the `Authorization` header alone, never the query string, body or a cookie, and never logged. A bearer request ignores the request's session cookies and skips the CSRF check: it proved the session with its token, and a browser can't add `Authorization` or `Keyring-Session` to another site's request without a CORS preflight. A token that doesn't decrypt or isn't signed starts a fresh session, never an error. Each new session ID gives a new token, with `Cache-Control: no-store, private`.
 
 ### Account Changes
 
@@ -207,7 +207,7 @@ The Go port adds no cipher or hash of its own. Everything belongs to Laravel for
 
 | Key | Used For |
 |---|---|
-| `APP_KEY` (and `APP_PREVIOUS_KEYS`) | Encrypting pending logins, authenticators' secrets, flashed results, Keyring's cookies and bearer tokens, as Laravel encrypts them. Keys derived from it (HKDF) for recovery codes, sent codes, session handles, reserved addresses and passkey user handles. Signing verification and "this wasn't me" links, as Laravel signs them. |
+| `APP_KEY` (and `APP_PREVIOUS_KEYS`) | Encrypting pending logins, authenticators' secrets, flashed results, Keyring's cookies and bearer tokens, as Laravel encrypts them. Keys derived from it (HKDF) for recovery codes, sent codes, session handles, bearer tokens, reserved addresses and passkey user handles. Signing verification and "this wasn't me" links, as Laravel signs them. |
 
 Use the PHP side's `APP_KEY` when the two share a database.
 
