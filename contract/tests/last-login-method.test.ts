@@ -40,7 +40,10 @@ describe('remembering the method', () => {
 
     expect(answer.set[COOKIE]).toMatchObject({ value: 'password', httpOnly: false, sameSite: 'lax' })
     const header = answer.headers.getSetCookie().find(cookie => cookie.startsWith(`${COOKIE}=`))
-    expect(header?.toLowerCase()).toContain(`max-age=${30 * 24 * 60 * 60}`)
+    // The server may round the lifetime down a second as it crosses one, so allow either.
+    const maxAge = Number(header?.toLowerCase().match(/max-age=(\d+)/)?.[1])
+    expect(maxAge).toBeGreaterThanOrEqual(30 * 24 * 60 * 60 - 1)
+    expect(maxAge).toBeLessThanOrEqual(30 * 24 * 60 * 60)
   })
 
   test('nothing is set until the second factor is proved, then it names the first', async () => {
