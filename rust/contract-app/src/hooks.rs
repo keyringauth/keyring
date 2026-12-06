@@ -93,14 +93,24 @@ struct Rename {
 /// the PHP app's hook renames them.
 async fn rename(request: Request) -> laravel::Result<Response> {
     let input: Rename = request.parse()?;
-    let name = match input.name {
-        Some(name) if !name.is_empty() && name.chars().count() <= 255 => name,
-        _ => {
-            return Err(InvalidInput::new()
-                .with("name", "The name field is required.")
-                .into());
-        }
-    };
+    // Both fields are checked before the address is looked up, as the PHP
+    // and Go apps check them.
+    let mut errors = InvalidInput::new();
+    if input.email.as_deref().is_none_or(str::is_empty) {
+        errors.add("email", "The email field is required.");
+    }
+    let name = input.name.unwrap_or_default();
+    if name.is_empty() {
+        errors.add("name", "The name field is required.");
+    } else if name.chars().count() > 255 {
+        errors.add(
+            "name",
+            "The name field must not be greater than 255 characters.",
+        );
+    }
+    if !errors.is_empty() {
+        return Err(errors.into());
+    }
     let id = match owner(&request).await? {
         Ok(id) => id,
         Err(missing) => return Ok(missing),

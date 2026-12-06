@@ -1,6 +1,7 @@
 package hooks_test
 
 import (
+	"strings"
 	"testing"
 
 	"go.laravel.com/db"
@@ -34,4 +35,8 @@ func TestTheNameHookChecksItsFields(t *testing.T) {
 
 	client.PostJSON("/_keyring-test/name", map[string]any{"email": "taylor@example.test"}).AssertUnprocessable()
 	client.PostJSON("/_keyring-test/name", map[string]any{"name": "Someone"}).AssertUnprocessable()
+	client.PostJSON("/_keyring-test/name", map[string]any{"email": "taylor@example.test", "name": strings.Repeat("a", 256)}).AssertUnprocessable()
+	// The fields before the address: no name for nobody's address is a 422,
+	// as in the PHP and Rust apps, not a 404.
+	client.PostJSON("/_keyring-test/name", map[string]any{"email": "nobody@example.test"}).AssertUnprocessable()
 }

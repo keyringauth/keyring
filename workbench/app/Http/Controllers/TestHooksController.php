@@ -264,8 +264,12 @@ class TestHooksController
      */
     public function name(Request $request): JsonResponse
     {
+        // Both fields first, then the address, as the Rust and Go apps check them.
+        $name = $request->validate([
+            'email' => ['required', 'string'],
+            'name' => ['required', 'string', 'max:255'],
+        ])['name'];
         $user = $this->owner($request);
-        $name = $request->validate(['name' => ['required', 'string', 'max:255']])['name'];
 
         $user->forceFill(['name' => $name])->save();
 
