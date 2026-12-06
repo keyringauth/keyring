@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
+	"go.laravel.com/str"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
@@ -326,6 +328,128 @@ func TestANewAccountSignsUpWhileEmailedCodesSignIn(t *testing.T) {
 			signUpAt(t, p, browser(client, "Browser 2"), account{subject: "taylor", email: "taylor@example.test"}, "").AssertOK().
 				AssertJSONPath("status", "authenticated")
 		})
+	}
+}
+
+func TestLinkNewAccountStillRefusesAUserWhoIsntNewWhileEmailedCodesSignIn(t *testing.T) {
+	// The emailed code doesn't count, but everything else does. A user who
+	// signed in before isn't new either, even with nothing else stored.
+	for name, configure := range map[string]func(cfg *keyring.Config){
+		"beside a password": signingInByEmailToo,
+		"without passwords": passwordsOff,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, _ := signUpApp(t, configure)
+			k := keyring.From[user](client.Context())
+			refused := func(what string, u *user, subject string) {
+				t.Helper()
+				identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: subject}
+				if _, err := k.LinkNewAccount(client.Context(), u, identity); err == nil || !strings.Contains(err.Error(), "no sign-in method") {
+					t.Errorf("linking %s answered %v", what, err)
+				}
+			}
+
+			withTotp := newUserWithoutPassword(t, client, "totp@example.test")
+			addTotp(t, client, withTotp.ID, 0)
+			refused("a user with an authenticator app", withTotp, "totp")
+
+			withPasskey := newUserWithoutPassword(t, client, "passkey@example.test")
+			storeAuthenticator(t, client, withPasskey.ID, "passkey")
+			refused("a user with a passkey", withPasskey, "passkey")
+
+			withSession := newUserWithoutPassword(t, client, "session@example.test")
+			now := date.Now(client.Context()).Unix()
+			if err := db.Table("keyring_sessions").Insert(client.Context(), db.Values{
+				"id": strings.ToLower(str.ULID()), "user_id": strconv.FormatInt(withSession.ID, 10), "user_type": k.Config().SessionUserType,
+				"guard": "web", "authenticated_at": now, "last_activity_at": now, "expires_at": now + 3600, "revoked_at": now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			refused("a user with a session record, ended or not", withSession, "session")
+
+			withDevice := newUserWithoutPassword(t, client, "device@example.test")
+			at := date.Now(client.Context()).UTC().Truncate(time.Second)
+			if err := db.Table("keyring_devices").Insert(client.Context(), db.Values{
+				"id": strings.ToLower(str.ULID()), "authenticatable_type": k.Config().AuthenticatableType, "authenticatable_id": withDevice.ID,
+				"token_hash": strings.Repeat("a", 64), "first_seen_at": at, "last_seen_at": at, "created_at": at, "updated_at": at,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			refused("a user with a device", withDevice, "device")
+
+			if rows := ssoRows(t, client); len(rows) != 0 {
+				t.Errorf("%d links, want none", len(rows))
+			}
+		})
+	}
+}
+
+func TestAStoredEmailCodeDoesntStopTheLinkWhileCodesSignIn(t *testing.T) {
+	// Saved while codes were a step after the password. While they sign
+	// in, Keyring leaves it aside.
+	client, _ := signUpApp(t, passwordsOff)
+	k := keyring.From[user](client.Context())
+	newcomer := newUserWithoutPassword(t, client, "taylor@example.test")
+	storeAuthenticator(t, client, newcomer.ID, "email-code")
+
+	identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: "taylor"}
+	if _, err := k.LinkNewAccount(client.Context(), newcomer, identity); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLinkNewAccountReadsThePasswordAsStoredNow(t *testing.T) {
+	client, _ := signUpApp(t, signingInByEmailToo)
+	k := keyring.From[user](client.Context())
+
+	// Loaded before a password was saved: the stored one counts.
+	loaded := newUserWithoutPassword(t, client, "taylor@example.test")
+	hashed, err := hash.Make(client.Context(), password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Table("users").Where("id", "=", loaded.ID).Update(client.Context(), db.Values{"password": hashed}); err != nil {
+		t.Fatal(err)
+	}
+	identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: "taylor"}
+	if _, err := k.LinkNewAccount(client.Context(), loaded, identity); err == nil || !strings.Contains(err.Error(), "no sign-in method") {
+		t.Errorf("linking a user whose password was saved since they were loaded answered %v", err)
+	}
+}
+
+func TestLinkNewAccountRefusesAUserWhoSignedInBefore(t *testing.T) {
+	// Signed in with a password, which then went: nothing is stored, but
+	// the session record is.
+	client, _ := signUpApp(t, signingInByEmailToo)
+	k := keyring.From[user](client.Context())
+	id := createUser(t, client, "taylor@example.test")
+	signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertOK()
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
+		t.Fatal(err)
+	}
+	found, err := db.Table("users").Where("id", "=", id).First[user](client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: "taylor"}
+	if _, err := k.LinkNewAccount(client.Context(), &found, identity); err == nil || !strings.Contains(err.Error(), "no sign-in method") {
+		t.Errorf("linking a user who signed in before answered %v", err)
+	}
+}
+
+// storeAuthenticator gives the user a confirmed authenticator of the
+// factor, added now.
+func storeAuthenticator(t testing.TB, client *laraveltest.Client, id int64, factor string) {
+	t.Helper()
+
+	at := date.Now(client.Context()).UTC().Truncate(time.Second)
+	if err := db.Table("keyring_authenticators").Insert(client.Context(), db.Values{
+		"id": strings.ToLower(str.ULID()), "authenticatable_type": keyring.From[user](client.Context()).Config().AuthenticatableType, "authenticatable_id": id,
+		"factor": factor, "name": factor, "secret": "encrypted", "meta": `{}`, "credential_id": strings.ToLower(str.ULID()),
+		"confirmed_at": at, "created_at": at, "updated_at": at,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
