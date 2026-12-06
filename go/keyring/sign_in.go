@@ -244,16 +244,19 @@ func (k *Keyring[U]) LinkedSSO(ctx context.Context, identity *Identity) (string,
 // and the freeze. What protects existing accounts is your check that the
 // address isn't taken, before you create the user. Under the lock on the
 // user, it refuses:
-//   - a user with a password, read from their stored row;
+//   - a user with a password stored on their row, even one
+//     AllowPasswordsWhen turns off now;
 //   - a user with any stored authenticator;
-//   - a user with a session record or a device, ended or not;
+//   - a user with a session record or a device, ended or not, under any
+//     connection:table for the users' table;
 //   - an account at the provider someone already linked;
 //   - a nil identity.
 //
 // The session and device check is only a backstop. Both are pruned in
 // time, so a user who hasn't signed in for a while may have neither. The
 // emailed code every user has while codes sign in ([EmailCodesAsSignIn])
-// doesn't count, as nobody adds it.
+// doesn't count, as nobody adds it. Nor does a stored email-code row, which
+// is set aside then.
 //
 // Nothing is dispatched, AuthenticatorAdded included, as the PHP package's
 // example creates the row. The account is new, so there's nobody to tell.
@@ -275,7 +278,8 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 	var id string
 	err = changing(ctx, owner, func(ctx context.Context) error {
 		// The user as stored now, under the lock: a password set since the
-		// caller loaded them counts.
+		// caller loaded them counts, even one AllowPasswordsWhen turns off
+		// now.
 		stored, err := k.findUser(ctx, owner.id)
 		if err != nil {
 			return err
@@ -290,7 +294,7 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 		// The emailed code every user signs in with while codes sign in
 		// isn't one they added, and a new account always has it.
 		held = slices.DeleteFunc(held, func(a authenticator) bool { return a.virtual && a.Factor == "email-code" })
-		if len(held) > 0 {
+		if len(held) > 0 || passwordOf(stored) != "" {
 			return errNotNewAccount
 		}
 		// A user who signed in before isn't new, whatever they hold.
@@ -322,13 +326,20 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 var errNotNewAccount = errors.New("keyring: LinkNewAccount only links a provider's account to a user with no sign-in method yet; link it from the user's settings instead")
 
 // hasSignedIn reports whether the owner has a session record or a device,
-// ended or not. A new account has neither. Both are pruned in time, so a
-// user who hasn't signed in for a while may have neither too.
+// ended or not. A record counts under any connection:table for the same
+// table, as ensureOneUserType reads them, since the PHP side may write
+// another. A new account has neither. Both are pruned in time, so a user
+// who hasn't signed in for a while may have neither too.
 func hasSignedIn(ctx context.Context, owner account) (bool, error) {
-	sessions, err := db.SelectOne[int64](ctx, `select count(*) from keyring_sessions where user_type = ? and user_id = ?`,
-		owner.sessionKind, owner.sessionUserID())
-	if err != nil || sessions > 0 {
-		return sessions > 0, err
+	types, err := db.Table("keyring_sessions").Where("user_id", "=", owner.sessionUserID()).Pluck[string](ctx, "user_type")
+	if err != nil {
+		return false, err
+	}
+	table := tableOf(owner.sessionKind)
+	for _, stored := range types {
+		if tableOf(stored) == table {
+			return true, nil
+		}
 	}
 	devices, err := db.SelectOne[int64](ctx, `select count(*) from keyring_devices where authenticatable_type = ? and authenticatable_id = ?`,
 		owner.kind, owner.id)

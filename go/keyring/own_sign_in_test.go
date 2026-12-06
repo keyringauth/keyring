@@ -1,6 +1,7 @@
 package keyring_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/url"
@@ -414,6 +415,45 @@ func TestLinkNewAccountReadsThePasswordAsStoredNow(t *testing.T) {
 	identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: "taylor"}
 	if _, err := k.LinkNewAccount(client.Context(), loaded, identity); err == nil || !strings.Contains(err.Error(), "no sign-in method") {
 		t.Errorf("linking a user whose password was saved since they were loaded answered %v", err)
+	}
+}
+
+func TestLinkNewAccountCountsAPasswordTheAppTurnsOff(t *testing.T) {
+	// Saying yes again would bring it back, so it still counts.
+	k := quick(ssoOn, signingInByEmailToo).AllowPasswordsWhen(func(_ context.Context, u *user) bool {
+		return u.Email != "keyless@example.test"
+	})
+	client := newApp(t, k, webRoutes(signingUp))
+	id := createUser(t, client, "keyless@example.test")
+	found, err := db.Table("users").Where("id", "=", id).First[user](client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: "keyless"}
+	if _, err := keyring.From[user](client.Context()).LinkNewAccount(client.Context(), &found, identity); err == nil || !strings.Contains(err.Error(), "no sign-in method") {
+		t.Errorf("linking a user with a password the app turns off answered %v", err)
+	}
+}
+
+func TestLinkNewAccountCountsASessionUnderAnotherConnectionsName(t *testing.T) {
+	// The PHP side may write the same table under another connection's
+	// name, as ensureOneUserType allows for.
+	client, _ := signUpApp(t, signingInByEmailToo)
+	k := keyring.From[user](client.Context())
+	newcomer := newUserWithoutPassword(t, client, "elsewhere@example.test")
+	kind := k.Config().SessionUserType
+	now := date.Now(client.Context()).Unix()
+	if err := db.Table("keyring_sessions").Insert(client.Context(), db.Values{
+		"id": strings.ToLower(str.ULID()), "user_id": strconv.FormatInt(newcomer.ID, 10), "user_type": "elsewhere:" + kind[strings.LastIndex(kind, ":")+1:],
+		"guard": "web", "authenticated_at": now, "last_activity_at": now, "expires_at": now + 3600, "revoked_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: "elsewhere"}
+	if _, err := k.LinkNewAccount(client.Context(), newcomer, identity); err == nil || !strings.Contains(err.Error(), "no sign-in method") {
+		t.Errorf("linking a user with a session under another connection's name answered %v", err)
 	}
 }
 
