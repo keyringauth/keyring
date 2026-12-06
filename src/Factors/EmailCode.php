@@ -207,10 +207,14 @@ class EmailCode extends CodeFactor implements PrimaryFactor
         }
 
         // The code went to the address, so it's proven, as a reset proves
-        // it, while the address is still the one it went to. Otherwise the
-        // guess counts, as one at a sign-in the account can't use does, and
-        // the sign-in carries on as after a wrong code.
-        if (! $this->claimAddress($authenticator->user())) {
+        // it, while the address is still the one it went to. That's judged
+        // by the credentials kept when it was sent, not by the user loaded
+        // since. Otherwise the guess counts, as one at a sign-in the account
+        // can't use does, and the sign-in carries on as after a wrong code.
+        $signIn = app(EmailSignIns::class)->current();
+        $sentTo = $signIn !== null && hash_equals($signIn['id'], $pending) ? $signIn['credentials'] : null;
+
+        if (! $this->claimAddress($authenticator->user(), $sentTo)) {
             $this->guessedFor($pending);
 
             return null;
@@ -223,8 +227,9 @@ class EmailCode extends CodeFactor implements PrimaryFactor
 
     /**
      * Whether the code just typed still signs the user in: true while their
-     * address, and their password, are the ones they had when it was sent,
-     * which identify() found them with. An address changed since, by a
+     * address, and their password, are the ones they had when it was sent
+     * ($sentTo, the credentials the sign-in kept then, or null when it kept
+     * none, which refuses it). An address changed since, by a
      * confirmed email change say, went to someone else, so the code proves
      * nothing about it now. Likewise for an account deleted, or soft
      * deleted, since.
@@ -246,12 +251,12 @@ class EmailCode extends CodeFactor implements PrimaryFactor
      * after the change's own: before, once the account has been checked
      * again, and after, for one asked for in between.
      */
-    protected function claimAddress(Authenticatable&Model $user): bool
+    protected function claimAddress(Authenticatable&Model $user, #[\SensitiveParameter] ?string $sentTo): bool
     {
         $sessions = app(Sessions::class);
         $emailChanges = app(EmailChanges::class);
-        $sentTo = AttemptStore::credentialsOf($user);
-        $stillSentTo = fn (?Model $fresh): bool => $fresh instanceof Authenticatable
+        $stillSentTo = fn (?Model $fresh): bool => $sentTo !== null
+            && $fresh instanceof Authenticatable
             && (! method_exists($fresh, 'trashed') || ! $fresh->trashed())
             && hash_equals($sentTo, AttemptStore::credentialsOf($fresh));
         $unverified = fn (?Model $fresh): bool => $fresh instanceof MustVerifyEmail && ! $fresh->hasVerifiedEmail();

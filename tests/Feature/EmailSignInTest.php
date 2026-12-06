@@ -319,6 +319,26 @@ describe('signing in with an emailed code', function () {
         'unverified, from the link' => [false, 'keyring.login.link.store'],
     ]);
 
+    // The check uses the credentials the sign-in kept when the code was
+    // sent, so a gate that reloads the user can't make the new address
+    // look like the one the code went to.
+    it('refuses the code when the address changes and the gate reloads the user', function () {
+        askForCode();
+        $code = emailedSignIn($this->user)['code'];
+
+        Keyring::allowSignInWhen(function (User $user) {
+            DB::table('users')->where('id', $user->id)->update(['email' => 'theirs@example.com']);
+            $user->refresh();
+
+            return true;
+        });
+
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
+
+        $this->assertGuest();
+        expect(app(SessionRegistry::class)->forUser($this->user))->toBeEmpty();
+    });
+
     it('leaves an email change waiting alone when the address moved before the code was typed', function () {
         $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
         askForCode();
@@ -528,6 +548,7 @@ describe('signing in with an emailed code', function () {
     it('refuses the code, and leaves the account unverified, when a way in is stored after the account was looked up', function () {
         $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
         askForCode();
+        $pending = app(EmailSignIns::class)->current()['id'];
         $code = emailedSignIn($this->user)['code'];
 
         // Whoever registered the address saves a passkey from their own
@@ -544,7 +565,11 @@ describe('signing in with an emailed code', function () {
         $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
 
         $this->assertGuest();
-        expect($this->user->fresh()->hasVerifiedEmail())->toBeFalse();
+        expect($this->user->fresh()->hasVerifiedEmail())->toBeFalse()
+            ->and(Keyring::factor('email-code')->guessesFor($pending))->toBe(1);
+
+        // The sign-in carries on, as after a wrong code.
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertJsonPath('reason', 'invalid_credentials');
     });
 
     it('signs in, without verifying again, an account whose address was verified after it was looked up', function () {
