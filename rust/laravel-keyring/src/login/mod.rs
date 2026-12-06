@@ -421,8 +421,11 @@ where
             // the same password, not a change, so a mark on the account
             // follows it ([`unsettled::rehashed`](crate::passwords::unsettled::rehashed)).
             let hash = |user: &P::User| user.auth_password().map(|hash| hash.as_str().to_owned());
+            // Only when what was typed is the password `from` is the hash of:
+            // a late write that landed meanwhile is a change, not a rehash.
             if let (Some(found), Some(account), Some(to)) = (&identified, &account, hash(&user))
                 && let Some(from) = hash(found).filter(|from| *from != to)
+                && laravel::hash::check(credentials.password.as_str(), &from).await
                 && let Err(error) = crate::passwords::unsettled::rehashed(account, &from, &to).await
             {
                 laravel::report(error);

@@ -326,7 +326,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				// One that went through settles a reset or change stopped
 				// before it (settledBy).
 				if wrote == nil {
-					if err := k.settledBy(ctx, owner, passwordOf(after)); err != nil {
+					if err := k.settledBy(ctx, owner, passwordOf(after), viaReset); err != nil {
 						laravel.Report(ctx, err)
 					}
 				}
