@@ -8,7 +8,7 @@
     - [Email Codes](#email-codes)
         - [Signing In From the Email](#signing-in-from-the-email)
         - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
-        - [Signing In With Email Alone](#signing-in-with-email-alone)
+        - [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
     - [Recovery Codes](#recovery-codes)
     - [Passkeys and Security Keys](#passkeys-and-security-keys)
     - [Single Sign-On](#single-sign-on)
@@ -113,7 +113,7 @@ The issuer is `app.name` unless `issuer` says otherwise. The account name is the
 
 ### Email Codes
 
-This factor emails an eight-digit code to the user's current address. It's opt in, as in the PHP package: NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), and whoever controls the inbox can reset the password. It comes two ways: as an extra step beside the password, below, or as a sign in of its own in place of one ([Signing In With Email Alone](#signing-in-with-email-alone)). The extra step:
+This factor emails an eight-digit code to the user's current address. It's opt in, as in the PHP package: NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), and whoever controls the inbox can reset the password. It comes two ways: as an extra step beside the password, below, or as a sign in of its own in place of one ([Signing In With an Emailed Code](#signing-in-with-an-emailed-code)). The extra step:
 
 ```rust
 use std::time::Duration;
@@ -162,7 +162,7 @@ An emailed code is a step at sign in, not a second factor, exactly as in the PHP
 
 If routes need AAL2, or your app tells users they have two-factor authentication, offer an authenticator app or passkeys alongside email codes.
 
-#### Signing In With Email Alone
+#### Signing In With an Emailed Code
 
 `EmailCodes::as_sign_in()` makes the code a way to sign in on its own, in place of a password, as the PHP package's `EmailCode::asSignIn()`. It takes the same settings and limits as the extra step, and `with_link()` too:
 
@@ -421,7 +421,7 @@ Not available: there are no Eloquent models, so there's no `useAuthenticatorMode
 |---|---|---|---|---|---|
 | `password` | `factors.password` | knowledge | yes | no | 40 |
 | `totp` | `factors.totp` | possession | no | yes | 60 |
-| `email-code` | `email_codes`, with `with_link()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor); with [`as_sign_in()`](#signing-in-with-email-alone), AAL1 alone | only with `as_sign_in()` | yes, one; every user has it with `as_sign_in()` | 30 |
+| `email-code` | `email_codes`, with `with_link()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor); with [`as_sign_in()`](#signing-in-with-an-emailed-code), AAL1 alone | only with `as_sign_in()` | yes, one; every user has it with `as_sign_in()` | 30 |
 | `recovery` | `factors.recovery_codes` | possession | no | yes, one set | 0 |
 | `passkey` | `factors.passkeys` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `security-key` | `webauthn.security_keys` | possession, plus inherence when the user was verified | no | yes | 90 |
