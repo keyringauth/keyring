@@ -379,7 +379,7 @@ A user with another way to sign in can remove their password with `DELETE /user/
 
 With `Features::resetPasswords()` on, a user who loses their passkey can [reset the password](protected-changes.md#resetting-the-password) by email, which gives them one. The reset unlinks every identity provider and keeps second factors, so they sign in with the new password and, if the policy asks, a recovery code, then remove the lost passkey and link their providers again. With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code), they can sign in with an emailed code instead, which unlinks nothing.
 
-In an app without passwords, or for a user your app doesn't let have one, there's no reset. Their way back in is an emailed code, a recovery code beside a second factor, or your support team.
+In an app without passwords, or for a user your app doesn't let have one, there's no reset. Their way back in is an emailed code, a recovery code beside a second factor, or your support team. `Keyring::resetsPasswords()` says whether resets are on at all, with the feature and the `Password` factor, as the login page's `canResetPassword` prop does.
 
 ### Apps Without Passwords
 

@@ -267,7 +267,7 @@ A new user your `AllowSignInWhen` keeps out, for example until an admin approves
 
 ### Registering Without a Password
 
-In an [app without passwords](authenticators.md#apps-without-passwords), your action takes a name and an address and creates the user with no password. Registration then needs [email sign-in](factors.md#signing-in-with-an-emailed-code), or a new account would have no way in: with `Factors.Password` off, `Features.Registration` on and emailed codes not signing in, `Register` stops, as the PHP package throws its `EmailSignInRequired`.
+In an [app without passwords](authenticators.md#apps-without-passwords), your action takes a name and an address and creates the user with no password. Registration then needs [email sign-in](factors.md#signing-in-with-an-emailed-code), or a new account would have no way in: with `Factors.Password` off, `Features.Registration` on and emailed codes not signing in, every `POST /register` fails with a `500` before anything is saved, its error saying why, as the PHP package throws its `EmailSignInRequired`.
 
 Everything else is as above. While registration hides who has an account, every address gets `registration-received`, in the same time, a free address gets its account and the verification link, and a taken one the `already_registered` email, with no reset link, since resets are off. The new user signs in with an emailed code, which verifies their address, and that sign-in is fresh enough to add a passkey straight away, as a [sign-up with a provider](sso.md#signing-up-with-a-provider) is. With `Registration.RevealTaken` on, a new user is signed in straight away with nothing proved.
 

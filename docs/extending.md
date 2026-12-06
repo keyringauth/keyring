@@ -104,7 +104,7 @@ The `prefix`, `domain` and `middleware` options cover most changes. To register 
 
 A few things have no switch, because turning them off would quietly remove a protection:
 
-- Email codes can't be registered with plain `EmailCode::class`. Keyring refuses it. Register `EmailCode::asExtraStep()`, whose name says what you're accepting. See [What Turning Email Codes On Means](factors.md#what-turning-email-codes-on-means).
+- Email codes can't be registered with plain `EmailCode::class`. Keyring refuses it. Register `EmailCode::asExtraStep()` or `EmailCode::asSignIn()`, whose names say what you're accepting. Either way an emailed code is never a factor: as a sign-in it's AAL1 alone, and beside a second factor only that factor counts. See [What Turning Email Codes On Means](factors.md#what-turning-email-codes-on-means).
 - A user can't remove their last way to sign in. Removing the last second factor also needs the password, typed again, and that password must be long enough to stand alone.
 - An email change is confirmed from the new address and announced to the old one. The old address can undo it.
 - Trusting a device takes a real second factor. A confirm page opened without a step-up behind it never accepts recovery codes.

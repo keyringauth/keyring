@@ -310,7 +310,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **`RequirePasswordChange`** takes the reason as a string, `""` for none.
 - **The password factor is a setting**, `Factors.Password`, on by default, where the PHP package leaves `Password` out of `Keyring::factors()`. Off, the reset routes and `PUT` and `DELETE /user/password` aren't added, and `POST /login` answers `404` from its handler, where the PHP package's routes are always there and a middleware answers `404`. The answers are the same.
 - **A removed password is saved as `""`**, through your users' `UpdatePassword`, which takes a hash as a string, where the PHP package saves `NULL`. Both sides read either as no password.
-- **Registration without email sign-in stops `Register`** when `Factors.Password` is off, where the PHP package throws `EmailSignInRequired` at the first `POST /register`.
+- **Registration without email sign-in** answers `500` at every `POST /register` when `Factors.Password` is off, before anything is saved, with an error saying why, as the PHP package throws `EmailSignInRequired` there.
 - **Laravel's messages for `email|max:255`** both show, as Laravel doesn't stop at the first rule a field breaks.
 - **`password_reset_tokens`** is created by Keyring where it's missing, in Laravel's schema, from a migration with a name no PHP application has. An application migration of yours that makes it and sorts before Keyring's keeps its own.
 - **Resets and an email change at once.** `auth.EmailVerifier` can't compare and set, so null `email_verified_at` in the same write as an address change of your own.

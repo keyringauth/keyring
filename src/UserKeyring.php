@@ -406,6 +406,8 @@ class UserKeyring
     /**
      * The keyring as it would be without the password. without() goes by
      * ID, and the password has none, nor does an email sign-in's code.
+     *
+     * @internal
      */
     public function withoutPassword(): static
     {

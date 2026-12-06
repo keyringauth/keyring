@@ -17,7 +17,7 @@ Nothing changes unless you use it, but a few things are new to code that matches
 
 ### Passwordless Sign-In in the Rust Crate
 
-Some public structs have new fields, so a struct literal of yours needs them: `signs_in: false` on `events::Verification` and `Proof`, `password_removed` on `Notifications`, `sign_in: false` on `EmailCodes` (or build it from `..EmailCodes::as_extra_step()`), and `signing_in: false, without_password: false` on `VerificationCode`. A removed password is saved as an empty hash through your provider's `update_password`, and an empty `auth_password()` now counts as no password, so make sure your provider stores and returns it as it's given.
+Some public structs have new fields, so a struct literal of yours needs them: `signs_in: false` on `events::Verification` and `Proof`, `password_removed` on `Notifications`, `sign_in: false` on `EmailCodes` (or build it from `..EmailCodes::as_extra_step()`), and `signing_in: false, without_password: false` on `VerificationCode`. `NoticeKind` has a new variant, `PasswordRemoved`, so a `match` on it without a `_` arm needs one for it. A removed password is saved as an empty hash through your provider's `update_password`, and an empty `auth_password()` now counts as no password, so make sure your provider stores and returns it as it's given.
 
 ### Passwordless Sign-In in the Go Module
 

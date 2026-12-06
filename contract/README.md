@@ -321,7 +321,7 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 ### Requests (`requests.test.ts`)
 
-- `GET /login` answers `200` `{ "page": "login", "props": { "canResetPassword", "canRegister", "status": null, "providers": [...], "lastLoginMethod": null } }` with `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`.
+- `GET /login` answers `200` `{ "page": "login", "props": { "canResetPassword", "canRegister", "canSignInWithPassword": true, "emailSignIn": null, "status": null, "providers": [...], "lastLoginMethod": null } }` with `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`.
 - The first answer sets the session cookie (`HttpOnly`, `SameSite=Lax`) and `XSRF-TOKEN` (readable by scripts, `SameSite=Lax`).
 - A `POST` without `X-XSRF-TOKEN`, or with one that isn't the cookie's, is a `419` `{ "message" }`, and signs nobody in. So is one with another browser's token, sent as both cookie and header.
 - A signed-in route asked by a guest is a `401` `{ "message" }`, naming no page.
@@ -510,7 +510,7 @@ After a hold, a page the browser navigated to (`GET /enrolled?tab=billing`, whic
 In [passwordless mode](#passwordless-mode):
 
 - `GET /login`'s props include `canResetPassword: false`, `canSignInWithPassword: false`, `canRegister: true` and `emailSignIn: { "length": 8, "sent": false, "expiresAt": null }`.
-- `POST /login`, `GET` and `POST /forgot-password`, `GET /reset-password/{token}` and `POST /reset-password` are `404`, and so are `PUT` and `DELETE /user/password` for a user signed in with an emailed code.
+- `POST /login`, `GET` and `POST /forgot-password`, `GET /reset-password/{token}` and `POST /reset-password` are `404`, and so are `PUT` and `DELETE /user/password` for a user signed in with an emailed code, for that user more than 15 minutes later (rather than the `423`), and for a guest (rather than the `401`).
 
 ### Signing in with an emailed code (`passwordless/email-sign-in.test.ts`)
 
@@ -519,10 +519,18 @@ In [passwordless mode](#passwordless-mode):
 - `POST /login/email-code/send` `{ "email" }` answers `200` `{ "status": "code-sent", "message" }` for an address with an account, however it's typed (spaces and case), and for one without, which is sent nothing. Without `email`: `422` on it. Afterwards the login page's `emailSignIn` is `{ "length": 8, "sent": true, "expiresAt" }` for either.
 - `POST /login/email-code` `{ "code" }` with the newest code: `200` `{ "status": "authenticated", "redirect": "<base>/dashboard", "alerts": [] }`, signed in, and the log has `signed_in`. A wrong code, and any code for an address without an account or from another browser: `422` `{ "message", "errors": { "code" }, "reason": "invalid_credentials" }`, and a right code still works after a wrong one. An older code, once a newer one was sent: the same `422`.
 - After five wrong guesses, with an account or without, the next is `422` `{ "message", "errors": { "email" }, "page": "login", "redirect": "<base>/login", "reason": "too_many_codes" }` and the one after the same with `reason: "expired"`, as is a code sent with nothing asked for, or one used once already.
+- Asking again after the fifth wrong guess starts a new sign-in: with an account, the new code signs in within the same minute (the account's own sign-in limits don't count emailed codes), and without one, the next guess is the usual wrong-code `422` rather than `too_many_codes`.
+- The code is checked for shape first: `POST /login/email-code` without a `code`, with nothing asked for, is `422` `{ "message", "errors": { "code" } }`, as is an empty one or one over 32 characters, and none of those counts as a guess.
 - Three codes per address: the fourth ask is `429` on `email`, `reason: "throttled"`, with an account or without. Someone the app keeps out (`Banished`) gets the same `200` and nothing is sent.
-- A user with an established authenticator app gets `202` `{ "status": "challenge", "page": "challenge" }`, the challenge page shows `totp`, and the app's code signs in. The code isn't a factor, so that session doesn't reach `GET /contract/aal2`.
+- A user with an established authenticator app gets `202` `{ "status": "challenge", "page": "challenge" }`, the challenge page shows `totp`, and the app's code signs in. The code isn't a factor, so that session doesn't reach `GET /contract/aal2`. With an established passkey instead, the challenge shows `passkey`, and the passkey, user verified, makes that session reach it.
 - The email's [sign-in link](#an-emailed-codes-sign-in-link-sign-in-linktestts) shows `sameBrowser: false` and no code anywhere else, and `sameBrowser: true`, the code and `url` `/login/challenge/email-code/link` in the browser that asked, where its button signs in.
 - More than 15 minutes later, `DELETE /user/sessions` is a `423`, the confirm page shows `email-code` (`authenticator.id` `null`, a `hint`), `POST /confirm/email-code/send` sends a code, and that code confirms.
+
+### The last login method without passwords (`passwordless/last-login-method.test.ts`)
+
+In [passwordless mode](#passwordless-mode):
+
+- An email sign-in sets `last_login_method` to `email-code`, readable by scripts, and the login page gives `email-code` back as `lastLoginMethod`. A `password` cookie gives `null`, since the page offers no password.
 
 ### Registering without a password (`passwordless/registration.test.ts`)
 

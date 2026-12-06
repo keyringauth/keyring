@@ -232,6 +232,14 @@ It removes the password whatever the policy, the freeze and `last_factor` say, s
 
 The password stays gone until it's set again, through `PUT /user/password` or a reset. To keep it from coming back, also say who may have one.
 
+To remove it under the same rules as `DELETE /user/password` instead, once your own code has checked the current password, use `remove()`:
+
+```php
+app(PasswordChanges::class)->remove($user, currentSession: null);
+```
+
+It only takes the password `$user` was loaded with, so one changed since is refused as a wrong `current_password`, as is a user with no password Keyring counts. What's left has to sign in and meet the policy, or it throws a `ValidationException` on `password`, and while the sign-in methods are frozen it throws `SignInChangesFrozen`. Everything else happens as when the user removes it. `currentSession` is the ID of the Keyring session to keep signed in, or `null` to sign out every one, and `signOutOthers: false` signs out none. Given the `request`, it's refused once that request's session has been signed out.
+
 ### Who May Have a Password
 
 To turn passwords off for some users, such as one group, tell Keyring who may have one:
