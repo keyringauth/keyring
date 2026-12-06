@@ -121,7 +121,7 @@ A second stop, from a stale tab say, is a `409` for JSON, and a page visit goes 
 
 ### Bearer Tokens
 
-Starting over a [bearer token](headless.md#bearer-tokens) is refused as `bearer` (`RefusalBearer`), with the same `403` as every refusal, and logged as `impersonation_refused`. Going back relies on the browser's cookies, so impersonation is kept to cookie sessions for now. `k.Impersonate` from your own code refuses it too.
+Starting over a [bearer token](headless.md#bearer-tokens) is refused as `bearer` (`RefusalBearer`), with the same `403` as every refusal, and logged as `impersonation_refused`. Going back relies on the browser's cookies, so impersonation is kept to cookie sessions for now. It's refused before `Impersonation.Middleware` is asked, so the client is never asked to confirm first. `k.Impersonate` from your own code refuses it the same way.
 
 ## From Your Own Code
 

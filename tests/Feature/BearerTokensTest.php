@@ -310,6 +310,50 @@ it('refuses to impersonate over bearer', function () {
     expect(SecurityEvent::query()->where('type', 'impersonation_refused')->sole()->meta['reason'])->toBe('bearer');
 });
 
+it('refuses to impersonate over bearer before asking for a step-up, which a cookie session is still asked for first', function () {
+    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $user = User::create(['name' => 'User', 'email' => 'user@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+    Keyring::allowImpersonationWhen(fn () => true);
+
+    $guest = tokenFrom(bearer()->getJson('/login'));
+    $challenged = bearer($guest)->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertAccepted();
+    $challenge = $challenged->headers->get(BearerTokens::HEADER) ?? $guest;
+    $token = tokenFrom(bearer($challenge)->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertOk());
+
+    test()->flushSession();
+    test()->flushHeaders();
+    $cookie = browser()->withHeader('Sec-Fetch-Site', 'same-origin')->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertAccepted();
+    $cookies = [config('session.cookie') => $cookie->getCookie(config('session.cookie'))->getValue()];
+    $cookie = browser($cookies)->withHeader('Sec-Fetch-Site', 'same-origin')->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret, 1)])->assertOk();
+    $cookies = [config('session.cookie') => $cookie->getCookie(config('session.cookie'))->getValue()];
+
+    // Neither proved anything in the last 15 minutes.
+    $this->travel(16)->minutes();
+
+    test()->flushSession();
+    test()->flushHeaders();
+    browser($cookies)->withHeader('Sec-Fetch-Site', 'same-origin')->postJson('/impersonate/'.$user->id)
+        ->assertStatus(423)
+        ->assertJson(['page' => 'confirm']);
+
+    bearer($token)->postJson('/impersonate/'.$user->id)
+        ->assertForbidden()
+        ->assertExactJson(['status' => 'impersonation-refused', 'message' => __('keyring::status.impersonation-refused')]);
+
+    expect(SecurityEvent::query()->where('type', 'impersonation_refused')->sole()->meta['reason'])->toBe('bearer');
+});
+
+it('refuses to impersonate over bearer before asking for a second factor to be added', function () {
+    $user = User::create(['name' => 'User', 'email' => 'user@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+    Keyring::allowImpersonationWhen(fn () => true);
+
+    bearer(bearerSignIn())->postJson('/impersonate/'.$user->id)
+        ->assertForbidden()
+        ->assertJson(['status' => 'impersonation-refused']);
+
+    expect(SecurityEvent::query()->where('type', 'impersonation_refused')->sole()->meta['reason'])->toBe('bearer');
+});
+
 it('refuses the cookie session driver', function () {
     config(['session.driver' => 'cookie']);
 

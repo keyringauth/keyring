@@ -14,7 +14,7 @@ use laravel::testing::{TestRequest, TestResponse, prelude::*};
 use laravel_keyring::AuthorizesImpersonation;
 use serde_json::Value;
 
-use self::support::{Browser, PASSWORD, User, user};
+use self::support::{Browser, MORPH_CLASS, PASSWORD, User, code, totp, user};
 
 const TAYLOR: &str = "taylor@example.test";
 const ADMIN: &str = "admin@example.test";
@@ -40,6 +40,21 @@ fn app() -> Application {
         |provider| provider.allow_impersonation_when(Admins),
     )
     .create()
+}
+
+/// The same, with starting an impersonation asking what it asks by
+/// default: two factors, proved in the last 15 minutes.
+fn stepping_up() -> Application {
+    let app = support::configure_with(
+        |config| {
+            config.features.bearer_tokens = true;
+            config.features.impersonation = true;
+        },
+        |provider| provider.allow_impersonation_when(Admins),
+    )
+    .create();
+    app.freeze_second();
+    app
 }
 
 fn feature_off() -> Application {
@@ -634,20 +649,98 @@ async fn impersonating_over_a_bearer_token_is_refused(app: Application) -> larav
         .assert_status(403)
         .assert_json_path("status", "impersonation-refused");
 
+    assert_eq!(refused_as(admin).await?, ["bearer"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = stepping_up)]
+async fn impersonating_over_a_bearer_token_is_refused_before_any_step_up(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = user(ADMIN).await?;
+    let other_admin = user("admin@cookies.test").await?;
+    let taylor = user(TAYLOR).await?;
+    totp(admin, MORPH_CLASS).await?;
+    totp(other_admin, MORPH_CLASS).await?;
+
+    let mut client = Client::new(&app);
+    client.sign_in(ADMIN).await.assert_status(202);
+    client
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+    let mut browser = Browser::new(&app, "Admin's browser");
+    browser
+        .post(
+            "/login",
+            json!({ "email": "admin@cookies.test", "password": PASSWORD }),
+        )
+        .await
+        .assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+
+    // Neither proved anything in the last 15 minutes: a cookie session is
+    // asked to confirm, and a bearer one refused straight away.
+    app.travel(Duration::from_secs(16 * 60));
+
+    browser
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_status(423)
+        .assert_json_path("page", "confirm");
+    client
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_status(403)
+        .assert_json_path("status", "impersonation-refused");
+    assert_eq!(refused_as(admin).await?, ["bearer"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = stepping_up)]
+async fn impersonating_over_a_bearer_token_is_refused_before_a_second_factor_is_asked_for(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = user(ADMIN).await?;
+    let taylor = user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(ADMIN).await.assert_ok();
+
+    client
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_status(403)
+        .assert_json_path("status", "impersonation-refused");
+    assert_eq!(refused_as(admin).await?, ["bearer"]);
+
+    Ok(())
+}
+
+/// The reasons the account's `impersonation_refused` entries give.
+async fn refused_as(id: i64) -> laravel::Result<Vec<Value>> {
     let rows = db::query!(
         "SELECT meta FROM keyring_events
-        WHERE authenticatable_id = {admin} AND type = 'impersonation_refused'"
+        WHERE authenticatable_id = {id} AND type = 'impersonation_refused'"
     )
     .select()
     .await?;
-    // PostgreSQL hands `meta` back as JSON, and the others as text.
-    let meta = match rows[0].try_get::<Option<Value>>("meta").ok().flatten() {
-        Some(Value::String(meta)) => serde_json::from_str(&meta)?,
-        meta => meta.unwrap_or(Value::Null),
-    };
-    assert_eq!(meta["reason"], "bearer");
 
-    Ok(())
+    rows.iter()
+        .map(|row| {
+            // PostgreSQL hands `meta` back as JSON, and the others as text.
+            let meta = match row.try_get::<Option<Value>>("meta").ok().flatten() {
+                Some(Value::String(meta)) => serde_json::from_str(&meta)?,
+                meta => meta.unwrap_or(Value::Null),
+            };
+
+            Ok(meta["reason"].clone())
+        })
+        .collect()
 }
 
 #[laravel::test(app = cookie_sessions)]

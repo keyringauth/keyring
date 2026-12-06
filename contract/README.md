@@ -747,7 +747,7 @@ Every request sends `Keyring-Session: bearer`, and `Authorization: Bearer <token
 - A cookie session sent alongside a token is ignored, and so is one sent with `Keyring-Session: bearer` alone. So are "remember me" cookies sent with `Keyring-Session: bearer`: the request is a guest's `401`, with a token, and its answer sets no cookie with `remember` in its name.
 - `GET /user/sessions` lists the bearer session beside the cookie ones, current to its client.
 - `POST /logout` is a `204` with a new guest token, and the old token is a guest's. Signing out everywhere else from a cookie session, or revoking the bearer session from its list, makes the token's next request the `signed-out` `401`, which carries a new guest token. A rotation (`PUT /user/password`) and a step-up (`POST /confirm/password`) each give a new token and sign out a copy of the old one. `DELETE /user/sessions` from the bearer client gives it a new token, still signed in, and signs the cookie session out.
-- `POST /impersonate/{user}` over bearer is a `403` `{ "status": "impersonation-refused" }`, logged as `impersonation_refused` with `meta.reason` `bearer`.
+- `POST /impersonate/{user}` over bearer is a `403` `{ "status": "impersonation-refused" }`, logged as `impersonation_refused` with `meta.reason` `bearer`. It's refused before any step-up: a session whose two factors are more than 15 minutes old, or that signed in with a password alone, gets the same `403` rather than the `423` or `enroll-first` a cookie session gets first.
 
 ## Details an Implementation Must Match
 
