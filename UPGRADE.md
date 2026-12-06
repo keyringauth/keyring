@@ -23,6 +23,22 @@ Some public structs have new fields, so a struct literal of yours needs them: `s
 
 `Factors.Password` turns password sign-in on, and the default config sets it. If you assign the whole `Factors` struct, set it too, or nobody can sign in with a password.
 
+### A New Impersonation Refusal
+
+`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it. The Rust crate's `ImpersonationRefusal` gains `Bearer` too, but it's `#[non_exhaustive]`, so a `match` over it already has a wildcard arm and needs nothing. `Features::all()` now includes `Features::bearerTokens()`.
+
+### Your Own StartSession With Overlapping Requests Off
+
+A `StartSession` that runs `SkipsReplacedSessions`, whether it extends Keyring's or uses the trait, now saves every session as Laravel's does whenever `sessions.overlapping_requests` is off, whoever bound it. It used to keep requests that overlap a sign in from undoing it even then. If you bound one of your own and turned `overlapping_requests` off but still want that, turn it back on. Otherwise nothing changes unless you turn on `Features::bearerTokens()`. See [Requests That Overlap a Sign In](docs/devices-and-sessions.md#requests-that-overlap-a-sign-in).
+
+### A New Field in the Rust Crate's Features
+
+The Rust crate's `Features` has a new field, `bearer_tokens`. Code of yours that builds `Features` as a struct literal needs it, or `..Default::default()` at the end. Setting fields one at a time, as in `keyring.features.registration = true`, needs nothing.
+
+### Sign-Out Routes on GET
+
+The routes in `impersonation.sign_out_routes` (`Impersonation.SignOutRoutes` in Go) no longer sign out on `GET`, `HEAD` or `OPTIONS`. If a sign-out route of yours answers `GET`, a `GET` to it that finds the impersonation over now goes back to the impersonator rather than signing out: make the route answer `POST`, as Keyring's `POST /logout` does. The same goes for a route of your own named `logout`, with Keyring's routes off (`Routes` in Go). See [Signing Out While Impersonating](docs/impersonation.md#signing-out-while-impersonating).
+
 ## From 0.5 to 0.6
 
 ### One Version for Every Package
@@ -79,7 +95,6 @@ Keyring ships its translations in English only. If your app sends email in anoth
 - `near_in` (`near :place, :country`), in your copy of `keyring.php` for that language, published with `php artisan vendor:publish --tag=keyring-lang` to `lang/vendor/keyring/{locale}/keyring.php`.
 
 An English app needs neither: a line a published copy leaves out comes from Keyring's.
-
 
 The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An app in `en` or `en_US` sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. Other English locales get their region's own, such as `Thu, 3 Dec 2026 19:41` in `en_GB` and `Dec 3, 2026 19:41`, with no weekday, in `en_IN`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
 

@@ -14,7 +14,10 @@ use crate::actions::{
 };
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
-use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
+use crate::http::{
+    AuthenticateSession, BearerCsrf, BearerSession, BearerTokens, BlockSession, EndUnsavedSignIns,
+    RequirePasswordChange,
+};
 use crate::primary::{PrimaryFactor, PrimaryFactors};
 use crate::second::{SecondFactor, SecondFactors};
 use crate::user::IntegerId;
@@ -72,7 +75,10 @@ laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 /// [`RequirePasswordChange`] at the end, unless `sessions.middleware` is
 /// off ([`Sessions::middleware`](crate::config::Sessions::middleware)). An
 /// application that replaces `StartSession` with middleware of its own type
-/// gets neither of the first two.
+/// gets neither of the first two. With `features.bearer_tokens` it also puts
+/// [`BearerTokens`](crate::http::BearerTokens) first in the group,
+/// [`BearerSession`](crate::http::BearerSession) ahead of [`BlockSession`]
+/// and [`BearerCsrf`](crate::http::BearerCsrf) just after `StartSession`.
 ///
 /// It registers Keyring's own listeners for its [events](crate::events):
 /// the [security log](crate::security_log)'s and the
@@ -601,7 +607,24 @@ where
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the
             // session is read.
-            web.replace((BlockSession, EndUnsavedSignIns, StartSession));
+            //
+            // With bearer tokens, the token is read ahead of the cookies
+            // being decrypted, its session put in the session cookie's
+            // place once they are, and the request let through the CSRF
+            // check once the session has started. An application that
+            // replaced StartSession gets none of them.
+            if config.features.bearer_tokens && web.contains::<StartSession>() {
+                web.prepend(BearerTokens);
+                web.replace((
+                    BearerSession,
+                    BlockSession,
+                    EndUnsavedSignIns,
+                    StartSession,
+                    BearerCsrf,
+                ));
+            } else {
+                web.replace((BlockSession, EndUnsavedSignIns, StartSession));
+            }
             // Unless the application adds them itself, with
             // `sessions.middleware` off.
             if config.sessions.middleware {

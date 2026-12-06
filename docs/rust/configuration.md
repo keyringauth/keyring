@@ -76,6 +76,7 @@ features.devices = true;
 features.email_changes = true;
 features.sso = true;
 features.impersonation = true;
+features.bearer_tokens = true;
 features.last_login_method = true;
 ```
 
@@ -90,6 +91,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `email_changes` | `change_emails_using()`, a `ChangesEmails`. |
 | `sso` | At least one provider in `sso.providers`. |
 | `impersonation` | `allow_impersonation_when()`. Until then nobody may. |
+| `bearer_tokens` | A session driver that keeps sessions on the server, not `cookie`. See [Bearer Tokens](headless.md#bearer-tokens). |
 | `last_login_method` | Nothing, but its cookie in `EncryptCookies::except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 
 A feature that's on without what it needs stops the application booting. The security log isn't a feature here: it's `security_log.enabled`, on by default. See [Security Log](#security-log).
@@ -242,7 +244,7 @@ There's no `sessions.overlapping_requests`: see [Requests That Overlap a Sign In
 | `impersonation.show_in_sessions`, `show_in_activity` | `true`, `true` | Whether the user's sessions list shows the impersonated session, and `security_log::activity()` its start and end. |
 | `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, in place of the PHP package's `impersonation.middleware`. |
 | `impersonation.redirect_url`, `return_url` | `None` | Where starting goes, and where going back goes. `None` is `home`. |
-| `impersonation.sign_out_routes` | Empty | Paths of your own routes that sign out, a trailing `*` matching the rest, where the PHP package names routes. Like Keyring's `POST /logout`, they always sign the browser out, even when the impersonation is over by the time they arrive. One that doesn't start with `/` is warned about at boot. |
+| `impersonation.sign_out_routes` | Empty | Paths of your own routes that sign out, a trailing `*` matching the rest, where the PHP package names routes. They match a request one of your routes answers, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad path signs out every such request under it. One that doesn't start with `/` is warned about at boot. |
 
 See [Impersonation](impersonation.md).
 

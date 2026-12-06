@@ -31,6 +31,9 @@ final class KeyedHash
     /** The handle a page knows one of a user's sessions by. */
     public const string SESSION_HANDLES = 'session-handles';
 
+    /** The session ID a bearer token carries. */
+    public const string BEARER_TOKENS = 'bearer-tokens';
+
     /** The claim on announcing an impersonation's end. */
     public const string IMPERSONATION_ENDS = 'impersonation-ends';
 

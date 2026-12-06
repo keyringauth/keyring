@@ -6,6 +6,7 @@
 - [Routes](#routes)
     - [Starting](#starting)
     - [Stopping](#stopping)
+    - [Bearer Tokens](#bearer-tokens)
 - [From Your Own Code](#from-your-own-code)
 - [What Happens to the Sessions](#what-happens-to-the-sessions)
     - [Going Back](#going-back)
@@ -71,7 +72,7 @@ refusal, err := keyring.From[models.User](r).ImpersonationRefusal(r, admin, user
 // "" when they may, or keyring.RefusalDisabled, RefusalNoCallback, RefusalSelf or RefusalNotAllowed
 ```
 
-Its values are the PHP package's `ImpersonationRefusal` cases: `disabled`, `no_callback`, `self` and `not_allowed`, in that order. Starting can also be refused as `impersonating` (`RefusalImpersonating`) or `unregistered` (`RefusalUnregistered`), which depend on the session rather than the two users, and an ID nobody has is logged as `not_found` (`RefusalNotFound`) and answered as `not_allowed`. Neither method asks what `Impersonation.Middleware` asks. `err` is a callback that panicked, which `AllowsImpersonation` reports and counts as a no.
+Its values are the PHP package's `ImpersonationRefusal` cases: `disabled`, `no_callback`, `self` and `not_allowed`, in that order. Starting can also be refused as `impersonating` (`RefusalImpersonating`), `bearer` (`RefusalBearer`) or `unregistered` (`RefusalUnregistered`), which depend on the session rather than the two users, and an ID nobody has is logged as `not_found` (`RefusalNotFound`) and answered as `not_allowed`. Neither method asks what `Impersonation.Middleware` asks. `err` is a callback that panicked, which `AllowsImpersonation` reports and counts as a no.
 
 An admin without a second factor can still impersonate someone if your callback lets them and `Impersonation.Middleware` doesn't ask for AAL2, since `RequireEnrollment` doesn't stand in front of Keyring's `POST /impersonate/{user}`. If you require a second factor of admins, check it in your callback.
 
@@ -117,6 +118,10 @@ A second stop, from a stale tab say, is a `409` for JSON, and a page visit goes 
   "redirect": "http://localhost:8000/dashboard"
 }
 ```
+
+### Bearer Tokens
+
+Starting over a [bearer token](headless.md#bearer-tokens) is refused as `bearer` (`RefusalBearer`), with the same `403` as every refusal, and logged as `impersonation_refused`. Going back relies on the browser's cookies, so impersonation is kept to cookie sessions for now. `k.Impersonate` from your own code refuses it too.
 
 ## From Your Own Code
 
@@ -220,6 +225,8 @@ cfg.Impersonation.SignOutRoutes = []string{"account.sign-out"}
 ```
 
 That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
+
+As in the PHP package, a listed route signs out on any method but `GET`, `HEAD` and `OPTIONS`, in any case, so a page load, or a link from another site, never signs out. The same goes for a route of your own named `logout`, with `Routes` off. A pattern like `account.*` covers every route it matches: each `POST`, `PUT`, `PATCH` or `DELETE` to one of them that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
 
 Your own `auth.Logout` while impersonating also ends the impersonation and the parked session, but it gives the impersonated user a new remember token, which signs out every other browser where they ticked "remember me". Use Keyring's sign out while impersonating. Your own `auth.Login` as someone else, or emptying the session, ends the impersonation and the parked session too, as `signed_out`. So does every sign in of Keyring's on that browser, `k.SignInAs` included, as the PHP package's `SignIn::as()`. Put sign-up routes of your own behind `keyring.Guest[U]{}`, as Keyring's are, so an impersonating browser is sent on rather than signed in as the new account.
 

@@ -69,6 +69,7 @@ var installFeatures = []struct{ name, field string }{
 	{"security-log", "SecurityLog"},
 	{"impersonation", "Impersonation"},
 	{"last-login-method", "LastLoginMethod"},
+	{"bearer-tokens", "BearerTokens"},
 }
 
 // defaultFeatures are the features turned on unless others are picked, as
@@ -87,7 +88,7 @@ func (*installCommand[U]) Description() string {
 
 func (i *installCommand[U]) Flags(flags *flag.FlagSet) {
 	flags.Var(&i.factors, "factor", "A sign-in method to add besides the password: totp, passkeys or email-codes. Without one, or with none, users sign in with the password alone")
-	flags.Var(&i.features, "feature", "A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log, impersonation or last-login-method")
+	flags.Var(&i.features, "feature", "A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log, impersonation, last-login-method or bearer-tokens")
 	flags.BoolVar(&i.requireSecondFactor, "require-second-factor", false, "Make every user set up a second factor (the default once you add an authenticator app or passkeys)")
 	flags.BoolVar(&i.optionalSecondFactor, "optional-second-factor", false, "Leave setting up a second factor to each user")
 }

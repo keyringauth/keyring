@@ -21,6 +21,7 @@
     - [Headers on Your Other Responses](#headers-on-your-other-responses)
     - [Bot Checks](#bot-checks)
     - [A Shared Lock Store](#a-shared-lock-store)
+    - [Bearer Tokens](#bearer-tokens)
 - [Cryptography](#cryptography)
     - [Keys](#keys)
     - [Algorithms](#algorithms)
@@ -220,6 +221,7 @@ The failures in a row and the held locks are in your database, so the cap holds;
 
   A copy that changed the session first, by signing out others or stepping up, moved it to its own record. So the owner's change is refused and the owner's browser is signed out, and signing in again and making the change signs the copy out. A copy that changes the session during the owner's change is ended by that change's sign-out, or the change finds its record moved and revokes it everywhere. Both browsers are signed out and the event is announced as a [contested session](devices-and-sessions.md#a-contested-session). Keyring's own routes take the session lock for these changes. Your own `signOutEverywhere($user, except: ...)` keeps that record for whoever holds it, so call `signOutOthers()` instead, or `rotate()` after it.
 - Laravel's session ID is never stored by Keyring or written to the security log.
+- With [bearer tokens](headless.md#bearer-tokens), a token is the session's ID encrypted with `APP_KEY`, so it names the same session as a cookie would, and every guarantee above holds for it: it's revoked with its session, replaced whenever the session's ID would be, and the old one then names a session that's gone. The server stores nothing new, and no token can be made from a database's session IDs without the key. It's read from the `Authorization` header alone, never the query string, the body or a cookie, and a bearer request ignores the session and "remember me" cookies, so a token and a cookie can't be mixed into one session. A bearer request needs no CSRF token: a browser can't add the header to another site's request unless your CORS allows it. It passes Laravel's CSRF check with the session's token, so with `preventRequestForgery(originOnly: true)`, which reads no token, a bearer request that changes anything is refused with a `403`. Impersonation is refused over a token.
 - Devices are recognised by a random httpOnly cookie stored as a hash. A device is never a factor; it only feeds your policy and risk signals.
 - Keyring's device and "remember me" cookies are httpOnly and `SameSite=Lax`. Once the app is served over HTTPS (`APP_URL` is `https`, or `session.secure` is on), they're `Secure` and prefixed `__Host-`, or `__Secure-` when cookies are shared with subdomains or kept to a path. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
 - With `Features::lastLoginMethod()` on, another cookie names the method the browser last signed in with, such as `passkey`. It holds no user ID, address or token, and Keyring only uses a value the login page offers, but it does tell the next person on a shared browser, any script on your pages (unless `last_login_method.http_only` is on) and, with `SESSION_DOMAIN` set, your other subdomains, that someone signed in there and how, including an identity provider's key that may name an organisation. It survives signing out on purpose, and `GET /login` differs by it, so a cache in front of the app mustn't store the login page for guests. See [Privacy and Shared Browsers](last-login-method.md#privacy-and-shared-browsers).
@@ -517,6 +519,17 @@ A lock is held for 10 seconds at most, and a request waits up to 10 seconds for 
 
 A step-up, password change, sign out of others, applied email change or new sign-in method that another request beat to it is caught by the [registry record](devices-and-sessions.md#a-contested-session), not the session ID. Whichever finishes second is refused or ends the session for both. That still holds while `cache.limiter`, where Keyring remembers replaced IDs, is down.
 
+### Bearer Tokens
+
+A [bearer token](headless.md#bearer-tokens) is the whole session: whoever holds it is signed in, with no cookie flags to keep scripts or other sites away from it. Where your client keeps it decides who can take it.
+
+- **A mobile app:** the platform's secure storage, the iOS Keychain or Android's Keystore-backed storage, never plain preferences or files.
+- **A browser frontend:** in memory, in a variable of your app's own, which a page reload loses, so the user signs in again. The trip to an identity provider and back loses it too, so [single sign-on](sso.md) needs `sessionStorage` instead. `sessionStorage` lasts for the tab and `localStorage` for good, but any script on the page can read both, so a cross-site scripting bug hands over the session. Keep the token there only with a strict [Content Security Policy](#a-content-security-policy) and no third-party scripts you don't trust. If the frontend has a server of its own, a [proxy on one origin](headless.md#one-origin) with cookies is safer than any of these.
+- **Never** in a URL, a cookie of the frontend's own, a log, an analytics event or an error report. Keyring never reads a token from a URL, and sends each new one with `Cache-Control: no-store`.
+- **Scrub the headers.** The token travels in the `Authorization` request header and comes back in the `Keyring-Session-Token` response header. Keep both out of what logs headers: a proxy's or load balancer's access log, request logging, APM traces, and error reporters such as Sentry, which may send request headers along with an exception. Keyring logs neither.
+
+Sign out with `POST /logout` rather than dropping the token, so the session ends on the server too. A token that leaks can be ended from the user's [sessions list](devices-and-sessions.md#listing-and-ending-sessions), or by signing out everywhere.
+
 ## Cryptography
 
 Keyring adds no cipher or hash of its own. Everything below belongs to PHP, Laravel or a library.
@@ -540,6 +553,7 @@ If you rotate `APP_KEY` and keep the old key in `APP_PREVIOUS_KEYS`, encrypted v
 |---|---|---|
 | Laravel's encrypter (`app.cipher`: AES-256-CBC with HMAC-SHA-256 by default, or AES-256-GCM) | Authenticator secrets, the addresses in a pending change, and pending logins, enrollments and flashed results in the session | Secrets and addresses at rest. |
 | Laravel's cookie encryption, the same cipher | Keyring's device and "remember me" cookies, when your `web` group encrypts cookies | Tokens in the browser. |
+| Laravel's encrypter, the same cipher | [Bearer tokens](headless.md#bearer-tokens): the session ID, with an HMAC-SHA-256 of it under a purpose key | Tokens held by the client. A database's session IDs make no token without `APP_KEY`. |
 | HMAC-SHA-256 under a purpose key | Recovery codes, emailed codes while they wait, the lookup hash of an address an email change holds, the WebAuthn user handle, and the session handle a page uses | Values only compared or looked up, never read back. |
 | SHA-256, unkeyed | Device tokens and email change tokens | Long random tokens, each with well over 128 bits, which is why a plain hash is enough and a copied table isn't a usable token. |
 | SHA-256, unkeyed | The mark a pending login keeps of the password hash and address, inside the encrypted session | Noticing a change. Not a secret. |
@@ -819,5 +833,5 @@ Each of these is a choice. The reason is given once, here, and the [requirement 
 - **Location signals need trustworthy data.** `HeaderLocator` trusts request headers, so it only reads them from a request that came through a trusted proxy. Use it only behind a proxy that sets them itself and can't be bypassed: on Cloudflare, with the "Add visitor location headers" managed transform on, and an origin that only accepts Cloudflare's traffic.
 - **A provider set to `round_trip` counts as fresh when the user comes back.** By default an identity provider sign-in doesn't count toward `keyring.fresh` on an old session. A provider with [`freshness`](sso.md#freshness) set to `reauthenticate` (any OpenID Connect provider, and Microsoft) counts the sign-in from its `auth_time`, and one without `auth_time` never counts. A confirm asks for `max_age=0` (and `prompt=login` where taken), and needs an `auth_time` from after the user was sent there. Google and GitHub are `never`, so neither their sign-ins nor their confirms count, and a user whose only way in is such a link must [reset their password](sso.md#users-whose-only-way-in-is-never-fresh) before making protected changes. A `round_trip` provider counts both sign-ins and confirms from when the user comes back, so someone at a browser still signed in there gets a fresh verification without typing anything. A link from another site can start that confirm too, so a session can turn fresh without the user doing anything. See [Step-Up](sso.md#step-up).
 - **No single logout.** Signing out of Keyring doesn't sign the user out of their provider, and the provider ending its session doesn't end Keyring's. Keyring reads nothing from the provider after sign-in.
-- **Session guards only.** Pending logins and step-up live in the session, so stateless API clients and mobile apps can't use the sign-in flow directly.
+- **Session guards only.** Pending logins and step-up live in the session, so a client has to carry one: Laravel's session cookie, or a [bearer token](headless.md#bearer-tokens) naming the session, as a mobile app or a frontend on another site can. A stateless API token, such as a Sanctum personal access token, can't use the sign-in flow.
 - **Not production-tested yet.** Keyring is new, and until 1.0 a minor release may change the public API (see [What's Stable](../README.md#whats-stable)).

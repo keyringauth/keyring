@@ -40,6 +40,7 @@ final class Features
             self::securityLog(),
             self::impersonation(),
             self::lastLoginMethod(),
+            self::bearerTokens(),
         ];
     }
 
@@ -122,6 +123,19 @@ final class Features
     public static function impersonation(): string
     {
         return 'impersonation';
+    }
+
+    /**
+     * Bearer session tokens, for a client that can't keep Laravel's
+     * cookies: a frontend on another site, or a mobile app. A request with
+     * "Keyring-Session: bearer" gets a token in the Keyring-Session-Token
+     * header, and sends it back as "Authorization: Bearer". It names the
+     * same kind of session a cookie does. Needs a server-side session
+     * driver.
+     */
+    public static function bearerTokens(): string
+    {
+        return 'bearer-tokens';
     }
 
     /**

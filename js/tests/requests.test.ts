@@ -39,7 +39,7 @@ beforeEach(() => {
 
 // The settings are one object for the whole process, like the routes.
 afterEach(() => {
-  configureRequests({ baseUrl: null, credentials: undefined, csrfCookie: null, fetch: undefined })
+  configureRequests({ baseUrl: null, credentials: undefined, csrfCookie: null, fetch: undefined, tokenOrigins: null, bearerToken: null })
   configureRoutes({ prefix: '' })
   restore()
 })
@@ -347,5 +347,177 @@ describe('a fetch of its own', () => {
 
     expect(own).toEqual(['/a'])
     expect(requests.map(request => request.url)).toEqual(['/b'])
+  })
+})
+
+describe('a bearer token', () => {
+  function store(initial: string | null = null) {
+    const kept = { token: initial, stored: [] as string[] }
+
+    return {
+      kept,
+      store: {
+        get: async () => kept.token,
+        set: (token: string) => {
+          kept.token = token
+          kept.stored.push(token)
+        },
+      },
+    }
+  }
+
+  test('asks for a token, keeps the one it\'s given, and sends it after', async () => {
+    const { kept, store: bearerToken } = store()
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    answer = () => new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'first' } })
+
+    await json('GET', '/login')
+    answer = () => new Response('{}', { status: 200 })
+    await json('POST', '/login', { email: 'taylor@example.com' })
+
+    expect(requests[0].headers['Keyring-Session']).toBe('bearer')
+    expect(requests[0].headers.Authorization).toBeUndefined()
+    expect(requests[1].headers.Authorization).toBe('Bearer first')
+    expect(kept.stored).toEqual(['first'])
+  })
+
+  test('sends no xsrf token, fetches no csrf cookie, and no cookies across origins', async () => {
+    configureRequests({ baseUrl: 'https://api.example.net', csrfCookie: '/sanctum/csrf-cookie', bearerToken: store('held').store })
+
+    await json('POST', '/user/password', { password: 'secret' })
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0].credentials).toBe('same-origin')
+    expect(requests[0].headers['X-XSRF-TOKEN']).toBeUndefined()
+    expect(requests[0].headers.Authorization).toBe('Bearer held')
+  })
+
+  test('takes a rotated token from an error answer too', async () => {
+    const { kept, store: bearerToken } = store('old')
+    configureRequests({ bearerToken })
+    answer = () => new Response('{"message":"Signed out."}', { status: 401, headers: { 'Keyring-Session-Token': 'new' } })
+
+    await expect(json('GET', '/user/sessions')).rejects.toThrow('Signed out.')
+
+    expect(kept.token).toBe('new')
+  })
+
+  test('never sends the token to another origin', async () => {
+    const { kept, store: bearerToken } = store('held')
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    answer = () => new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'planted' } })
+
+    await json('POST', 'https://elsewhere.example/hook')
+
+    expect(requests[0].headers.Authorization).toBeUndefined()
+    expect(requests[0].headers['Keyring-Session']).toBeUndefined()
+    expect(kept.token).toBe('held')
+  })
+
+  test('keeps no token from an answer a redirect brought from elsewhere', async () => {
+    const { kept, store: bearerToken } = store('held')
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    const redirected = (url: string) => {
+      const response = new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'planted' } })
+      Object.defineProperty(response, 'redirected', { value: true })
+      Object.defineProperty(response, 'url', { value: url })
+
+      return response
+    }
+
+    answer = () => redirected('https://elsewhere.example/landing')
+    await json('GET', '/login')
+    expect(kept.token).toBe('held')
+
+    answer = () => redirected('https://api.example.net/login')
+    await json('GET', '/login')
+    expect(kept.token).toBe('planted')
+  })
+
+  test('keeps no token from an answer from elsewhere, even one not marked redirected', async () => {
+    const { kept, store: bearerToken } = store('held')
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    const from = (url: string) => {
+      const response = new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'planted' } })
+      Object.defineProperty(response, 'url', { value: url })
+
+      return response
+    }
+
+    answer = () => from('https://elsewhere.example/landing')
+    await json('GET', '/login')
+    expect(kept.token).toBe('held')
+
+    answer = () => from('https://api.example.net/login')
+    await json('GET', '/login')
+    expect(kept.token).toBe('planted')
+  })
+
+  test('keeps a token from an internal url a fetch of the app\'s own sends to only once its origin is named', async () => {
+    const { kept, store: bearerToken } = store('held')
+    const from = (url: string, redirected = false, token = 'issued') => {
+      const response = new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': token } })
+      Object.defineProperty(response, 'url', { value: url })
+      Object.defineProperty(response, 'redirected', { value: redirected })
+
+      return response
+    }
+    // As the docs' server rendering suggests: the baseUrl's requests go to
+    // an internal URL.
+    configureRequests({
+      baseUrl: 'https://api.example.net',
+      bearerToken,
+      fetch: (url, init) => record(url.replace('https://api.example.net', 'http://laravel.internal:8000'), init),
+    })
+    answer = (url) => from(url)
+
+    await json('GET', '/login')
+    expect(requests[0].url).toBe('http://laravel.internal:8000/login')
+    expect(kept.token).toBe('held')
+
+    configureRequests({ tokenOrigins: ['http://laravel.internal:8000/'] })
+    await json('GET', '/login')
+    expect(requests[1].headers.Authorization).toBe('Bearer held')
+    expect(kept.token).toBe('issued')
+
+    // A redirect from there to elsewhere still hands over nothing.
+    answer = () => from('https://elsewhere.example/landing', true)
+    await json('GET', '/login')
+    expect(kept.stored).toEqual(['issued'])
+
+    // The origin alone: the token still goes nowhere new.
+    await json('POST', 'http://laravel.internal:8000/hook')
+    expect(requests[3].headers.Authorization).toBeUndefined()
+
+    configureRequests({ tokenOrigins: null })
+    answer = (url) => from(url, false, 'later')
+    await json('GET', '/login')
+    expect(kept.token).toBe('issued')
+  })
+
+  test('takes only http or https origins as tokenOrigins', () => {
+    for (const value of ['laravel.internal:8000', 'ftp://laravel.internal', 'http://laravel.internal/api', 'http://user:secret@laravel.internal', 'http://laravel.internal?x=1', 'http://laravel.internal#here', '/api', 42 as unknown as string]) {
+      expect(() => configureRequests({ tokenOrigins: [value] })).toThrow(TypeError)
+    }
+
+    expect(() => configureRequests({ tokenOrigins: ['https://LARAVEL.internal:443', 'http://127.0.0.1:8001'] })).not.toThrow()
+  })
+
+  test('changes nothing when tokenOrigins is refused', async () => {
+    expect(() => configureRequests({ baseUrl: 'https://api.example.net', tokenOrigins: ['not an origin'] })).toThrow(TypeError)
+
+    await json('GET', '/user/sessions')
+
+    expect(requests[0].url).toBe('/user/sessions')
+  })
+
+  test('goes back to cookies with null', async () => {
+    configureRequests({ bearerToken: store('held').store })
+    configureRequests({ bearerToken: null })
+
+    await json('POST', '/user/password')
+
+    expect(requests[0].headers.Authorization).toBeUndefined()
+    expect(requests[0].headers['X-XSRF-TOKEN']).toBe('abc=')
   })
 })

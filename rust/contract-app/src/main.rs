@@ -174,6 +174,7 @@ fn main() -> ExitCode {
             keyring.features.email_changes = true;
             keyring.features.devices = true;
             keyring.features.impersonation = true;
+            keyring.features.bearer_tokens = true;
             keyring.features.last_login_method = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in

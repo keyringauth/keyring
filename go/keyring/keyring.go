@@ -215,6 +215,11 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// Ahead of both, what ends a sign in's record when its session
 		// can't be saved.
 		placeEndUnsavedSignIns(&m.Web)
+		// Outside all of them, bearer tokens standing in for the session
+		// cookie.
+		if cfg.Features.BearerTokens {
+			placeBearerTokens(&m.Web, cfg.Sessions.RememberCookie)
+		}
 		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{}, RequirePasswordChange[U]{})
 		}

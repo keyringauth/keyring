@@ -66,10 +66,13 @@ func TestInstallingSaysWhatToSet(t *testing.T) {
 		AssertOutputContains("cfg.Features.LastLoginMethod = true").
 		AssertOutputContains("Keyring.UnencryptedCookies()")
 
+	client.Command("keyring:install --feature=bearer-tokens").AssertSuccessful().
+		AssertOutputContains("cfg.Features.BearerTokens = true")
+
 	client.Command("keyring:install --factor=sms --feature=webhooks").AssertExitCode(1).
 		AssertErrorOutputContains("Unknown --factor: sms.").
 		AssertErrorOutputContains("Unknown --feature: webhooks.").
-		AssertErrorOutputContains("security-log, impersonation, last-login-method.")
+		AssertErrorOutputContains("security-log, impersonation, last-login-method, bearer-tokens.")
 }
 
 // As the PHP command's features(): what the features picked need is turned

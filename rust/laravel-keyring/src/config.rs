@@ -474,6 +474,14 @@ pub struct Features {
     /// with [`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when).
     /// Off, as the PHP package's config starts it.
     pub impersonation: bool,
+    /// Bearer session tokens, `Features::bearerTokens()`: a client that
+    /// sends `Authorization: Bearer <token>`, or `Keyring-Session: bearer`
+    /// to be given one, has its session from the token rather than the
+    /// cookie, and its new tokens in `Keyring-Session-Token` (see
+    /// [`BearerTokens`](crate::http::BearerTokens)). It needs a session
+    /// driver that keeps sessions on the server. Off, as the PHP package's
+    /// config starts it: then those headers are ignored.
+    pub bearer_tokens: bool,
     /// Remembering in a cookie how each browser last signed in, for a
     /// "Last used" hint on the login page, which gets it as the
     /// `lastLoginMethod` prop: `Features::lastLoginMethod()`. See
@@ -540,9 +548,12 @@ pub struct Impersonation {
     pub return_url: Option<String>,
     /// Paths of the application's own routes that sign out, a trailing `*`
     /// matching the rest, where the PHP package's `sign_out_routes` names
-    /// routes. Keyring's `POST /logout`, and these, always sign the browser
-    /// out, even when the impersonation is over by the time they arrive:
-    /// they never go back.
+    /// routes. They match a request one of the application's routes
+    /// answers, on any method but `GET`, `HEAD` and `OPTIONS`.
+    /// Keyring's `POST /logout`, and such a request to one of these, sign
+    /// the browser out even when the impersonation is over by the time they
+    /// arrive: they never go back, so a broad path signs out every such
+    /// request under it.
     pub sign_out_routes: Vec<String>,
 }
 

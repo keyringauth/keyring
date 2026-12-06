@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.laravel.com/cache"
+	"go.laravel.com/crypt"
 	"go.laravel.com/web"
 )
 
@@ -496,6 +497,16 @@ func GuessingSignInForTest[U any](r *web.Request, address string, user *U) (bool
 	}
 
 	return k.guessingAt(r, &pending, settings)
+}
+
+// IssueBearerForTest is the bearer token for a session ID.
+func IssueBearerForTest(encrypter *crypt.Encrypter, id string) (string, error) {
+	return issueBearer(encrypter, id)
+}
+
+// BearerSessionIDForTest is the session ID a bearer token names, or "".
+func BearerSessionIDForTest(encrypter *crypt.Encrypter, token string) string {
+	return sessionIDOfToken(encrypter, token)
 }
 
 // ClaimImpersonationEndForTest claims the end of the impersonation with

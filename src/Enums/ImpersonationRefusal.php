@@ -37,4 +37,8 @@ enum ImpersonationRefusal: string
     // The impersonator's session has no record in the registry, so there
     // would be nothing to come back to.
     case Unregistered = 'unregistered';
+
+    // The impersonator is signed in with a bearer token. Impersonation
+    // is kept to cookie sessions.
+    case Bearer = 'bearer';
 }

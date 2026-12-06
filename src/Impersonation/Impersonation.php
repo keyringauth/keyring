@@ -26,6 +26,7 @@ use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
 use Keyring\Login\Verification;
+use Keyring\Sessions\BearerTokens;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\SessionAssurance;
@@ -109,6 +110,7 @@ class Impersonation
         $now = now()->getTimestamp();
 
         $refusal = $this->active($request) ? ImpersonationRefusal::Impersonating : $this->keyring->impersonationRefusal($impersonator, $user);
+        $refusal ??= BearerTokens::carries($request) ? ImpersonationRefusal::Bearer : null;
 
         // Logged on whoever is impersonating, when someone is, rather than
         // the user they're signed in as.
@@ -401,17 +403,26 @@ class Impersonation
     }
 
     /**
-     * Whether the request signs the browser out: Keyring's POST /logout, or
-     * a route of the app's own in impersonation.sign_out_routes. Anything
-     * but a list of route names, from an old published config say, lists
-     * none.
+     * Whether the request signs the browser out: the route named `logout`
+     * (Keyring's POST /logout, or the app's own with Keyring's routes off),
+     * or a route of the app's own in impersonation.sign_out_routes, on any
+     * method but GET, HEAD or OPTIONS, so a page load never signs out, nor
+     * a link from another site. Anything but a list of route names, from an
+     * old published config say, lists none.
      */
     protected function signsOut(Request $request): bool
     {
+        if (in_array($request->getMethod(), ['GET', 'HEAD', 'OPTIONS'], true)) {
+            return false;
+        }
+        if ($request->routeIs('logout')) {
+            return true;
+        }
+
         $routes = config('keyring.impersonation.sign_out_routes', []);
         $routes = is_array($routes) ? array_filter($routes, fn (mixed $route) => is_string($route) && $route !== '') : [];
 
-        return $request->routeIs('logout', ...array_values($routes));
+        return $routes !== [] && $request->routeIs(...array_values($routes));
     }
 
     /**

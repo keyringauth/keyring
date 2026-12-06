@@ -15,7 +15,8 @@ export interface RequestOptions {
    * fetch()'s credentials. By default "include" for a request to the
    * baseUrl when it's on another origin than the page, or when there's no
    * page (rendering on the server), so the session cookie goes with it.
-   * "same-origin" otherwise.
+   * "same-origin" otherwise, and always with a bearerToken store, which
+   * needs no cookies.
    */
   credentials?: RequestCredentials
   /**
@@ -26,14 +27,53 @@ export interface RequestOptions {
   csrfCookie?: string | null
   /** Used in place of the global fetch(), for SSR or extra headers. */
   fetch?: Fetcher
+  /**
+   * Origins besides the page's and the baseUrl's whose answers may hand
+   * over a bearer token, such as "http://laravel.internal:8000" when your
+   * fetch sends the baseUrl's requests there. Only a token from an answer
+   * that came from the page's origin, the baseUrl's or one of these is
+   * kept, judged by the Response's url, so a redirect elsewhere can't plant
+   * one. Anything one of these answers sets the session, a redirect there
+   * from the baseUrl included: list only origins you control, and set it
+   * only where your fetch runs, on the server. A fetch of your own must
+   * return the Response it got; one with no url counts as the baseUrl's.
+   * Each must be an http or https origin. The token is still only added to
+   * requests for the page's origin and the baseUrl.
+   */
+  tokenOrigins?: string[] | null
+  /**
+   * Hold the session in a bearer token rather than Laravel's cookies, for a
+   * frontend on another site or a mobile app (the server's bearer tokens
+   * feature). Your app keeps the token: get() reads it and set() stores
+   * each new one Keyring sends. Requests then ask for a token, send it as
+   * "Authorization: Bearer", and send no XSRF token. The token only goes to
+   * the page's own origin and the baseUrl. null goes back to cookies. When
+   * set() throws or rejects, json() rejects with its error, though the
+   * server has answered: the token is lost, and the session may be too.
+   */
+  bearerToken?: BearerTokenStore | null
 }
 
-const settings: { baseUrl: string, credentials?: RequestCredentials, csrfCookie: string | null, fetch?: Fetcher } = {
+/**
+ * Where your app keeps a bearer token: memory, a mobile app's secure
+ * storage, or wherever the docs' security page allows. Either may be async.
+ */
+export interface BearerTokenStore {
+  get(): string | null | Promise<string | null>
+  set(token: string): void | Promise<void>
+}
+
+/** The response header a new bearer token comes back in. */
+export const BEARER_TOKEN_HEADER = 'Keyring-Session-Token'
+
+const settings: { baseUrl: string, credentials?: RequestCredentials, csrfCookie: string | null, fetch?: Fetcher, tokenOrigins: string[], bearerToken: BearerTokenStore | null } = {
   baseUrl: '',
   csrfCookie: null,
+  tokenOrigins: [],
+  bearerToken: null,
 }
 
-const options = ['baseUrl', 'credentials', 'csrfCookie', 'fetch']
+const options = ['baseUrl', 'credentials', 'csrfCookie', 'fetch', 'tokenOrigins', 'bearerToken']
 
 let fetchingCsrfCookie: Promise<void> | null = null
 
@@ -48,6 +88,9 @@ export function configureRequests(given: RequestOptions): void {
       throw new TypeError(`Keyring has no request option [${key}]. The options are ${options.join(', ')}.`)
     }
   }
+
+  // Checked before anything is set, so a bad one changes nothing.
+  const tokenOrigins = 'tokenOrigins' in given ? (given.tokenOrigins ?? []).map(exactOrigin) : null
 
   if ('baseUrl' in given) {
     settings.baseUrl = base(given.baseUrl)
@@ -64,6 +107,14 @@ export function configureRequests(given: RequestOptions): void {
   if ('fetch' in given) {
     settings.fetch = given.fetch
   }
+
+  if (tokenOrigins !== null) {
+    settings.tokenOrigins = tokenOrigins
+  }
+
+  if ('bearerToken' in given) {
+    settings.bearerToken = given.bearerToken ?? null
+  }
 }
 
 /**
@@ -77,9 +128,10 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   }
 
   const target = locate(url)
-  let token = target.trusted ? xsrf() : null
+  // A bearer request proves its session with the token, not the XSRF one.
+  let token = target.trusted && settings.bearerToken === null ? xsrf() : null
 
-  if (token === null && method !== 'GET' && settings.csrfCookie !== null && target.trusted && typeof document !== 'undefined') {
+  if (token === null && method !== 'GET' && settings.csrfCookie !== null && settings.bearerToken === null && target.trusted && typeof document !== 'undefined') {
     await csrfCookie()
     token = xsrf()
 
@@ -168,20 +220,39 @@ function csrfCookie(): Promise<void> {
   return fetchingCsrfCookie
 }
 
-function send(target: Target, { headers, ...init }: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }): Promise<Response> {
+async function send(target: Target, { headers, ...init }: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }): Promise<Response> {
   // Called on its own, not as settings.fetch(), since a browser's fetch
   // refuses to run with anything but the window as `this`.
   const request = settings.fetch ?? fetch
+  // Read once, so the answer is stored in the same store it was asked from.
+  const store = target.trusted ? settings.bearerToken : null
+  const bearer = store === null ? null : await store.get()
 
-  return request(target.url, {
+  const response = await request(target.url, {
     ...init,
-    credentials: settings.credentials ?? (target.toBase && origin(settings.baseUrl) !== pageOrigin() ? 'include' : 'same-origin'),
+    credentials: settings.credentials ?? (store === null && target.toBase && origin(settings.baseUrl) !== pageOrigin() ? 'include' : 'same-origin'),
     headers: {
       'Accept': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
+      ...(store !== null && { 'Keyring-Session': 'bearer' }),
+      ...(bearer && { Authorization: `Bearer ${bearer}` }),
       ...headers,
     },
   })
+
+  // A redirect fetch() followed somewhere else can't hand over a token.
+  // Judged by where the answer came from whenever it says, not by
+  // `redirected`, which a fetch other than the browser's may never set.
+  // A fetch of the app's own that sends requests to an internal URL names
+  // its origin in tokenOrigins.
+  const landed = !response.url || locate(response.url).trusted || settings.tokenOrigins.includes(origin(response.url) ?? '')
+  const issued = store === null || !landed ? null : response.headers.get(BEARER_TOKEN_HEADER)
+
+  if (store !== null && issued) {
+    await store.set(issued)
+  }
+
+  return response
 }
 
 /**
@@ -205,6 +276,22 @@ function base(value: string | null | undefined): string {
   }
 
   return url.origin + url.pathname.replace(/\/+$/, '')
+}
+
+/**
+ * A tokenOrigins entry as an origin: an http or https URL with nothing but
+ * a scheme, host and port.
+ */
+function exactOrigin(value: string): string {
+  const url = typeof value === 'string' && /^https?:\/\//i.test(value) ? parse(value, 'https://keyring.invalid') : null
+
+  // Anything past the origin, credentials, a path, a query or a fragment,
+  // shows in the full URL.
+  if (url === null || url.href !== url.origin + '/') {
+    throw new TypeError(`Each of Keyring's tokenOrigins must be an http or https origin, such as http://laravel.internal:8000, not [${value}].`)
+  }
+
+  return url.origin
 }
 
 /**

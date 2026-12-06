@@ -449,7 +449,8 @@ async fn a_header_locator_only_trusts_headers_that_came_through_a_trusted_proxy(
     user(EMAIL).await?;
 
     // Straight from a client, with no trusted proxy in the way: the kernel
-    // drops its X-Forwarded-For, and the headers place nothing.
+    // drops its X-Forwarded-For, and the headers place nothing. The device
+    // and the session both keep the address that connected.
     let mut stranger = Browser::new(&app, "Browser 1");
     let mut request = app
         .post("/login")
@@ -462,6 +463,10 @@ async fn a_header_locator_only_trusts_headers_that_came_through_a_trusted_proxy(
     stranger.send(request).await.assert_ok();
     let devices = stranger.get("/user/devices").await.json();
     assert_eq!(devices["devices"][0]["location"], Value::Null);
+    assert_eq!(devices["devices"][0]["ip"], "203.0.113.9");
+    let sessions = stranger.get("/user/sessions").await.json();
+    assert_eq!(sessions["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(sessions["sessions"][0]["ip"], "203.0.113.9");
 
     // From the trusted proxy, they do. Later, so its device is listed
     // first.

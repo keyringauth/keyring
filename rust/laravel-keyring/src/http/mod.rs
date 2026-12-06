@@ -4,6 +4,7 @@
 
 mod assurance;
 mod authenticators;
+mod bearer;
 mod challenge;
 mod detours;
 mod devices;
@@ -40,6 +41,8 @@ use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
 pub use self::assurance::RequireAssurance;
+pub(crate) use self::bearer::carries as carries_bearer;
+pub use self::bearer::{BearerCsrf, BearerSession, BearerTokens};
 pub(crate) use self::detours::forget as forget_detours;
 pub use self::enrolled::RequireEnrollment;
 pub use self::fresh::RequireFreshVerification;

@@ -178,6 +178,7 @@ Route::delete('/admin/impersonation', function (Request $request) {
 | `NotAllowed` | `not_allowed` | The callback said no, or the user may not sign in. |
 | `Impersonating` | `impersonating` | Already impersonating someone. |
 | `Unregistered` | `unregistered` | The impersonator's session has no record to return to. |
+| `Bearer` | `bearer` | The impersonator is signed in with a [bearer token](headless.md#bearer-tokens). Impersonation is kept to cookie sessions. |
 | `NotFound` | `not_found` | Nobody has that ID. Only logged: the thrown reason is `NotAllowed`. |
 
 `disabled` and `no_callback` also write a warning to your log, so a missing setup doesn't look like a no.
@@ -228,6 +229,8 @@ Keyring's `logout` route always signs out, even when the impersonation is over b
 ```
 
 That has to be the route, not a call in its controller: the session middleware ends an impersonation that's over before the controller runs.
+
+A listed route signs out on any method but `GET`, `HEAD` and `OPTIONS`, so a page load, or a link from another site, never signs out. The same goes for a route of your own named `logout`, with Keyring's routes off. A pattern like `account.*` covers every route it matches: each `POST`, `PUT`, `PATCH` or `DELETE` to one of them that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
 
 ## What's Refused While Impersonating
 
@@ -366,7 +369,7 @@ No email is sent by default. To keep these entries out of `Keyring::activity()`,
 
 - **Parked session.** Starting parks the impersonator's session with its proof and a hash of their password. Going back restores it only while it's still good and the hash hasn't changed. Any change, even one made in another browser, signs the browser out.
 - **One ending.** Only one request ends an impersonation. It alone logs the end and fires `ImpersonationEnded`. The claim lives in `cache.limiter`, and the others get `lost`. Those sent no more than a few seconds after the claim give the browser no session or `XSRF-TOKEN` cookie of their own, with Keyring's `StartSession` ([`overlapping_requests`](devices-and-sessions.md#requests-that-overlap-a-sign-in)), and their `signed-out` answer sends `Clear-Site-Data: "storage"`: reaching the browser after the claiming request's, they would sign it out. The Rust crate and the Go module do the same.
-- **Signing out.** `POST /logout`, and the routes in `impersonation.sign_out_routes`, always sign the browser out. One that finds the impersonation over doesn't go back to the impersonator, and one that loses the end to another request that went back also ends the session that request went back to, since the browser may keep its cookie. See [Signing Out While Impersonating](#signing-out-while-impersonating).
+- **Signing out.** `POST /logout`, and a request to a route in `impersonation.sign_out_routes` on any method but `GET`, `HEAD` or `OPTIONS`, sign the browser out even when the impersonation is over. One that finds the impersonation over doesn't go back to the impersonator, and one that loses the end to another request that went back also ends the session that request went back to, since the browser may keep its cookie. See [Signing Out While Impersonating](#signing-out-while-impersonating).
 - **Session IDs.** A request that finishes after a start or stop can't save the old session back. A route of your own that rotates the session needs `->block()` too.
 - **Failed starts.** A start that can't be logged throws whatever the security log threw, and the browser stays as it was.
 - **Clearing the browser.** Starting, stopping, and the `409` of an impersonation that ended by itself send `Clear-Site-Data: "storage"`, so nothing one account's pages kept in the browser's storage stays for the other's. They leave out `"cache"`, which signing out sends: Chromium holds back a response that clears the cache, and the new session cookie on it, until the cache is cleared, about 15 seconds on a well-used profile, so the switch would hang and requests sent meanwhile would carry the old session and get a `401`. Keyring's own responses are sent with `Cache-Control: no-store`, but what the browser cached of your app's own answers isn't cleared on a switch. Send `no-store` on pages and API answers that differ for each account, such as `/api/user`, so the browser never shows one account's copy to the other. Laravel's default `Cache-Control: no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.

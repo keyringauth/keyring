@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	laravel "go.laravel.com"
@@ -80,6 +81,10 @@ const (
 	// RefusalUnregistered is a session with no record of Keyring's, so
 	// there would be nothing to come back to.
 	RefusalUnregistered = "unregistered"
+	// RefusalBearer is an impersonator signed in with a bearer token
+	// ([Features.BearerTokens]): going back relies on the browser's
+	// cookies, so impersonation is kept to cookie sessions.
+	RefusalBearer = "bearer"
 )
 
 // The reasons an impersonation ends, as the PHP package's
@@ -574,6 +579,9 @@ func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) e
 			return err
 		}
 	}
+	if refusal == "" && carriesBearer(r) {
+		refusal = RefusalBearer
+	}
 	userID := strconv.FormatInt(idOf(user), 10)
 	if refusal != "" {
 		k.warnIfNotSetUp(r, refusal)
@@ -992,7 +1000,7 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	}
 	// A sign out signs the browser out, whatever ended the impersonation on
 	// its way: it never goes back.
-	signingOut := r.RouteIs(append([]string{"logout"}, k.config.Impersonation.SignOutRoutes...)...)
+	signingOut := k.signsOut(r)
 	if back != nil && signingOut {
 		back, reason = nil, endedSignedOut
 	}
@@ -1670,4 +1678,21 @@ func (k *Keyring[U]) Impersonate(r *web.Request, user *U) (*web.Response, error)
 	}
 
 	return nil, startErr
+}
+
+// signsOut is whether the request signs the browser out: the route named
+// "logout" (Keyring's POST /logout, or the application's own with Keyring's
+// routes off), or a route of the application's own in
+// Impersonation.SignOutRoutes, on any method but GET, HEAD or OPTIONS, in
+// any case, so a page load never signs out, nor a link from another site.
+func (k *Keyring[U]) signsOut(r *web.Request) bool {
+	switch strings.ToUpper(r.Method) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	if r.RouteIs("logout") {
+		return true
+	}
+
+	return len(k.config.Impersonation.SignOutRoutes) > 0 && r.RouteIs(k.config.Impersonation.SignOutRoutes...)
 }

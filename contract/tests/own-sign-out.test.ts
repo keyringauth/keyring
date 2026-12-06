@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { Browser, cookiesOnly } from '../src/browser'
 import { codeFor, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, type LoggedEvent, securityLog, sessionRecords } from '../src/hooks'
 
@@ -44,7 +44,7 @@ describe('the app\'s own sign-out', () => {
     expect(entries(await securityLog(user), 'signed_out')).toHaveLength(0)
   })
 
-  test('while impersonating ends the impersonation, and the impersonator\'s own session with it', async () => {
+  test.if(cookiesOnly)('while impersonating ends the impersonation, and the impersonator\'s own session with it', async () => {
     const admin = await createUser({ name: 'Admin Ada' })
     const { secret } = await addTotp(admin)
     const browser = new Browser()

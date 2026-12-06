@@ -1087,10 +1087,23 @@ async fn installing_says_what_to_set(app: Application) -> laravel::Result<()> {
         .assert_output_contains("keyring.features.last_login_method = true;")
         .assert_output_contains("last_login_method::unencrypted_cookies()");
 
+    app.command("keyring:install --feature=bearer-tokens")
+        .await
+        .assert_successful()
+        .assert_output_contains("keyring.features.bearer_tokens = true;");
+
     app.command("keyring:install --factor=sms")
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("Unknown --factor: sms.");
+
+    app.command("keyring:install --feature=webhooks")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Unknown --feature: webhooks.")
+        .assert_error_output_contains(
+            "security-log, impersonation, last-login-method, bearer-tokens.",
+        );
 
     Ok(())
 }

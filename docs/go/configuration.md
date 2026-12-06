@@ -75,6 +75,7 @@ cfg.Features.ManageAuthenticators = true
 cfg.Features.Devices = true
 cfg.Features.EmailChanges = true
 cfg.Features.Impersonation = true
+cfg.Features.BearerTokens = true
 cfg.Features.LastLoginMethod = true
 ```
 
@@ -91,6 +92,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `Impersonation` | `AllowImpersonationWhen()`. Until then nobody may. |
 | `LastLoginMethod` | Nothing, but its cookie in `EncryptCookies`'s `Except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 | `SecurityLog` | Nothing. Off, entries go to the application's log instead. |
+| `BearerTokens` | A session driver that keeps sessions on the server, not `cookie`. Adds no routes: it lets a client carry its session in a header. See [Bearer Tokens](headless.md#bearer-tokens). |
 
 Single sign-on is a factor rather than a feature: `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](#single-sign-on).
 
@@ -246,7 +248,7 @@ Keyring keeps the session registry in `keyring_sessions` on the application's da
 | `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and the activity its start and end. There's no activity feed yet, so nothing reads `ShowInActivity`. |
 | `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
 | `Impersonation.RedirectURL`, `ReturnURL` | Empty | Where starting goes, and where going back goes. Empty is `Home`. |
-| `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them. Like Keyring's `POST /logout`, they always sign the browser out, even when the impersonation is over by the time they arrive. `Register` refuses an empty name. |
+| `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad pattern signs out every such request to a route it matches. `Register` refuses an empty name. |
 
 Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a time: assigning `cfg.Impersonation` whole leaves `Lifetime` at zero, which `Register` refuses. See [Impersonation](impersonation.md).
 

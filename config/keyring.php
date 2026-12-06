@@ -52,6 +52,7 @@ return [
         // Features::emailChanges(),
         // Features::impersonation(),
         // Features::lastLoginMethod(),
+        // Features::bearerTokens(),
     ],
 
     /*
@@ -435,7 +436,8 @@ return [
     | Keyring's POST /logout always signs the browser out, even when the
     | impersonation is over by the time it arrives: it never goes back. List
     | routes of your own that sign out in "sign_out_routes" (names as
-    | routeIs() takes them) for the same.
+    | routeIs() takes them) for the same, on any method but GET, HEAD and
+    | OPTIONS. A broad pattern signs out every such request it matches.
     |
     */
 

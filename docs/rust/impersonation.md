@@ -63,7 +63,7 @@ The confirm for AAL2 asks for both factors afresh, where the PHP package's build
 
 ## Who May Impersonate Whom
 
-Until you give the provider `allow_impersonation_when()`, nobody may (`no_callback`, with a warning in the application's log). It's given the impersonator and then the user, as the PHP closure is. Whatever it says, Keyring refuses yourself, a user who may not sign in, an ID nobody has, a second impersonation, and a session with no record.
+Until you give the provider `allow_impersonation_when()`, nobody may (`no_callback`, with a warning in the application's log). It's given the impersonator and then the user, as the PHP closure is. Whatever it says, Keyring refuses yourself, a user who may not sign in, an ID nobody has, a second impersonation, a session with no record, and a session signed in with a [bearer token](headless.md#bearer-tokens) (`bearer`): impersonating parks the impersonator's session and counts on the browser's cookies to come back, so it's kept to cookie sessions.
 
 The closure runs on every request of a running impersonation, so decide from its two arguments alone. When it needs to look something up, implement `laravel_keyring::AuthorizesImpersonation` instead: an error then counts as a no while it runs, and is a server error before it starts.
 
@@ -163,6 +163,8 @@ config.section_mut::<KeyringConfig>().impersonation.sign_out_routes = vec!["/acc
 ```
 
 That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
+
+As in the PHP package, a listed path signs out on any method but `GET`, `HEAD` and `OPTIONS`, so a page load, or a link from another site, never signs out, and only when one of your routes answers the request. A path ending in `*` covers everything under it: each `POST`, `PUT`, `PATCH` or `DELETE` to a route there that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
 
 ## What's Refused While Impersonating
 

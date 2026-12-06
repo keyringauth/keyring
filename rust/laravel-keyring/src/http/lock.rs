@@ -6,6 +6,7 @@ use std::time::Duration;
 use laravel::cache::{self, LockTimeout};
 use laravel::config::session::Driver;
 use laravel::http::{Method, Middleware, Next, Request, Response, header};
+use laravel::session::Session;
 use serde::Deserialize;
 
 use super::BLOCKING;
@@ -26,7 +27,9 @@ const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 /// The PHP package's `->block()`: the routes Keyring lists, and the
 /// application's own in `sessions.block`, take a lock on
 /// the session, keyed on the session cookie, so two requests with one
-/// session ID run one after the other. Without it, two requests could each
+/// session ID run one after the other. A bearer token's session is put in
+/// the session cookie's place first ([`BearerSession`](super::BearerSession)),
+/// so it's keyed on that session's ID too. Without it, two requests could each
 /// spend the same state, or one write back a stale copy over the other's.
 ///
 /// It runs ahead of `StartSession`, so the second request reads the session
@@ -122,7 +125,12 @@ fn session_id(driver: &Driver, cookie: String) -> Option<String> {
         _ => cookie,
     };
 
-    (id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(id)
+    is_session_id(&id).then_some(id)
+}
+
+/// Whether `id` is one `StartSession` would take for a session's ID.
+pub(super) fn is_session_id(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 /// Ends a sign in's record when the request fails after it was written, as
@@ -150,6 +158,9 @@ impl Middleware for EndUnsavedSignIns {
 
         if left.left() {
             take_off_session_cookies(&mut response);
+            // Nor is it handed out as a bearer token (`BearerTokens`), as
+            // the PHP package passes `saved: false`.
+            response.extensions_mut().remove::<Session>();
         }
 
         Ok(response)
