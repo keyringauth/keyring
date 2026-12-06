@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v0.6.1 - 2026-12-06
 
 ### Signing In
 
