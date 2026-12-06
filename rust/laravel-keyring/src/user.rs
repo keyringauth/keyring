@@ -49,6 +49,49 @@ macro_rules! integer_id {
 
 integer_id!(i32, i64, u32, u64);
 
+type Found<U> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = laravel::Result<Option<U>>> + Send>>;
+
+/// Finds the users of one provider by ID, set as the provider is added, so
+/// a function that takes only the user can read it again as it's stored.
+pub(crate) struct Find<U: laravel::auth::Authenticatable>(
+    std::sync::Arc<dyn Fn(U::Id) -> Found<U> + Send + Sync>,
+);
+
+impl<U: laravel::auth::Authenticatable> Find<U> {
+    pub(crate) fn of<P>() -> Self
+    where
+        P: laravel::auth::UserProvider<User = U>,
+    {
+        Self(std::sync::Arc::new(|id: U::Id| {
+            Box::pin(async move {
+                let users = laravel::container::resolve::<P>().await?;
+
+                users.find(&id).await
+            })
+        }))
+    }
+}
+
+/// The user as it's stored now, through the provider Keyring was added
+/// with. `None` for one the provider doesn't find. `what` names the caller
+/// for the error when Keyring's service provider wasn't added.
+pub(crate) async fn stored<U>(user: &U, what: &str) -> laravel::Result<Option<U>>
+where
+    U: laravel::auth::Authenticatable,
+{
+    let find = laravel::config()
+        .get::<Find<U>>()
+        .map(|find| std::sync::Arc::clone(&find.0))
+        .ok_or_else(|| {
+            laravel::Error::msg(format!(
+                "{what} needs KeyringServiceProvider added for this user type"
+            ))
+        })?;
+
+    find(user.auth_id()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +103,44 @@ mod tests {
         assert!(u64::MAX.to_i64().is_err());
         assert_eq!(u32::from_i64(7).unwrap(), 7);
         assert!(u32::from_i64(-1).is_err());
+    }
+
+    /// A user of the test's own, whose provider was never added.
+    #[derive(Clone)]
+    struct Stranger;
+
+    impl laravel::auth::Authenticatable for Stranger {
+        type Id = i64;
+
+        fn auth_id(&self) -> i64 {
+            1
+        }
+
+        fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+            None
+        }
+
+        fn remember_token(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    fn without_keyring() -> laravel::Application {
+        laravel::Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .create()
+    }
+
+    #[laravel::test(app = without_keyring)]
+    async fn finding_a_user_without_the_provider_says_what_it_needs(_app: laravel::Application) {
+        let error = stored(&Stranger, "link_new_account()")
+            .await
+            .err()
+            .expect("an error");
+
+        assert_eq!(
+            error.to_string(),
+            "link_new_account() needs KeyringServiceProvider added for this user type"
+        );
     }
 }

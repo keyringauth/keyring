@@ -1,6 +1,7 @@
 import { expect } from 'bun:test'
 import type { Answer, Browser } from './browser'
 import { latestCodeTo, type User } from './hooks'
+import { type Account, signIn } from './idp'
 import { totp } from './totp'
 
 /**
@@ -105,4 +106,19 @@ export async function signInByEmail(browser: Browser, email: string, count = 1):
   expect(sent.body).toEqual({ status: 'code-sent', message: expect.any(String) })
 
   return await browser.post('/login/email-code', { code: await latestCodeTo(email, count) })
+}
+
+/**
+ * Sign up through the contract app's own sign-up routes (`GET
+ * /contract/sign-up` and its callback) as the account at the fake identity
+ * provider, sending these headers to the callback. Someone new gets an
+ * account with no password, linked to the provider's, and signed in;
+ * someone who signed up already signs in through Keyring's pipeline.
+ */
+export async function signUpWithProvider(browser: Browser, as: Account, query = '', headers: Record<string, string> = {}): Promise<Answer> {
+  const started = await browser.get(`/contract/sign-up${query}`)
+
+  expect(started.status).toBe(200)
+
+  return browser.get(signIn(started.body.url, { ...as, clock: browser.clock }), headers)
 }

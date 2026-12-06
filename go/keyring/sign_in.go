@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
 	"go.laravel.com/web"
 )
 
@@ -229,24 +231,37 @@ func (k *Keyring[U]) LinkedSSO(ctx context.Context, identity *Identity) (string,
 }
 
 // LinkNewAccount links the account at the provider an identity names to a
-// user the application has just created with it, as the PHP package's
-// sign-up example creates the authenticator: a confirmed single sign-on
-// link, named after the provider's label and the address, stored under
-// the issuer and subject's credential ID with the provider, issuer,
-// subject and address in its meta, so Keyring's own button signs the same
-// user in and a password reset unlinks it. Returns its ID, for
+// user the application has just created with it. It stores a confirmed
+// single sign-on link, as the PHP package's sign-up example does. The link
+// is named after the provider's label and the address. It's stored under
+// the issuer and subject's credential ID, with the provider, issuer,
+// subject and address in its meta. So Keyring's own button signs the same
+// user in, and a password reset unlinks it. It returns the link's ID, for
 // [ProvedAuthenticator].
 //
-// It skips what adding a sign-in method asks of an account that has one
-// (the password, the freeze), so it only links to an account with no
-// sign-in method at all, password included: anyone else links from their
-// settings, with POST /user/authenticators/sso. An account at the provider
-// someone already linked is refused too, as is a nil identity.
+// Pass only a user you just created, never one you looked up. It skips
+// what adding a sign-in method asks of an existing account: the password,
+// and the freeze. What protects existing accounts is your check that the
+// address isn't taken, before you create the user. Under the lock on the
+// user, it refuses:
+//   - a user with a password stored on their row, even one
+//     AllowPasswordsWhen turns off now;
+//   - a user with any stored authenticator;
+//   - a user with a session record or a device, ended or not, under any
+//     connection:table for the users' table;
+//   - an account at the provider someone already linked;
+//   - a nil identity.
+//
+// The session and device check is only a backstop. Both are pruned in
+// time, so a user who hasn't signed in for a while may have neither. The
+// emailed code every user has while codes sign in ([EmailCodesAsSignIn])
+// doesn't count, as nobody adds it. Nor does a stored email-code row, which
+// is set aside then.
 //
 // Nothing is dispatched, AuthenticatorAdded included, as the PHP package's
-// example creates the row: the account is new, so there's nobody to tell,
-// and the security log and the new device email come with the sign in
-// ([Keyring.SignInAs]) that follows.
+// example creates the row. The account is new, so there's nobody to tell.
+// The security log and the new device email come with the sign in that
+// follows ([Keyring.SignInAs]).
 func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Identity) (string, error) {
 	if !k.config.Factors.SingleSignOn {
 		return "", errors.New("keyring: single sign-on is off, so nothing can be linked")
@@ -262,12 +277,33 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 	owner := accountOf(k.config, user)
 	var id string
 	err = changing(ctx, owner, func(ctx context.Context) error {
-		held, err := loadAuthenticators(ctx, k.config, owner, k.hasPassword(ctx, user))
+		// The user as stored now, under the lock: a password set since the
+		// caller loaded them counts, even one AllowPasswordsWhen turns off
+		// now.
+		stored, err := k.findUser(ctx, owner.id)
 		if err != nil {
 			return err
 		}
-		if len(held) > 0 {
-			return errors.New("keyring: LinkNewAccount only links a provider's account to a user with no sign-in method yet; link it from the user's settings instead")
+		if stored == nil {
+			return errors.New("keyring: LinkNewAccount found no such user")
+		}
+		held, err := loadAuthenticators(ctx, k.config, owner, k.hasPassword(ctx, stored))
+		if err != nil {
+			return err
+		}
+		// The emailed code every user signs in with while codes sign in
+		// isn't one they added, and a new account always has it.
+		held = slices.DeleteFunc(held, func(a authenticator) bool { return a.virtual && a.Factor == "email-code" })
+		if len(held) > 0 || passwordOf(stored) != "" {
+			return errNotNewAccount
+		}
+		// A user who signed in before isn't new, whatever they hold.
+		signedIn, err := hasSignedIn(ctx, owner)
+		if err != nil {
+			return err
+		}
+		if signedIn {
+			return errNotNewAccount
 		}
 		taken, err := ssoTaken(ctx, identity)
 		if err != nil {
@@ -277,11 +313,36 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 			return fmt.Errorf("keyring: that account at [%s] is linked already", identity.Provider)
 		}
 
-		stored, err := k.insertAuthenticator(ctx, owner, *adding, false)
-		id = stored.ID
+		link, err := k.insertAuthenticator(ctx, owner, *adding, false)
+		id = link.ID
 
 		return err
 	})
 
 	return id, err
+}
+
+// errNotNewAccount is LinkNewAccount's refusal of a user who isn't new.
+var errNotNewAccount = errors.New("keyring: LinkNewAccount only links a provider's account to a user with no sign-in method yet; link it from the user's settings instead")
+
+// hasSignedIn reports whether the owner has a session record or a device,
+// ended or not. A record counts under any connection:table for the same
+// table, as ensureOneUserType reads them, since the PHP side may write
+// another. A new account has neither. Both are pruned in time, so a user
+// who hasn't signed in for a while may have neither too.
+func hasSignedIn(ctx context.Context, owner account) (bool, error) {
+	types, err := db.Table("keyring_sessions").Where("user_id", "=", owner.sessionUserID()).Pluck[string](ctx, "user_type")
+	if err != nil {
+		return false, err
+	}
+	table := tableOf(owner.sessionKind)
+	for _, stored := range types {
+		if tableOf(stored) == table {
+			return true, nil
+		}
+	}
+	devices, err := db.SelectOne[int64](ctx, `select count(*) from keyring_devices where authenticatable_type = ? and authenticatable_id = ?`,
+		owner.kind, owner.id)
+
+	return devices > 0, err
 }

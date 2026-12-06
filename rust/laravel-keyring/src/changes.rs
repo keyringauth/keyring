@@ -510,6 +510,41 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
+    add_checked(
+        user,
+        adding,
+        session,
+        ignore_freeze,
+        password_confirmed,
+        config,
+        encrypter,
+        || async { Ok(()) },
+    )
+    .await
+}
+
+/// [`add`], with `check` run first under the lock. An error from it
+/// refuses the change before anything is written.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "add()'s arguments, and the check"
+)]
+pub(crate) async fn add_checked<U, C, Checked>(
+    user: &U,
+    adding: Adding,
+    session: Option<&Session>,
+    ignore_freeze: bool,
+    password_confirmed: bool,
+    config: &KeyringConfig,
+    encrypter: &laravel::crypt::Encrypter,
+    check: C,
+) -> Result<Added, Refused>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+    C: FnOnce() -> Checked,
+    Checked: Future<Output = laravel::Result<()>>,
+{
     let account = Account::of(user, config)?;
     let factor = adding.factor.clone();
     let is_recovery = factor == Factor::Recovery;
@@ -532,6 +567,7 @@ where
         if let Some(session) = session {
             ensure_signed_in(session, &account).await?;
         }
+        check().await?;
 
         // A refusal comes before anything is written, so the transaction
         // commits nothing then. A failure while writing rolls it all back.

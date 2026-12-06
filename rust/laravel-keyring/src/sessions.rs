@@ -659,6 +659,27 @@ async fn ensure_one_user_type(
     }
 }
 
+/// Whether the owner has a session record. With the database registry, any
+/// record counts, ended or not, under any `connection:table` for the same
+/// table, as the PHP side may write another. Other registries keep only the
+/// sessions that can still be carried on, so only those count there.
+pub(crate) async fn ever_recorded(account: &Account, now: i64) -> laravel::Result<bool> {
+    let owner = account.session_owner();
+
+    match registry::current()? {
+        Registry::Database(database) => {
+            let table = table_of(&owner.user_type);
+
+            Ok(database
+                .user_types(&owner.user_id)
+                .await?
+                .iter()
+                .any(|stored| table_of(stored) == table))
+        }
+        Registry::Other(other) => Ok(!other.for_user(&owner, now).await?.is_empty()),
+    }
+}
+
 /// The owner's open records under another `connection:table` with the same
 /// table: the same user, written under a `session_user_type` that doesn't
 /// match. A type for another table is another user who has the same ID.

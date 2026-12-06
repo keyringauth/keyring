@@ -92,7 +92,20 @@ async fn callback(
         .find_for_login(&email)
         .await?
         .ok_or_else(|| laravel::Error::msg("The new user is gone."))?;
-    let link = sso::link_new_account(&user, &identity).await?;
+    // A refused link takes the new user with it, so nobody is left with an
+    // account they can't sign in to, and the next try can create it again.
+    let link = match sso::link_new_account(&user, &identity).await {
+        Ok(link) => link,
+        Err(error) => {
+            let id = user.id;
+            db::query!("DELETE FROM users WHERE id = {id}")
+                .delete()
+                .await?;
+            laravel_keyring::user_deleted(&user).await?;
+
+            return Err(error);
+        }
+    };
 
     sign_in::as_user(
         &auth,
