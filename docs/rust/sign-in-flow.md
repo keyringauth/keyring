@@ -34,17 +34,40 @@
 
 ## Introduction
 
-Signing in works as in the PHP package, with the same routes, JSON and status codes, held to it by the contract suite. The user proves a first factor, usually their password, by posting to `/login`. Keyring then asks the [policy](policies.md) what else they need. If nothing, they're signed in. Otherwise Keyring saves a pending **attempt** in the session, as JSON encrypted with the application key, and sends them to the challenge page, repeating until the requirement is met.
+Signing in takes three steps:
 
-A pending attempt lasts `pending_logins`, 10 minutes by default. It ends early if the user is gone, their password changes, their address changes (read through your `ChangesEmails` action, or `email_for_verification()` for a user type that derives `MustVerifyEmail`), or an authenticator it proved is taken off the account. A user type with neither has no address Keyring can read, so only a new password ends its pending logins. [Step-up](step-up.md) uses the same challenge page and pipeline, with the purpose `confirm`.
+1. The user proves a first [factor](factors.md), usually their password, by posting to `/login`. A factor is one way of proving who you are, such as a password or a passkey.
+2. Keyring asks the [policy](policies.md) what else they need. The policy is the rule you set for what a user must prove.
+3. If they need nothing more, they're signed in. Otherwise Keyring saves a pending **attempt** in the session and sends them to the challenge page. This repeats until the requirement is met.
+
+The attempt is stored as JSON, encrypted with the application key.
+
+The routes, JSON and status codes are the same in every Keyring port. A shared contract suite checks this.
+
+A pending attempt lasts `pending_logins`, 10 minutes by default. It ends early if:
+
+- the user is gone,
+- their password changes,
+- their address changes,
+- an authenticator it proved is taken off the account.
+
+Keyring reads the address through your `ChangesEmails` action. For a user type that derives `MustVerifyEmail`, it uses `email_for_verification()`. A user type with neither has no address Keyring can read. So only a new password ends its pending logins.
+
+[Step-up](step-up.md) uses the same challenge page and pipeline, with the purpose `confirm`.
 
 ## Signing In With a Password
 
-Post `email` (or your `username` field) and `password` to `/login`, with an optional `remember` for "remember me". A wrong password and an unknown account get the same error on the username field, in the same time.
+Post `email` (or your `username` field) and `password` to `/login`. Add an optional `remember` for "remember me".
+
+A wrong password and an unknown account get the same error on the username field. Both take the same time.
 
 ### Finding the User
 
-Keyring finds the user with your provider's `find_for_login()`, given the value after trimming and lowercasing it. There's no `Keyring::findUsersUsing()`: to sign in with an email address or a username, look up both in `find_for_login()`. To normalise usernames your own way (for lookups, rate limits, email changes and reservations), give the provider `normalize_usernames_using()`:
+Keyring finds the user with your provider's `find_for_login()`. It trims and lowercases the value first.
+
+To sign in with an email address or a username, look up both in `find_for_login()`.
+
+To normalise usernames your own way, give the provider `normalize_usernames_using()`. That's used for lookups, rate limits, email changes and reservations:
 
 ```rust
 KeyringServiceProvider::<Users>::new()
@@ -62,10 +85,22 @@ To keep an account out, such as a banned one, tell the provider who may sign in:
 KeyringServiceProvider::<Users>::new().allow_sign_in_when(|user: &User| !user.banned);
 ```
 
-For a check that has to look something up, implement `laravel_keyring::AuthorizesSignIn` instead. Keyring asks it wherever a session starts or carries on: every first factor, a pending login, "remember me", impersonation and each signed-in request. A refused session is signed out with every other session of the account (`not_allowed`, `SessionsRevoked`), and the account gets the same answer as one that doesn't exist. `laravel_keyring::allows_sign_in(&user)` asks it from your own code.
+For a check that has to look something up, implement `laravel_keyring::AuthorizesSignIn` instead.
+
+Keyring asks it wherever a session starts or carries on:
+
+- every first factor,
+- a pending login,
+- "remember me",
+- impersonation,
+- each signed-in request.
+
+A refused session is signed out, with every other session of the account. The reason is `not_allowed`, and `SessionsRevoked` is dispatched. The account gets the same answer as one that doesn't exist.
+
+To ask it from your own code, call `laravel_keyring::allows_sign_in(&user)`.
 
 > [!WARNING]
-> Keyring only learns an account is kept out when one of its sessions makes a request. Sign the account out when you set the flag, as OWASP ASVS 5.0.0 (7.4.2) asks:
+> Keyring only learns an account is kept out when one of its sessions makes a request. Sign the account out when you set the flag. OWASP ASVS 5.0.0 (7.4.2) asks for this:
 
 ```rust
 use laravel_keyring::Sessions;
@@ -77,38 +112,94 @@ Sessions::<Users>::sign_out_everywhere(&user, None).await?;
 
 ## Signing In With a Passkey
 
-A passkey signs in without a username, in two requests, as in the PHP package. `GET /login/passkey/options` returns WebAuthn options under `options`, with no `allowCredentials`, and keeps the challenge in the session for `webauthn.login_options_for`. Then `POST /login/passkey` takes the browser's response as `credential`, and optionally `remember`. The options are limited to `limits.login_options` (60) a minute from one address. The browser package's `usePasskeyLogin` handles both (see [Frontend](frontend.md#signing-in-with-a-passkey)). Security keys can't start a sign in, so their routes return `404`.
+A passkey signs in without a username, in two requests:
+
+1. `GET /login/passkey/options` returns WebAuthn options under `options`, with no `allowCredentials`. It keeps the challenge in the session for `webauthn.login_options_for`.
+2. `POST /login/passkey` takes the browser's response as `credential`, and optionally `remember`.
+
+The options are limited to `limits.login_options` (60) a minute from one address. The browser package's `usePasskeyLogin` handles both requests (see [Frontend](frontend.md#signing-in-with-a-passkey)).
+
+Security keys can't start a sign-in, so their routes return `404`.
 
 ## Signing In by Email
 
-With [`EmailCodes::as_sign_in()`](factors.md#signing-in-with-email-alone), a user signs in with a code emailed to their address, in two requests, as in the PHP package. Both routes are guest routes that take the session lock, and answer `404` until email sign-in is on.
+With [`EmailCodes::as_sign_in()`](factors.md#signing-in-with-an-emailed-code), a user can sign in with a code emailed to their address. It takes two requests: one asks for a code, and one types it in.
+
+Both routes are guest routes that take the session lock. They answer `404` until email sign-in is on.
 
 ### Asking for a Code
 
-`POST /login/email-code/send` takes the address under the username field, `email` by default (required, a string of at most 255 characters). It answers `200` `{ "status": "code-sent", "message" }` for every address, in at least `timebox`, and a page visit goes back with the status flashed.
+Post the address to `POST /login/email-code/send`, under the username field (`email` by default). It's required, and a string of at most 255 characters.
 
-Keyring normalises the address as it does a username and finds the account with your provider's `find_for_login()`. Only an account that [may sign in by email](#who-may-sign-in-by-email) is sent a code, after the answer, in the `verification_code` email, with its sign-in link when you added `with_link()`. Every address gets a pending email sign-in in the session all the same, so nothing in the answer or the session tells them apart.
+Every address gets the same answer, in at least `timebox`:
 
-Each address is sent `limits.codes` (three) in `limits.codes_per` (ten minutes), counted by the address typed, in two buckets: browsers that have signed in to that address's account, and everyone else. The next ask is a `429` on `email`, with `reason: "throttled"`. Asking is also under the `keyring` limiter (`limits.guest_forms`, six a minute) from one IP address, whichever addresses it names, a budget shared with the other guest forms such as registration and password resets, so a request past it is a `429` with `reason: "throttled"`, the same with an account or without. The account the address finds is counted too, in the same buckets, as several ways of typing it may find one account: over that, nothing is sent, quietly, as for an address with no account. The pending sign in keeps the same shape and lengths with an account or without, so a session the browser holds itself, as the `cookie` driver keeps it, doesn't say which. Asking again for the same address keeps the sign in's wrong guesses, and the new code replaces the last, unless it's out of guesses: then asking starts a new sign in, so the new code can be used. Asking starts a new sign in, so a pending login in this browser is forgotten, and starting any other sign in forgets a pending email sign-in.
+```json
+{ "status": "code-sent", "message": "..." }
+```
+
+The answer is a `200`. A page visit goes back with the status flashed.
+
+Keyring normalises the address as it does a username. It finds the account with your provider's `find_for_login()`.
+
+Only an account that [may sign in by email](#who-may-sign-in-by-email) is sent a code, after the answer. The code goes in the `verification_code` email, with its sign-in link when you added `with_link()`.
+
+Every address gets a pending email sign-in in the session all the same. That pending sign-in keeps the same shape and lengths with an account or without. So nothing in the answer or the session tells them apart, even when the browser holds the session itself with the `cookie` driver.
+
+Asking is limited three ways:
+
+- **By address.** Each address is sent `limits.codes` (three) in `limits.codes_per` (ten minutes). The count uses the address typed. The next ask is a `429` on `email`, with `reason: "throttled"`.
+- **By account.** Several ways of typing an address may find one account, so the account is counted too. Over the limit, nothing is sent. The answer is the usual one, as for an address with no account.
+- **By IP address.** The `keyring` limiter allows `limits.guest_forms` (six a minute) from one IP address, whichever addresses it names. The other guest forms share this budget, such as registration and password resets. A request past it is a `429` with `reason: "throttled"`, whether or not there's an account.
+
+The address and account counts each have two buckets: browsers that have signed in to that address's account, and everyone else.
+
+Asking again for the same address carries on the same email sign-in. Its wrong guesses still count, and the new code replaces the last. If it's out of guesses, asking starts a fresh email sign-in instead, so the new code can be used.
+
+Asking for a code forgets any other pending login in this browser. Starting any other sign-in forgets a pending email sign-in.
 
 ### Typing the Code
 
-`POST /login/email-code` takes the `code` (required, at most 32 characters), and `remember` and `trust` as other sign ins do. A missing or malformed one is a `422` on `code` before anything else, and isn't counted as a guess. It's checked as any first factor is, through the [verification pipeline](#the-verification-pipeline), under `limits.per_ip` for the client's address rather than the account's sign-in limits, which would let guesses from anywhere lock the owner out of signing in:
+Post the `code` to `POST /login/email-code`, with `remember` and `trust` as other sign-ins take them.
 
-- With no pending email sign-in in this browser, or one that expired, it's the `422` a timed-out sign in gets: the error on `email`, `page: "login"`, its `redirect`, and `reason: "expired"`.
-- After `max_guesses` wrong codes, it's the same with `reason: "too_many_codes"`, and the sign in is forgotten. The address, and the account it found, also have a cap across sign ins and browsers: as many guesses as the codes they may be sent in `limits.codes_per` could take (`limits.codes` times `max_guesses`), in the same two buckets as sending, so guessing elsewhere can't lock the owner out. Over it, it's the same answer.
-- A wrong code is a `422` on `code` with `reason: "invalid_credentials"`, as a wrong password is. So is any code for an address with no account, or with no code on record (it expired, or the cache lost it), which counts a guess all the same.
-- A right one signs the user in, or sends them on to the [challenge](#the-challenge-page) when the policy asks for more, answering as a password sign in does. It verifies an address that wasn't verified yet, since the code proved the inbox, and then signs out every session of the account (`revoked`), as whoever registered the address may still be signed in.
+The code is required, and at most 32 characters. A missing or malformed one is a `422` on `code` before anything else. It isn't counted as a guess.
 
-The [sign-in link](factors.md#signing-in-from-the-email) works for an email sign-in too: in the browser that asked, its button posts to `POST /login/challenge/email-code/link`, which answers as `POST /login/email-code` would.
+The code is checked as any first factor is, through the [verification pipeline](#the-verification-pipeline). Guesses count under `limits.per_ip` for the client's address, not the account's sign-in limits. The account's limits would let guesses from anywhere lock the owner out of signing in.
+
+What happens next:
+
+- **No pending email sign-in** in this browser, or one that expired: the `422` a timed-out sign-in gets. That's the error on `email`, `page: "login"`, its `redirect`, and `reason: "expired"`.
+- **Too many wrong codes**, `max_guesses` of them: the same answer, with `reason: "too_many_codes"`. The sign-in is forgotten.
+- **A wrong code**: a `422` on `code` with `reason: "invalid_credentials"`, as a wrong password gets.
+- **A right code**: signs the user in, or sends them on to the [challenge](#the-challenge-page) when the policy asks for more. It answers as a password sign-in does.
+
+A code for an address with no account gets the wrong code answer. So does a code with no code on record, because it expired or the cache lost it. So does a right code once the account no longer matches it, as [Signing In With an Emailed Code](factors.md#signing-in-with-an-emailed-code) describes. Each still counts as a guess.
+
+Keyring checks a right code against the account again under the lock on the user, as the code is used.
+
+The address, and the account it found, also have a cap across sign-ins and browsers. By default that's at most 15 guesses every 10 minutes: three codes, five guesses each (`limits.codes` times `max_guesses`, every `limits.codes_per`). It uses the same two buckets as sending, so guessing elsewhere can't lock the owner out. Over the cap, the answer is the same as for too many wrong codes.
+
+A right code verifies an address that wasn't verified yet, since the code proved the inbox. It then signs out every session of the account (`revoked`). That's because whoever registered the address may still be signed in.
+
+The [sign-in link](factors.md#signing-in-from-the-email) works for an email sign-in too. In the browser that asked, its button posts to `POST /login/challenge/email-code/link`. That answers as `POST /login/email-code` would.
 
 ### Who May Sign In by Email
 
-The same users as [may sign in](#who-may-sign-in) at all, with one difference. The code proves the inbox, so `registration.verified_before_sign_in` doesn't keep an unverified account out: it's a [sign-up made without a password](#registering-without-a-password), and the code verifies its address. An unverified account with any other sign-in method stored never signs in by email, whatever registration hides: a password, one `allow_passwords_when()` lets it have or not, a linked identity provider, a passkey or any other authenticator. Whoever registered the address chose it, and letting its owner in by email would leave it working. It's verified by the link and that sign-in method, or a reset, as before.
+Email sign-in is open to the same users as [may sign in](#who-may-sign-in) at all, with one difference. The code proves the inbox, so `registration.verified_before_sign_in` doesn't keep an unverified account out. Such an account is a [sign-up made without a password](#registering-without-a-password), and the code verifies its address.
+
+An unverified account with any other sign-in method stored never signs in by email. That holds whatever registration hides. The other sign-in methods are:
+
+- a password, whether or not `allow_passwords_when()` allows it,
+- a linked identity provider,
+- a passkey,
+- any other authenticator.
+
+Whoever registered the address chose that method. Letting the owner in by email would leave it working.
+
+Such an account is verified by the link and that sign-in method, or a reset, as before.
 
 ## Starting a Sign In Yourself
 
-`POST /login/{factor}` starts a sign in with any factor that supports it. When a proof arrives somewhere else, such as a callback from your own partner service, call `sign_in::attempt()` from your route, as `Keyring::attempt()`:
+`POST /login/{factor}` starts a sign-in with any factor that supports it. Sometimes a proof arrives somewhere else, such as a callback from your own partner service. Then call `sign_in::attempt()` from your route:
 
 ```rust
 use laravel::auth::Auth;
@@ -121,43 +212,104 @@ async fn partner_callback(auth: Auth<User>, session: Session, request: Request) 
 }
 ```
 
-It runs the same [pipeline](#the-verification-pipeline) as the login form, and answers as that route would: signed in, on to the challenge (`202`), or the refusal as an error (`422` on the username field, `429` for a lockout). `SignInWith::Password` and `SignInWith::Passkey` read what the request sent, as `POST /login` and `POST /login/passkey` do, and `SignInWith::Sso { identity, remember }` signs in whoever linked an identity provider's account (see [Single Sign-On](sso.md#signing-up-with-a-provider)).
+It runs the same [pipeline](#the-verification-pipeline) as the login form, and answers as that route would:
 
-Laravel for Rust has no `->block()`, so list the route in `sessions.block` for it to take the session lock: `(Method::POST, "/partner/callback".to_owned())`. A browser someone is already signed in on is sent `home`, where the PHP package signs the new user in over them. Keep your own routes away from `/auth/{provider}/...`, which [single sign-on](sso.md) uses.
+- signed in,
+- on to the challenge (`202`),
+- a refusal, as an error: a `422` on the username field, or a `429` for a lockout.
+
+`SignInWith` has other variants:
+
+- `SignInWith::Password` and `SignInWith::Passkey` read what the request sent, as `POST /login` and `POST /login/passkey` do.
+- `SignInWith::Sso { identity, remember }` signs in whoever linked an identity provider's account (see [Single Sign-On](sso.md#signing-up-with-a-provider)).
+
+The route needs the session lock. List it in `sessions.block`:
+
+```rust
+config.section_mut::<KeyringConfig>().sessions.block.push((Method::POST, "/partner/callback".to_owned()));
+```
+
+A browser someone is already signed in on is sent `home`. See [Signing In From Your Own Routes](differences.md#signing-in-from-your-own-routes) for how this differs from PHP.
+
+Keep your own routes away from `/auth/{provider}/...`. [Single sign-on](sso.md) uses those.
 
 ## The Challenge Page
 
-`GET /login/challenge` shows the next factor. `GET /login/challenge/{factor}` shows that factor if it brings the user closer to the requirement. Without a pending login, a JSON request gets a `422` naming the `login` page.
+The challenge page asks for the next factor the user needs:
+
+- `GET /login/challenge` shows the next factor.
+- `GET /login/challenge/{factor}` shows that factor, if it brings the user closer to the requirement.
+
+Without a pending login, a JSON request gets a `422` naming the `login` page.
 
 ### Page Props
 
-The props are the PHP package's, as the [PHP docs](../sign-in-flow.md#page-props) describe: `purpose`, `factor`, `authenticator`, `challenge`, `alternatives`, `canTrustDevice` and `expiresAt` (RFC 3339). For a factor of your own, `challenge` is what `ChecksProofs::challenge()` gives, or `[]` for a primary factor.
+The page gets these props: `purpose`, `factor`, `authenticator`, `challenge`, `alternatives`, `canTrustDevice` and `expiresAt` (RFC 3339). An **authenticator** is one user's copy of a factor, such as their work security key.
+
+For a factor of your own, `challenge` is what `ChecksProofs::challenge()` gives, or `[]` for a primary factor.
+
+The props are the same in every port. [Page Props](../sign-in-flow.md#page-props) describes each one.
 
 ### Choosing an Authenticator
 
-By default the page shows the user's default authenticator, or else the first useful one by priority. Add `?authenticator={id}` to the factor's URL to pick a particular one, as in the PHP package.
+By default the page shows the user's default authenticator. Failing that, it shows the first useful one by priority.
+
+To pick a particular one, add `?authenticator={id}` to the factor's URL.
 
 ### Verifying
 
-Post the proof to `POST /login/challenge/{factor}`, with the PHP package's fields: `password`, `code`, `credential`, an optional `authenticator`, and an optional `trust`. A wrong proof is a `422` on the factor's field, and the sign in can go on. The guess limits, timeouts and messages are the PHP package's, in English.
+Post the proof to `POST /login/challenge/{factor}`, with these fields:
+
+- `password`,
+- `code`,
+- `credential`,
+- `authenticator`, optional,
+- `trust`, optional.
+
+See [Verifying](../sign-in-flow.md#verifying) for which factor uses which.
+
+A wrong proof is a `422` on the factor's field, and the sign-in can go on. The guess limits, timeouts and messages are the same in every port. The messages are in English.
 
 ### Sending Codes
 
-Code factors send a code only when asked, by posting to `POST /login/challenge/{factor}/send`, which answers `code-sent`. Viewing or prefetching the page sends nothing. It answers `404` for a factor that sends none. The limits are the PHP package's: three codes per factor every ten minutes in each of three buckets ([`limits.codes`](configuration.md#pending-logins-timebox-and-rate-limits)), and a fourth request in a bucket gets a `429` on `code`.
+Code factors send a code only when asked, by posting to `POST /login/challenge/{factor}/send`. It answers `code-sent`, or `404` for a factor that sends none. Viewing or prefetching the page sends nothing.
 
-With [`EmailCodes::as_extra_step().with_link()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. Opened in the browser that started the sign in, its page posts the code to `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would. Opened anywhere else, the page asks for the code from the email to be typed where the sign in started, without showing it.
+An account can be sent three codes per factor every ten minutes, in each of three buckets ([`limits.codes`](configuration.md#pending-logins-timebox-and-rate-limits)). See [Sending Codes](../sign-in-flow.md#sending-codes) for the buckets. A fourth request in a bucket gets a `429` on `code`.
+
+With [`EmailCodes::as_extra_step().with_link()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. What it does depends on where it's opened:
+
+- In the browser that started the sign-in, its page posts the code to `POST /login/challenge/email-code/link`. That verifies it as `POST /login/challenge/email-code` would.
+- Anywhere else, the page asks the user to type the code from the email where the sign-in started. It doesn't show the code.
 
 ## Finishing the Login
 
-When the requirement is met, Keyring does what the PHP package does: signs the user into the guard (with "remember me" if ticked), moves the browser to a new session ID, records what they proved, recognises or registers the [device](devices-and-sessions.md) and the session, dispatches `Authenticated`, answers the "was this you?" `alerts`, dispatches `NewDeviceSignedIn` if the device is new, and redirects to the intended URL or `home`. A JSON request gets `200` with `{"status": "authenticated", "redirect": "...", "alerts": [...]}`.
+When the requirement is met, Keyring:
+
+1. signs the user into the guard, with "remember me" if ticked,
+2. moves the browser to a new session ID,
+3. records what they proved,
+4. recognises or registers the [device](devices-and-sessions.md) and the session,
+5. dispatches `Authenticated`,
+6. answers the "was this you?" `alerts`,
+7. dispatches `NewDeviceSignedIn` if the device is new,
+8. redirects to the intended URL or `home`. A JSON request gets `200` with `{"status": "authenticated", "redirect": "...", "alerts": [...]}`.
 
 ### Where They Go Next
 
-The intended URL is `url.intended`, usually the page a guest was stopped on. Keyring only follows it on your app's own origins (the request's and `APP_URL`'s), as in the PHP package. Anything else is dropped, and the user goes to `home`. `http::pull_intended(&session)` reads and forgets it from your own code, with the same check.
+The intended URL is `url.intended`, usually the page a guest was stopped on. Keyring only follows it on your app's own origins, the request's and `APP_URL`'s. Anything else is dropped, and the user goes to `home`.
+
+To read and forget it from your own code, call `http::pull_intended(&session)`. It makes the same check.
 
 ## Registration
 
-`POST /register` passes the form to your `CreatesNewUsers` action, given to the provider with `create_users_using()`, with `features.registration` on. Its `validate()` checks the form and returns what `create()` needs. Passwords are in Unicode's NFC form before your action sees them:
+`POST /register` passes the form to your `CreatesNewUsers` action. Turn on `features.registration` and give the action to the provider with `create_users_using()`.
+
+The action has two methods:
+
+- `validate()` checks the form and returns what `create()` needs.
+- `create()` creates the user.
+
+Passwords are in Unicode's NFC form before your action sees them:
 
 ```rust
 use laravel::auth::UserProvider;
@@ -189,30 +341,64 @@ impl CreatesNewUsers<User> for CreateNewUser {
 }
 ```
 
-The [starter kit's `actions.rs`](../../rust/starter-kit/src/actions.rs) has a fuller one, which validates the name and address too. `PasswordRules` is the PHP package's password rules (see [Password Rules](protected-changes.md#password-rules)).
+The [starter kit's `actions.rs`](../../rust/starter-kit/src/actions.rs) has a fuller one, which validates the name and address too. `PasswordRules` gives Keyring's password rules (see [Password Rules](protected-changes.md#password-rules)).
 
-Don't check whether the address is free yourself. Keyring does that after `validate()` and before `create()`: an address counts as taken when your provider's `find_for_login()` finds an account with it, when it's [held for its previous owner](protected-changes.md#the-old-address-is-reserved) during an email change, or when the insert breaks a unique index. The PHP package also counts a soft-deleted account, so if you soft-delete users, answer `CreatesNewUsers::taken()` yourself: `Some(true)` or `Some(false)`, or `None` for Keyring's own check. A password bcrypt would cut short or can't take (over 72 bytes, or a NUL) is refused on `password` whatever your rules say.
+Keyring refuses a password bcrypt would cut short or can't take, whatever your rules say. That's one over 72 bytes, or with a NUL. It's refused on `password`.
+
+Don't check whether the address is free yourself. Keyring does that after `validate()` and before `create()`. An address counts as taken when:
+
+- your provider's `find_for_login()` finds an account with it,
+- it's [held for its previous owner](protected-changes.md#the-old-address-is-reserved) during an email change,
+- the insert breaks a unique index.
+
+> [!NOTE]
+> The PHP package also counts a soft-deleted account as taken. If you soft-delete users, answer `CreatesNewUsers::taken()` yourself. Return `Some(true)` or `Some(false)`, or `None` for Keyring's own check.
 
 ### Without Revealing Who Has an Account
 
-By default (`registration.reveal_taken` is `false`), the form never shows whether an address has an account, as OWASP ASVS 5.0.0 (6.3.8) asks, and as the [PHP docs](../sign-in-flow.md#without-revealing-who-has-an-account) describe. Every address gets `200` `{ "status": "registration-received", "message", "page": "login", "redirect" }`, in at least `timebox`, nobody is signed in, and the emails go out after the answer: a new user's verification link, another link to an account that was never verified, or the `already_registered` email to a taken address.
+By default (`registration.reveal_taken` is `false`), the form never shows whether an address has an account. OWASP ASVS 5.0.0 (6.3.8) asks for this.
 
-There's no Laravel `Registered` event: Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). Something your `create()` fails with other than `InvalidInput` is reported and answered the same.
+Every address gets the same `200`, in at least `timebox`, and nobody is signed in:
 
-A new user can't sign in until their address is verified, so a right password is refused as a wrong one. That gate is its own setting, `registration.verified_before_sign_in`, on by default, so it can match the PHP side whether or not registration is on here. Email verification must be on, with `verify_emails()` on the provider: registration that hides who has an account without it stops the application booting.
+```json
+{ "status": "registration-received", "message": "...", "page": "login", "redirect": "..." }
+```
+
+The emails go out after the answer:
+
+- a new user gets a verification link,
+- an account that was never verified gets another link,
+- a taken address gets the `already_registered` email.
+
+Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). There's no Laravel `Registered` event.
+
+If your `create()` fails with anything other than `InvalidInput`, Keyring reports it and gives the same answer.
+
+A new user can't sign in until their address is verified. Until then, a right password is refused as a wrong one.
+
+Verifying takes the emailed link and a sign-in from the same browser. The steps are the same in every port. [Without Revealing Who Has an Account](../sign-in-flow.md#without-revealing-who-has-an-account) walks through them, with the `sign-in-to-verify` answer and how long the link lasts.
+
+That gate is its own setting, `registration.verified_before_sign_in`, on by default. So it can match a PHP app sharing your users, whether or not registration is on here.
+
+Email verification must be on, with `verify_emails()` on the provider. Without it, registration that hides who has an account stops the application booting.
 
 ### Saying When an Address Is Taken
+
+To tell people straight away that an account exists, set the option:
 
 ```rust
 config.section_mut::<KeyringConfig>().registration.reveal_taken = true;
 ```
 
-A taken address is a `422` "has already been taken" on `email`, beside the form's other errors, and a new user is signed in straight away, with their password counting as proved, answering as a sign in does.
+In this mode:
+
+- A taken address is a `422` "has already been taken" on `email`, beside the form's other errors.
+- A new user is signed in straight away, with their password counting as proved. The answer is the same as for a sign-in.
 
 > [!WARNING]
 > This tells anyone who asks whether an address has an account, through the error and through being signed in. It doesn't meet ASVS 6.3.8.
 
-To keep new users signed out, for example until an admin approves them, give the provider `sign_in_after_registering()`, with `false` or a closure of the user and the request. They get the `registered` status, naming the login page:
+To keep new users signed out, for example until an admin approves them, give the provider `sign_in_after_registering()`. Pass `false`, or a closure of the user and the request. They get the `registered` status, naming the login page:
 
 ```rust
 KeyringServiceProvider::<Users>::new()
@@ -221,17 +407,36 @@ KeyringServiceProvider::<Users>::new()
 
 ### Registering Without a Password
 
-With `factors.password` off and `features.registration` on, registration takes no password. Your `CreatesNewUsers` action validates what you ask for, such as a name and an address, and creates the user with none. Keyring's own check that a password can be hashed passes when there isn't one. Everything else is as above: with `reveal_taken` off, every address gets `registration-received`, a new account gets the verification email, and a taken one gets `already_registered`, with no reset link. With it on, a new user is signed in straight away with nothing proved.
+With `factors.password` off and `features.registration` on, registration takes no password. Your `CreatesNewUsers` action validates what you ask for, such as a name and an address. It creates the user with no password. Keyring's own check that a password can be hashed passes when there isn't one.
 
-The new account signs in [by email](#signing-in-by-email). Its first email sign-in verifies its address and is fresh, so the user can add a passkey straight away. That needs `email_codes` set to `EmailCodes::as_sign_in()`: without it, `POST /register` fails with a server error before saving anything, as the PHP package throws `EmailSignInRequired`, since a new account would have no way in.
+A new account has no password, so it signs in [by email](#signing-in-by-email). Registration needs email sign-in turned on:
+
+```rust
+config.section_mut::<KeyringConfig>().email_codes = Some(EmailCodes::as_sign_in());
+```
+
+Without it, `POST /register` fails with a server error before saving anything.
+
+The account's first email sign-in verifies its address. That sign-in is fresh, so the user can add a passkey straight away.
+
+Everything else is as above. With `reveal_taken` off:
+
+- every address gets `registration-received`,
+- a new account gets the verification email,
+- a taken one gets `already_registered`, with no reset link.
+
+With it on, a new user is signed in straight away with nothing proved.
 
 ## Signing Out
 
-`POST /logout` ends the registered session, signs the user out and moves the browser to a new session. JSON clients get `204 No Content`, and everyone else is redirected to `/`. The response sends `Clear-Site-Data: "cache", "storage"` and leaves cookies alone, so the device survives.
+`POST /logout` ends the registered session, signs the user out and moves the browser to a new session. JSON clients get `204 No Content`. Everyone else is redirected to `/`.
 
-Signing out uses Laravel for Rust's `Auth::logout`, which gives the user a new remember token, so their other remembered browsers are signed out too. The PHP package signs only this browser out. See [Signing In and Out](differences.md#signing-in-and-out).
+The response sends `Clear-Site-Data: "cache", "storage"`. It leaves cookies alone, so the device survives.
 
-From your own code, call `Sessions::sign_out()`, as `SignIn::out()`. It returns the user who was signed out, or `None`, and dispatches `LoggedOut`:
+> [!NOTE]
+> Signing out uses Laravel for Rust's `Auth::logout`, which gives the user a new remember token. So their other remembered browsers are signed out too. See [Signing In and Out](differences.md#signing-in-and-out).
+
+To sign out from your own code, call `Sessions::sign_out()`. It returns the user who was signed out, or `None`, and dispatches `LoggedOut`:
 
 ```rust
 use laravel_keyring::Sessions;
@@ -239,17 +444,29 @@ use laravel_keyring::Sessions;
 let user = Sessions::<Users>::sign_out(&auth, &session, &request, false).await?;
 ```
 
-`true` for its last argument leaves the remember token alone, as `logoutCurrentDevice()` does, but only use that where you answer straight away (see [Services for Your Own Code](differences.md#services-for-your-own-code)). Your own `auth.logout()` ends the session's record too, once the handler returns, on routes in the `web` group.
+Pass `true` as the last argument to leave the remember token alone. Only do that where you answer straight away (see [Services for Your Own Code](differences.md#services-for-your-own-code)).
+
+Your own `auth.logout()` ends the session's record too, once the handler returns, but only on routes in the `web` group.
 
 ## The Verification Pipeline
 
-Every verification, at login or step-up, runs through the PHP package's steps, in the same order: `EnsureNotThrottled`, `VerifyFactor`, `ResolveDevice`, `EnsureNotRiskLocked`, `AssessRisk`, `DetermineRequirement` and `CompleteAttempt`. What each does is in the [PHP docs](../sign-in-flow.md#the-verification-pipeline).
+Every verification, at login or step-up, runs through these steps, in this order:
 
-`EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` are fixed places in the crate's code, wrapped around the others. The steps you can see and change are the four between them.
+1. `EnsureNotThrottled`
+2. `VerifyFactor`
+3. `ResolveDevice`
+4. `EnsureNotRiskLocked`
+5. `AssessRisk`
+6. `DetermineRequirement`
+7. `CompleteAttempt`
+
+The steps are the same in every port. [The Verification Pipeline](../sign-in-flow.md#the-verification-pipeline) says what each does.
+
+`EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` are fixed places in the crate's code, wrapped around the others. You can see and change the four steps between them.
 
 ### Customising the Steps
 
-Change the pipeline with the provider's `pipeline()`, as `Keyring::pipeline()`. This adds a step after `ResolveDevice` and replaces `AssessRisk`:
+Change the pipeline with the provider's `pipeline()`. This adds a step after `ResolveDevice` and replaces `AssessRisk`:
 
 ```rust
 use laravel_keyring::pipeline;
@@ -258,11 +475,20 @@ KeyringServiceProvider::<Users>::new()
     .pipeline(|steps| steps.after(pipeline::RESOLVE_DEVICE, RefuseGuestNetwork).replace(pipeline::ASSESS_RISK, StrictRisk));
 ```
 
-`before()`, `after()`, `replace()` and `remove()` take a step's name: Keyring's are constants in `pipeline` (`RESOLVE_DEVICE`, `ASSESS_RISK` and the rest), and yours is its type's own name without its path unless `name()` says otherwise. A step that isn't there, or a step placed before `VerifyFactor` or after `CompleteAttempt`, stops the application booting. `pipeline::names()` lists the steps in order.
+`before()`, `after()`, `replace()` and `remove()` take a step's name:
+
+- Keyring's steps are named by constants in `pipeline`: `RESOLVE_DEVICE`, `ASSESS_RISK` and the rest.
+- Yours is named by its type's own name, without its path. Implement `name()` to name it something else.
+
+The application stops booting for a step that isn't there. It also stops for a step placed before `VerifyFactor` or after `CompleteAttempt`.
+
+`pipeline::names()` lists the steps in order.
 
 ### Mandatory Steps
 
-`EnsureNotRiskLocked` and `DetermineRequirement` are mandatory: `replace()` and `remove()` refuse them, stopping the application booting. `dangerously_replace()` and `dangerously_remove()` change them anyway, as in the PHP package:
+`EnsureNotRiskLocked` and `DetermineRequirement` are mandatory. `replace()` and `remove()` refuse them, which stops the application booting.
+
+To change them anyway, use `dangerously_replace()` or `dangerously_remove()`:
 
 ```rust
 KeyringServiceProvider::<Users>::new()
@@ -270,9 +496,13 @@ KeyringServiceProvider::<Users>::new()
 ```
 
 > [!WARNING]
-> `dangerously` methods log a warning at boot, `pipeline::dangerously_changed_steps()` lists them, and [`KeyringConformance`](testing.md#the-conformance-suite) fails until you acknowledge the step with `acknowledge_dangerous_steps()`.
+> `dangerously` methods log a warning at boot, and `pipeline::dangerously_changed_steps()` lists them. [`KeyringConformance`](testing.md#the-conformance-suite) fails until you acknowledge the step with `acknowledge_dangerous_steps()`.
 
-`EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` can't be changed, even dangerously. A verification that would complete without its mandatory check having run, when that step wasn't dangerously changed, is refused with `VerificationRefused` and a critical `verification_refused` entry. A replacement that does the risk lock check itself marks it with `context.risk_lock_checked`, using `risk::is_locked()`.
+`EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` can't be changed, even dangerously.
+
+A verification is refused if it would complete without its mandatory check having run. That only applies when the step wasn't dangerously changed. Keyring dispatches `VerificationRefused` and writes a critical `verification_refused` entry.
+
+A replacement that does the risk lock check itself marks it with `context.risk_lock_checked`. It checks with `risk::is_locked()`.
 
 ### Writing a Step
 
@@ -295,13 +525,38 @@ impl Step for RefuseGuestNetwork {
 }
 ```
 
-The context holds `request`, `factor` (the key), `identifying` (true for a sign in's first factor), `attempt` (the attempt as the policy sees it, with `purpose`), `requirement` (once `DetermineRequirement` has run) and `risk_lock_checked`, and `context.user::<User>()` gives the user. There's no `authenticator`, `verification` or `outcome`.
+The context holds:
 
-`Flow::Fail` refuses the verification as a wrong proof is refused, counting toward the rate limits but without `FactorFailed`. There's no `$context->lockout()`. Every verification runs the steps, a sign in's first factor, each answer on the challenge page and each confirm, so a step that should act once per sign in checks the attempt itself, as `AssessRisk` does (`attempt.purpose == Purpose::Login && attempt.risk.is_none()`). A factor checked inside another request, such as the password that adds a first second factor, doesn't run the steps. `Context::new()` makes a context to test a step with. The PHP package's `Location::of()` isn't public: read the location in a [risk signal](risk.md#writing-a-signal) instead.
+| Field | |
+|---|---|
+| `request` | The request. |
+| `factor` | The factor's key. |
+| `identifying` | True for a sign-in's first factor. |
+| `attempt` | The attempt as the policy sees it, with `purpose`. |
+| `requirement` | Set once `DetermineRequirement` has run. |
+| `risk_lock_checked` | Whether the risk lock was checked. |
+
+`context.user::<User>()` gives the user. There's no `authenticator`, `verification` or `outcome`.
+
+`Flow::Fail` refuses the verification as a wrong proof is refused. It counts toward the rate limits, but doesn't dispatch `FactorFailed`. A step can't answer with a lockout.
+
+Every verification runs the steps:
+
+- a sign-in's first factor,
+- each answer on the challenge page,
+- each confirm.
+
+So a step that should act once per sign-in checks the attempt itself. `AssessRisk` does it like this: `attempt.purpose == Purpose::Login && attempt.risk.is_none()`.
+
+A factor checked inside another request doesn't run the steps. One example is the password that adds a first second factor.
+
+`Context::new()` makes a context to test a step with.
+
+To read the request's location, use a [risk signal](risk.md#writing-a-signal). There's no public way to look it up from a step.
 
 ## Responses
 
-Each outcome is answered by a `laravel_keyring::http::KeyringResponse`, one for each of the PHP package's response contracts but `FailedResponse` and `LockoutResponse`:
+Each outcome is answered by a `laravel_keyring::http::KeyringResponse`. Each variant matches a response contract in the PHP package:
 
 | Variant | PHP Contract |
 |---|---|
@@ -317,9 +572,11 @@ Each outcome is answered by a `laravel_keyring::http::KeyringResponse`, one for 
 | `Status { status, data, redirect }` | `StatusResponse` |
 | `Verified { just_now, home }` | `VerifiedResponse` |
 
-What each answers is the PHP package's, as its [docs](../sign-in-flow.md#responses) describe. "JSON" means the request expects JSON and isn't an Inertia visit, which `http::wants_json(&request)` says.
+Each answers the same in every port. [Responses](../sign-in-flow.md#responses) describes what each one sends.
 
-Replace any of them with `responses.respond_with()`, a closure given the request and the response that returns `None` for the ones it leaves to Keyring:
+"JSON" means the request expects JSON and isn't an Inertia visit. `http::wants_json(&request)` tells you which.
+
+To replace any of them, use `responses.respond_with()`. Give it a closure that takes the request and the response. Return `None` for the ones you leave to Keyring:
 
 ```rust
 use laravel::http::{IntoResponse, Redirect};
@@ -331,7 +588,16 @@ config.section_mut::<KeyringConfig>().responses.respond_with(|request, response|
 });
 ```
 
-A refused sign in or step-up is Laravel for Rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with its `Errors::render`, which comes ahead of Keyring's own renderer. That renderer adds the PHP package's [`reason`](../headless.md#why-a-request-was-refused) to the JSON of each refusal Keyring decided, and of a rate limiter's `429` on its routes, so a renderer of your own leaves it out unless it adds it. `laravel_keyring::http::refusal_reason(&error)` gives it, a `RefusalReason` whose `as_str()` is what the JSON says, or `None` for ordinary validation:
+There's no variant for a failure or a lockout. A refused sign-in or step-up is Laravel for Rust's `InvalidInput` error.
+
+To render it your own way, use `Errors::render`. It runs ahead of Keyring's own renderer.
+
+Keyring's renderer adds a [`reason`](../headless.md#why-a-request-was-refused) to the JSON of:
+
+- each refusal Keyring decided,
+- a rate limiter's `429` on its routes.
+
+So a renderer of your own leaves `reason` out unless it adds it. `laravel_keyring::http::refusal_reason(&error)` gives it. That's a `RefusalReason` whose `as_str()` is what the JSON says, or `None` for ordinary validation:
 
 ```rust
 use laravel::http::Json;
@@ -351,21 +617,49 @@ errors.render(|error: &InvalidInput, request, status| {
 });
 ```
 
-A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back with the errors and the input, whatever status a JSON client gets, a lockout's `429` included.
+A browser's refusal on fields is given a `422`, so Laravel for Rust redirects it back with the errors and the input. A JSON client gets its own status, such as a lockout's `429`.
 
 ### Status Responses
 
-Every action that isn't a sign in or confirmation answers with `KeyringResponse::Status`, with the PHP package's slugs, messages and data. Other requests are redirected, with the slug flashed as `status`, and the data flashed encrypted under `keyring.result`. Read it with `http::result(&session, None)`, or one key with `http::result(&session, Some("recoveryCodes"))`. `http::status_message("password-updated")` is a slug's message, in English.
+Every action that isn't a sign-in or confirmation answers with `KeyringResponse::Status`. The slugs, messages and data are the same in every port (see [Status Responses](../sign-in-flow.md#status-responses)).
+
+A JSON request gets the slug, its message, the redirect and the data. Other requests are redirected, with the slug flashed as `status`. The data is flashed encrypted, under `keyring.result`.
+
+- `http::result(&session, None)` reads the data.
+- `http::result(&session, Some("recoveryCodes"))` reads one key.
+- `http::status_message("password-updated")` gives a slug's message, in English.
 
 ## Pages
 
-Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and, with [`with_link()`](factors.md#signing-in-from-the-email), `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages). The `login` page's include `canSignInWithPassword`, whether the password factor is on, and `emailSignIn`: `null` unless [email sign-in](#signing-in-by-email) is on, and otherwise `{ "length", "sent", "expiresAt" }`, where `sent` is whether this browser has asked for a code, whatever the address, and `expiresAt` when the last one runs out.
+Keyring renders these pages:
 
-With the crate's `inertia` feature, and for a request that ran Laravel for Rust's Inertia middleware, each page renders the Inertia component `auth/{name}`, such as `auth/login`. Otherwise Keyring renders the view `auth.{name}`, given the props as its data, and a view that doesn't exist is a `MissingPage` error naming what it would get. An Inertia component that doesn't exist isn't checked for.
+- `login`,
+- `challenge` and `confirm`,
+- `register`,
+- `forgot-password` and `verify-email`,
+- `reset-password`,
+- `email-verification`,
+- `email-change`,
+- `device-report`,
+- `sign-in-link`, with [`with_link()`](factors.md#signing-in-from-the-email).
 
-A JSON request for a page gets its name and props instead, as in the PHP package. With [`pages.enabled`](configuration.md#pages) off, anything but JSON gets a `404`.
+The props are the same in every port. [Pages](../sign-in-flow.md#pages) lists them.
 
-Change a page's component with `pages.page()`, or answer it your own way with `pages.render_using()`, which is given the request and the props, and answers for JSON requests too:
+The `login` page's props include these two:
+
+| Prop | |
+|---|---|
+| `canSignInWithPassword` | Whether the password factor is on. |
+| `emailSignIn` | `null` unless [email sign-in](#signing-in-by-email) is on. Otherwise `{ "length", "sent", "expiresAt" }`. `sent` is whether this browser has asked for a code, whatever the address. `expiresAt` is when the last one runs out. |
+
+How a page renders depends on the request:
+
+- With the crate's `inertia` feature, a request that ran Laravel for Rust's Inertia middleware gets the Inertia component `auth/{name}`, such as `auth/login`. An Inertia component that doesn't exist isn't checked for.
+- Otherwise Keyring renders the view `auth.{name}`, with the props as its data. A view that doesn't exist is a `MissingPage` error, naming what it would get.
+
+A JSON request for a page gets its name and props instead. With [`pages.enabled`](configuration.md#pages) off, anything but JSON gets a `404`.
+
+Change a page's component with `pages.page()`. To answer it your own way, use `pages.render_using()`. It's given the request and the props, and answers JSON requests too:
 
 ```rust
 let pages = &mut config.section_mut::<KeyringConfig>().pages;
@@ -376,19 +670,21 @@ pages.render_using("login", |_request, props| {
 });
 ```
 
-`challenge` and `confirm` are separate, so change `confirm` too. `http::render(&request, name, props)` renders one of Keyring's pages from a route of your own, as `Keyring::render()`.
+`challenge` and `confirm` are separate, so change `confirm` too.
+
+To render one of Keyring's pages from a route of your own, call `http::render(&request, name, props)`.
 
 ## Routes
 
-The paths are the PHP package's. Laravel for Rust's routes have no names.
+The paths are the same in every port. Laravel for Rust's routes have no names.
 
 | Method | URI | Purpose |
 |---|---|---|
 | `GET` | `/login` | The login page. |
 | `POST` | `/login` | Sign in with a password. |
-| `GET` | `/login/passkey/options`, `/login/{factor}/options` | Options for a sign in without a username. |
+| `GET` | `/login/passkey/options`, `/login/{factor}/options` | Options for a sign-in without a username. |
 | `POST` | `/login/passkey`, `/login/{factor}` | Sign in with another primary factor. |
-| `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-email-alone). |
+| `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-an-emailed-code). |
 | `POST` | `/login/email-code` | Signs in with the emailed code. Only with `as_sign_in()`. |
 | `GET` | `/auth/{provider}/redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back. |
@@ -397,20 +693,28 @@ The paths are the PHP package's. Laravel for Rust's routes have no names.
 | `POST` | `/login/challenge/{factor}` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | Sends a code. |
 | `GET` | `/login/challenge/email-code/link` | The page an emailed code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. Only with `with_link()`. |
-| `POST` | `/login/challenge/email-code/link` | That page's button: verifies the code, in the browser that started the sign in. Only with `with_link()`. |
+| `POST` | `/login/challenge/email-code/link` | That page's button: verifies the code, in the browser that started the sign-in. Only with `with_link()`. |
 | `GET` | `/register` | The registration page. |
 | `POST` | `/register` | Creates an account. |
 | `POST` | `/logout` | Signs out. |
 
-The registration routes exist only when `features.registration` is on, under the `keyring` limiter (`limits.guest_forms`, six a minute per address). The routes that spend session state take the session lock, as `->block()` does in the PHP package, so parallel requests wait their turn: Laravel's 10 seconds to hold and 10 to wait. A request that waits the full 10 seconds gets a `500`, not a `423`.
+The registration routes exist only when `features.registration` is on. They're under the `keyring` limiter (`limits.guest_forms`, six a minute per address).
+
+The routes that spend session state take the session lock, so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 10 seconds for it, as in Laravel. A request that waits the full 10 seconds gets a `500`, not a `423`.
 
 > [!NOTE]
 > Your default cache store must support locks.
 
-A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest, but not the sign-in link's page) is redirected to `home`.
+A signed-in browser at a guest page is redirected to `home`. Guest pages are `/login`, `/register`, the challenge page and the rest, but not the sign-in link's page.
 
 ## Events
 
-The events are the PHP package's, in `laravel_keyring::events`, dispatched where the PHP package dispatches them: `Attempting`, `FactorChallenged`, `FactorVerified`, `ProviderIdentityAccepted`, `FactorFailed`, `Lockout`, `VerificationRefused`, `AccountLocked`, `Authenticated`, `Confirmed`, `LoggedOut` and `SessionEnded`. They carry plain values rather than the request or models: `FactorFailed` has the `username` that was typed, and `Lockout` and `Attempting` the factor. See [Events](events.md).
+Keyring dispatches these events, from `laravel_keyring::events`:
+
+- `Attempting`, `FactorChallenged`, `FactorVerified` and `ProviderIdentityAccepted`,
+- `FactorFailed`, `Lockout`, `VerificationRefused` and `AccountLocked`,
+- `Authenticated`, `Confirmed`, `LoggedOut` and `SessionEnded`.
+
+They're dispatched at the same points in every port. They carry plain values rather than the request or models. `FactorFailed` has the `username` that was typed, and `Lockout` and `Attempting` the factor. See [Events](events.md).
 
 Laravel's `Login`, `Logout`, `Registered`, `Failed`, `Lockout` and `PasswordReset` events aren't dispatched, as Laravel for Rust has none of them.

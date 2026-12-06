@@ -119,7 +119,7 @@ import { impersonate } from '@keyringjs/keyring'
 await impersonate(user.id)     // { status: 'impersonation-started', redirect: 'https://example.com/dashboard' }
 ```
 
-One who hasn't proved two factors in the last 15 minutes is [sent to confirm](step-up.md), with a `423` for JSON clients. One with no second factor goes to [`enrollment_url`](configuration.md#account-changes-and-enrollment), or gets a `403`. A refusal is always a `403`, including for an ID nobody has, so the answer doesn't reveal which accounts exist. JSON clients get `{"status": "impersonation-refused", "message": "You can't sign in as that user."}`.
+One who hasn't proved two factors in the last 15 minutes is [sent to confirm](step-up.md), with a `423` for JSON clients. One with no second factor goes to [`enrollment_url`](configuration.md#account-changes-and-enrollment), or gets a `403`. A client signed in with a [bearer token](headless.md#bearer-tokens) skips both: it's refused straight away, rather than asked to confirm and refused after. A refusal is always a `403`, including for an ID nobody has, so the answer doesn't reveal which accounts exist. JSON clients get `{"status": "impersonation-refused", "message": "You can't sign in as that user."}`.
 
 Success goes to `impersonation.redirect_url`, `home` by default. Load the page in full afterwards, so nothing from the other account stays on screen.
 
@@ -165,7 +165,7 @@ Route::delete('/admin/impersonation', function (Request $request) {
 })->middleware('auth')->block();
 ```
 
-- `impersonate()` checks who may, not how the request arrived. Keep the `POST`, the same middleware and `->block()`. Without the block, two starts sent together can both succeed. It needs a cache store that supports locks.
+- `impersonate()` checks who may, not how the request arrived. Keep the `POST`, the same middleware and `->block()`. Your route's step-up middleware answers a bearer client before `impersonate()` refuses it, where Keyring's route refuses it first. Without the block, two starts sent together can both succeed. It needs a cache store that supports locks.
 - `stopImpersonating()` throws a `LogicException` when nobody is impersonated, so check `impersonating()` first.
 - Send `Clear-Site-Data: "storage"` with a start or a stop that went back, and `"cache", "storage"` with a stop that signed the browser out, as Keyring's routes do, and answer Inertia visits with `Inertia::location()`. Leave `"cache"` off the first two: see [How It Works](#how-it-works).
 - Uncaught, `ImpersonationRefused` is a `403`. Its `reason` is an `ImpersonationRefusal`:

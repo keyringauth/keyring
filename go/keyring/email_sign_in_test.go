@@ -616,7 +616,8 @@ func TestAWayInStoredAfterTheAccountWasLookedUpLeavesItUnverifiedAndRefusesTheCo
 
 	askForCode(b, "ada@example.test").AssertOK()
 	racing = true
-	typeCode(b, latestCode(t, fake, "ada@example.test")).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	sent := latestCode(t, fake, "ada@example.test")
+	typeCode(b, sent).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
 
 	if signedIn(t, b) {
 		t.Fatal("the browser signed in")
@@ -624,6 +625,13 @@ func TestAWayInStoredAfterTheAccountWasLookedUpLeavesItUnverifiedAndRefusesTheCo
 	if verifiedAt(t, client, "ada@example.test") != nil {
 		t.Fatal("the address was verified")
 	}
+	// The refused code was the first guess, and the sign in carries on as
+	// after a wrong code: four more run out.
+	typeCode(b, sent).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	for guess := range 3 {
+		typeCode(b, "0000000"+strconv.Itoa(guess+1)).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	}
+	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
 }
 
 func TestGuessesAtASignInWhoseAccountCantUseItAnyMoreRunOutAsWithNoAccount(t *testing.T) {
@@ -690,5 +698,112 @@ func TestVerifyingByEmailCancelsAnEmailChangeWhoeverRegisteredTheAddressAskedFor
 	}
 	if verifiedAt(t, client, "ada@example.test") == nil {
 		t.Fatal("the address wasn't verified")
+	}
+}
+
+// A confirmed email change that lands after the code's account was looked
+// up, and before the code signs in: the code went to the old address, so
+// whoever holds it doesn't sign in as the new one. The guess counts, as one
+// at a sign in the account can't use does.
+func TestACodeForAnAddressTheAccountMovedFromIsRefusedAndCountsAGuess(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		unverified bool
+		link       bool
+	}{
+		{"verified, typed", false, false},
+		{"verified, from the link", false, true},
+		{"unverified, typed", true, false},
+		{"unverified, from the link", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var client *laraveltest.Client
+			racing := false
+			k := registering(registrar{}, func(cfg *keyring.Config) {
+				cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+			}).AllowSignInWhen(func(ctx context.Context, u *user) bool {
+				if racing {
+					racing = false
+					if _, err := db.Table("users").Where("id", "=", u.ID).Update(client.Context(), db.Values{"email": "theirs@example.test", "email_verified_at": date.Now(client.Context()).UTC()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				return true
+			})
+			client, fake := emailSigningInWith(t, k)
+			id := createUserWithoutPassword(t, client, "taylor@example.test", tt.unverified)
+			b := browser(client, "Browser 1")
+
+			askForCode(b, "taylor@example.test").AssertOK()
+			link, sent := sentLink(t, fake)
+			b.GetJSON(link).AssertOK().AssertJSONPath("props.code", sent)
+			racing = true
+			answer := typeCode
+			if tt.link {
+				answer = pressed
+			}
+			answer(b, sent).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+
+			if signedIn(t, b) {
+				t.Fatal("the browser signed in")
+			}
+			sessions, err := db.Table("keyring_sessions").Where("user_id", "=", strconv.FormatInt(id, 10)).Count(client.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sessions != 0 {
+				t.Fatalf("%d sessions were registered, want none", sessions)
+			}
+			if addressOf(t, client, id) != "theirs@example.test" {
+				t.Fatal("the address changed back")
+			}
+			// The refused code was the first guess: four more run out.
+			for guess := range 4 {
+				typeCode(b, "0000000"+strconv.Itoa(guess+1)).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+			}
+			typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
+		})
+	}
+}
+
+func TestACodeForAnAddressTheAccountMovedFromLeavesAnEmailChangeWaitingAlone(t *testing.T) {
+	var client *laraveltest.Client
+	racing := false
+	k := registering(registrar{}, signingInByEmailToo).AllowSignInWhen(func(ctx context.Context, u *user) bool {
+		if racing {
+			racing = false
+			if _, err := db.Table("users").Where("id", "=", u.ID).Update(client.Context(), db.Values{"email": "moved@example.test"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return true
+	})
+	client, fake := emailSigningInWith(t, k)
+	id := createUserWithoutPassword(t, client, "ada@example.test", true)
+	now := date.Now(client.Context()).UTC().Truncate(time.Second)
+	if err := db.Table("keyring_pending_changes").Insert(client.Context(), db.Values{
+		"id": "01pending00000000000000000", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"attribute": "email", "value": "encrypted", "confirm_token": "c", "revert_token": "r",
+		"expires_at": now.Add(time.Hour), "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+
+	askForCode(b, "ada@example.test").AssertOK()
+	racing = true
+	typeCode(b, latestCode(t, fake, "ada@example.test")).AssertUnprocessable()
+
+	cancelled, err := db.Table("keyring_pending_changes").WhereNotNull("cancelled_at").Count(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled != 0 {
+		t.Fatalf("%d changes were cancelled, want none", cancelled)
+	}
+	if verifiedAt(t, client, "moved@example.test") != nil {
+		t.Fatal("the address was verified")
 	}
 }

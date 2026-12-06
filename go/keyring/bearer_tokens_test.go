@@ -538,6 +538,49 @@ func TestBearerRequestsCantStartImpersonating(t *testing.T) {
 	}
 }
 
+func TestBearerRequestsAreRefusedBeforeAnyStepUp(t *testing.T) {
+	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) { cfg.Features.BearerTokens = true }))
+	admin := createUser(t, client, "admin@example.test")
+	named(t, client, admin, "Admin Ada")
+	taylor := createUser(t, client, "taylor@example.test")
+	app := addTotp(t, client, admin, 30)
+
+	b := newBearer(t, client, "Admin's app")
+	b.post("/admin-in?totp="+app, map[string]any{}).AssertNoContent()
+	cookies := browser(client, "Admin's browser")
+	cookies.PostJSON("/admin-in?totp="+app, map[string]any{}).AssertNoContent()
+
+	// Neither proved anything recently: the cookie session is asked to
+	// confirm, and the bearer one refused straight away, on Keyring's route
+	// and through k.Impersonate.
+	client.Travel(stale)
+	assertConfirmRequired(t, cookies.PostJSON("/impersonate/"+itoa(taylor), map[string]any{}))
+	b.post("/impersonate/"+itoa(taylor), map[string]any{}).AssertForbidden().AssertExactJSON(map[string]any{
+		"status": "impersonation-refused", "message": "You can't sign in as that user.",
+	})
+	b.post("/own/impersonate/"+itoa(taylor), map[string]any{}).AssertForbidden().AssertExactJSON(map[string]any{"refused": keyring.RefusalBearer})
+	refused := metaOfType(t, client, admin, "impersonation_refused")
+	if len(refused) != 2 || refused[0]["reason"] != keyring.RefusalBearer || refused[1]["reason"] != keyring.RefusalBearer {
+		t.Errorf("the admin's log has %v", refused)
+	}
+}
+
+func TestBearerRequestsAreRefusedBeforeASecondFactorIsAskedFor(t *testing.T) {
+	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) { cfg.Features.BearerTokens = true }))
+	admin := createUser(t, client, "admin@example.test")
+	named(t, client, admin, "Admin Ada")
+	taylor := createUser(t, client, "taylor@example.test")
+
+	// The password alone: a cookie session would be told to add a second
+	// factor first.
+	b := newBearer(t, client, "Admin's app")
+	b.signIn("admin@example.test", false).AssertOK()
+	b.post("/impersonate/"+itoa(taylor), map[string]any{}).AssertForbidden().AssertJSONPath("status", "impersonation-refused")
+	if refused := metaOfType(t, client, admin, "impersonation_refused"); len(refused) != 1 || refused[0]["reason"] != keyring.RefusalBearer {
+		t.Errorf("the admin's log has %v", refused)
+	}
+}
+
 func TestBearerTokensRefuseTheCookieSessionDriver(t *testing.T) {
 	client := newApp(t, bearing(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 

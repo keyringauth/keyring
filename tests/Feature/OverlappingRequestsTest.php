@@ -3254,11 +3254,11 @@ class RemoveCookiesBelowStartSession extends AppTraitStartSession
 {
     public static int $removed = 0;
 
-    protected function removeCookies(Response $response): void
+    protected function removeCookies(Response $response, ?Request $request = null): void
     {
         static::$removed++;
 
-        parent::removeCookies($response);
+        parent::removeCookies($response, $request);
     }
 }
 

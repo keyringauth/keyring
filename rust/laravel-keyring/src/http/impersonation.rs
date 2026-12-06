@@ -69,6 +69,10 @@ pub(crate) fn refuse(request: &Request) -> laravel::Result<Response> {
 /// What starting asks of the impersonator's session, the PHP package's
 /// `impersonation.middleware`: AAL2 reached, and a fresh verification,
 /// as `impersonation.requires_aal2` and `impersonation.fresh_for` have it.
+/// A bearer request skips it, as starting refuses it whatever the session
+/// proved ([`ImpersonationRefusal::Bearer`](crate::impersonation::ImpersonationRefusal::Bearer)):
+/// the client is told so, rather than asked to confirm first and refused
+/// after.
 pub(super) struct ImpersonationGate<P>(PhantomData<fn() -> P>);
 
 impl<P> ImpersonationGate<P> {
@@ -102,6 +106,10 @@ where
                 "starting an impersonation needs the session: put it in the web group",
             ));
         };
+
+        if super::carries_bearer(&request) {
+            return Ok(next.run(request).await);
+        }
 
         let (request, auth) = super::session::auth_of::<P::User>(request).await?;
         let Some(user) = auth.user().await? else {

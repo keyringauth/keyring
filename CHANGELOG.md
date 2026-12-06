@@ -2,10 +2,23 @@
 
 ## Unreleased
 
+### Signing In
+
+- An emailed sign-in code, or its link, now signs in only while the account still has the address and password it had when the code was sent. Every port checks this under the user's row lock as the code is used. Before, an email change could be confirmed after the account was looked up and before the code was checked. Then:
+    - An unverified account signed in with the code sent to its old address.
+    - A verified account was refused as the sign-in finished, with an answer unlike a wrong code's, and no guess counted.
+
+  Now the code is refused as a wrong code is. The guess counts, and the sign-in carries on, so nothing says the code was right. A waiting email change is no longer cancelled for a refused sign-in. A sign-in refused because a sign-in method was stored while its code was typed now works the same way. Codes aren't forgotten when an email change is confirmed, since they're kept per sign-in, not per account. The Rust crate also refuses a code once its address no longer finds the account through `find_for_login()`, or once the user's `mail_address()` isn't the one the code was mailed to. That covers a user type whose address Keyring can't read, with neither `verify_emails()` nor an email changes action. See [Signing In With an Emailed Code](docs/factors.md#signing-in-with-an-emailed-code).
+
 ### Sessions
 
 - With bearer tokens on, an `Authorization: Bearer` header that holds no token of the app's, such as a Sanctum token or an API gateway's JWT, now leaves the request a cookie request: its cookies are kept, the CSRF check is a cookie request's, and its answer carries no token. Only a token that decrypts and whose keyed hash checks out, under `APP_KEY` or a previous key, makes a bearer request on its own. Before, any such header had the request's cookies ignored and started a new guest session, so a request carrying another token lost its cookie session. A request that also sends `Keyring-Session: bearer` still gets a new guest session and a token, and a token of the app's whose session has ended is still signed out, whatever cookies come with it. See [Bearer Tokens](docs/headless.md#bearer-tokens) and [the upgrade guide](UPGRADE.md#other-bearer-tokens-keep-the-cookie-session).
 - A bearer request now passes origin-only CSRF checks, `preventRequestForgery(originOnly: true)`, as it passes the token check: Keyring's `StartSession` sets its `Sec-Fetch-Site` to `same-origin` beside its `X-CSRF-TOKEN`. Before, every bearer request that changed anything was refused with a `403` there. A bearer request carries no cookies, so there's nothing for another site's page to ride on. Cookie requests, one with a forged or foreign token included, are checked as ever.
+- `SkipsReplacedSessions` now decides which cookies to take off an answer by the request it's handling, which it passes to `removeCookies()`, rather than the container's `request()`, which can be another request in a sub-request or under Octane. A bearer answer there could keep another session guard's "remember me" cookie. A `removeCookies()` of your own that overrides the trait's needs the new parameter: see [the upgrade guide](UPGRADE.md#removecookies-takes-the-request). The Rust crate and the Go module already used the request in hand.
+
+### Impersonation
+
+- Starting an impersonation over a bearer token is now refused before any step-up, in every port. Before, Keyring's `POST /impersonate/{user}` asked a bearer client whose session fell short to confirm (a `423`) or to add a second factor (`enroll-first`) first, and only refused it with `ImpersonationRefusal::Bearer` once it had. The refusal is the same `403` `impersonation-refused`, logged as `impersonation_refused` with the `bearer` reason, and still counts against the route's rate limit. Cookie sessions are asked for the step-up first as before. In PHP the route's step-up middleware now runs inside `StepUpToImpersonate`, which reads `impersonation.middleware` when the request arrives; the Rust crate's `impersonation::impersonate()` and the Go module's `k.Impersonate` skip the step-up for a bearer request too. The contract suite checks it in `bearer-tokens.test.ts`. See [Starting](docs/impersonation.md#starting).
 
 ### HTTP Contract, Rust and Go
 

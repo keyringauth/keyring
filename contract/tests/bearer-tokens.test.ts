@@ -392,4 +392,42 @@ describe('impersonation', () => {
     expect(answer.body).toMatchObject({ status: 'impersonation-refused' })
     expect((await securityLog(admin)).find(event => event.type === 'impersonation_refused')?.meta).toMatchObject({ reason: 'bearer' })
   })
+
+  test('is refused over bearer before any step-up, which a cookie session is still asked for first', async () => {
+    const admin = await createUser({ name: 'Admin Ada' })
+    const cookieAdmin = await createUser({ name: 'Admin Bea' })
+    const user = await createUser({ name: 'Taylor' })
+    const client = bearer()
+    const browser = cookies()
+    for (const [each, who] of [[client, admin], [browser, cookieAdmin]] as const) {
+      const { secret } = await addTotp(who)
+      expect((await each.post('/login', { email: who.email, password: who.password })).status).toBe(202)
+      expect((await each.post('/login/challenge/totp', { code: await codeFor(each, secret) })).status).toBe(200)
+    }
+
+    // Neither proved anything in the last 15 minutes.
+    client.travel(16 * 60)
+    browser.travel(16 * 60)
+    const stepUp = await browser.post(`/impersonate/${user.id}`)
+    const answer = await client.post(`/impersonate/${user.id}`)
+
+    expect(stepUp.status).toBe(423)
+    expect(stepUp.body).toMatchObject({ page: 'confirm' })
+    expect(answer.status).toBe(403)
+    expect(answer.body).toEqual({ status: 'impersonation-refused', message: expect.any(String) })
+    expect((await securityLog(admin)).filter(event => event.type === 'impersonation_refused').map(event => event.meta?.reason)).toEqual(['bearer'])
+  })
+
+  test('is refused over bearer before a second factor is asked for', async () => {
+    const admin = await createUser({ name: 'Admin Ada' })
+    const user = await createUser({ name: 'Taylor' })
+    const client = bearer()
+    expect((await signInWithPassword(client, admin)).status).toBe(200)
+
+    const answer = await client.post(`/impersonate/${user.id}`)
+
+    expect(answer.status).toBe(403)
+    expect(answer.body).toEqual({ status: 'impersonation-refused', message: expect.any(String) })
+    expect((await securityLog(admin)).find(event => event.type === 'impersonation_refused')?.meta).toMatchObject({ reason: 'bearer' })
+  })
 })

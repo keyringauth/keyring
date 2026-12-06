@@ -589,3 +589,184 @@ async fn an_email_sign_in_doesnt_stand_in_for_an_authenticator_app(
 
     Ok(())
 }
+
+/// Whether any session was registered for the user.
+async fn sessions_of(id: i64) -> laravel::Result<i64> {
+    let id = id.to_string();
+
+    Ok(
+        db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE user_id = {id}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+// The account's address changed after the code was sent, as a confirmed
+// email change does: the code went to the old one, so it signs nobody in,
+// typed or from the link.
+#[laravel::test(app = signing_in)]
+async fn a_code_for_an_address_the_account_moved_from_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = user(EMAIL).await?;
+    let mut typed = Browser::new(&app, "Browser 1");
+    let mut pressed = Browser::new(&app, "Browser 2");
+    ask(&mut typed, EMAIL).await;
+    ask(&mut pressed, EMAIL).await;
+    let codes = codes_to(&mail, EMAIL, 2).await;
+    let (first, second) = (codes[0].clone(), codes[1].clone());
+
+    db::query!("UPDATE users SET email = 'theirs@example.test' WHERE id = {id}")
+        .update()
+        .await?;
+
+    typed
+        .post("/login/email-code", json!({ "code": first }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+    pressed
+        .post(BUTTON, json!({ "code": second }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+
+    assert!(!typed.signed_in().await);
+    assert!(!pressed.signed_in().await);
+    assert_eq!(sessions_of(id).await?, 0);
+
+    Ok(())
+}
+
+/// Signing in by email with the provider `P`, which neither verifies
+/// addresses nor changes them, so Keyring can't read a user's address
+/// itself.
+fn signing_in_with<P>(provider: fn() -> P) -> Application
+where
+    P: laravel::auth::UserProvider<User = support::User> + Send + Sync + 'static,
+{
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(support::database::refreshed())
+        .with_providers(|providers| {
+            providers.add(laravel_keyring::KeyringServiceProvider::<P>::new());
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.email_codes = Some(EmailCodes::as_sign_in().with_link());
+        })
+        .with_services(move |app| {
+            app.singleton(move |_| async move { Ok(provider()) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<P>();
+        })
+        .with_migrations(support::migrations())
+        .refresh_database()
+        .create();
+    app.freeze_second();
+    app
+}
+
+fn signing_in_without_addresses() -> Application {
+    signing_in_with(|| support::Users)
+}
+
+/// Users found by a handle of their own rather than by the address their
+/// mail goes to.
+struct Handles;
+
+impl laravel::auth::UserProvider for Handles {
+    type User = support::User;
+
+    async fn find(&self, id: &i64) -> laravel::Result<Option<support::User>> {
+        support::Users.find(id).await
+    }
+
+    async fn find_for_login(&self, handle: &str) -> laravel::Result<Option<support::User>> {
+        db::query!("SELECT id, email, password, remember_token FROM users WHERE handle = {handle}")
+            .select_one_as()
+            .await
+    }
+
+    async fn update_password(
+        &self,
+        user: &support::User,
+        password: &laravel::hash::PasswordHash,
+    ) -> laravel::Result<()> {
+        support::Users.update_password(user, password).await
+    }
+
+    async fn update_remember_token(
+        &self,
+        user: &support::User,
+        token: &str,
+    ) -> laravel::Result<()> {
+        support::Users.update_remember_token(user, token).await
+    }
+}
+
+fn signing_in_by_handle() -> Application {
+    signing_in_with(|| Handles)
+}
+
+// The application changes the address itself, where Keyring can't read
+// it: the code went to the old address, which no longer finds the
+// account, so it signs nobody in.
+#[laravel::test(app = signing_in_without_addresses)]
+async fn a_code_is_refused_once_its_address_no_longer_finds_the_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, EMAIL).await;
+    let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+
+    db::query!("UPDATE users SET email = 'theirs@example.test' WHERE id = {id}")
+        .update()
+        .await?;
+
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+    assert!(!browser.signed_in().await);
+    assert_eq!(sessions_of(id).await?, 0);
+
+    Ok(())
+}
+
+// The handle typed still finds the account after its mail address changes,
+// so it's the address the code was mailed to that refuses it.
+#[laravel::test(app = signing_in_by_handle)]
+async fn a_code_is_refused_once_the_mail_goes_elsewhere_whatever_finds_the_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = user(EMAIL).await?;
+    db::query!("UPDATE users SET handle = 'taylor' WHERE id = {id}")
+        .update()
+        .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, "taylor").await;
+    let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+
+    db::query!("UPDATE users SET email = 'theirs@example.test' WHERE id = {id}")
+        .update()
+        .await?;
+
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+    assert!(!browser.signed_in().await);
+    assert_eq!(sessions_of(id).await?, 0);
+
+    Ok(())
+}

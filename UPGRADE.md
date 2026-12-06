@@ -14,6 +14,10 @@ That includes a token of Keyring's that stops being read as one, such as one mad
 
 Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on. To pass them, Keyring sets a bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, in every port, so code of yours that runs after the session middleware and reads `Sec-Fetch-Site` sees `same-origin` on a bearer request.
 
+### removeCookies() Takes the Request
+
+`SkipsReplacedSessions::removeCookies()` now takes the request being handled as a second, optional parameter: `removeCookies(Response $response, ?Request $request = null)`. If a `StartSession` of yours overrides it, add the parameter and pass it on to `parent::removeCookies($response, $request)`, or PHP refuses the class.
+
 ### Linking a New Account in Rust and Go
 
 `sso::link_new_account()` and `LinkNewAccount` now also refuse a user who isn't new. That's a user with:
