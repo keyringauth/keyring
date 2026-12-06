@@ -939,7 +939,19 @@ func activeSessions(ctx context.Context, owner account, now int64, idle idleLimi
 // endOnDevices ends the owner's open sessions on the devices given, for
 // reason, holding the user's row as the PHP package's revokeDevice() does,
 // and says whether it ended any.
-func endOnDevices(ctx context.Context, owner account, devices []string, reason endReason, now int64) (bool, error) {
+//
+// With signedInThere, it also ends every session that was on one of them
+// in any record before the one it's on now, as the PHP package's
+// Sessions::revokeDevice() does when a device is revoked or reported. A
+// "remember me" cookie brought back without the device's cookie moves its
+// session to the browser it came from, or to no device at the limit
+// (resume), so a stolen copy never counts as the owner's device; revoking
+// or reporting the device it was taken from still ends it. Every record a
+// session moves to keeps the ID of the one it started on (origin), and the
+// records it moved from are kept until it expires, so its records on the
+// device say which session it is. Making room under Devices.Limit leaves
+// it be: that's the owner's device going, not a copy's.
+func endOnDevices(ctx context.Context, owner account, devices []string, reason endReason, now int64, signedInThere bool) (bool, error) {
 	if len(devices) == 0 {
 		return false, nil
 	}
@@ -948,13 +960,25 @@ func endOnDevices(ctx context.Context, owner account, devices []string, reason e
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		err := holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-				return db.Table("keyring_sessions").
+				ids, err := db.Table("keyring_sessions").
 					Where("user_id", "=", owner.sessionUserID()).
 					WhereIn("device_id", devices).
 					WhereNull("revoked_at").
 					WhereNull("replaced_by").
 					OrderBy("id").
 					Pluck[string](ctx, "id")
+				if err != nil || !signedInThere {
+					return ids, err
+				}
+
+				moved, err := openStartedOn(ctx, owner, devices, now)
+				if err != nil {
+					return nil, err
+				}
+				ids = append(ids, moved...)
+				slices.Sort(ids)
+
+				return slices.Compact(ids), nil
 			}, reason, now, ended)
 		})
 		endedAny = err == nil && len(*ended) > 0
@@ -963,6 +987,73 @@ func endOnDevices(ctx context.Context, owner account, devices []string, reason e
 	})
 
 	return endedAny && err == nil, err
+}
+
+// openStartedOn are the IDs of the owner's open records whose session has
+// a record on one of the devices, open, moved on or ended
+// (sessionsOnDevices). It's a statement of its own, led by the owner's
+// user_type and user_id, which are indexed together: shared with the
+// devices' own records, an OR across columns would keep it from any index
+// on MySQL or an older PostgreSQL. Each statement names a chunk of
+// sessions, so a device with a great many records stays inside a
+// database's limit on bound values.
+func openStartedOn(ctx context.Context, owner account, devices []string, now int64) ([]string, error) {
+	started, err := sessionsOnDevices(ctx, owner, devices, now)
+	if err != nil {
+		return nil, err
+	}
+
+	var ids []string
+	// Each statement names its chunk twice, by origin and by ID.
+	for chunk := range slices.Chunk(started, sweepChunk/2) {
+		found, err := db.Table("keyring_sessions").
+			Where("user_type", "=", owner.sessionKind).
+			Where("user_id", "=", owner.sessionUserID()).
+			WhereNull("revoked_at").
+			WhereNull("replaced_by").
+			WhereGroup(func(q *db.Query) *db.Query {
+				return q.WhereIn("origin", chunk).OrWhereGroup(func(q *db.Query) *db.Query { return q.WhereIn("id", chunk) })
+			}).
+			Pluck[string](ctx, "id")
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, found...)
+	}
+
+	return ids, nil
+}
+
+// sessionStart is a record's ID and the record its session started on.
+type sessionStart struct {
+	ID     string  `db:"id"`
+	Origin *string `db:"origin"`
+}
+
+// sessionsOnDevices are the sessions, each by the ID of the record it
+// started on (origin), that the owner has any record of on one of the
+// devices: open, moved on or ended. Every record of a session keeps the
+// expiry it started with, so one that has expired is of a session that's
+// over.
+func sessionsOnDevices(ctx context.Context, owner account, devices []string, now int64) ([]string, error) {
+	records, err := db.Table("keyring_sessions").
+		Select("id", "origin").
+		Where("user_type", "=", owner.sessionKind).
+		Where("user_id", "=", owner.sessionUserID()).
+		WhereIn("device_id", devices).
+		Where("expires_at", ">", now).
+		Get[sessionStart](ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	started := make([]string, 0, len(records))
+	for _, record := range records {
+		started = append(started, sessionRecord{ID: record.ID, Origin: record.Origin}.origin())
+	}
+	slices.Sort(started)
+
+	return slices.Compact(started), nil
 }
 
 // endedRecord is a record a call ended, for its announcement.

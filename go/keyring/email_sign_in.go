@@ -300,7 +300,7 @@ func (k *Keyring[U]) typedAddress(input map[string]any) (string, error) {
 // may find one account. Over that it reports quiet: send nothing, as for
 // an address with no account, since a 429 there would say it has one.
 func (k *Keyring[U]) sendingTo(r *web.Request, address string, found *U) (quiet bool, err error) {
-	bucket := ""
+	bucket, kind := "", "|sign-in|"
 	var owner *account
 	if found != nil {
 		account := accountOf(k.config, found)
@@ -310,11 +310,13 @@ func (k *Keyring[U]) sendingTo(r *web.Request, address string, found *U) (quiet 
 			return false, err
 		}
 		if known {
-			bucket = "|known"
+			bucket, kind = "|known", "|sign-in-known|"
 		}
 	}
 
-	key := sendKey("email-code|sign-in|" + address + bucket)
+	// The bucket comes before the address, which is as typed, so no address
+	// can be typed to share the known browsers' count.
+	key := sendKey("email-code" + kind + address)
 	sent, err := hit(r, key, k.config.Limits.CodesPer)
 	if err != nil {
 		return false, err
@@ -352,7 +354,8 @@ func (k *Keyring[U]) guessingAt(r *web.Request, pending *emailSignIn, settings c
 		return false, err
 	}
 
-	bucket := ""
+	// The bucket comes before the address, which is as typed, so no address
+	// can be typed to share the known browsers' count.
 	counted := []string{settings.key + "|sign-in|" + pending.Address}
 	if user != nil {
 		owner := accountOf(k.config, user)
@@ -360,16 +363,18 @@ func (k *Keyring[U]) guessingAt(r *web.Request, pending *emailSignIn, settings c
 		if err != nil {
 			return false, err
 		}
+		bucket := ""
 		if known {
 			bucket = "|known"
+			counted[0] = settings.key + "|sign-in-known|" + pending.Address
 		}
-		counted = append(counted, settings.key+"|sign-in-account|"+owner.key())
+		counted = append(counted, settings.key+"|sign-in-account|"+owner.key()+bucket)
 	}
 
 	cap := int64(k.config.Limits.Codes) * int64(settings.maxGuesses)
 	over := false
 	for _, key := range counted {
-		sum := sha1.Sum([]byte(key + bucket))
+		sum := sha1.Sum([]byte(key))
 		guesses, err := hit(r, "keyring-guess:"+hex.EncodeToString(sum[:]), k.config.Limits.CodesPer)
 		if err != nil {
 			return false, err

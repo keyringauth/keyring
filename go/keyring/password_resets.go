@@ -406,7 +406,9 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 
 	heldOver := matches(password, held)
 	same := heldOver || matches(password, before)
-	changed := before == "" || !same
+	// The held password is no new one, even over none: a removal lifts the
+	// hold, and a reset back to it after one puts it back.
+	changed := !heldOver && (before == "" || !same)
 
 	// Whoever chose it proved the address: it's the owner's, and
 	// established, whoever set the one before it, unless the account has

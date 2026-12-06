@@ -2,12 +2,16 @@ package keyring_test
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/cache"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
@@ -441,6 +445,89 @@ func TestGuessesAreCappedAtAnAddressAndItsAccountAtWhatTheirCodesCouldTake(t *te
 	b := browser(client, "Browser 1")
 	askForCode(b, "taylor@example.test").AssertOK()
 	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
+}
+
+// The known browsers' codes and guesses count under keys no typed address
+// can spell: with "|known" on the end of everyone else's, an address typed
+// as "taylor@example.test|known" shared them.
+func TestAStrangerAskingForCodesCantUseUpTheKnownBrowsersWhateverAddressTheyType(t *testing.T) {
+	for _, typed := range []string{"taylor@example.test|known", "taylor@example.test"} {
+		t.Run(typed, func(t *testing.T) {
+			client, fake := emailSigningIn(t, func(cfg *keyring.Config) {
+				cfg.Limits.GuestForms = 0
+				cfg.Features.Devices = true
+			})
+			client.FreezeSecond()
+			createUser(t, client, "taylor@example.test")
+			owner := knownBrowser(t, client)
+			stranger := browser(client, "Browser 2")
+
+			for range 3 {
+				askForCode(stranger, typed).AssertOK()
+			}
+			askForCode(stranger, typed).AssertStatus(429)
+
+			askForCode(owner, "taylor@example.test").AssertOK()
+
+			want := 1
+			if typed == "taylor@example.test" {
+				want = 4
+			}
+			if codes := codesTo(fake, "taylor@example.test"); len(codes) != want {
+				t.Fatalf("%d codes were sent, want %d", len(codes), want)
+			}
+
+			// The PHP package's and the Rust crate's keys, so the ports
+			// share counts in one cache.
+			for counted, want := range map[string]int64{
+				"email-code|sign-in-known|taylor@example.test": 1,
+				"email-code|sign-in|" + typed:                  4,
+			} {
+				sum := sha1.Sum([]byte(counted))
+				if sent, _, err := cache.Get[int64](client.Context(), "keyring-send:"+hex.EncodeToString(sum[:])); err != nil || sent != want {
+					t.Errorf("%s counts %d (%v), want %d", counted, sent, err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAStrangerGuessingCantUseUpTheKnownBrowsersGuessesWithAnAddressTypedToLookLikeTheirs(t *testing.T) {
+	k := signingInByEmail(func(cfg *keyring.Config) { cfg.Features.Devices = true })
+	client := newApp(t, k, webRoutes(func(route *routing.Router) {
+		route.Post("/guess", func(r *web.Request) *web.Response {
+			var found *user
+			if r.URL.Query().Get("user") != "" {
+				var err error
+				if found, err = (auth.ModelUsers[user]{}).FindForLogin(r, "taylor@example.test"); err != nil {
+					return web.Fail(err)
+				}
+			}
+			over, err := keyring.GuessingSignInForTest(r, r.URL.Query().Get("address"), found)
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return web.JSON(map[string]bool{"over": over})
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	owner := knownBrowser(t, client)
+	stranger := browser(client, "Browser 2")
+	guess := func(b *laraveltest.Client, query string) bool {
+		return b.PostJSON("/guess?"+query, map[string]any{}).AssertOK().JSON[map[string]bool]()["over"]
+	}
+	typed := "address=" + url.QueryEscape("taylor@example.test|known")
+
+	for range 15 {
+		guess(stranger, typed)
+	}
+	if !guess(stranger, typed) {
+		t.Fatal("the typed address's guesses aren't capped")
+	}
+	if guess(owner, "address="+url.QueryEscape("taylor@example.test")+"&user=1") {
+		t.Fatal("the known browser's guesses were used up by an address typed to look like theirs")
+	}
 }
 
 func TestAskingForCodesIsLimitedByTheIPAddressWithAnAccountOrWithout(t *testing.T) {

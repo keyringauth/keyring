@@ -259,6 +259,83 @@ func TestAResetBackToTheHeldPasswordPutsTheHoldBack(t *testing.T) {
 	signedInBrowserWith(t, client, "Browser 5", fresh+" again").GetJSON("/user/sessions").AssertOK()
 }
 
+// A removal lifts the hold and keeps the held password, so a reset back to
+// it, or a new one set to it, still finds it, though the account had no
+// password to be the same as.
+func TestAResetBackToTheHeldPasswordAfterARemovalPutsTheHoldBack(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, client *laraveltest.Client){
+		// A held user can't remove it (the hold refuses DELETE
+		// /user/password), so they change it first, which lifts the hold.
+		"the user's own, after a change": func(t *testing.T, client *laraveltest.Client) {
+			b := signedInBrowser(t, client, "Browser 1")
+			b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+			b.DeleteJSON("/user/password", removal(fresh)).AssertOK()
+		},
+		"forced": func(t *testing.T, client *laraveltest.Client) {
+			if removed, err := keyring.From[user](client.Context()).ForceRemovePassword(client.Context(), taylor(t, client)); err != nil || !removed {
+				t.Fatalf("removed %v, %v", removed, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := holding(t, signingInByEmailToo)
+			client.FreezeSecond()
+			createUser(t, client, "taylor@example.test")
+			hold(t, client, "Found in a breach")
+			remove(t, client)
+			if passwordHash(t, client, "taylor@example.test") != "" {
+				t.Fatal("the password is still there")
+			}
+			if held, _ := keyring.From[user](client.Context()).RequiresPasswordChange(client.Context(), taylor(t, client)); held {
+				t.Fatal("the removal didn't lift the hold")
+			}
+			events := eventtest.New(client, eventtest.Only(keyring.PasswordChangeRequired[user]{}))
+
+			storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+			browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, password)).AssertOK()
+
+			events.AssertDispatchedTimes[keyring.PasswordChangeRequired[user]](1)
+			if held, _ := keyring.From[user](client.Context()).RequiresPasswordChange(client.Context(), taylor(t, client)); !held {
+				t.Error("a reset to the held password after a removal let the user go")
+			}
+			signedInBrowser(t, client, "Browser 3").GetJSON("/user/sessions").AssertForbidden()
+		})
+	}
+}
+
+func TestAResetToAnotherPasswordAfterARemovalLeavesTheHoldLifted(t *testing.T) {
+	client := holding(t, signingInByEmailToo)
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	hold(t, client, "Found in a breach")
+	if removed, err := keyring.From[user](client.Context()).ForceRemovePassword(client.Context(), taylor(t, client)); err != nil || !removed {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	events := eventtest.New(client, eventtest.Only(keyring.PasswordChangeRequired[user]{}))
+
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertOK()
+
+	events.AssertDispatchedTimes[keyring.PasswordChangeRequired[user]](0)
+	signedInBrowserWith(t, client, "Browser 3", fresh).GetJSON("/user/sessions").AssertOK()
+}
+
+func TestSettingTheHeldPasswordAfterARemovalIsRefused(t *testing.T) {
+	client := holding(t, signingInByEmailToo)
+	createUser(t, client, "taylor@example.test")
+	hold(t, client, "Found in a breach")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+	b.DeleteJSON("/user/password", removal(fresh)).AssertOK()
+
+	b.PutJSON("/user/password", map[string]any{"password": password, "password_confirmation": password}).
+		AssertUnprocessable().
+		AssertJSONPath("errors.password", []any{"You can't go back to that password. Choose another."})
+	if passwordHash(t, client, "taylor@example.test") != "" {
+		t.Fatal("the held password was set")
+	}
+}
+
 func TestTheChangeCarriesAHeldUserOnToThePageTheHoldStoppedThemOn(t *testing.T) {
 	client := holding(t)
 	createUser(t, client, "taylor@example.test")

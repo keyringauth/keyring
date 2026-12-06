@@ -381,7 +381,8 @@ class PasswordChanges
      * What follows a removal once the lock is let go, each tried even when
      * one before it fails, the first failure thrown: email changes
      * cancelled, reset links forgotten, a hold over $before lifted (it's
-     * kept, so that password is refused if it's set again), sessions signed
+     * kept, so that password is refused if it's set again, and a reset to
+     * it puts the hold back), sessions signed
      * out (every one but $keep's, none when it's false), then $then, and
      * PasswordRemoved only when everything before it worked.
      *
@@ -511,7 +512,8 @@ class PasswordChanges
      * checked against the old hash and the new, or from $new, the one that
      * was sent, checked against the old hash and the one a hold was placed
      * over (PasswordHolds::heldPassword()). An account that had no
-     * password has nothing to be the same as. With $keepHold the rest still
+     * password has nothing to be the same as, but the held password is
+     * still no new one. With $keepHold the rest still
      * happens for a password that didn't change, and only the hold is kept.
      *
      * $hold, when given, runs the write: it holds the row while it does.
@@ -539,7 +541,9 @@ class PasswordChanges
 
         $heldOver = $this->matches($new, $held);
         $same = ($this->matches($old, $before) && $this->matches($old, $after)) || $this->matches($new, $before) || $heldOver;
-        $changed = blank($before) || ! $same;
+        // The held password is no new one, even over none: a removal lifts
+        // the hold, and a reset back to it after one puts it back.
+        $changed = ! $heldOver && (blank($before) || ! $same);
 
         if (! $changed && ! $keepHold) {
             return false;

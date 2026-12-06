@@ -20,6 +20,11 @@ use super::{
 /// The table the PHP package's migration creates.
 pub(crate) const TABLE: &str = "keyring_sessions";
 
+/// How many sessions one statement of
+/// [`open_ids_started_on`](DatabaseSessionRegistry::open_ids_started_on)
+/// names, twice each: half the PHP package's `CHUNK` of 500.
+const STARTED_CHUNK: usize = 250;
+
 /// Every column a [`SessionRecord`] reads.
 pub(crate) const COLUMNS: [&str; 19] = [
     "id",
@@ -350,6 +355,67 @@ impl DatabaseSessionRegistry {
                 .await
         })
         .await
+    }
+
+    /// The IDs of the owner's open records whose session has any record kept
+    /// on these devices, open, moved on or ended, from the database that was
+    /// written to. Every record a session moves to keeps the ID of the one it
+    /// started on (`origin`), and the ones it moved from are kept until it
+    /// expires, so this finds a session "remember me" moved off a device
+    /// after it signed in there. Every record of a session keeps the expiry
+    /// it started with, so one that has expired is of a session that's over.
+    ///
+    /// Each statement names a chunk of sessions, as the PHP package's
+    /// registry names `CHUNK` records at most, so a device with a great many
+    /// records stays inside a database's limit on bound values.
+    pub(crate) async fn open_ids_started_on(
+        &self,
+        owner: &SessionOwner,
+        devices: &[&str],
+        now: i64,
+    ) -> laravel::Result<Vec<String>> {
+        let (user_id, user_type) = (&owner.user_id, &owner.user_type);
+
+        let started: Vec<String> = self
+            .on(async {
+                self.table()
+                    .select(["id", "origin"])
+                    .filter(db::raw!(
+                        "user_type = {user_type} AND user_id = {user_id}
+                        AND device_id IN ({...devices}) AND expires_at > {now}"
+                    ))
+                    .use_write_connection()
+                    .get::<(String, Option<String>)>()
+                    .await
+            })
+            .await?
+            .into_iter()
+            .map(|(id, origin)| origin.unwrap_or(id))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let mut ids = Vec::new();
+
+        // Each statement names its chunk twice, by origin and by ID.
+        for chunk in started.chunks(STARTED_CHUNK) {
+            ids.extend(
+                self.on(async {
+                    self.table()
+                        .filter(db::raw!(
+                            "user_type = {user_type} AND user_id = {user_id}
+                            AND (origin IN ({...chunk}) OR id IN ({...chunk}))
+                            AND revoked_at IS NULL AND replaced_by IS NULL"
+                        ))
+                        .use_write_connection()
+                        .pluck::<String>("id")
+                        .await
+                })
+                .await?,
+            );
+        }
+
+        Ok(ids)
     }
 
     /// The IDs of the open impersonations that parked this record.

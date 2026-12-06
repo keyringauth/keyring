@@ -24,6 +24,7 @@ use Keyring\Factors\Password as PasswordFactor;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
+use Keyring\Factors\WebAuthn;
 use Keyring\Login\Requirement;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PasswordHold;
@@ -38,6 +39,7 @@ use Keyring\Risk\Signals\Signal;
 use Keyring\Sso\Providers\GoogleProvider;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Testing\VirtualAuthenticator;
+use Keyring\Tests\Fixtures\User;
 
 // NIST SP 800-63B-4, Sec. 3.1.1.2: no periodic changes, and a forced one
 // when there's evidence the password was compromised.
@@ -82,6 +84,28 @@ function chooseNewPassword(string $current = 'password', string $new = 'a much l
         'password' => $new,
         'password_confirmation' => $new,
     ])->assertOk();
+}
+
+/**
+ * Take away the held password, the user themselves with a passkey to sign in
+ * with instead ('remove'), or an operator ('forceRemove'), and sign out.
+ */
+function removeHeldPassword(User $user, string $how): void
+{
+    if ($how === 'forceRemove') {
+        expect(app(PasswordChanges::class)->forceRemove($user->fresh()))->toBeTrue();
+    } else {
+        Keyring::factors([PasswordFactor::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class]);
+        Authenticator::factory()->passkey()->for($user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+
+        test()->actingAs($user->fresh())->withAssurance(Assurance::AAL2)
+            ->deleteJson(route('user-password.destroy'), ['current_password' => 'the leaked passphrase'])
+            ->assertOk();
+        test()->post('/logout');
+        test()->flushSession();
+    }
+
+    expect($user->fresh()->password)->toBeNull();
 }
 
 // Otherwise each page sends them to the other: the enrollment page is held,
@@ -473,8 +497,10 @@ describe('the password a hold was placed over', function () {
             chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
             $this->post('/logout');
             $this->flushSession();
-        } else {
+        } elseif ($stopgap === 'reset') {
             $reset('a stopgap passphrase')->assertSessionHasNoErrors();
+        } else {
+            removeHeldPassword($this->user, $stopgap);
         }
 
         expect(Keyring::requiresPasswordChange($this->user))->toBeFalse();
@@ -487,9 +513,48 @@ describe('the password a hold was placed over', function () {
             ->and(PasswordHold::query()->count())->toBe(1);
         Event::assertDispatchedTimes(PasswordChangeRequired::class, 1);
 
-        signInWithPassword('the leaked passphrase');
+        // A user with a passkey is asked for it after the password.
+        $stopgap === 'remove'
+            ? $this->actingAs($this->user->fresh())
+            : signInWithPassword('the leaked passphrase');
         $this->get('/home')->assertRedirect('/settings/password');
-    })->with(['after a change' => 'change', 'after a reset' => 'reset']);
+    })->with([
+        'after a change' => 'change',
+        'after a reset' => 'reset',
+        'after the user removes it' => 'remove',
+        'after a forced removal' => 'forceRemove',
+    ]);
+
+    it('is refused when a user who removed their password sets it again', function (string $removal) {
+        removeHeldPassword($this->user, $removal);
+
+        $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL2)->putJson(route('user-password.update'), [
+            'password' => 'the leaked passphrase',
+            'password_confirmation' => 'the leaked passphrase',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_held')]);
+
+        expect($this->user->fresh()->password)->toBeNull();
+    })->with(['the user removes it' => 'remove', 'forced' => 'forceRemove']);
+
+    it('stays lifted on a reset to another password after a removal', function (string $removal) {
+        removeHeldPassword($this->user, $removal);
+
+        Event::fake([PasswordChangeRequired::class]);
+        $this->post(route('password.update'), [
+            'token' => Password::broker()->createToken($this->user),
+            'email' => 'taylor@example.com',
+            'password' => 'a new passphrase altogether',
+            'password_confirmation' => 'a new passphrase altogether',
+        ])->assertSessionHasNoErrors()->assertRedirect(route('login'));
+
+        expect(Keyring::requiresPasswordChange($this->user->fresh()))->toBeFalse();
+        Event::assertNotDispatched(PasswordChangeRequired::class);
+
+        $removal === 'remove'
+            ? $this->actingAs($this->user->fresh())
+            : signInWithPassword('a new passphrase altogether');
+        $this->get('/home')->assertOk();
+    })->with(['the user removes it' => 'remove', 'forced' => 'forceRemove']);
 
     it('is let through once the lifted hold is old enough to be pruned, and pruned', function () {
         signInWithPassword('the leaked passphrase');

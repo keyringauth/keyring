@@ -1042,10 +1042,11 @@ pub(crate) async fn sending(
 
 /// Count an email sign-in's code about to be sent to the address typed, and
 /// refuse it when that address has been sent `limits.codes` in
-/// `limits.codes_per`, as the PHP package's `Throttle::sendingTo()`: a `429`
+/// `limits.codes_per`, as the PHP package's `Throttle::sendingSignIn()`: a `429`
 /// on `field`. Keyed on the address rather than the account, so whether it
 /// has one doesn't show, in [`send_bucket`]'s buckets: browsers that signed
-/// in to the account it found (`|known`), and everyone else.
+/// in to the account it found (`|known`), and everyone else
+/// ([`sign_in_key`]).
 pub(crate) async fn sending_to(
     address: &str,
     bucket: &str,
@@ -1054,10 +1055,7 @@ pub(crate) async fn sending_to(
 ) -> laravel::Result<()> {
     let key = format!(
         "keyring-send:{}",
-        sha1(&format!(
-            "{}|sign-in|{address}{bucket}",
-            Factor::EmailCode.key()
-        ))
+        sha1(&sign_in_key(Factor::EmailCode.key(), address, bucket))
     );
     let sent = rate::hit(&key, config.limits.codes_per).await?;
 
@@ -1114,6 +1112,22 @@ where
     mail(user, &settings, code, (false, true), url, config).await
 }
 
+/// The key an email sign-in's codes, or guesses, are counted under for the
+/// address typed, as the PHP package's `Throttle::signInBucket()`: the
+/// known browsers' (`bucket` of `|known`) under `{factor}|sign-in-known|`,
+/// and everyone else's under `{factor}|sign-in|`. The bucket comes before
+/// the address: after it, an address typed with the same ending, such as
+/// `victim@example.com|known`, would share the known browsers' count.
+fn sign_in_key(factor: &str, address: &str, bucket: &str) -> String {
+    let kind = if bucket == "|known" {
+        "sign-in-known"
+    } else {
+        "sign-in"
+    };
+
+    format!("{factor}|{kind}|{address}")
+}
+
 /// Count an email sign-in's code against the account it would go to, in
 /// the same buckets as [`sending_to`], as the PHP package's
 /// `Throttle::sendingSignIn()`: several ways of typing an address may find
@@ -1157,7 +1171,7 @@ pub(crate) async fn guessing_sign_in(
     let factor = Factor::EmailCode.key();
     let mut keys = vec![format!(
         "keyring-guess:{}",
-        sha1(&format!("{factor}|sign-in|{address}{bucket}"))
+        sha1(&sign_in_key(factor, address, bucket))
     )];
 
     if let Some(account) = account {
@@ -1627,6 +1641,25 @@ pub(crate) fn mask_address(email: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The PHP package's keys, so the ports share counts in one cache, with
+    // the known browsers' bucket before the address, where no typed address
+    // can spell it.
+    #[test]
+    fn an_email_sign_ins_buckets_come_before_the_address_typed() {
+        assert_eq!(
+            sign_in_key("email-code", "taylor@example.test", "|known"),
+            "email-code|sign-in-known|taylor@example.test"
+        );
+        assert_eq!(
+            sign_in_key("email-code", "taylor@example.test", ""),
+            "email-code|sign-in|taylor@example.test"
+        );
+        assert_eq!(
+            sign_in_key("email-code", "taylor@example.test|known", ""),
+            "email-code|sign-in|taylor@example.test|known"
+        );
+    }
 
     #[test]
     fn codes_have_their_length_with_zeros_kept() {

@@ -52,6 +52,13 @@ class Sessions
      */
     public const string REMEMBERED = 'keyring.remembered';
 
+    /**
+     * How many records of one session revokeDevice() follows, as a bound:
+     * a session moves once for each "remember me" resume and each new ID
+     * it's given, nowhere near this many before it expires.
+     */
+    protected const int MOVES_FOLLOWED = 1000;
+
     public function __construct(
         protected SessionRegistry $registry,
         protected KeyringManager $keyring,
@@ -1243,10 +1250,97 @@ class Sessions
 
     /**
      * End the user's sessions on one device.
+     *
+     * With $signedInThere, also every session that signed in on it and has
+     * moved off it since. A "remember me" cookie brought back without the
+     * device's cookie moves its session to the browser it came from, or to
+     * no device at the limit (AuthenticateSession), so a stolen copy never
+     * counts as the owner's device. Revoking or reporting the device it
+     * was taken from still ends it. Making room under the device limit
+     * leaves it be: that's the owner's device going, not a copy's.
      */
-    public function revokeDevice(Authenticatable $user, string $deviceId): int
+    public function revokeDevice(Authenticatable $user, string $deviceId, bool $signedInThere = false): int
     {
-        return $this->holdingThenThrow($user, fn () => $this->registry->revokeDevice($user, $deviceId))->count();
+        return $this->holdingThenThrow($user, function () use ($user, $deviceId, $signedInThere) {
+            $revoked = $this->registry->revokeDevice($user, $deviceId);
+
+            if (! $signedInThere) {
+                return $revoked;
+            }
+
+            // Listed after the device's own were revoked, with every one
+            // looked at, wherever it is now: a "remember me" resume that
+            // moved a session to a new record on this device as those were
+            // revoked moves the record off it next, so its device says
+            // nothing of where the session started.
+            return $revoked->concat(
+                $this->registry->forUser($user)
+                    ->filter(fn (RegisteredSession $session) => $session->deviceId === $deviceId || $this->wasOnDevice($user, $session, $deviceId))
+                    ->flatMap(fn (RegisteredSession $session) => $this->revokeMoved($session->id)),
+            );
+        })->count();
+    }
+
+    /**
+     * Whether a session was on the device in any record before the one it's
+     * on now. Every record a session moves to keeps the ID of the one it
+     * started on (origin), and every record it moved from names the next
+     * (replacedBy) and is kept until the session expires, so the way it
+     * came is followed from there. One that never moved has nothing to
+     * follow.
+     */
+    protected function wasOnDevice(Authenticatable $user, RegisteredSession $session, string $deviceId): bool
+    {
+        if ($session->origin === null) {
+            return false;
+        }
+
+        $record = $this->registry->find($session->origin);
+
+        for ($steps = 0; $record !== null && $record->id !== $session->id && $steps < self::MOVES_FOLLOWED; $steps++) {
+            if (! $record->belongsTo($user)) {
+                return false;
+            }
+
+            if ($record->deviceId === $deviceId) {
+                return true;
+            }
+
+            $record = $record->replacedBy === null ? null : $this->registry->find($record->replacedBy);
+        }
+
+        return false;
+    }
+
+    /**
+     * Revoke a record, and wherever it moved to if it moved before it was
+     * revoked, so a session can't step off a record the moment it's ended.
+     * Returns the record the session was still on, once revoked.
+     *
+     * @return list<RegisteredSession>
+     */
+    protected function revokeMoved(#[\SensitiveParameter] string $id): array
+    {
+        $revoked = [];
+
+        for ($steps = 0; $steps < self::MOVES_FOLLOWED; $steps++) {
+            // One revoked already may have moved on as it ended, and the
+            // session with it.
+            $session = $this->registry->revoke($id);
+            $next = $session === null ? $this->registry->find($id)?->replacedBy : $session->replacedBy;
+
+            if ($next === null) {
+                if ($session !== null) {
+                    $revoked[] = $session;
+                }
+
+                break;
+            }
+
+            $id = $next;
+        }
+
+        return $revoked;
     }
 
     public function cycleRememberToken(Authenticatable $user): void

@@ -18,6 +18,14 @@ Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` of
 
 `SkipsReplacedSessions::removeCookies()` now takes the request being handled as a second, optional parameter: `removeCookies(Response $response, ?Request $request = null)`. If a `StartSession` of yours overrides it, add the parameter and pass it on to `parent::removeCookies($response, $request)`, or PHP refuses the class.
 
+### Emailed Sign-In Counts Start Over
+
+The counts for emailed sign-in codes asked for and guessed from the account's own browsers are kept under new names (`email-code|sign-in-known|<address>` rather than the address followed by `|known`), in every port. Counts in progress for those browsers start over once when you upgrade. Run the PHP app and any Rust or Go app sharing the cache on the same release, or the two will count the same browser in different places until they match.
+
+### Replaced Session Records Stay Findable
+
+Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too, with its `replacedBy` and `deviceId`, or a moved session isn't ended with its device. In PHP, [`KeyringConformance`](docs/testing.md#the-conformance-suite) checks this.
+
 ### Linking a New Account in Rust and Go
 
 `sso::link_new_account()` and `LinkNewAccount` now also refuse a user who isn't new. That's a user with:
