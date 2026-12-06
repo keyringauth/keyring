@@ -246,7 +246,7 @@ Keyring keeps the session registry in `keyring_sessions` on the application's da
 | `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and the activity its start and end. There's no activity feed yet, so nothing reads `ShowInActivity`. |
 | `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
 | `Impersonation.RedirectURL`, `ReturnURL` | Empty | Where starting goes, and where going back goes. Empty is `Home`. |
-| `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them. Like Keyring's `POST /logout`, they always sign the browser out, even when the impersonation is over by the time they arrive. `Register` refuses an empty name. |
+| `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad pattern signs out every such request to a route it matches. `Register` refuses an empty name. |
 
 Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a time: assigning `cfg.Impersonation` whole leaves `Lifetime` at zero, which `Register` refuses. See [Impersonation](impersonation.md).
 

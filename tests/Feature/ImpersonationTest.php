@@ -2296,6 +2296,55 @@ describe('signing out while impersonating', function () {
         'not a list, from an old config' => ['my-logout', false],
     ]);
 
+    it('signs out on a listed route on any method but GET, HEAD and OPTIONS', function (string $method, bool $signsOut) {
+        config(['keyring.impersonation.sign_out_routes' => ['my-logout']]);
+        Route::middleware(['web', 'auth'])->any('/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('my-logout');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->json($method, '/my-logout');
+
+        $answer->assertStatus($signsOut ? 401 : 409);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'POST' => ['POST', true],
+        'PUT' => ['PUT', true],
+        'PATCH' => ['PATCH', true],
+        'DELETE' => ['DELETE', true],
+        'GET' => ['GET', false],
+        'HEAD' => ['HEAD', false],
+        'OPTIONS' => ['OPTIONS', false],
+    ]);
+
+    it('signs out on an app\'s own route named logout only on a method but GET, HEAD and OPTIONS', function (string $method, bool $signsOut) {
+        Route::middleware(['web', 'auth'])->any('/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('logout');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->json($method, '/my-logout');
+
+        $answer->assertStatus($signsOut ? 401 : 409);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'POST' => ['POST', true],
+        'DELETE' => ['DELETE', true],
+        'GET' => ['GET', false],
+        'HEAD' => ['HEAD', false],
+        'OPTIONS' => ['OPTIONS', false],
+    ]);
+
     it('does the same for the app\'s own Auth::logout()', function () {
         Route::middleware(['web', 'auth'])->post('/my-logout', function () {
             Auth::logout();
