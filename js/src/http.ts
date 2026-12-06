@@ -216,7 +216,9 @@ async function send(target: Target, { headers, ...init }: Omit<RequestInit, 'hea
   })
 
   // A redirect fetch() followed somewhere else can't hand over a token.
-  const landed = !response.redirected || locate(response.url).trusted
+  // Judged by where the answer came from whenever it says, not by
+  // `redirected`, which a fetch other than the browser's may never set.
+  const landed = !response.url || locate(response.url).trusted
   const issued = store === null || !landed ? null : response.headers.get(BEARER_TOKEN_HEADER)
 
   if (store !== null && issued) {

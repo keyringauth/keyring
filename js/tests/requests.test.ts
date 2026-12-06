@@ -434,6 +434,25 @@ describe('a bearer token', () => {
     expect(kept.token).toBe('planted')
   })
 
+  test('keeps no token from an answer from elsewhere, even one not marked redirected', async () => {
+    const { kept, store: bearerToken } = store('held')
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    const from = (url: string) => {
+      const response = new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'planted' } })
+      Object.defineProperty(response, 'url', { value: url })
+
+      return response
+    }
+
+    answer = () => from('https://elsewhere.example/landing')
+    await json('GET', '/login')
+    expect(kept.token).toBe('held')
+
+    answer = () => from('https://api.example.net/login')
+    await json('GET', '/login')
+    expect(kept.token).toBe('planted')
+  })
+
   test('goes back to cookies with null', async () => {
     configureRequests({ bearerToken: store('held').store })
     configureRequests({ bearerToken: null })
