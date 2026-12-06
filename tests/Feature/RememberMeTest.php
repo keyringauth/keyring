@@ -1541,6 +1541,89 @@ describe('a "remember me" cookie brought back by a browser the account has not u
             ->and(app(SessionRegistry::class)->forUser($this->user))->toBeEmpty();
     });
 
+    it('is signed out when it moves on again as it is revoked', function () {
+        // A "remember me" resume moves the session to a new record just as
+        // the record it was on is revoked, so the revocation follows it.
+        $moving = new ArrayObject;
+        app(SessionRegistryManager::class)->extend('moving', fn () => new class(DB::connection(), $moving) extends DatabaseSessionRegistry
+        {
+            /** @param  ArrayObject<string, string>  $moving */
+            public function __construct(ConnectionInterface $connection, private readonly ArrayObject $moving)
+            {
+                parent::__construct($connection);
+            }
+
+            public function revoke(#[SensitiveParameter] string $id): ?RegisteredSession
+            {
+                if (($this->moving['from'] ?? null) === $id && ! isset($this->moving['to']) && ($record = $this->find($id)) !== null) {
+                    $this->moving['to'] = $next = Str::random(40);
+                    $this->replace($id, $record->with(['id' => $next, 'origin' => $record->origin()]));
+                }
+
+                return parent::revoke($id);
+            }
+        });
+        config(['keyring.sessions.driver' => 'moving']);
+
+        $cookies = Arr::except(rememberedSignIn(), 'known_device');
+        $original = Device::query()->sole();
+        $this->travel(1)->minutes();
+        comeBack($cookies, CHROME)->assertOk();
+        $moving['from'] = session(Sessions::KEY);
+
+        app(DeviceManager::class)->revoke($original);
+
+        expect($moving)->toHaveKey('to')
+            ->and(app(SessionRegistry::class)->find($moving['to'])->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->forUser($this->user))->toBeEmpty();
+    });
+
+    it('is left signed in when a device it was never on is revoked', function (string $driver) {
+        config(['keyring.sessions.driver' => $driver]);
+
+        $cookies = Arr::except(rememberedSignIn(), 'known_device');
+        $this->travel(1)->minutes();
+        rememberedSignIn(CHROME);
+        $ownSession = session(Sessions::KEY);
+        $ownDevice = app(SessionRegistry::class)->find($ownSession)->deviceId;
+
+        $this->travel(1)->minutes();
+        comeBack($cookies, CHROME)->assertOk();
+        $resumed = app(SessionRegistry::class)->find(session(Sessions::KEY));
+
+        expect($resumed->origin)->not->toBeNull()
+            ->and($resumed->deviceId)->not->toBe($ownDevice);
+
+        app(DeviceManager::class)->revoke(Device::query()->findOrFail($ownDevice));
+
+        expect(app(SessionRegistry::class)->find($ownSession)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($resumed->id)->revokedAt)->toBeNull();
+    })->with('session registries');
+
+    it('follows no record of another user\'s to the device', function () {
+        config(['keyring.sessions.driver' => 'database']);
+        User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+
+        rememberedSignIn(email: 'abigail@example.com');
+        $hers = session(Sessions::KEY);
+
+        $cookies = Arr::except(rememberedSignIn(), 'known_device');
+        $original = Device::query()->findOrFail(app(SessionRegistry::class)->find(session(Sessions::KEY))->deviceId);
+        $this->travel(1)->minutes();
+        comeBack($cookies, CHROME)->assertOk();
+        $resumed = session(Sessions::KEY);
+
+        // The moved record names her record as where it started, and hers
+        // names the device, as no record Keyring writes would.
+        DB::table('keyring_sessions')->where('id', $resumed)->update(['origin' => $hers]);
+        DB::table('keyring_sessions')->where('id', $hers)->update(['device_id' => $original->id]);
+
+        app(DeviceManager::class)->revoke($original);
+
+        expect(app(SessionRegistry::class)->find($resumed)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($hers)->revokedAt)->toBeNull();
+    });
+
     it('signs this browser out when the device its session was taken from is revoked from it', function (bool $json) {
         $cookies = Arr::except(rememberedSignIn(), 'known_device');
         $original = Device::query()->sole();
