@@ -104,4 +104,43 @@ mod tests {
         assert_eq!(u32::from_i64(7).unwrap(), 7);
         assert!(u32::from_i64(-1).is_err());
     }
+
+    /// A user of the test's own, whose provider was never added.
+    #[derive(Clone)]
+    struct Stranger;
+
+    impl laravel::auth::Authenticatable for Stranger {
+        type Id = i64;
+
+        fn auth_id(&self) -> i64 {
+            1
+        }
+
+        fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+            None
+        }
+
+        fn remember_token(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    fn without_keyring() -> laravel::Application {
+        laravel::Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .create()
+    }
+
+    #[laravel::test(app = without_keyring)]
+    async fn finding_a_user_without_the_provider_says_what_it_needs(_app: laravel::Application) {
+        let error = stored(&Stranger, "link_new_account()")
+            .await
+            .err()
+            .expect("an error");
+
+        assert_eq!(
+            error.to_string(),
+            "link_new_account() needs KeyringServiceProvider added for this user type"
+        );
+    }
 }

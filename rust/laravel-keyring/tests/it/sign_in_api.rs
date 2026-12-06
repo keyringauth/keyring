@@ -453,6 +453,23 @@ async fn a_user_who_isnt_new_is_still_refused_beside_a_password(
     let signed_in = Users.find(&id).await?.expect("the user");
     assert_refused(&signed_in, "signed-in").await;
 
+    // A session the PHP side wrote under another connection's name for the
+    // same table.
+    let id = support::user_without_password("elsewhere@example.test").await?;
+    let (record, user_id) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        id.to_string(),
+    );
+    let at = laravel::now().timestamp().as_second();
+    db::query!(
+        "INSERT INTO keyring_sessions (id, user_id, user_type, guard, authenticated_at,
+            last_activity_at, expires_at, revoked_at)
+        VALUES ({record}, {user_id}, 'elsewhere:users', 'web', {at}, {at}, {at}, {at})"
+    )
+    .insert()
+    .await?;
+    assert_refused(&Users.find(&id).await?.expect("the user"), "elsewhere").await;
+
     assert_eq!(links().await?, 0);
 
     Ok(())
@@ -463,6 +480,66 @@ async fn a_user_who_isnt_new_is_still_refused_without_passwords(
     _app: Application,
 ) -> laravel::Result<()> {
     refuses_whoever_isnt_new().await?;
+    assert_eq!(links().await?, 0);
+
+    Ok(())
+}
+
+fn sessions_in_the_cache() -> Application {
+    app_with(
+        |keyring| {
+            keyring.sessions.driver = "cache".to_owned();
+            keyring.email_codes = Some(EmailCodes::as_sign_in());
+        },
+        |provider| provider,
+    )
+}
+
+/// With the cache registry, a user signed in now isn't new either.
+#[laravel::test(app = sessions_in_the_cache)]
+async fn a_user_signed_in_is_refused_with_sessions_in_the_cache(
+    app: Application,
+) -> laravel::Result<()> {
+    // Signed in with a password, which then went.
+    let id = user("signed-in@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/sign-in-as", json!({ "user": id }))
+        .await
+        .assert_ok();
+    db::query!("UPDATE users SET password = NULL WHERE id = {id}")
+        .update()
+        .await?;
+    let records: i64 = db::query!("SELECT COUNT(*) FROM keyring_sessions")
+        .scalar()
+        .await?
+        .unwrap_or_default();
+    assert_eq!(records, 0, "the cache keeps the sessions");
+    // Only the session counts here, not the browser it signed in from.
+    db::query!("DELETE FROM keyring_devices WHERE authenticatable_id = {id}")
+        .delete()
+        .await?;
+
+    assert_refused(&Users.find(&id).await?.expect("the user"), "signed-in").await;
+    assert_eq!(links().await?, 0);
+
+    Ok(())
+}
+
+fn refusing_keyless_passwords() -> Application {
+    app_with(
+        |keyring| keyring.email_codes = Some(EmailCodes::as_sign_in()),
+        |provider| provider.allow_passwords_when(|user: &User| !user.email.starts_with("keyless@")),
+    )
+}
+
+/// A stored password counts though the app turns it off for the user now:
+/// saying yes again would bring it back.
+#[laravel::test(app = refusing_keyless_passwords)]
+async fn a_password_the_app_turns_off_still_counts(_app: Application) -> laravel::Result<()> {
+    let id = user("keyless@example.test").await?;
+
+    assert_refused(&Users.find(&id).await?.expect("the user"), "keyless").await;
     assert_eq!(links().await?, 0);
 
     Ok(())
@@ -586,7 +663,7 @@ async fn assert_refused(user: &User, subject: &str) {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|error| error.to_string().contains("no sign-in method")),
+            .is_err_and(|error| matches!(error.downcast_ref(), Some(sso::LinkRefused::NotNew))),
         "linking {subject} answered {refused:?}"
     );
 }

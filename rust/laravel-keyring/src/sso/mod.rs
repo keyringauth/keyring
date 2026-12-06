@@ -187,6 +187,34 @@ impl fmt::Display for SsoFailed {
 
 impl std::error::Error for SsoFailed {}
 
+/// Why [`link_new_account`] refused, found on its error with
+/// `downcast_ref::<LinkRefused>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LinkRefused {
+    /// The user isn't new: they have a password, a stored authenticator, a
+    /// session record or a device.
+    NotNew,
+    /// Someone already linked the account at this provider.
+    Taken { provider: String },
+}
+
+impl fmt::Display for LinkRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotNew => formatter.write_str(
+                "Keyring only links a provider's account to a user with no sign-in method yet. \
+                 Link it from the user's settings instead.",
+            ),
+            Self::Taken { provider } => {
+                write!(formatter, "That account at [{provider}] is linked already.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LinkRefused {}
+
 /// Who an identity provider says signed in, once everything it sent has
 /// been checked, as the PHP package's `Identity`. The issuer and subject
 /// together name the account at the provider, and are the only pair that
@@ -338,6 +366,7 @@ pub struct StartOptions {
 /// #     fn remember_token(&self) -> Option<&str> { None }
 /// # }
 /// # async fn create_user(_: &sso::Identity) -> laravel::Result<User> { Ok(User) }
+/// # async fn delete_user(_: &User) -> laravel::Result<()> { Ok(()) }
 ///
 /// async fn sign_up_with_google(session: Session) -> laravel::Result<Response> {
 ///     let url = sso::start(
@@ -368,8 +397,21 @@ pub struct StartOptions {
 ///
 ///     // Only once the address is one the provider vouches for, and nobody
 ///     // has it: see the sign-up docs.
+///     // A user this request inserted, never one it found.
 ///     let user = create_user(&identity).await?;
-///     let link = sso::link_new_account(&user, &identity).await?;
+///
+///     // A refused link takes the new user with it. A user who isn't new
+///     // existed before, so they stay.
+///     let link = match sso::link_new_account(&user, &identity).await {
+///         Ok(link) => link,
+///         Err(error) if matches!(error.downcast_ref(), Some(sso::LinkRefused::NotNew)) => return Err(error),
+///         Err(error) => {
+///             // Yours: delete the row, then call laravel_keyring::user_deleted().
+///             delete_user(&user).await?;
+///
+///             return Err(error);
+///         }
+///     };
 ///     let signed_in = sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], false).await;
 ///
 ///     to_login(&request, signed_in.map(|_| Redirect::to("/settings/security").into_response()))
@@ -584,21 +626,29 @@ pub async fn linked(identity: &Identity) -> laravel::Result<Option<String>> {
 /// address isn't taken, before you create the user. Under the lock on the
 /// user, it refuses:
 ///
-/// - a user with a password, read from their stored row;
+/// - a user with a password stored on their row, even one
+///   `allow_passwords_when()` turns off now;
 /// - a user with any stored authenticator;
-/// - a user with a session record or a device, ended or not;
+/// - a user with a session record or a device;
 /// - an account at the provider someone already linked.
 ///
 /// The session and device check is only a backstop. Both are pruned in
-/// time, so a user who hasn't signed in for a while may have neither. The
-/// emailed code every user has while codes sign in
-/// (`EmailCodes::as_sign_in()`) doesn't count, as nobody adds it.
+/// time, so a user who hasn't signed in for a while may have neither. Ended
+/// sessions only count with the `database` session driver, which keeps
+/// them. The emailed code every user has while codes sign in
+/// (`EmailCodes::as_sign_in()`) doesn't count, as nobody adds it. Nor does
+/// a stored `email-code` row, which is set aside then.
 ///
 /// # Errors
 ///
-/// Fails for a user it refuses, or one the user provider doesn't find. Fails
-/// too when Keyring's service provider wasn't added for the user type, or
-/// the database can't be read or written.
+/// A refusal is a [`LinkRefused`]. It also fails when:
+///
+/// - the user provider doesn't find the user;
+/// - Keyring's service provider wasn't added for the user type;
+/// - the database can't be read or written.
+///
+/// If it fails, delete the user only if this request inserted them. A
+/// [`LinkRefused::NotNew`] user existed before, so never delete one.
 pub async fn link_new_account<U>(user: &U, identity: &Identity) -> laravel::Result<String>
 where
     U: laravel::auth::Authenticatable,
@@ -610,7 +660,7 @@ where
 
     let check = || async {
         // The user as stored now: a password set since the caller loaded
-        // them counts.
+        // them counts, even one `allow_passwords_when()` turns off now.
         let Some(stored) = crate::user::stored(user, "link_new_account()").await? else {
             return Err(laravel::Error::msg(
                 "Keyring found no such user to link a provider's account to.",
@@ -623,19 +673,20 @@ where
             !(authenticator.is_virtual() && authenticator.factor == crate::login::Factor::EmailCode)
         });
 
+        let stored_password = stored
+            .auth_password()
+            .is_some_and(|hash| !hash.as_str().is_empty());
+
         // A user who signed in before isn't new, whatever they hold.
-        if holds_any || signed_in_before(&account).await? {
-            return Err(laravel::Error::msg(
-                "Keyring only links a provider's account to a user with no sign-in method yet. \
-                 Link it from the user's settings instead.",
-            ));
+        if holds_any || stored_password || signed_in_before(&account).await? {
+            return Err(LinkRefused::NotNew.into());
         }
 
         if flow::taken(identity).await? {
-            return Err(laravel::Error::msg(format!(
-                "That account at [{}] is linked already.",
-                identity.provider
-            )));
+            return Err(LinkRefused::Taken {
+                provider: identity.provider.clone(),
+            }
+            .into());
         }
 
         Ok(())
@@ -665,19 +716,11 @@ where
     }
 }
 
-/// Whether the account has a session record or a device, ended or not. A
-/// new account has neither. Both are pruned in time, so a user who hasn't
-/// signed in for a while may have neither too.
+/// Whether the account has a session record or a device. Ended sessions
+/// only count with the database registry, which keeps them. Both are pruned
+/// in time, so a user who hasn't signed in for a while may have neither.
 async fn signed_in_before(account: &crate::account::Account) -> laravel::Result<bool> {
-    let (kind, user) = (account.session_kind.clone(), account.session_user_id());
-    let sessions = db::query!(
-        "SELECT COUNT(*) FROM keyring_sessions WHERE user_type = {kind} AND user_id = {user}"
-    )
-    .scalar::<i64>()
-    .await?
-    .unwrap_or(0);
-
-    if sessions > 0 {
+    if crate::sessions::ever_recorded(account, laravel::now().timestamp().as_second()).await? {
         return Ok(true);
     }
 

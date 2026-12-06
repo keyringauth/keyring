@@ -266,6 +266,19 @@ impl DatabaseSessionRegistry {
         .await
     }
 
+    /// The user types this user ID has records under, ended or not, one per
+    /// record.
+    pub(crate) async fn user_types(&self, user_id: &str) -> laravel::Result<Vec<String>> {
+        self.on(async {
+            self.table()
+                .select(["user_type"])
+                .filter(db::raw!("user_id = {user_id}"))
+                .pluck::<String>("user_type")
+                .await
+        })
+        .await
+    }
+
     /// The owner's records that can still be carried on and count toward
     /// `sessions.max`: none someone is impersonating them in, and not `kept`.
     /// Read from the database that was written to.
