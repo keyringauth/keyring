@@ -45,3 +45,32 @@ func TestANoticesValuesAreOneCappedLineAsThePHPPackageCleansThem(t *testing.T) {
 		}
 	}
 }
+
+func TestAPartOfALocationThatDoesntLookLikeAPlaceIsLeftOut(t *testing.T) {
+	long, exactly := strings.Repeat("a", 600), strings.Repeat("a", 64)
+	for _, c := range []struct {
+		field, value, kept string
+		ok                 bool
+	}{
+		{"city", long, "", false},
+		{"city", exactly, exactly, true},
+		{"city", "[Leeds](https://evil.example/l)", "", false},
+		{"city", "evil.example", "", false},
+		{"region", "me@evil", "", false},
+		{"city", "call:me", "", false},
+		{"city", "St. Albans", "St. Albans", true},
+		{"city", "  Leeds\n\tnext ", "Leeds next", true},
+		{"city", "Lee\u202Eds\u0007\u200B", "Leeds", true},
+		{"region", "Ab\u200Cc\u200Dd", "Ab\u200Cc\u200Dd", true},
+		{"city", " \u200B ", "", false},
+		{"country", "GB", "GB", true},
+		{"country", "England", "", false},
+		{"country", "GBR", "", false},
+		{"country", "T1", "", false},
+	} {
+		kept, ok := placePart(c.field, c.value)
+		if ok != c.ok || (ok && kept != c.kept) {
+			t.Errorf("%s %q: %q, %v", c.field, c.value, kept, ok)
+		}
+	}
+}

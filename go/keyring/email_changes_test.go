@@ -353,7 +353,9 @@ func TestASecondFactorAddedSinceItWasEstablishedStillAsksTheCurrentAddress(t *te
 }
 
 func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
-	client, fake := changingEmails(t, emailChanges())
+	client, fake := changingEmails(t, emailChanges(func(cfg *keyring.Config) {
+		cfg.Devices.Locator = mustFakeLocator(t)(keyring.NewFakeLocator(keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}}))
+	}))
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
@@ -414,7 +416,8 @@ func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
 		t.Errorf("the sessions ended for %v, want email_change_undone", reasons)
 	}
 
-	// Both addresses hear of it, the new one without the owner's device.
+	// Both addresses hear of it, the new one without the owner's device or
+	// where the owner was.
 	for _, address := range []string{"taylor@example.test", "new@example.test"} {
 		var told *mail.Email
 		for _, queued := range queuedTo(fake, address) {
@@ -425,8 +428,11 @@ func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
 		if told == nil {
 			t.Fatalf("%s wasn't told", address)
 		}
-		if address == "new@example.test" && strings.Contains(told.Text, "Device:") {
-			t.Errorf("the new address was told the owner's device: %q", told.Text)
+		if address == "new@example.test" && (strings.Contains(told.Text, "Device:") || strings.Contains(told.Text, "Location")) {
+			t.Errorf("the new address was told the owner's device or place: %q", told.Text)
+		}
+		if address == "taylor@example.test" && !strings.Contains(told.Text, "Location: near Leeds, United Kingdom") {
+			t.Errorf("the owner wasn't told where it was undone from: %q", told.Text)
 		}
 	}
 

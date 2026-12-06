@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -84,6 +85,12 @@ type SecurityNotice struct {
 	// Reasons are what the risk signals found, each finding's reason one
 	// after another, for suspicious_activity, or "".
 	Reasons string
+	// Location is where Devices.Locator placed the request it happened in:
+	// whichever of city, region and country it knew, in its order, each as
+	// text cut to one line, and nothing else, so coordinates stay off the
+	// queue. Nil when it placed it nowhere. [SecurityNotice.Place] says it
+	// in words.
+	Location Location
 	// Greeting is the greeting for who it's to, such as "Hello Taylor,",
 	// from [Keyring.GreetUsing], or "" for none. It's plain text, so escape
 	// it in HTML.
@@ -178,6 +185,51 @@ func (n SecurityNotice) IfNotYou() string {
 	return noticeTexts[n.Type].ifNotYou
 }
 
+// Place is where the request came from, as the email says it: "near
+// Leeds, United Kingdom", or "United Kingdom" when the country is all the
+// locator knew, or "" for none. An IP address only places someone roughly,
+// so a town is "near". A two-letter country code is named in English, from
+// the table the PHP package and the Rust crate share.
+func (n SecurityNotice) Place() string {
+	text := func(field string) string {
+		value, _ := n.Location.Get(field)
+		text, _ := value.(string)
+
+		return strings.TrimSpace(text)
+	}
+	town := text("city")
+	if town == "" {
+		town = text("region")
+	}
+	country := text("country")
+	if country != "" {
+		country = countryName(country)
+	}
+
+	switch {
+	case town == "":
+		return country
+	case country == "":
+		return "near " + town
+	}
+
+	return "near " + town + ", " + country
+}
+
+// countryName is a two-letter country code's English name ("GB" is
+// "United Kingdom"), from the table bin/country-names writes from ICU. A
+// code it doesn't know, and anything that isn't a code, is as the locator
+// gave it.
+func countryName(country string) string {
+	if len(country) == 2 && strings.IndexFunc(country, func(r rune) bool { return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') }) < 0 {
+		if name, ok := countryNames[strings.ToUpper(country)]; ok {
+			return name
+		}
+	}
+
+	return country
+}
+
 // WhenShown is At as the email shows it, as the PHP package's
 // SecurityNotice::whenFor() with an English locale: Carbon's llll, such as
 // "Thu, Dec 3, 2026 7:41 PM", in Timezone, or UTC without one. Each notice
@@ -197,10 +249,10 @@ const noticeTimeLayout = "Mon, Jan 2, 2006 3:04 PM"
 
 // Build returns Keyring's own email for the notice, as the PHP package's
 // SecurityNotice::toMail() builds its lines: the Greeting when it has one,
-// the intro, when, the device and the IP address (those it has), the
-// button when it has one, what to do if it wasn't the user, and who to
-// contact. A plain-text body, its lines a blank line apart, and an HTML
-// one with everything escaped. The PHP package's email wraps the same
+// the intro, when, the device, where it was and the IP address (those it
+// has), the button when it has one, what to do if it wasn't the user, and
+// who to contact. A plain-text body, its lines a blank line apart, and an
+// HTML one with everything escaped. The PHP package's email wraps the same
 // lines in Laravel's notification layout (Laravel's "Hello!" when there's
 // no name, a sign-off and the button's URL again), which is Laravel's and
 // not Keyring's.
@@ -209,7 +261,7 @@ func (n SecurityNotice) Build() mail.Message {
 	text = append(text, n.Intro())
 	htmlLines = append(htmlLines, paragraph(n.Intro()))
 
-	for _, detail := range [][2]string{{"When", n.WhenShown()}, {"Device", n.Device}, {"IP address", n.IP}} {
+	for _, detail := range [][2]string{{"When", n.WhenShown()}, {"Device", n.Device}, {"Location", n.Place()}, {"IP address", n.IP}} {
 		if detail[1] == "" {
 			continue
 		}
@@ -470,8 +522,8 @@ var errUnknownTimezone = errors.New("keyring: TimezoneUsing gave a timezone that
 // user, as the PHP package's Notification::route('mail', ...): the old
 // address once a change moved the account off it, say. Counted under the
 // address, as the PHP package's recipient() keys an AnonymousNotifiable.
-// Without describeRequest it leaves out the request's device and IP
-// address, for an address that may be whoever took the account. A panic
+// Without describeRequest it leaves out the request's device, IP address
+// and location, for an address that may be whoever took the account. A panic
 // is reported, as notify's.
 func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice SecurityNotice, describeRequest bool) {
 	defer func() {
@@ -490,8 +542,9 @@ func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice S
 }
 
 // sendNotice counts and queues a notice to an address, filling in when it
-// happened, the request's device and IP address (with describeRequest)
-// and the support contact.
+// happened, the request's device, IP address and location (with
+// describeRequest) and the support contact. The locator is only asked
+// here, so a notice that's off asks nothing.
 func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string, notice SecurityNotice, describeRequest bool) {
 	// A few of each type, however often the event comes. The security log
 	// still has every one. A count that can't be kept sends the notice all
@@ -517,6 +570,7 @@ func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string
 		if ip := visitorOf(ctx).ip; ip != nil {
 			notice.IP = *ip
 		}
+		notice.Location = noticeLocation(k.locationOf(ctx))
 	}
 	notice.Contact = k.config.SupportContact
 
@@ -527,6 +581,69 @@ func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string
 	if err != nil {
 		laravel.Report(ctx, fmt.Errorf("keyring: the %s notice couldn't be queued: %w", notice.Type, err))
 	}
+}
+
+// noticeLocation is the part of where the locator placed the request that
+// a notice keeps: the town, region and country the email names, as
+// placePart keeps them, as the PHP package's
+// SendSecurityNotifications::locationOf() does. Coordinates, and whatever
+// else a locator returns, would otherwise sit on the queue. Nil when
+// nothing's left.
+func noticeLocation(located Location) Location {
+	var kept Location
+	for _, field := range located {
+		if field.Key != "city" && field.Key != "region" && field.Key != "country" {
+			continue
+		}
+		if text, ok := field.Value.(string); ok {
+			if part, ok := placePart(field.Key, text); ok {
+				kept = append(kept, MetaField{Key: field.Key, Value: part})
+			}
+		}
+	}
+
+	return kept
+}
+
+// placePart is a part of a location as the email may show it, and false
+// to leave it out, as the PHP package's placePart(). A header locator's
+// parts come from the request, so they're held to what a place name looks
+// like, the same in every port: one line, without control or formatting
+// characters (bar the zero-width joiners some scripts need), and not
+// blank. A country is a two-letter code, so Cloudflare's "T1" for Tor,
+// which names no place a reader would know, is left out; the risk
+// signals, which read the locator themselves, still see it. A town or
+// region is at most 64 characters, and nothing a mail app might show as a
+// link or an address: no "/", ":" or "@", and no dot between letters or
+// digits, as in a domain.
+func placePart(field, value string) (string, bool) {
+	value = cleanLine(strings.Map(func(r rune) rune {
+		if (unicode.Is(unicode.Cc, r) && !strings.ContainsRune("\t\n\v\f\r", r)) || (unicode.Is(unicode.Cf, r) && r != '\u200C' && r != '\u200D') {
+			return -1
+		}
+
+		return r
+	}, scrubbed(value)))
+
+	if field == "country" {
+		return value, len(value) == 2 && strings.IndexFunc(value, func(r rune) bool { return (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') }) < 0
+	}
+
+	return value, value != "" && utf8.RuneCountInString(value) <= 64 && !strings.ContainsAny(value, "/:@") && !domainShaped(value)
+}
+
+// domainShaped reports whether text has a dot between two letters, digits
+// or underscores, as a domain does.
+func domainShaped(text string) bool {
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' }
+	runes := []rune(text)
+	for i := 1; i+1 < len(runes); i++ {
+		if runes[i] == '.' && word(runes[i-1]) && word(runes[i+1]) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // noticeMail is the notice's email: the application's own from
@@ -763,7 +880,7 @@ func (k *Keyring[U]) noticedEmailChange(ctx context.Context, e EmailChanged[U]) 
 // package's SendSecurityNotifications::emailChangeReverted(): only a
 // change that applied ever gave that address the account. That address
 // may be whoever took the account, so its copy leaves out the owner's
-// device and IP address.
+// device, IP address and location.
 func (k *Keyring[U]) noticedEmailChangeRevert(ctx context.Context, e EmailChangeReverted[U]) error {
 	k.notify(ctx, e.User, SecurityNotice{Type: "email_change_reverted"})
 	if e.Change.AppliedAt != nil {

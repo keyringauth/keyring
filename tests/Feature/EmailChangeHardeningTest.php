@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\EmailChanges;
+use Keyring\Contracts\LocatesIps;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\EmailConfirmation;
@@ -43,6 +44,7 @@ use Keyring\Rules\UnreservedAddress;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\MailText;
+use Keyring\Testing\FakeLocator;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\SoftDeletingUser;
 use Keyring\Tests\Fixtures\User;
@@ -1023,6 +1025,21 @@ describe('applying a change', function () {
         Notification::assertSentTo(new AnonymousNotifiable, EmailChangeReverted::class, fn (EmailChangeReverted $notice, $channels, $to) => $to->routes['mail'] === 'new@example.com'
             && $notice->ip === null
             && $notice->device === null);
+    });
+
+    it('leaves where the owner was out of the copy for the address that may have taken the account', function () {
+        sendNotifications();
+        app()->instance(LocatesIps::class, new FakeLocator(['city' => 'Leeds', 'country' => 'GB']));
+        $change = requestChange($this->user, 'new@example.com');
+        $tokens = tokensFor('new@example.com', 'taylor@example.com');
+        confirmBoth($change, $tokens);
+
+        app(EmailChanges::class)->revert($change->fresh(), $tokens['revert']);
+
+        Notification::assertSentTo($this->user, EmailChangeReverted::class, fn (EmailChangeReverted $notice) => $notice->place() === 'near Leeds, United Kingdom');
+        Notification::assertSentTo(new AnonymousNotifiable, EmailChangeReverted::class, fn (EmailChangeReverted $notice, $channels, $to) => $to->routes['mail'] === 'new@example.com'
+            && $notice->location === null
+            && ! str_contains(renderedMail($notice->toMail($to))['text'], 'Location'));
     });
 
     it('sends the app\'s own notice to the address that has no user, too', function () {

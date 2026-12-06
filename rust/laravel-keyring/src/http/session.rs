@@ -108,7 +108,7 @@ where
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         // Where the security log and emails take the request's address and
         // browser from, wherever in the request they're written.
-        crate::security_log::note_request(&request).await;
+        crate::security_log::note_request(&mut request).await;
 
         let queued = QueuedCookies::default();
         request.extensions_mut().insert(queued.clone());

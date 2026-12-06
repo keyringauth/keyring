@@ -103,10 +103,12 @@ If your app can only be reached through Cloudflare, Cloudflare can tell you wher
 ],
 ```
 
-Cloudflare sends `CF-IPCountry` by default. The city, region and coordinates, which impossible travel needs, come from its "Add visitor location headers" managed transform.
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies), so trust Cloudflare's addresses in `bootstrap/app.php` first, with `$middleware->trustProxies(at: [...])`. A request from anywhere else is placed nowhere.
+
+Cloudflare sends `CF-IPCountry` by default. The city, region and coordinates, which impossible travel needs, come from its "Add visitor location headers" managed transform. Turn it on: without it, a `CF-IPCity` the client sent may reach your app.
 
 > [!WARNING]
-> Only use this when requests can't reach your app without going through the proxy. Anyone who can reach your app directly can send these headers and choose their own location.
+> Only use this when your origin accepts traffic from Cloudflare's addresses alone, so the headers your app reads are always Cloudflare's. Anyone who can get a request to it some other way can send these headers and choose their own location.
 
 For another proxy or CDN, bind the locator with your own header names. See [Locations](devices-and-sessions.md#locations).
 
@@ -181,7 +183,7 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Keyring\Notifications\SecurityNotice;
 
 SecurityNotice::toMailUsing(function (SecurityNotice $notice, object $notifiable) {
-    $details = array_filter([__('When') => $notice->whenFor($notifiable), __('Device') => $notice->device, __('IP address') => $notice->ip]);
+    $details = array_filter([__('When') => $notice->whenFor($notifiable), __('Device') => $notice->device, __('Location') => $notice->place(), __('IP address') => $notice->ip]);
 
     return (new MailMessage)->subject($notice->subject())->view(
         ['html' => 'emails.keyring.notice', 'text' => 'emails.keyring.text.notice'],
@@ -410,7 +412,9 @@ use Symfony\Component\HttpFoundation\IpUtils;
 Keyring::recordIpsUsing(fn (Request $request) => IpUtils::anonymize((string) $request->ip()));
 ```
 
-To store no address at all, return `null`. Rate limits and the locator still see the real address, since neither one stores it.
+To store no address at all, return `null`. Rate limits and the locator still see the real address, since neither one stores it. The security emails show the address you keep, or none.
+
+With a [locator](devices-and-sessions.md#locations), Keyring also stores where each device signed in from, and the security emails [say where a sign in came from](security-log-and-emails.md#where-a-sign-in-came-from). That location is looked up from the real address. To keep locations out of both, leave `devices.locator` as `NullLocator`.
 
 You can also shorten how long Keyring keeps records:
 

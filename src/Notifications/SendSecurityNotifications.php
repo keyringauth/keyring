@@ -8,10 +8,13 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Events\Dispatcher;
+use Illuminate\Http\Request;
 use Illuminate\Notifications\AnonymousNotifiable;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use Keyring\Devices\Location;
 use Keyring\Events;
 use Keyring\KeyringManager;
 use Keyring\Login\Verification;
@@ -175,7 +178,7 @@ class SendSecurityNotifications
     /**
      * Only a change that applied ever gave the new address the account, so
      * there's nothing to tell it otherwise. That address may be whoever took
-     * the account, so its copy leaves out the owner's device and IP.
+     * the account, so its copy leaves out the owner's device, IP and location.
      */
     public function emailChangeReverted(Events\EmailChangeReverted $event): void
     {
@@ -187,10 +190,16 @@ class SendSecurityNotifications
     }
 
     /**
-     * @param  array<string, string|int>  $with  what this notice has beyond when, device and IP
+     * @param  array<string, string|int>  $with  what this notice has beyond when, device, IP and location
      */
     protected function send(Authenticatable|AnonymousNotifiable $user, string $type, array $with = [], bool $describeRequest = true, bool $addressProven = false): void
     {
+        // One the app turned off asks nothing of the request, so it can't
+        // cost a locator's lookup.
+        if (! $this->keyring->hasNotification($type)) {
+            return;
+        }
+
         // A model without Notifiable (say, staff that sign in through
         // another guard) has nowhere to send it, so it's skipped rather than
         // failing the request or the queued job.
@@ -218,13 +227,68 @@ class SendSecurityNotifications
         $notification = $this->keyring->notification($type, [
             'when' => now()->toDayDateTimeString(),
             'at' => now(),
-            ...$describeRequest ? ['device' => $this->clean($this->keyring->describeDevice($request->userAgent())), 'ip' => $this->keyring->recordedIp($request)] : [],
+            ...$describeRequest ? [
+                'device' => $this->clean($this->keyring->describeDevice($request->userAgent())),
+                'ip' => $this->keyring->recordedIp($request),
+                'location' => $this->locationOf($request),
+            ] : [],
             ...array_map(fn (mixed $value) => is_string($value) ? $this->clean($value) : $value, $with),
         ]);
 
         if ($notification !== null) {
             Notification::send($user, $notification);
         }
+    }
+
+    /**
+     * Where the locator placed the request, looked up once per request as
+     * for its device, so a sign in asks no more than it did. A request
+     * that wasn't located before, such as a password change, now is, for
+     * a notice that's on. With no
+     * locator, or one that failed (and was reported), it's unknown.
+     *
+     * Only the town, region and country the email names, as placePart()
+     * keeps them: coordinates, and whatever else a locator returns, would
+     * otherwise sit in the queue and in failed jobs.
+     *
+     * @return array<string, string>|null
+     */
+    protected function locationOf(Request $request): ?array
+    {
+        $location = [];
+
+        foreach (Arr::only(Location::of($request) ?? [], ['city', 'region', 'country']) as $field => $value) {
+            if (is_string($value) && ($value = $this->placePart($field, $value)) !== null) {
+                $location[$field] = $value;
+            }
+        }
+
+        // A location with no part known is no location, so a template can
+        // check each part for null.
+        return $location === [] ? null : $location;
+    }
+
+    /**
+     * A part of a location as the email may show it, or null to leave it
+     * out. A header locator's parts come from the request, so they're held
+     * to what a place name looks like, the same in every port: one line,
+     * without control or formatting characters (bar the zero-width joiners
+     * some scripts need), and not blank. A country is a two-letter code, so
+     * Cloudflare's "T1" for Tor, which names no place a reader would know,
+     * is left out; the risk signals, which read the locator themselves,
+     * still see it. A town or region is at most 64 characters, and nothing
+     * a mail app might show as a link or an address: no "/", ":" or "@",
+     * and no dot between letters or digits, as in a domain.
+     */
+    protected function placePart(string $field, string $value): ?string
+    {
+        $value = $this->clean((string) preg_replace('/[^\P{Cc}\t\n\x0B\f\r]|[^\P{Cf}\x{200C}\x{200D}]/u', '', mb_scrub($value)));
+
+        $fits = $field === 'country'
+            ? preg_match('/^[A-Za-z]{2}$/', $value) === 1
+            : $value !== '' && mb_strlen($value) <= 64 && preg_match('#[/:@]|[\p{L}\p{N}_]\.[\p{L}\p{N}_]#u', $value) !== 1;
+
+        return $fits ? $value : null;
     }
 
     /**
@@ -252,6 +316,8 @@ class SendSecurityNotifications
     /**
      * One capped line, whatever the app does with it: a key's name and a
      * user agent are whatever was sent.
+     *
+     * @return ($value is null ? null : string)
      */
     protected function clean(?string $value): ?string
     {

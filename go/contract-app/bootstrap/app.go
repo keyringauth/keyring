@@ -96,6 +96,10 @@ func Options() laravel.Options {
 			// form flashed (and Laravel for Go's head, which the suite leaves
 			// out), as the PHP app's HandleInertiaRequests.
 			m.Web.Append(inertia.Middleware{})
+			// The suite is the app's trusted proxy: it sends Cloudflare's
+			// location headers with X-Forwarded-For, as Cloudflare would,
+			// and the locator only believes them from a trusted proxy.
+			m.Proxies = []string{"127.0.0.1", "::1"}
 		},
 		Routes: laravel.Routes{
 			Web:  routes.Web,

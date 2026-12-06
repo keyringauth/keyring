@@ -15,6 +15,7 @@ use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Routing\Router;
@@ -154,6 +155,11 @@ class ContractServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // The suite is the app's trusted proxy: it sends Cloudflare's
+        // location headers with X-Forwarded-For, as Cloudflare would, and
+        // the locator only believes them from a trusted proxy.
+        TrustProxies::at(['127.0.0.1', '::1']);
+
         // A full install: the usual sign-in methods, and the actions
         // registered like the published provider does. Plus `text`, a step
         // sent to an address of its own (Workbench\App\Factors\TextMessage),

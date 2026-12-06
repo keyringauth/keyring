@@ -269,6 +269,10 @@ fn main() -> ExitCode {
         })
         .with_migrations(migrations())
         .with_middleware(|middleware, config| {
+            // The suite is the app's trusted proxy: it sends Cloudflare's
+            // location headers with X-Forwarded-For, as Cloudflare would,
+            // and the locator only believes them from a trusted proxy.
+            middleware.trust_proxies(["127.0.0.1", "::1"]);
             middleware.prepend(MoveClock::default());
             // The last login method's cookie, left unencrypted, as the PHP
             // package leaves it.

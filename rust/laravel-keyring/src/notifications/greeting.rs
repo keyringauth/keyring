@@ -387,6 +387,7 @@ mod tests {
                     url: Some("https://example.com/link".into()),
                     contact: None,
                     greeting: greeting.clone(),
+                    location: None,
                 };
 
                 (kind.key().to_owned(), notice.message())

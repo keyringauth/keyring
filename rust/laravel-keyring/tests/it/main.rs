@@ -34,6 +34,7 @@ mod import_passkeys;
 mod keyring_api;
 mod last_login_method;
 mod lock;
+mod notice_locations;
 mod notice_times;
 mod own_routes;
 mod own_sign_out;
