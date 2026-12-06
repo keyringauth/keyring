@@ -326,7 +326,7 @@ impl ResetsUserPasswords<User> for ResetUserPassword {
 }
 ```
 
-Everything around it is the PHP package's: a bad token gets the same `422` on `email` as an address with no account, in at least `timebox`, with `LinkRefused`. A right one uses the link up, unlinks identity providers, signs every session out (`password_reset`), cancels an email change, clears the account's sign-in limits, lifts a risk lock, lifts a hold (or puts one back in force over the same password), verifies the address where registration hides who has an account, and answers `password-reset` naming the `login` page. Nobody is signed in.
+Everything around it is the PHP package's: a bad token gets the same `422` on `email` as an address with no account, in at least `timebox`, with `LinkRefused`. A right one uses the link up, unlinks identity providers, signs every session out (`password_reset`), cancels an email change, clears the account's sign-in limits, lifts a risk lock, lifts a hold (or puts one back in force over the same password, even one set again after the password was removed), verifies the address where registration hides who has an account, and answers `password-reset` naming the `login` page. Nobody is signed in.
 
 Your action runs under the lock on the user, with the same deadline as a change's. One still running then is stopped, and the reset fails with a `500`. Since a write it had begun can still land, the link is used up, identity providers are unlinked and every session is signed out as after a reset that saved. The hold stays. The account is marked as after a change, and once the password turns out to have changed, identity providers linked since are unlinked too.
 
