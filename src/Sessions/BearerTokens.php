@@ -141,13 +141,7 @@ class BearerTokens
 
     protected function signedFor(string $mac, #[\SensitiveParameter] string $id): bool
     {
-        foreach (KeyedHash::candidates(KeyedHash::BEARER_TOKENS, $id) as $candidate) {
-            if (hash_equals($candidate, $mac)) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any(KeyedHash::candidates(KeyedHash::BEARER_TOKENS, $id), fn (string $candidate) => hash_equals($candidate, $mac));
     }
 
     /**
