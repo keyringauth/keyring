@@ -68,6 +68,15 @@ class EmailSignInController
                 $user = null;
             }
 
+            // A sign-in out of guesses is over: asking again starts a new
+            // one, with or without an account, so the code sent can be
+            // used. The address's own caps on codes and guesses still hold.
+            $current = $this->signIns->current();
+
+            if ($current !== null && $factor->guessesFor($current['id']) >= $factor->maxGuesses()) {
+                $this->signIns->forget();
+            }
+
             $expiresAt = now()->addSeconds($factor->ttl())->getTimestamp();
             $pending = $this->signIns->start($address, $user, $expiresAt);
 

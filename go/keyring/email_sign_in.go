@@ -210,8 +210,18 @@ func (k *Keyring[U]) sendEmailSignInCode(r *web.Request) *web.Response {
 		CodeExpiresAt: &codeExpires,
 		ExpiresAt:     now + seconds(k.config.PendingLogins),
 	}
+	// The same address carries on where it was, wrong guesses and all,
+	// unless it's out of them: then the sign in is over, and asking again
+	// starts a new one, with or without an account, so the code sent can be
+	// used. The address's own caps on codes and guesses still hold.
 	if pending := k.pendingEmailSignIn(r); pending != nil && pending.Address == address {
-		started.ID = pending.ID
+		guesses, err := guessesAt(r, attemptCodes(settings.key, pending.ID))
+		if err != nil {
+			return web.Fail(err)
+		}
+		if guesses < int64(settings.maxGuesses) {
+			started.ID = pending.ID
+		}
 	}
 	if found != nil {
 		id := idOf(found)

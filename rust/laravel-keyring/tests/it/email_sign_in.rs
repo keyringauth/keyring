@@ -21,7 +21,6 @@ const BUTTON: &str = "/login/challenge/email-code/link";
 fn signing_in() -> Application {
     let app = support::configure(|keyring| {
         keyring.email_codes = Some(EmailCodes::as_sign_in().with_link());
-        keyring.limits.per_account = 100;
     })
     .create();
     app.freeze_second();
@@ -183,6 +182,70 @@ async fn guesses_for_an_address_with_no_account_run_out_as_any_do(
 }
 
 #[laravel::test(app = signing_in)]
+async fn asking_again_after_the_last_wrong_guess_starts_a_sign_in_whose_code_works(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, EMAIL).await;
+    let first = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+    let wrong = if first == "00000000" {
+        "11111111"
+    } else {
+        "00000000"
+    };
+
+    for _ in 0..5 {
+        browser
+            .post("/login/email-code", json!({ "code": wrong }))
+            .await
+            .assert_json_path("reason", "invalid_credentials");
+    }
+
+    // Within the same minute, under the default limits: only the client
+    // IP's limit and the caps on guesses count an emailed code.
+    ask(&mut browser, EMAIL).await;
+    let code = codes_to(&mail, EMAIL, 2)
+        .await
+        .pop()
+        .expect("a second code");
+
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    assert!(!logged().await?.contains(&"account_locked".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn asking_again_after_the_last_wrong_guess_starts_over_for_nobody_too(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, NOBODY).await;
+
+    for _ in 0..5 {
+        browser
+            .post("/login/email-code", json!({ "code": "12345678" }))
+            .await
+            .assert_json_path("reason", "invalid_credentials");
+    }
+
+    ask(&mut browser, NOBODY).await;
+    browser
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
 async fn an_address_is_sent_three_codes_in_ten_minutes(app: Application) -> laravel::Result<()> {
     let mut browser = Browser::new(&app, "Browser 1");
 
@@ -310,7 +373,6 @@ fn short_codes() -> Application {
             expire_after: std::time::Duration::from_secs(5 * 60),
             ..EmailCodes::as_sign_in()
         });
-        keyring.limits.per_account = 100;
     })
     .create();
     app.freeze_second();
@@ -345,7 +407,6 @@ async fn a_guess_with_no_code_on_record_still_counts(app: Application) -> larave
 fn two_codes() -> Application {
     let app = support::configure(|keyring| {
         keyring.email_codes = Some(EmailCodes::as_sign_in());
-        keyring.limits.per_account = 100;
         keyring.limits.codes = 2;
     })
     .create();

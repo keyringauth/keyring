@@ -141,6 +141,35 @@ func TestFiveWrongGuessesEndAnEmailSignInWithAnAccountOrWithout(t *testing.T) {
 	}
 }
 
+func TestAskingAgainAfterTheLastWrongGuessStartsAnEmailSignInWhoseCodeWorks(t *testing.T) {
+	client, fake := emailSigningIn(t)
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	askForCode(b, "taylor@example.test").AssertOK()
+	guess := wrongCode(latestCode(t, fake, "taylor@example.test"))
+	for range 5 {
+		typeCode(b, guess).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	}
+
+	askForCode(b, "taylor@example.test").AssertOK()
+	if codes := codesTo(fake, "taylor@example.test"); len(codes) != 2 {
+		t.Fatalf("%d codes were sent, want 2", len(codes))
+	}
+	typeCode(b, latestCode(t, fake, "taylor@example.test")).AssertOK().AssertJSONPath("status", "authenticated")
+}
+
+func TestAskingAgainAfterTheLastWrongGuessStartsOverForAnAddressWithNoAccount(t *testing.T) {
+	client, _ := emailSigningIn(t)
+	b := browser(client, "Browser 1")
+	askForCode(b, "nobody@example.test").AssertOK()
+	for range 5 {
+		typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	}
+
+	askForCode(b, "nobody@example.test").AssertOK()
+	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+}
+
 func TestWithoutAskingForACodeThereIsNothingToTypeItFor(t *testing.T) {
 	client, _ := emailSigningIn(t)
 

@@ -117,6 +117,39 @@ describe.skipIf(!passwordless)('signing in with an emailed code', () => {
     }
   })
 
+  test('asking again after five wrong guesses starts a new sign-in, whose code signs in at once', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await browser.post('/login/email-code/send', { email: user.email })
+    const first = await latestCodeTo(user.email)
+    const wrong = first === '00000000' ? '11111111' : '00000000'
+
+    for (let guess = 0; guess < 5; guess++) {
+      expectWrong(await browser.post('/login/email-code', { code: wrong }))
+    }
+
+    // Within the same minute: the guesses are capped for the sign-in and
+    // the address, never under the account's own sign-in limits.
+    expectSent(await browser.post('/login/email-code/send', { email: user.email }))
+    const answer = await browser.post('/login/email-code', { code: await latestCodeTo(user.email, 2) })
+
+    expect(answer.status).toBe(200)
+    expect(answer.body.status).toBe('authenticated')
+  })
+
+  test('asking again after five wrong guesses starts a new sign-in for an address with no account too', async () => {
+    const email = unknownAddress()
+    const browser = new Browser()
+    await browser.post('/login/email-code/send', { email })
+
+    for (let guess = 0; guess < 5; guess++) {
+      expectWrong(await browser.post('/login/email-code', { code: `1234567${guess}` }))
+    }
+
+    expectSent(await browser.post('/login/email-code/send', { email }))
+    expectWrong(await browser.post('/login/email-code', { code: '12345670' }))
+  })
+
   test('without asking for a code first, there\'s nothing to type it for', async () => {
     expectStartAgain(await new Browser().post('/login/email-code', { code: '12345678' }), 'expired')
   })

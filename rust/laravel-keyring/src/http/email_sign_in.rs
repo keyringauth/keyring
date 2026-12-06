@@ -138,10 +138,22 @@ where
     };
 
     let now = unix_now();
-    // The same address carries on where it was, wrong guesses and all.
-    let id = email_sign_in::current(session, config, now)
+    // The same address carries on where it was, wrong guesses and all,
+    // unless it's out of them: then the sign in is over, and asking again
+    // starts a new one, with or without an account, so the code sent can be
+    // used. The address's own caps on codes and guesses still hold.
+    let carried = match email_sign_in::current(session, config, now)
         .filter(|pending| pending.address == address)
-        .map_or_else(|| laravel::str::random(40), |pending| pending.id);
+    {
+        Some(pending)
+            if crate::codes::guesses(&Factor::EmailCode, &pending.id).await?
+                < u64::from(settings.max_guesses) =>
+        {
+            Some(pending.id)
+        }
+        _ => None,
+    };
+    let id = carried.unwrap_or_else(|| laravel::str::random(40));
     let pending = Pending {
         id,
         user: Pending::user_field(
@@ -259,8 +271,8 @@ fn settings(config: &KeyringConfig) -> Option<crate::codes::Settings> {
     crate::codes::settings(&Factor::EmailCode, config).filter(|_| EmailCodes::signs_in(config))
 }
 
-/// Check the code for the pending email sign-in, under the sign-in limits
-/// of the address it was asked for, as a first factor's proof: the
+/// Check the code for the pending email sign-in, under the client IP's
+/// limit and the caps on guesses for it, as a first factor's proof: the
 /// pipeline's steps, risk and the policy run as after a password. Signed
 /// in, or on to the challenge, as the answer.
 pub(super) async fn sign_in<P>(
@@ -350,29 +362,13 @@ where
     // A right code a later step refused: no wrong answer to say.
     let refused_after = AtomicBool::new(false);
 
-    let outcome = async {
-        let account = match &found {
-            Some(user) => Some(Account::of(user, &config)?),
-            None => None,
-        };
-        let device = crate::devices::token(request, &config);
-        let known = login::known_browser(device.as_deref(), account.as_ref()).await?;
-        let cleared = throttle::cleared(
-            &account
-                .as_ref()
-                .map_or_else(|| format!("name:{}", pending.address), Account::key),
-        )
-        .await?;
-        let limits = throttle::limits_for_factor(
-            &config.limits,
-            factor.key(),
-            &pending.address,
-            config.client_ip(request),
-            account.as_ref(),
-            known,
-            &cleared,
-        );
+    // Only the address's limit, as for any proof that finds its user: the
+    // guesses are capped per sign in and per address already
+    // (`guessing_sign_in`), and an account's limits would lock its owner
+    // out of the one way they sign in, for guesses from anywhere.
+    let limits = throttle::identifying_limits(&config.limits, &factor, config.client_ip(request));
 
+    let outcome = async {
         events::dispatch(events::Attempting {
             factor: factor.key().to_owned(),
             purpose: events::Purpose::Login,
@@ -496,23 +492,9 @@ where
                 })
                 .await
             },
-            async || {
-                let user = identified
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-
-                match user {
-                    Some(user) => {
-                        events::dispatch(events::AccountLocked {
-                            user,
-                            factor: factor.key().to_owned(),
-                        })
-                        .await
-                    }
-                    None => Ok(()),
-                }
-            },
+            // Only the address's limit counts an emailed code: nothing is
+            // ever refused for the account here.
+            async || Ok(()),
         )
         .await
     }

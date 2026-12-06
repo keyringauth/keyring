@@ -167,6 +167,38 @@ describe('signing in with an emailed code', function () {
         $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'expired');
     })->with(['an account' => 'taylor@example.com', 'no account' => 'nobody@example.com']);
 
+    it('starts a new sign-in when asked again after the last wrong guess, and its code signs in', function () {
+        askForCode();
+        $first = app(EmailSignIns::class)->current()['id'];
+
+        foreach (range(1, 5) as $guess) {
+            $this->postJson(route('keyring.login.email'), ['code' => '0000000'.$guess])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
+        }
+
+        Notification::fake();
+        askForCode()->assertOk();
+
+        expect(app(EmailSignIns::class)->current()['id'])->not->toBe($first);
+
+        $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated');
+    });
+
+    it('starts a new sign-in for an address with no account the same way', function () {
+        askForCode('nobody@example.com');
+        $first = app(EmailSignIns::class)->current()['id'];
+
+        foreach (range(1, 5) as $guess) {
+            $this->postJson(route('keyring.login.email'), ['code' => '0000000'.$guess])->assertUnprocessable();
+        }
+
+        askForCode('nobody@example.com')->assertOk();
+
+        expect(app(EmailSignIns::class)->current()['id'])->not->toBe($first);
+        $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'invalid_credentials');
+    });
+
     it('sends a page visit with nothing to type a code for back to the login page', function () {
         $this->post(route('keyring.login.email'), ['code' => '12345678'])
             ->assertRedirect(route('login'))
