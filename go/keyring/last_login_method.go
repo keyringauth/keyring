@@ -210,11 +210,12 @@ func (k *Keyring[U]) lastLoginMethodCookie(r *web.Request) string {
 }
 
 // offersLoginMethod reports whether the login page offers the method: the
-// password, passkeys while they're on, a primary factor of the
-// application's own, or a provider single sign-on has a button for, one
-// that can be built. Anything else, such as a value someone planted in the
-// browser, counts for nothing. Every primary factor of the application's
-// own counts, since starting a sign in is all one does.
+// password while Factors.Password is on, passkeys while they're on, an
+// emailed code while codes sign in (EmailCodesAsSignIn), a primary factor
+// of the application's own, or a provider single sign-on has a button for,
+// one that can be built. Anything else, such as a value someone planted in
+// the browser, counts for nothing. Every primary factor of the
+// application's own counts, since starting a sign in is all one does.
 func (k *Keyring[U]) offersLoginMethod(r *web.Request, method string) bool {
 	if provider, ok := strings.CutPrefix(method, "sso:"); ok {
 		if !k.config.ssoRoutes() || !urls.Has(r, "keyring.sso.redirect") {
@@ -225,13 +226,13 @@ func (k *Keyring[U]) offersLoginMethod(r *web.Request, method string) bool {
 		return err == nil
 	}
 
-	switch {
-	// The password always signs in here: Keyring for Go has no setting that
-	// takes it away, and POST /login always answers it.
-	case method == "password":
-		return true
-	case method == "passkey":
+	switch method {
+	case "password":
+		return k.config.Factors.Password
+	case "passkey":
 		return k.config.Factors.Passkeys
+	case "email-code":
+		return k.config.emailSignsIn()
 	}
 	_, primary := k.config.primarySettingsOf(method)
 

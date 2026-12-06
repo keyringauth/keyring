@@ -52,7 +52,7 @@ Without it, the cookie is encrypted like any other. The `login` page's prop stil
 
 ## What's Remembered
 
-A sign in that completes sets the cookie to the method that started it: `password`, `passkey`, `sso:` and the provider's name, or the key of a [primary factor](factors.md) of your own. When it asks for a second factor too, the cookie still names the first, and it's only set once the second is proved. Registration that signs the new user in counts as a sign in with their password. `sign_in::as_user()` sets it like any other sign in, and one with nothing in `verified` sets nothing.
+A sign in that completes sets the cookie to the method that started it: `password`, `passkey`, `email-code` for an [email sign-in](factors.md#signing-in-with-an-emailed-code), `sso:` and the provider's name, or the key of a [primary factor](factors.md) of your own. When it asks for a second factor too, the cookie still names the first, and it's only set once the second is proved. Registration that signs the new user in counts as a sign in with their password. `sign_in::as_user()` sets it like any other sign in, and one with nothing in `verified` sets nothing.
 
 A wrong password, a step-up, linking an account at a provider, impersonating someone, "remember me" signing someone back in, and signing out leave it as it was.
 
@@ -64,7 +64,7 @@ Anything that fails while it's set, such as an empty `last_login_method.cookie`,
 
 With the feature on, the `login` page gets a `lastLoginMethod` prop: the method the browser last used, or `null`. Without it, the prop isn't there.
 
-The prop is only ever a method the page offers: the password while `factors.password` is on, passkeys while `factors.passkeys` is, a provider single sign-on has a button for, or a primary factor of your own. Every primary factor of your own counts, since starting a sign in is all one does. Anything else gives `null`, as does the cookie under its plain name over HTTPS, which another subdomain could have set.
+The prop is only ever a method the page offers: the password while `factors.password` is on, passkeys while `factors.passkeys` is, an emailed code while codes sign in (`EmailCodes::as_sign_in()`), a provider single sign-on has a button for, or a primary factor of your own. Every primary factor of your own counts, since starting a sign in is all one does. Anything else gives `null`, as does the cookie under its plain name over HTTPS, which another subdomain could have set.
 
 The `@keyringjs/keyring` package's `lastLoginMethod()` and `isLastLoginMethod()` read the cookie in the browser, as the [PHP docs](../last-login-method.md#in-javascript) describe.
 
