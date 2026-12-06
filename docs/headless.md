@@ -425,7 +425,7 @@ configureRequests({
 })
 ```
 
-Keyring reads the token from the `Authorization` header alone, never from the query string, the body or a cookie. A bearer request needs no CSRF token, since a browser can't add the header to another site's request without CORS allowing it. It ignores the session cookie, `XSRF-TOKEN` and the "remember me" cookies, even when the client sends them, so a token and a cookie session on one request is the token's session. Its answers set none of those cookies. Where a browser frontend may keep the token is in [Bearer Tokens](security.md#bearer-tokens) on the security page.
+Keyring reads the token from the `Authorization` header alone, never from the query string, the body or a cookie. A bearer request needs no CSRF token, since a browser can't add the header to another site's request without CORS allowing it. It ignores the session cookie, `XSRF-TOKEN` and the "remember me" cookies, every session guard's and not only Keyring's, even when the client sends them, so a token and a cookie session on one request is the token's session. Its answers set none of those cookies. Where a browser frontend may keep the token is in [Bearer Tokens](security.md#bearer-tokens) on the security page.
 
 ### CORS for Bearer Tokens
 

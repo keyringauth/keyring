@@ -12,6 +12,7 @@ use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
 use Keyring\KeyringManager;
 use Throwable;
@@ -357,6 +358,38 @@ class ReplacedSessions
             $guard instanceof SessionGuard ? $guard->getRecallerName() : null,
             app(Sessions::class)->rememberCookie(),
         ]));
+    }
+
+    /**
+     * The "remember me" cookies of every session guard the app configures,
+     * Keyring's and any other: each signs a request in on its own guard.
+     * A guard that can't be built is skipped, as it signs nothing in.
+     *
+     * @return list<string>
+     */
+    public function recallers(): array
+    {
+        $names = [];
+
+        foreach (array_keys((array) config('auth.guards', [])) as $name) {
+            try {
+                $guard = Auth::guard((string) $name);
+            } catch (Throwable) {
+                continue;
+            }
+
+            if ($guard instanceof SessionGuard) {
+                $names[] = $guard->getRecallerName();
+            }
+        }
+
+        $keyring = app(KeyringManager::class)->guard();
+
+        if ($keyring instanceof SessionGuard) {
+            $names[] = $keyring->getRecallerName();
+        }
+
+        return array_values(array_unique($names));
     }
 
     /**

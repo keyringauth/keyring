@@ -199,11 +199,14 @@ trait SkipsReplacedSessions
 
     /**
      * Take off the cookies that would put the browser back in the session
-     * from before: the session's, its XSRF token, and "remember me".
+     * from before: the session's, its XSRF token, and "remember me". A
+     * bearer answer sets no guard's "remember me" cookie.
      */
     protected function removeCookies(Response $response): void
     {
-        $names = $this->replaced()->cookies($this->manager->driver());
+        $names = BearerTokens::carries(request())
+            ? app(BearerTokens::class)->cookies($this->manager->driver())
+            : $this->replaced()->cookies($this->manager->driver());
 
         // Each with the path and domain it was set with: Symfony keeps a
         // cookie with an empty path under "/".

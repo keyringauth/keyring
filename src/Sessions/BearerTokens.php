@@ -72,7 +72,8 @@ class BearerTokens
     /**
      * Put the session the token names where Laravel looks for the session
      * cookie, and take away the request's own cookies that would put it in
-     * another session: the session's, its XSRF token and "remember me". The
+     * another session: the session's, its XSRF token and "remember me",
+     * every session guard's, not only Keyring's (cookies()). The
      * device cookie stays, so a client that keeps cookies keeps device
      * trust. A token that isn't one of the app's leaves no session ID, and
      * Laravel starts a new session, as for a browser with no cookie.
@@ -85,7 +86,7 @@ class BearerTokens
 
         $request->attributes->set(self::ATTRIBUTE, true);
 
-        foreach (app(ReplacedSessions::class)->cookies($session) as $name) {
+        foreach ($this->cookies($session) as $name) {
             $request->cookies->remove($name);
             $request->cookies->remove(Str::after(Str::after($name, '__Host-'), '__Secure-'));
         }
@@ -96,6 +97,21 @@ class BearerTokens
         if ($id !== null) {
             $request->cookies->set($session->getName(), $id);
         }
+    }
+
+    /**
+     * The cookies a bearer request ignores and its answer never sets: those
+     * of a replaced session (ReplacedSessions::cookies()), and the "remember
+     * me" cookie of every session guard, so another guard's can't sign a
+     * bearer request in either.
+     *
+     * @return list<string>
+     */
+    public function cookies(Session $session): array
+    {
+        $replaced = app(ReplacedSessions::class);
+
+        return array_values(array_unique([...$replaced->cookies($session), ...$replaced->recallers()]));
     }
 
     /**

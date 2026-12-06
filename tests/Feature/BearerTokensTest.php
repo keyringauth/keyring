@@ -234,3 +234,63 @@ it('keeps an old key\'s tokens working after APP_KEY rotates', function () {
 
     bearer($token)->getJson('/home')->assertOk();
 });
+
+it('never signs a bearer request in with a session cookie under another spelling of its name', function () {
+    $session = config('session.cookie');
+    $cookie = browser()->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk()
+        ->getCookie($session)->getValue();
+    $spellings = [str_replace('_', '%5F', $session), str_replace('_', '.', $session), rawurlencode($session).'%00'];
+
+    foreach ($spellings as $name) {
+        $response = bearer(null, [$name => $cookie])->getJson('/home')->assertUnauthorized();
+
+        expect(app(BearerTokens::class)->sessionId(tokenFrom($response)))->not->toBe($cookie);
+    }
+
+    // With a token for another session, the token's session it is.
+    $token = bearerSignIn();
+    $other = User::create(['name' => 'Other', 'email' => 'other@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+    test()->flushSession();
+    test()->flushHeaders();
+    $others = browser()->postJson('/login', ['email' => 'other@example.com', 'password' => 'password'])->assertOk()
+        ->getCookie($session)->getValue();
+
+    foreach ($spellings as $name) {
+        bearer($token, [$name => $others, $session => $others])->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
+    }
+});
+
+it('never signs a bearer request in with another session guard\'s "remember me" cookie', function () {
+    config(['auth.guards.admin' => ['driver' => 'session', 'provider' => 'users']]);
+    Route::middleware(['web', 'auth:admin'])->get('/admin', fn () => ['user' => Auth::guard('admin')->id()]);
+    Route::middleware(['web'])->post('/admin/login', function () {
+        Auth::guard('admin')->login(User::query()->where('email', 'taylor@example.com')->sole(), remember: true);
+
+        return ['signed-in' => true];
+    });
+
+    $name = Auth::guard('admin')->getRecallerName();
+    $recaller = browser()->postJson('/admin/login')->assertOk()->getCookie($name)->getValue();
+
+    // Over cookies it signs the request in, as Laravel's does.
+    test()->flushSession();
+    browser([$name => $recaller])->getJson('/admin')->assertOk()->assertJson(['user' => $this->user->id]);
+
+    expect(app(BearerTokens::class)->cookies(app('session')->driver()))->toContain($name);
+
+    bearer(null, [$name => $recaller])->getJson('/admin')->assertUnauthorized();
+    bearer(tokenFrom(bearer()->getJson('/login')), [$name => $recaller])->getJson('/admin')->assertUnauthorized();
+});
+
+it('sends no other session guard\'s "remember me" cookie over bearer', function () {
+    config(['auth.guards.admin' => ['driver' => 'session', 'provider' => 'users']]);
+    Route::middleware(['web'])->post('/admin/login', function () {
+        Auth::guard('admin')->login(User::query()->where('email', 'taylor@example.com')->sole(), remember: true);
+
+        return ['signed-in' => true];
+    });
+
+    $response = bearer(tokenFrom(bearer()->getJson('/login')))->postJson('/admin/login')->assertOk();
+
+    expect($response->getCookie(Auth::guard('admin')->getRecallerName()))->toBeNull();
+});
