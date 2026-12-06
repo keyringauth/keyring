@@ -4,7 +4,11 @@
 
 ### Signing In
 
-- An emailed sign-in code, or its link, only signs in while the account's address and password are still the ones it had when the code was sent, checked again under the user's row lock as the code is used, in every port. Before, an email change confirmed after the account was looked up, and before the code was checked, let the holder of a code sent to the old address sign in, and with an unverified account the sign-in went on as if the account was verified meanwhile. The code is now refused as a wrong one, its guess counted, and the sign-in carries on as after a wrong code, so nothing says the code was right; an email change waiting for confirmation is no longer cancelled for it. The same goes for a sign-in refused because a way in was stored while its code was typed, which no longer ends the sign-in either. Outstanding codes aren't forgotten when an email change is confirmed, as they're kept by sign-in, not by account: the check as the code is used is what refuses them. See [Signing In With an Emailed Code](docs/factors.md#signing-in-with-an-emailed-code).
+- An emailed sign-in code, or its link, now signs in only while the account still has the address and password it had when the code was sent. Every port checks this under the user's row lock as the code is used. Before, an email change could be confirmed after the account was looked up and before the code was checked. Then:
+    - An unverified account signed in with the code sent to its old address.
+    - A verified account was refused as the sign-in finished, with an answer unlike a wrong code's, and no guess counted.
+
+  Now the code is refused as a wrong code is. The guess counts, and the sign-in carries on, so nothing says the code was right. A waiting email change is no longer cancelled for a refused sign-in. A sign-in refused because a sign-in method was stored while its code was typed now works the same way. Codes aren't forgotten when an email change is confirmed, since they're kept per sign-in, not per account. The Rust crate also refuses a code once its address no longer finds the account through `find_for_login()`. That covers a user type whose address Keyring can't read, with neither `verify_emails()` nor an email changes action. See [Signing In With an Emailed Code](docs/factors.md#signing-in-with-an-emailed-code).
 
 ### Sessions
 
