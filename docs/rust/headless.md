@@ -15,6 +15,10 @@
 - [One Origin](#one-origin)
 - [Pages as JSON](#pages-as-json)
 - [Where Each Answer Goes](#where-each-answer-goes)
+- [Bearer Tokens](#bearer-tokens)
+    - [Getting and Sending a Token](#getting-and-sending-a-token)
+    - [CORS for Bearer Tokens](#cors-for-bearer-tokens)
+    - [What Changes Over a Token](#what-changes-over-a-token)
 - [Building the Frontend With Nuxt](#building-the-frontend-with-nuxt)
     - [Calling Laravel](#calling-laravel)
     - [Signing In](#signing-in)
@@ -29,7 +33,7 @@ This guide is for a frontend that Laravel for Rust doesn't serve, such as a Nuxt
 
 ## Choosing a Layout
 
-As in the [PHP guide](../headless.md#choosing-a-layout): the frontend and the application have to be on one site, such as `app.example.com` and `api.example.com`, so the browser sends the session cookie.
+As in the [PHP guide](../headless.md#choosing-a-layout): the frontend and the application have to be on one site, such as `app.example.com` and `api.example.com`, so the browser sends the session cookie. A frontend on another site, or a mobile app, uses [bearer tokens](#bearer-tokens) instead.
 
 ## Configuring Laravel
 
@@ -117,6 +121,67 @@ As in the PHP package: a request for one of Keyring's pages that expects JSON, a
 
 The answers are the PHP package's, as its [guide](../headless.md#where-each-answer-goes) lists them: go by `page` when there is one, then `redirect`, then stay where you are.
 
+## Bearer Tokens
+
+A client that can't keep the application's cookies, such as a frontend on another site or a mobile app, can carry its session in a header instead. Turn on `features.bearer_tokens`:
+
+```rust
+config.section_mut::<laravel_keyring::KeyringConfig>().features.bearer_tokens = true;
+```
+
+A token is the session ID encrypted with `APP_KEY`, so it names the same session a cookie would, and signing in, step-up, the sessions list and signing out work as they do with cookies. Sessions have to be kept on the server: a bearer request on the `cookie` session driver is a `500`.
+
+### Getting and Sending a Token
+
+Send `Keyring-Session: bearer` on the first request, and the answer carries a token in `Keyring-Session-Token`. Send it back on every request after as `Authorization: Bearer <token>`:
+
+```ts
+let token: string | null = null
+
+async function call(path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers)
+    headers.set('Accept', 'application/json')
+    if (token) {
+        headers.set('Authorization', `Bearer ${token}`)
+    } else {
+        headers.set('Keyring-Session', 'bearer')
+    }
+
+    const response = await fetch(`https://api.example.com${path}`, { ...init, headers })
+    token = response.headers.get('Keyring-Session-Token') ?? token
+
+    return response
+}
+```
+
+Whenever the session moves to a new ID, the answer carries a new token, with `Cache-Control: no-store, private`: signing in, step-up, a new password, signing out other sessions, and signing out, which leaves a new guest session. Always keep the newest one. An answer that leaves the session's ID as it was sends none. A token that isn't one of the application's starts a new session, with a token of its own, rather than failing.
+
+Keep the token as you'd keep a password, such as in the platform's secure storage. Keyring only reads it from the `Authorization` header, never the query string, the body or a cookie.
+
+### CORS for Bearer Tokens
+
+A frontend on another origin needs the token header exposed to its JavaScript. It sends no cookies, so it doesn't need `credentials`:
+
+```rust
+use laravel::config::cors::Allowed;
+use laravel::http::header::HeaderName;
+
+laravel::Application::configure().with_config(|config, _| {
+    config.cors.paths = vec!["*".to_owned()];
+    config.cors.origins = Allowed::only(["https://app.example.com"]);
+    config.cors.exposed_headers = vec![HeaderName::from_static("keyring-session-token")];
+});
+```
+
+Laravel for Rust allows any request header by default. If you list them in `cors.headers`, include `Authorization` and `Keyring-Session`.
+
+### What Changes Over a Token
+
+- **Cookies.** The request's session, `XSRF-TOKEN` and "remember me" cookies are ignored, and the answer sets none of them. When a request carries both cookies and a token, the token wins. The device cookie is still read and set, so a client that keeps cookies keeps device trust.
+- **CSRF.** A bearer request needs no CSRF token: it proved the session with its token, and a browser can't add the header to another site's request without a CORS preflight. Requests with cookies are checked as ever.
+- **"Remember me"** is accepted, and the session is recorded as remembered, but no cookie is sent: once the server's session is gone, nothing brings it back.
+- **Impersonation** can't be started over a token, and is refused with the reason `bearer`. See [Impersonation](impersonation.md#who-may-impersonate-whom).
+
 ## Building the Frontend With Nuxt
 
 The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against the crate unchanged, apart from the CSRF cookie route above.
@@ -145,8 +210,8 @@ See the [PHP guide](../headless.md#rendering-on-the-server).
 
 As in the [PHP guide](../headless.md#what-doesnt-work):
 
-- **Different sites.** The frontend and the application must be on [one site](#choosing-a-layout).
-- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in with Laravel for Rust's session guard.
+- **Different sites with cookies.** A frontend that uses cookies must be on [one site](#choosing-a-layout) with the application. Use [bearer tokens](#bearer-tokens) otherwise.
+- **Other kinds of token.** Pending logins and step-up live in the session, so Keyring only signs in with Laravel for Rust's session guard. A [bearer token](#bearer-tokens) carries that session, rather than being an API token of its own.
 - **Going back after signing in, confirming or enrolling.** Keyring only goes back to pages on its own origins, so keep the page the user was going to in the frontend.
 - **Guest pages for a signed-in browser.** Keyring redirects a signed-in browser at its guest pages to `home`, a JSON request too, rather than answering it. Check whether the user is signed in first.
 - **Clearing the browser's data on sign out.** `Clear-Site-Data` only clears what the browser keeps for the application's origin. Clear what the frontend kept itself.

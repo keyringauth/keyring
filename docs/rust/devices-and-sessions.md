@@ -154,6 +154,8 @@ Two differences from the PHP package, both down to Laravel for Rust:
 - A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since Laravel for Rust doesn't say its remember cookie was set. Its remember cookie brings nobody back.
 - Every sign-out uses `Auth::logout`, which gives the user a new remember token, so any sign-out also stops "remember me" in the user's other browsers.
 
+Over a [bearer token](headless.md#bearer-tokens), `"remember": true` is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but no cookie is sent: once the server's session is gone, nothing brings a bearer session back.
+
 ### A Cookie Used Twice
 
 As in the PHP package: a cookie used a second time, from another browser or after `sessions.remember_grace` (10 seconds), ends the session for both holders and says so (`RememberMeReused`, `reused`). The browser's other requests sent alongside the one that used it join its session.
@@ -217,6 +219,8 @@ The provider schedules it every day at `prune_at`, `03:00` UTC, through Laravel 
 
 The cookies are the PHP package's, with the same names and prefixes: the device cookie (`known_device`), the "remember me" cookie (`remembered_session`), and, with devices off, the known-browser cookie (`known_browser`). Over HTTPS they're `Secure` and named `__Host-...`, or `__Secure-...` when the session cookie is shared with subdomains or kept to a path, as the [PHP docs](../devices-and-sessions.md#keyrings-cookies) describe. They're encrypted as Laravel encrypts cookies, `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain. `devices.cookie` and `sessions.remember_cookie` set names of your own.
 
+A [bearer token](headless.md#bearer-tokens) request gets none of these but the device cookie: its session, `XSRF-TOKEN` and "remember me" cookies are ignored on the way in and never set on the way out.
+
 A browser that still holds the device cookie under its plain name from before the app moved to HTTPS is found by it, and given its token back under the new name, as in the PHP package.
 
 ## The Session Middleware
@@ -225,11 +229,13 @@ A browser that still holds the device cookie under its plain name from before th
 
 On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in, with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `Auth::login`, and ends the record of one it signs out itself with `auth.logout()` once the handler returns. It runs [risk signals](risk.md#checkpoints) that check every request.
 
+With `features.bearer_tokens` on, the provider also puts `BearerTokens` first in the group, `BearerSession` just ahead of `BlockSession` and `BearerCsrf` just after `StartSession`. They read a [bearer token](headless.md#bearer-tokens) in the session cookie's place, so the session lock, the registry and everything else on this page work for a bearer session as they do for a cookie one, and a bearer session is listed and ended like any other.
+
 `AuthenticateSession` tells a sign in by Laravel for Rust's remember cookie from one the application made by the session ID changing as it asks for the user, since Laravel for Rust doesn't say how the user was loaded. That only works while it's the first thing in the request to ask: keep any middleware that loads the user after it. Signed-in routes outside the `web` group don't get it, so keep them in the group.
 
 ### Your Own StartSession
 
-Keyring doesn't replace `StartSession`, as Laravel for Rust's `Backend` and `Session::start`/`save` are private (see [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)). If your application replaces Laravel for Rust's `StartSession` with a session middleware of its own, the provider has nothing to put `BlockSession` and `EndUnsavedSignIns` ahead of, so add them yourself, in the `web` group, just ahead of your session middleware.
+Keyring doesn't replace `StartSession`, as Laravel for Rust's `Backend` and `Session::start`/`save` are private (see [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)). If your application replaces Laravel for Rust's `StartSession` with a session middleware of its own, the provider has nothing to put `BlockSession` and `EndUnsavedSignIns` ahead of, so add them yourself, in the `web` group, just ahead of your session middleware. It doesn't add the bearer token middleware either: with `features.bearer_tokens`, put `BearerTokens` first in the group, `BearerSession` just ahead of `BlockSession` and `BearerCsrf` just after your session middleware.
 
 ## Writing a Driver
 

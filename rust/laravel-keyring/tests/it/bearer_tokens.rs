@@ -1,0 +1,467 @@
+//! Bearer session tokens, `features.bearer_tokens`: the session cookie,
+//! carried in `Authorization: Bearer` and given back in
+//! `Keyring-Session-Token`.
+
+use crate::support;
+
+use std::time::{Duration, Instant};
+
+use laravel::Application;
+use laravel::cache;
+use laravel::db;
+use laravel::testing::{TestRequest, TestResponse, prelude::*};
+use laravel_keyring::AuthorizesImpersonation;
+use serde_json::Value;
+
+use self::support::{Browser, PASSWORD, User, user};
+
+const TAYLOR: &str = "taylor@example.test";
+const ADMIN: &str = "admin@example.test";
+
+/// Anyone at `admin@` may impersonate anyone else.
+struct Admins;
+
+impl AuthorizesImpersonation<User> for Admins {
+    async fn allows(&self, impersonator: &User, _: &User) -> laravel::Result<bool> {
+        Ok(impersonator.email.starts_with("admin@"))
+    }
+}
+
+fn app() -> Application {
+    support::configure_with(
+        |config| {
+            config.features.bearer_tokens = true;
+            config.features.devices = true;
+            config.features.impersonation = true;
+            config.impersonation.requires_aal2 = false;
+            config.impersonation.fresh_for = None;
+        },
+        |provider| provider.allow_impersonation_when(Admins),
+    )
+    .create()
+}
+
+fn feature_off() -> Application {
+    support::app()
+}
+
+fn cookie_sessions() -> Application {
+    support::configure(|config| config.features.bearer_tokens = true)
+        .with_envs([("SESSION_DRIVER", "cookie")])
+        .create()
+}
+
+/// A client that keeps no cookies: it asks for a token, sends the one it
+/// holds, and keeps every new one it's given.
+struct Client<'a> {
+    app: &'a Application,
+    token: Option<String>,
+}
+
+impl<'a> Client<'a> {
+    fn new(app: &'a Application) -> Self {
+        Self { app, token: None }
+    }
+
+    async fn get(&mut self, uri: &str) -> TestResponse {
+        self.send(self.app.get(uri)).await
+    }
+
+    async fn post(&mut self, uri: &str, body: Value) -> TestResponse {
+        self.send(self.app.post(uri).json(body)).await
+    }
+
+    async fn delete(&mut self, uri: &str) -> TestResponse {
+        self.send(self.app.delete(uri)).await
+    }
+
+    async fn sign_in(&mut self, email: &str) -> TestResponse {
+        self.post("/login", json!({ "email": email, "password": PASSWORD }))
+            .await
+    }
+
+    async fn send(&mut self, request: TestRequest) -> TestResponse {
+        let response = with_token(request, self.token.as_deref()).await;
+
+        if let Some(token) = issued(&response) {
+            self.token = Some(token);
+        }
+
+        response
+    }
+
+    fn token(&self) -> String {
+        self.token.clone().expect("the client was given a token")
+    }
+}
+
+/// The request as a bearer client sends it, from a site of its own.
+fn with_token(request: TestRequest, token: Option<&str>) -> TestRequest {
+    let request = request
+        .header("accept", "application/json")
+        .header("sec-fetch-site", "cross-site");
+
+    match token {
+        Some(token) => request.header("authorization", format!("Bearer {token}")),
+        None => request.header("keyring-session", "bearer"),
+    }
+}
+
+fn issued(response: &TestResponse) -> Option<String> {
+    response.header("keyring-session-token").map(str::to_owned)
+}
+
+/// The names of the cookies an answer sets.
+fn cookies_set(response: &TestResponse) -> Vec<String> {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| value.split_once('=').map(|(name, _)| name.to_owned()))
+        .collect()
+}
+
+/// The session ID a token names, as only the app's key can read it.
+fn session_of(token: &str) -> String {
+    laravel::crypt::decrypt_string(token)
+        .expect("a token of the app's")
+        .strip_prefix("keyring-bearer|")
+        .expect("a bearer token")
+        .to_owned()
+}
+
+#[laravel::test(app = app)]
+async fn the_first_request_is_given_a_token(app: Application) -> laravel::Result<()> {
+    let mut client = Client::new(&app);
+
+    let answer = client.get("/login").await;
+
+    answer
+        .assert_ok()
+        .assert_header("cache-control", "no-store, private");
+    assert_eq!(session_of(&client.token()).len(), 40);
+    assert!(
+        cookies_set(&answer).is_empty(),
+        "{:?}",
+        cookies_set(&answer)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_request_that_keeps_the_session_id_is_given_no_token(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut client = Client::new(&app);
+    client.get("/login").await;
+
+    let answer = client.get("/login").await;
+
+    answer.assert_ok();
+    assert_eq!(issued(&answer), None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_sign_in_signs_the_token_in_and_gives_a_new_one(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.get("/login").await;
+    let before = client.token();
+
+    let answer = client.sign_in(TAYLOR).await;
+
+    answer.assert_ok();
+    let after = issued(&answer).expect("a sign in moves the session to a new ID");
+    assert_ne!(session_of(&before), session_of(&after));
+    client.get("/user/sessions").await.assert_ok();
+
+    // The token from before the sign in names a session that's gone.
+    with_token(app.get("/user/sessions"), Some(&before))
+        .await
+        .assert_status(401);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_sign_in_without_a_token_yet_is_given_one(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+
+    client.sign_in(TAYLOR).await.assert_ok();
+
+    client.get("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn bearer_answers_set_no_session_cookies(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+
+    let answer = client
+        .post(
+            "/login",
+            json!({ "email": TAYLOR, "password": PASSWORD, "remember": true }),
+        )
+        .await;
+
+    answer.assert_ok();
+    // The device cookie is still given, so a client that keeps cookies keeps
+    // device trust; nothing that carries a session is.
+    assert_eq!(cookies_set(&answer), ["known_device"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_bearer_request_needs_no_csrf_token(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.get("/login").await;
+
+    // From another site, with no CSRF token: the token proved the session.
+    client.sign_in(TAYLOR).await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn cookie_requests_still_need_a_csrf_token(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let first = app.get("/login").await;
+
+    app.post("/login")
+        .header("accept", "application/json")
+        .header("sec-fetch-site", "cross-site")
+        .with_cookies_from(&first)
+        .json(json!({ "email": TAYLOR, "password": PASSWORD }))
+        .await
+        .assert_status(419);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_token_in_the_query_string_is_ignored(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(TAYLOR).await.assert_ok();
+    let token = client.token();
+
+    app.get(format!("/user/sessions?token={token}&access_token={token}"))
+        .header("accept", "application/json")
+        .await
+        .assert_status(401);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_token_that_isnt_the_apps_starts_a_new_session(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(TAYLOR).await.assert_ok();
+    let id = session_of(&client.token());
+
+    // Garbage, the session ID itself, and its ID encrypted without the
+    // prefix: none names the signed-in session.
+    for token in [
+        "not-a-token".to_owned(),
+        id.clone(),
+        laravel::crypt::encrypt_string(&id)?,
+    ] {
+        let answer = with_token(app.get("/user/sessions"), Some(&token)).await;
+
+        answer.assert_status(401);
+        let fresh = issued(&answer).expect("a new session, with a token of its own");
+        assert_ne!(session_of(&fresh), id);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_bearer_request_ignores_the_cookies_it_came_with(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser");
+    browser.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+
+    // Signed in by its cookies, but asking for a token: the cookies count
+    // for nothing.
+    let mut request = app.get("/user/sessions");
+    for (name, value) in browser.cookies() {
+        request = request.cookie(&name, value);
+    }
+    let answer = with_token(request, None).await;
+
+    answer.assert_status(401);
+    assert!(issued(&answer).is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn signing_out_gives_a_new_token_and_ends_the_old_one(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(TAYLOR).await.assert_ok();
+    let signed_in = client.token();
+
+    let answer = client.post("/logout", json!({})).await;
+
+    answer.assert_successful();
+    let guest = issued(&answer).expect("a sign-out moves to a new guest session");
+    assert_ne!(session_of(&guest), session_of(&signed_in));
+    with_token(app.get("/user/sessions"), Some(&signed_in))
+        .await
+        .assert_status(401);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn signing_out_everywhere_else_ends_a_bearer_session(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(TAYLOR).await.assert_ok();
+    let mut browser = Browser::new(&app, "Browser");
+    browser.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+
+    browser.delete("/user/sessions").await.assert_ok();
+
+    client
+        .get("/user/sessions")
+        .await
+        .assert_status(401)
+        .assert_json_path("status", "signed-out");
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_bearer_session_can_sign_out_everywhere_else(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser");
+    browser.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+    let mut client = Client::new(&app);
+    client.sign_in(TAYLOR).await.assert_ok();
+    let before = client.token();
+
+    let answer = client.delete("/user/sessions").await;
+
+    answer.assert_ok();
+    // Signing out the others moves this session to a new ID too.
+    assert_ne!(session_of(&client.token()), session_of(&before));
+    client.get("/user/sessions").await.assert_ok();
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_session_lock_is_keyed_on_the_tokens_session(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.get("/login").await;
+    let token = client.token();
+
+    let lock = cache::lock(
+        &format!("session:{}", session_of(&token)),
+        Duration::from_secs(10),
+    )?;
+    assert!(lock.acquire().await?);
+    let started = Instant::now();
+
+    let sign_in = async {
+        let answer = with_token(app.post("/login"), Some(&token))
+            .json(json!({ "email": TAYLOR, "password": PASSWORD }))
+            .await;
+
+        (answer, started.elapsed())
+    };
+    let other_request = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        lock.release().await
+    };
+
+    let ((answer, answered_after), released) = tokio::join!(sign_in, other_request);
+
+    assert!(released?);
+    answer.assert_ok();
+    assert!(answered_after >= Duration::from_millis(300));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn impersonating_over_a_bearer_token_is_refused(app: Application) -> laravel::Result<()> {
+    let admin = user(ADMIN).await?;
+    let taylor = user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(ADMIN).await.assert_ok();
+
+    client
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_status(403)
+        .assert_json_path("status", "impersonation-refused");
+
+    let rows = db::query!(
+        "SELECT meta FROM keyring_events
+        WHERE authenticatable_id = {admin} AND type = 'impersonation_refused'"
+    )
+    .select()
+    .await?;
+    // PostgreSQL hands `meta` back as JSON, and the others as text.
+    let meta = match rows[0].try_get::<Option<Value>>("meta").ok().flatten() {
+        Some(Value::String(meta)) => serde_json::from_str(&meta)?,
+        meta => meta.unwrap_or(Value::Null),
+    };
+    assert_eq!(meta["reason"], "bearer");
+
+    Ok(())
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn the_cookie_session_driver_refuses_bearer_requests(
+    app: Application,
+) -> laravel::Result<()> {
+    let answer = with_token(app.get("/login"), None).await;
+
+    answer.assert_status(500);
+    let error = answer.error().expect("the error is rendered").to_string();
+    assert!(error.contains("keeps sessions on the server"), "{error}");
+
+    // Cookie requests carry on as ever.
+    app.get("/login")
+        .header("accept", "application/json")
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = feature_off)]
+async fn with_the_feature_off_the_headers_are_ignored(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+
+    let answer = with_token(app.get("/login"), None).await;
+
+    answer.assert_ok();
+    assert_eq!(issued(&answer), None);
+    assert!(cookies_set(&answer).contains(&laravel::config().session.cookie));
+
+    Ok(())
+}

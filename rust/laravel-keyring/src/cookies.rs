@@ -148,7 +148,7 @@ pub(crate) fn make(
 
 /// The cookie's name without its prefix: the name it had before the app
 /// was served over HTTPS.
-fn unprefixed(name: &str) -> Option<&str> {
+pub(crate) fn unprefixed(name: &str) -> Option<&str> {
     name.strip_prefix("__Host-")
         .or_else(|| name.strip_prefix("__Secure-"))
 }

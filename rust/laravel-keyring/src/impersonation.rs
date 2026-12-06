@@ -79,12 +79,16 @@ pub enum ImpersonationRefusal {
     /// The impersonator's session has no record in the registry, so there
     /// would be nothing to come back to.
     Unregistered,
+    /// The impersonator is signed in with a bearer token. Impersonation
+    /// parks their session and counts on the browser's cookies to come
+    /// back, so it's kept to cookie sessions.
+    Bearer,
 }
 
 impl ImpersonationRefusal {
     /// Its value, as the PHP package's enum has it and the security log
     /// writes it: `disabled`, `no_callback`, `self`, `not_allowed`,
-    /// `not_found`, `impersonating` or `unregistered`.
+    /// `not_found`, `impersonating`, `unregistered` or `bearer`.
     pub fn key(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
@@ -94,6 +98,7 @@ impl ImpersonationRefusal {
             Self::NotFound => "not_found",
             Self::Impersonating => "impersonating",
             Self::Unregistered => "unregistered",
+            Self::Bearer => "bearer",
         }
     }
 }
@@ -445,7 +450,8 @@ where
     let refused = match parked(session) {
         Some(_) => Some(ImpersonationRefusal::Impersonating),
         None => refusal_under(&config, impersonator, user).await?,
-    };
+    }
+    .or_else(|| crate::http::carries_bearer(request).then_some(ImpersonationRefusal::Bearer));
 
     // Logged on whoever is impersonating, when someone is, rather than
     // the user they're signed in as.
@@ -1588,6 +1594,7 @@ mod tests {
         assert_eq!(ImpersonationRefusal::NoCallback.key(), "no_callback");
         assert_eq!(ImpersonationRefusal::NotFound.key(), "not_found");
         assert_eq!(ImpersonationRefusal::Unregistered.key(), "unregistered");
+        assert_eq!(ImpersonationRefusal::Bearer.key(), "bearer");
     }
 
     #[test]

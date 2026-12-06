@@ -75,6 +75,7 @@ features.devices = true;
 features.email_changes = true;
 features.sso = true;
 features.impersonation = true;
+features.bearer_tokens = true;
 ```
 
 Signing in and out, challenges and step-up are always on. Everything else is a `bool` in `features`, which adds its routes only once it's on. **Every feature starts off**, unlike the PHP package, whose config turns on registration, password resets, email verification and password changes, since each of those runs code of yours. Turn one on and give the provider its action:
@@ -88,6 +89,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `email_changes` | `change_emails_using()`, a `ChangesEmails`. |
 | `sso` | At least one provider in `sso.providers`. |
 | `impersonation` | `allow_impersonation_when()`. Until then nobody may. |
+| `bearer_tokens` | A session driver that keeps sessions on the server, not `cookie`. See [Bearer Tokens](headless.md#bearer-tokens). |
 
 A feature that's on without what it needs stops the application booting. The security log isn't a feature here: it's `security_log.enabled`, on by default. See [Security Log](#security-log).
 

@@ -91,6 +91,8 @@ As in the PHP package, with these differences, each down to Laravel for Rust:
 - A new password signs out every other session, whatever `sign_out_others` says.
 - Requests that overlap a sign in, step-up or sign-out aren't kept from saving the old session again, as `sessions.overlapping_requests` isn't there. Keyring's own routes that spend session state take the session lock, and a copy of a session that moved on is signed out by its record.
 
+[Bearer tokens](headless.md#bearer-tokens) are the session ID encrypted with `APP_KEY`, as the PHP package's are, so they're the session cookie in a header and nothing more is kept on the server. Keyring reads one only from the `Authorization` header, never the query string, the body or a cookie, and never logs it. A token that doesn't decrypt to a session ID starts a new session rather than failing. A bearer request skips the CSRF check, since a browser can't add the header to another site's request without a CORS preflight, and starting an impersonation over one is refused.
+
 ### Account Changes
 
 As in the PHP package, except that Laravel for Rust has no model events: `password` and the address only stay inside Keyring's flows where you call `protection::guard()` as you save users. See [Protected Attributes](protected-changes.md#protected-attributes).
