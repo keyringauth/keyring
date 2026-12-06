@@ -419,3 +419,37 @@ func TestBearerHeadersAreIgnoredWithTheFeatureOff(t *testing.T) {
 		t.Error("the session cookie wasn't set")
 	}
 }
+
+func TestBearerRequestIgnoresTheSessionCookieUnderAnotherSpellingOrTwice(t *testing.T) {
+	client := newApp(t, bearing())
+	createUser(t, client, "taylor@example.test")
+	createUser(t, client, "admin@example.test")
+	name := sessionCookie(client)
+	res := signIn(browser(client, "Browser"), "taylor@example.test", password)
+	res.AssertOK()
+	set := res.Cookie(name)
+	if set == nil {
+		t.Fatal("the sign in set no session cookie")
+	}
+	value := cookie.Encrypt(encrypterOf(t, client), name, set.Value)
+	smuggled := strings.ReplaceAll(name, "_", "%5F") + "=" + value + "; " + name + "=" + value + "; " + name + "=" + value
+
+	// The header signs a cookie request in, so it's one that would.
+	browser(client, "Browser").WithHeader("Cookie", smuggled).GetJSON("/user/sessions").AssertOK()
+
+	guest := &bearerClient{t: t, client: browser(client, "App").WithHeader("Cookie", smuggled)}
+	guest.get("/user/sessions").AssertStatus(401)
+	if guest.token == "" || keyring.BearerSessionIDForTest(encrypterOf(t, client), guest.token) == set.Value {
+		t.Error("the bearer request was given the cookie's session")
+	}
+
+	// With a token for another session, the token's session it is: any
+	// other would have been given a token of its own.
+	admin := newBearer(t, client, "App")
+	admin.signIn("admin@example.test", false).AssertOK()
+	res = admin.sending().WithHeader("Cookie", smuggled).GetJSON("/user/sessions")
+	res.AssertOK()
+	if issued := res.Header.Get("Keyring-Session-Token"); issued != "" {
+		t.Error("the bearer request left the token's session")
+	}
+}

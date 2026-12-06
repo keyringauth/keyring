@@ -158,8 +158,11 @@ func (b bearerSessions) Handle(r *web.Request, next web.Next) *web.Response {
 	if token != "" {
 		sent = sessionIDOfToken(encrypter, token)
 	}
+	// First, as a request reads the first cookie with a name, though every
+	// other with its name is gone by now. Names are compared as net/http
+	// and the request read them: not percent-decoded.
 	if sent != "" {
-		kept = append(kept, &http.Cookie{Name: name, Value: sent})
+		kept = slices.Insert(kept, 0, &http.Cookie{Name: name, Value: sent})
 	}
 	r = r.WithContext(context.WithValue(r.Context(), bearerKey{}, true))
 	r.SetCookies(kept)
