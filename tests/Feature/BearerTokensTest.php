@@ -15,6 +15,7 @@ use Keyring\Models\Authenticator;
 use Keyring\Models\SecurityEvent;
 use Keyring\Sessions\BearerTokens;
 use Keyring\Sessions\Sessions;
+use Keyring\Support\KeyedHash;
 use Keyring\Tests\Fixtures\User;
 
 beforeEach(function () {
@@ -107,7 +108,9 @@ it('starts a new session for a token that is not the app\'s', function (string $
 })->with([
     'garbage' => 'not-a-token',
     'something else the app encrypted' => fn () => encrypt(Str::random(40)),
-    'a token for no session ID' => fn () => Crypt::encryptString('keyring-bearer|short'),
+    'a token for no session ID' => fn () => Crypt::encryptString(KeyedHash::make(KeyedHash::BEARER_TOKENS, 'short').'|short'),
+    'a session ID the app encrypted without the keyed hash' => fn () => Crypt::encryptString('keyring-bearer|'.Str::random(40)),
+    'a session ID with another key\'s hash' => fn () => Crypt::encryptString(KeyedHash::make(KeyedHash::SESSION_HANDLES, $id = Str::random(40)).'|'.$id),
 ]);
 
 it('prefers the token to a session cookie sent alongside', function () {
@@ -210,4 +213,24 @@ it('sends no "remember me" cookies over bearer', function () {
 
     expect($response->getCookie(Auth::guard()->getRecallerName()))->toBeNull()
         ->and($response->getCookie(app(Sessions::class)->rememberCookie()))->toBeNull();
+});
+
+it('never signs a bearer request in with a "remember me" cookie', function () {
+    $cookie = browser()->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password', 'remember' => true])->assertOk();
+    $recaller = $cookie->getCookie(Auth::guard()->getRecallerName())->getValue();
+    $remembered = $cookie->getCookie(app(Sessions::class)->rememberCookie())->getValue();
+
+    bearer(null, [Auth::guard()->getRecallerName() => $recaller, app(Sessions::class)->rememberCookie() => $remembered])
+        ->getJson('/home')
+        ->assertUnauthorized();
+});
+
+it('keeps an old key\'s tokens working after APP_KEY rotates', function () {
+    $token = bearerSignIn();
+
+    config(['app.previous_keys' => [config('app.key')], 'app.key' => 'base64:'.base64_encode(random_bytes(32))]);
+    app()->forgetInstance('encrypter');
+    Crypt::clearResolvedInstance('encrypter');
+
+    bearer($token)->getJson('/home')->assertOk();
 });

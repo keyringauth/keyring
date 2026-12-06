@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 use Keyring\Features;
+use Keyring\Support\KeyedHash;
 use LogicException;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -18,7 +19,8 @@ use Symfony\Component\HttpFoundation\Response;
  * carried in a header by a client that can't keep Laravel's cookies, such
  * as a frontend on another site or a mobile app.
  *
- * A token is the session's ID, encrypted with the app's key, so it names
+ * A token is the session's ID, encrypted with the app's key and signed
+ * with a keyed hash of its own (KeyedHash::BEARER_TOKENS), so it names
  * the same session a cookie would, and everything Keyring does with
  * sessions works on it as it is: the registry record, rotating the ID,
  * signing out, the replaced IDs and the session lock. The server keeps
@@ -48,12 +50,6 @@ class BearerTokens
      * asked for one.
      */
     public const string ATTRIBUTE = 'keyring.bearer';
-
-    /**
-     * What every token's plaintext starts with, so nothing else Keyring or
-     * the app encrypts is taken for one.
-     */
-    protected const string PREFIX = 'keyring-bearer|';
 
     /**
      * Whether the request came with a token or asked for one, with the
@@ -122,7 +118,7 @@ class BearerTokens
      */
     public function issue(#[\SensitiveParameter] string $id): string
     {
-        return Crypt::encryptString(self::PREFIX.$id);
+        return Crypt::encryptString(KeyedHash::make(KeyedHash::BEARER_TOKENS, $id).'|'.$id);
     }
 
     /**
@@ -136,9 +132,22 @@ class BearerTokens
             return null;
         }
 
-        $id = str_starts_with($plain, self::PREFIX) ? substr($plain, strlen(self::PREFIX)) : '';
+        // Signed with a key of its own, so a value the app encrypts for
+        // anyone who asks, such as one put in a form, is never a token.
+        [$mac, $id] = array_pad(explode('|', $plain, 2), 2, '');
 
-        return strlen($id) === 40 && ctype_alnum($id) ? $id : null;
+        return strlen($id) === 40 && ctype_alnum($id) && $this->signedFor($mac, $id) ? $id : null;
+    }
+
+    protected function signedFor(string $mac, #[\SensitiveParameter] string $id): bool
+    {
+        foreach (KeyedHash::candidates(KeyedHash::BEARER_TOKENS, $id) as $candidate) {
+            if (hash_equals($candidate, $mac)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
