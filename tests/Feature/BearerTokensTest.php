@@ -294,3 +294,11 @@ it('sends no other session guard\'s "remember me" cookie over bearer', function 
 
     expect($response->getCookie(Auth::guard('admin')->getRecallerName()))->toBeNull();
 });
+
+it('skips a guard that can\'t be built when looking for "remember me" cookies', function () {
+    config(['auth.guards.broken' => ['driver' => 'missing', 'provider' => 'users']]);
+
+    expect(app(BearerTokens::class)->cookies(app('session')->driver()))->toContain(Auth::guard()->getRecallerName());
+
+    bearer(bearerSignIn())->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
+});
