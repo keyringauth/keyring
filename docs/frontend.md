@@ -318,7 +318,7 @@ window.location.assign(answer.redirect)
 
 | Function | Does |
 |---|---|
-| `requestSignInCode(address, { field? })` | `POST /login/email-code/send`, with the address under `field`, the username field your app reads (`email` unless you changed `keyring.username`). Resolves to the `code-sent` status, whether or not the address has an account. A fourth ask in ten minutes throws with status `429`. |
+| `requestSignInCode(address, { field? })` | `POST /login/email-code/send`, with the address under `field`, the username field your app reads (`email` unless you changed `keyring.username`). Resolves to the `code-sent` status, whether or not the address has an account. A fourth ask for one address in ten minutes, or a seventh from one IP address in a minute, throws with status `429`. |
 | `signInWithCode(code, { remember?, trust? })` | `POST /login/email-code`. Resolves to `{ status, redirect, alerts? }`, with `status` `authenticated`, or `challenge` (a `202`) for a second factor. A wrong code throws a `KeyringRequestError` with an error on `code`. One out of guesses or time throws with `reason` `too_many_codes` or `expired`: ask for a new code. |
 | `followSignInLink(props)` | The `sign-in-link` page's button: posts `props.code` to `props.url`. Rejects with a `TypeError` unless `props.sameBrowser`, and for a `url` that isn't a path on this site, so the code is never posted elsewhere. |
 

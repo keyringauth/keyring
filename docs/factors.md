@@ -184,11 +184,12 @@ NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.
 What follows:
 
 - Codes keep the limits above: eight digits by default, ten minutes at most, five wrong guesses, one use, stored as a keyed hash.
+- There's no cap on failures in a row, and `lock_after` doesn't hold it, so guessing can't lock the owner out of their only way in. The limits on sending bound the guesses instead: five a code, and at most 15 every 10 minutes at an address and at the account it finds (`limits.codes` codes of five guesses each, every `limits.codes_per`), with as many again kept for browsers that signed in to the account before, besides `limits.per_ip` for each IP address. That's about 2,200 guesses a day at one account from everywhere else. Keep the default eight digits: each guess is then one in 100,000,000, about a 1 in 46,000 chance a day, where six digits would be 1 in 460.
 - A policy still asks for a second factor after it. With an established authenticator app, a user signs in with a code and then the app, but that session is AAL1, since only the app counts. A user-verified passkey reaches AAL2 on its own, with or without a code before it. If routes need two factors, offer passkeys, or a password and an authenticator app.
 - It meets a requirement for one factor of any kind, such as `Requirement::aal1()`, and nothing more. It never meets a requirement for a category, such as `including(Category::Knowledge)`.
 - It's never a second factor, never comes with recovery codes, and doesn't count when adding a second factor.
 - Users can't add or remove it. `POST /user/authenticators/email-code` answers `404`, and every user has one `email-code` authenticator with no ID, as they have the password.
-- A first email sign-in verifies the address, since the code went there, and signs out the account's other sessions. An unverified account with a password stored can't sign in this way, because whoever registered the address chose that password. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
+- A first email sign-in verifies the address, since the code went there, and signs out the account's other sessions. An unverified account with any other sign-in method stored can't sign in this way: a password, a linked identity provider, a passkey or any other authenticator. Whoever registered the address chose it, and it would keep working. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
 
 `asSignIn()` and `asExtraStep()` are two ways of registering the same factor, so an app has one or the other. When you switch to `asSignIn()`, email code rows users added before are ignored.
 
