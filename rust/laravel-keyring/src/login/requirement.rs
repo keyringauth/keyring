@@ -352,7 +352,8 @@ impl Requirement {
     /// AAL2 `if_enrolled`, asks AAL2 as far as their authenticators can give
     /// it, so a user with nothing beyond a password signs in with that. With
     /// `step_up`, risk asked for more: a second factor when the user has
-    /// one, or the step they have in its place (an emailed code), as the PHP
+    /// one, or else an emailed code where the application sends codes as a
+    /// step (a code that signs in is never asked for there), as the PHP
     /// package's `DetermineRequirement` raises it.
     ///
     /// The PHP package asks it again on every answer
@@ -522,8 +523,10 @@ impl Requirement {
     /// keys they can give, and as many factors as they can, never one while
     /// they have a second. Short of two factors, a step that isn't one (an
     /// emailed code) is asked for beside the one they have: the application
-    /// chose to offer it, and it's all there is. An attested key is only
-    /// asked for when they can also give the factor that counts beside it.
+    /// chose to offer it, and it's all there is. An emailed code that signs
+    /// in stands in for a password, never for a factor of another kind the
+    /// user has. An attested key is only asked for when they can also give
+    /// the factor that counts beside it.
     ///
     /// `provable` is everything the user could prove.
     #[must_use]
@@ -537,6 +540,9 @@ impl Requirement {
         // (an emailed code that signs in) is never planned for: it stands
         // in for the one factor the user signs in with, and asks nothing
         // more of anyone.
+        let signs_in = provable
+            .iter()
+            .any(|proof| proof.signs_in && (!self.fresh || !proof.never_recent()));
         let planned: Vec<Proof> = provable
             .iter()
             .filter(|proof| !proof.signs_in && (!self.fresh || !proof.never_recent()))
@@ -560,6 +566,30 @@ impl Requirement {
         let factors = authenticating(&categories).clamp(1, most);
         let steps = usize::from(self.steps.max(self.factors).max(2)).min(categories.len());
 
+        let mut possession = self.possession && categories.contains(&Category::Possession);
+        let mut kept: Vec<Category> = self
+            .categories
+            .iter()
+            .filter(|category| categories.contains(category))
+            .copied()
+            .collect();
+
+        // It stands in only for a password, which the inbox could reset. A
+        // user whose one factor is something else (an authenticator app)
+        // gives that factor beside it.
+        if signs_in && factors == 1 && !categories.contains(&Category::Knowledge) {
+            for category in categories
+                .iter()
+                .filter(|category| category.authenticates())
+            {
+                if *category == Category::Possession {
+                    possession = true;
+                } else if !kept.contains(category) {
+                    kept.push(*category);
+                }
+            }
+        }
+
         Self {
             factors: u8::try_from(factors).unwrap_or(2),
             steps: if steps > factors {
@@ -567,13 +597,8 @@ impl Requirement {
             } else {
                 0
             },
-            possession: self.possession && categories.contains(&Category::Possession),
-            categories: self
-                .categories
-                .iter()
-                .filter(|category| categories.contains(category))
-                .copied()
-                .collect(),
+            possession,
+            categories: kept,
             ..limited
         }
     }

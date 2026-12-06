@@ -143,12 +143,15 @@ func (r requirement) isMetBy(verifications []verification) bool {
 
 // limitedTo is the requirement brought down to what the provable
 // verifications could meet, as the PHP package's limitedTo(): no more
-// factors or steps than they cover, and only the categories they have.
+// factors or steps than they cover, and only the categories they have. An
+// emailed code that signs in stands in for a password, never for a factor
+// of another kind the user has.
 func (r requirement) limitedTo(provable []verification) requirement {
 	// What signs in without being a factor is never planned for: it stands
 	// in for the one factor the user signs in with, and asks nothing more
 	// of anyone.
-	provable = slices.DeleteFunc(r.recent(provable), func(v verification) bool { return v.SignsIn })
+	signsIn := slices.ContainsFunc(r.recent(provable), func(v verification) bool { return v.SignsIn })
+	provable = slices.DeleteFunc(slices.Clone(r.recent(provable)), func(v verification) bool { return v.SignsIn })
 	limited := r
 	limited.PhishingResistant = r.PhishingResistant && slices.ContainsFunc(provable, func(v verification) bool { return v.PhishingResistant })
 	limited.DeviceBound = r.DeviceBound && slices.ContainsFunc(provable, func(v verification) bool { return v.PhishingResistant && v.DeviceBound })
@@ -169,6 +172,17 @@ func (r requirement) limitedTo(provable []verification) requirement {
 	for _, category := range r.Categories {
 		if slices.Contains(categories, category) {
 			limited.Categories = append(limited.Categories, category)
+		}
+	}
+
+	// It stands in only for a password, which the inbox could reset. A user
+	// whose one factor is something else (an authenticator app) gives that
+	// factor beside it.
+	if signsIn && factors == 1 && !slices.Contains(categories, knowledge) {
+		for _, category := range authenticating(categories) {
+			if !slices.Contains(limited.Categories, category) {
+				limited.Categories = append(limited.Categories, category)
+			}
 		}
 	}
 

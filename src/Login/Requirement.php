@@ -236,6 +236,8 @@ final readonly class Requirement
      * factors as they can, never one while they have a second. Short of two
      * factors, a step that isn't one (an emailed code) is asked for beside
      * the one they have: the app chose to offer it, and it's all there is.
+     * An emailed code that signs in stands in for a password, never for a
+     * factor of another kind the user has.
      * An attested key is only asked for when the user can also give the
      * second factor that counts beside it.
      *
@@ -249,6 +251,7 @@ final readonly class Requirement
         // What signs in without being a factor (an emailed code that signs
         // in) is never planned for: it stands in for the one factor the
         // user signs in with, and asks nothing more of anyone.
+        $signsIn = array_any($this->recent($provable), fn (Verification $verification) => $verification->signsIn);
         $provable = array_values(array_filter($this->recent($provable), fn (Verification $verification) => ! $verification->signsIn));
         $limited = clone ($this, [
             'requiresPhishingResistance' => $this->requiresPhishingResistance && array_any($provable, fn (Verification $verification) => $verification->phishingResistant),
@@ -260,10 +263,21 @@ final readonly class Requirement
         $factors = max(1, min(max($this->factors, 2), count($this->authenticating($categories))));
         $steps = min(max($this->steps, $this->factors, 2), count($categories));
 
+        $kept = array_values(array_filter($this->categories, fn (Category $category) => in_array($category, $categories, true)));
+
+        // It stands in only for a password, which the inbox could reset. A
+        // user whose one factor is something else (an authenticator app)
+        // gives that factor beside it.
+        $authenticating = $this->authenticating($categories);
+
+        if ($signsIn && $factors === 1 && $authenticating !== [] && ! in_array(Category::Knowledge, $authenticating, true)) {
+            $kept = array_values(array_unique([...$kept, ...$authenticating], SORT_REGULAR));
+        }
+
         return clone ($limited, [
             'factors' => $factors,
             'steps' => $steps > $factors ? $steps : 0,
-            'categories' => array_values(array_filter($this->categories, fn (Category $category) => in_array($category, $categories, true))),
+            'categories' => $kept,
         ]);
     }
 

@@ -107,3 +107,26 @@ func TestAnEmailSignInIsNeverPlannedFor(t *testing.T) {
 		t.Errorf("limited to an email sign in and an app, AAL2 is %+v", limited)
 	}
 }
+
+func TestAnEmailSignInNeverStandsInForAFactorTheUserHasBesidesAPassword(t *testing.T) {
+	factors2, steps2 := aal1(), aal1()
+	factors2.Factors = 2
+	steps2.Steps = 2
+	for name, policy := range map[string]requirement{"factors(2)": factors2.ifEnrolled(), "steps(2)": steps2.ifEnrolled(), "aal2": aal2().ifEnrolled()} {
+		limited := policy.limitedTo([]verification{emailSignedIn, totpProved})
+		if limited.isMetBy([]verification{emailSignedIn}) {
+			t.Errorf("under %s, an email sign in alone meets %+v for a user with an app", name, limited)
+		}
+		if !limited.isMetBy([]verification{emailSignedIn, totpProved}) {
+			t.Errorf("under %s, an email sign in and the app don't meet %+v", name, limited)
+		}
+	}
+
+	// In place of a password, which the inbox could reset, it still signs in alone.
+	if !factors2.ifEnrolled().limitedTo([]verification{emailSignedIn, passwordProved}).isMetBy([]verification{emailSignedIn}) {
+		t.Error("an email sign in doesn't stand in for a password")
+	}
+	if !factors2.ifEnrolled().limitedTo([]verification{emailSignedIn}).isMetBy([]verification{emailSignedIn}) {
+		t.Error("an email sign in alone doesn't sign in a user with nothing else")
+	}
+}

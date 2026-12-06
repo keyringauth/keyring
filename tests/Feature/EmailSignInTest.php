@@ -238,6 +238,42 @@ describe('signing in with an emailed code', function () {
         expect(app(SessionAssurance::class)->level())->toBe(Assurance::AAL1);
     });
 
+    it('never takes the code alone in place of a second factor the user has, under any policy asked for if enrolled', function (Requirement $policy) {
+        Keyring::require($policy);
+        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+
+        askForCode();
+
+        $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])
+            ->assertStatus(202)
+            ->assertJsonPath('page', 'challenge');
+        $this->assertGuest();
+
+        $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertOk();
+
+        $this->assertAuthenticatedAs($this->user);
+        expect(app(SessionAssurance::class)->level())->toBe(Assurance::AAL1);
+    })->with([
+        'factors(2)' => fn () => Requirement::factors(2)->ifEnrolled(),
+        'steps(2)' => fn () => Requirement::steps(2)->ifEnrolled(),
+        'aal2' => fn () => Requirement::aal2()->ifEnrolled(),
+    ]);
+
+    it('plans the code in place of a password only, never another factor', function () {
+        $email = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp(), signsIn: true);
+        $password = new Verification('password', 'p', [Category::Knowledge], at: now()->getTimestamp());
+        $totp = new Verification('totp', 'a', [Category::Possession], at: now()->getTimestamp());
+        $limited = Requirement::factors(2)->ifEnrolled()->limitedTo([$email, $totp]);
+
+        expect($limited->toArray())->toMatchArray(['factors' => 1, 'steps' => 0, 'categories' => ['possession']])
+            ->and($limited->isMetBy([$email]))->toBeFalse()
+            ->and($limited->isMetBy([$email, $totp]))->toBeTrue()
+            ->and(Requirement::steps(2)->ifEnrolled()->limitedTo([$email, $totp])->isMetBy([$email]))->toBeFalse()
+            ->and(Requirement::factors(2)->ifEnrolled()->limitedTo([$email, $password])->isMetBy([$email]))->toBeTrue()
+            ->and(Requirement::factors(2)->ifEnrolled()->limitedTo([$email])->isMetBy([$email]))->toBeTrue()
+            ->and(Requirement::factors(2)->ifEnrolled()->limitedTo([$totp])->toArray()['categories'])->toBe([]);
+    });
+
     it('meets a requirement for one factor of any kind alone, and adds nothing beside a factor', function () {
         $email = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp(), signsIn: true);
         $step = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp());

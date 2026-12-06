@@ -55,6 +55,46 @@ fn an_email_sign_in_progresses_only_where_it_would_be_the_one_factor() {
     assert!(!Requirement::aal1().would_progress(&[proved("password")], &signed_in_by_email()));
 }
 
+#[test]
+fn an_email_sign_in_never_stands_in_for_a_factor_the_user_has_besides_a_password() {
+    let totp = Verification {
+        categories: vec!["possession"],
+        ..proved("totp")
+    };
+    let password = Verification {
+        categories: vec!["knowledge"],
+        ..proved("password")
+    };
+
+    for policy in [
+        Requirement::factors(2).if_enrolled(),
+        Requirement::steps(2).if_enrolled(),
+        Requirement::aal2().if_enrolled(),
+    ] {
+        let limited = policy.limited_to(&[signed_in_by_email(), totp.clone()]);
+
+        assert!(!limited.is_met_by(&[signed_in_by_email()]), "{policy:?}");
+        assert!(
+            limited.is_met_by(&[signed_in_by_email(), totp.clone()]),
+            "{policy:?}"
+        );
+    }
+
+    // In place of a password, which the inbox could reset, it still signs in alone.
+    assert!(
+        Requirement::factors(2)
+            .if_enrolled()
+            .limited_to(&[signed_in_by_email(), password])
+            .is_met_by(&[signed_in_by_email()])
+    );
+    assert!(
+        Requirement::factors(2)
+            .if_enrolled()
+            .limited_to(&[signed_in_by_email()])
+            .is_met_by(&[signed_in_by_email()])
+    );
+}
+
 /// A passkey that verified the user: something they have and are.
 fn passkey_verified() -> Verification {
     Verification {
