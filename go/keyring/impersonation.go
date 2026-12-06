@@ -307,17 +307,16 @@ func (e *ImpersonationRefusedError) Respond(r *web.Request) *web.Response {
 }
 
 // impersonationRoutes adds starting and stopping, as the PHP package's
-// routes: starting takes Impersonation.Middleware, isn't offered to a
-// browser that's impersonating already, draws on the forms' limit and
-// takes the session lock; stopping is for anyone who is, POST or DELETE,
-// under the session lock too.
+// routes: starting takes Impersonation.Middleware (bar a bearer request,
+// see stepUpToStart), isn't offered to a browser that's impersonating
+// already, draws on the forms' limit and takes the session lock; stopping
+// is for anyone who is, POST or DELETE, under the session lock too.
 func (k *Keyring[U]) impersonationRoutes(route *routing.Router) {
 	if !k.config.Features.Impersonation {
 		return
 	}
 
-	starting := append([]web.Middleware{RefuseWhileImpersonating{}}, k.config.Impersonation.Middleware...)
-	starting = append(starting, limitForms[U]{}, BlockSession{})
+	starting := []web.Middleware{RefuseWhileImpersonating{}, web.MiddlewareFunc(k.stepUpToStart), limitForms[U]{}, BlockSession{}}
 	route.Post("/impersonate/{user}", k.startImpersonating).Middleware(starting...).Name("keyring.impersonation.store")
 	route.Post("/impersonate", k.stopImpersonating).Middleware(BlockSession{}).Name("keyring.impersonation.destroy")
 	route.Delete("/impersonate", k.stopImpersonating).Middleware(BlockSession{})
@@ -1646,11 +1645,12 @@ var errNotImpersonating = errors.New("keyring: nobody is being impersonated in t
 // package's Keyring::impersonate(): Keyring's POST /impersonate/{user}
 // does the same. It asks what Impersonation.Middleware asks first, and
 // returns that answer (a 423 to confirm, or enroll-first) when the
-// session falls short, starting nothing. A refusal is an
-// [ImpersonationRefusedError], logged on the impersonator's account. Put
-// it on a POST in the web group, with [BlockSession] and
-// [RefuseWhileImpersonating] before it, and answer with
-// Clear-Site-Data: "storage" as Keyring's route does.
+// session falls short, starting nothing. A bearer request isn't asked:
+// it's refused as [RefusalBearer] straight away, as on Keyring's route.
+// A refusal is an [ImpersonationRefusedError], logged on the
+// impersonator's account. Put it on a POST in the web group, with
+// [BlockSession] and [RefuseWhileImpersonating] before it, and answer
+// with Clear-Site-Data: "storage" as Keyring's route does.
 func (k *Keyring[U]) Impersonate(r *web.Request, user *U) (*web.Response, error) {
 	impersonator := auth.User[U](r)
 	if impersonator == nil {
@@ -1665,19 +1665,36 @@ func (k *Keyring[U]) Impersonate(r *web.Request, user *U) (*web.Response, error)
 
 		return nil
 	}
-	handler := final
+	// A second start while impersonating goes on to be refused, and
+	// logged, as impersonating: a step-up would refuse it unlogged.
+	var res *web.Response
 	if parkedOf(r) == nil {
-		for i := len(k.config.Impersonation.Middleware) - 1; i >= 0; i-- {
-			m, inner := k.config.Impersonation.Middleware[i], handler
-			handler = func(r *web.Request) *web.Response { return m.Handle(r, inner) }
-		}
+		res = k.stepUpToStart(r, final)
+	} else {
+		res = final(r)
 	}
-	res := handler(r)
 	if !started {
 		return res, nil
 	}
 
 	return nil, startErr
+}
+
+// stepUpToStart runs next behind Impersonation.Middleware, what starting
+// asks of the impersonator's session. A bearer request skips it, as
+// starting refuses it whatever the session proved ([RefusalBearer]): the
+// client is told so, rather than asked to confirm first and refused after.
+func (k *Keyring[U]) stepUpToStart(r *web.Request, next web.Next) *web.Response {
+	if carriesBearer(r) {
+		return next(r)
+	}
+	handler := next
+	for i := len(k.config.Impersonation.Middleware) - 1; i >= 0; i-- {
+		m, inner := k.config.Impersonation.Middleware[i], handler
+		handler = func(r *web.Request) *web.Response { return m.Handle(r, inner) }
+	}
+
+	return handler(r)
 }
 
 // signsOut is whether the request signs the browser out: the route named

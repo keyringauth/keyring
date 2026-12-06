@@ -185,7 +185,7 @@ Keep the newest token you're given. A new one comes back whenever the session ge
 Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token, and passes `ValidateCSRFToken`, with `OriginOnly: true` too, as it carries no cookie for another site's page to ride on. To pass it, Keyring sets the bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, so your own middleware and handlers after `StartSession` see those values. Cookie requests are checked as ever. The device cookie still works for a client that keeps cookies.
 
 > [!NOTE]
-> "Remember me" is accepted, but sets no cookie, so nothing brings a bearer session back once it ends. Impersonating someone over a bearer token is refused with the `bearer` reason. See [Impersonation](impersonation.md#bearer-tokens).
+> "Remember me" is accepted, but sets no cookie, so nothing brings a bearer session back once it ends. Impersonating someone over a bearer token is refused with the `bearer` reason, before any step-up. See [Impersonation](impersonation.md#bearer-tokens).
 
 For single sign-on, the token has to outlast the trip to the identity provider and back, which a token kept only in memory doesn't. See [What's Different Over a Token](../headless.md#whats-different-over-a-token).
 

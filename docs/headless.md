@@ -463,7 +463,7 @@ On a route with `auth:sanctum` alone, such as one in the `api` group, Sanctum re
 
 ### What's Different Over a Token
 
-- **Starting an impersonation** is refused, with the `bearer` reason, as impersonating parks the impersonator's session and leans on the browser's cookies to come back. See [Impersonation](impersonation.md#who-may-impersonate-whom).
+- **Starting an impersonation** is refused, with the `bearer` reason, as impersonating parks the impersonator's session and leans on the browser's cookies to come back. It's refused before any step-up, so the client is never asked to confirm first. See [Impersonation](impersonation.md#who-may-impersonate-whom).
 - **"Remember me"** is accepted, and the session gets the remembered idle limit, but no cookie is sent: once the server's session is gone (`SESSION_LIFETIME` without a request), nothing brings it back. Raise the lifetime for clients that stay away long.
 - **Single sign-on** sends the browser to the identity provider and back to your frontend's callback page, which passes the answer on with the token. A token kept only in memory is gone by then, and the sign-in with it. A browser frontend that offers identity providers keeps the token in `sessionStorage`, which survives the trip in the same tab, with the care [Bearer Tokens](security.md#bearer-tokens) on the security page asks for. A mobile app keeps it in its secure storage, as ever.
 - **Trusted devices** are recognised by the device cookie, which a bearer client may keep. A mobile app with a cookie jar does, and keeps "trust this device". A browser frontend on another site can't, so each sign-in is from a new device.

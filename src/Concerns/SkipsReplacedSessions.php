@@ -76,7 +76,7 @@ trait SkipsReplacedSessions
         $skipped = $request->attributes->get(ReplacedSessions::SKIPPED) === true;
 
         if (($skipped || BearerTokens::carries($request)) && $response instanceof Response) {
-            $this->removeCookies($response);
+            $this->removeCookies($response, $request);
         }
 
         if (BearerTokens::carries($request) && $response instanceof Response) {
@@ -221,11 +221,14 @@ trait SkipsReplacedSessions
     /**
      * Take off the cookies that would put the browser back in the session
      * from before: the session's, its XSRF token, and "remember me". A
-     * bearer answer sets no guard's "remember me" cookie.
+     * bearer answer sets no guard's "remember me" cookie. Which it is goes
+     * by the request being handled, which can be another than the
+     * container's, in a sub-request say. Without it, from a caller that
+     * doesn't pass one, it goes by the container's.
      */
-    protected function removeCookies(Response $response): void
+    protected function removeCookies(Response $response, ?Request $request = null): void
     {
-        $names = BearerTokens::carries(request())
+        $names = BearerTokens::carries($request ?? request())
             ? app(BearerTokens::class)->cookies($this->manager->driver())
             : $this->replaced()->cookies($this->manager->driver());
 

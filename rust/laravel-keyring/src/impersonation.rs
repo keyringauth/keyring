@@ -666,7 +666,9 @@ impl std::fmt::Debug for ImpersonationStart {
 ///
 /// It asks what Keyring's route asks first, `impersonation.requires_aal2`
 /// and `impersonation.fresh_for`, and answers [`ImpersonationStart::StepUp`]
-/// when the session falls short, starting nothing. Put it on a `POST` in
+/// when the session falls short, starting nothing. A bearer request isn't
+/// asked: it's refused as [`ImpersonationRefusal::Bearer`] straight away,
+/// as on Keyring's route. Put it on a `POST` in
 /// the `web` group, and list that route in `sessions.block`, as the PHP
 /// package's `->block()`, so two starts sent at once take turns. Put
 /// [`RefuseWhileImpersonating`](crate::http::RefuseWhileImpersonating) on
@@ -694,10 +696,13 @@ where
     };
 
     // A second start while impersonating goes on to be refused, and logged,
-    // as `impersonating`: a step-up would refuse it unlogged.
+    // as `impersonating`: a step-up would refuse it unlogged. So does one
+    // over a bearer token, as `bearer`, rather than asking it to confirm
+    // first.
     let accounts = accounts::<U>().await?;
 
     if !active(session)
+        && !crate::http::carries_bearer(request)
         && let Some(answer) = (accounts.step_up)(request, session, &impersonator).await?
     {
         return Ok(ImpersonationStart::StepUp(answer));

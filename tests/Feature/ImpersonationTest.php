@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Closure;
 use Illuminate\Auth\EloquentUserProvider;
 use Illuminate\Auth\Events\Authenticated as LaravelAuthenticated;
 use Illuminate\Auth\Events\Login;
@@ -527,6 +528,18 @@ describe('who may impersonate', function () {
 });
 
 describe('starting', function () {
+    it('runs what impersonation.middleware lists, terminate() included', function () {
+        CountsTerminations::$terminated = 0;
+        config(['keyring.impersonation.middleware' => [fn (Request $request, Closure $next) => $next($request), CountsTerminations::class, 'keyring:aal2']]);
+        reloadRoutes();
+        adminSignsIn();
+
+        impersonate($this->user)->assertRedirect('/dashboard');
+
+        expect(Keyring::impersonating())->toBeTrue()
+            ->and(CountsTerminations::$terminated)->toBe(1);
+    });
+
     it('needs two factors proved in the last 15 minutes', function () {
         adminSignsIn();
         $this->travel(16)->minutes();
@@ -3077,3 +3090,21 @@ describe('the session record', function () {
             ->and($schema)->toBe(2);
     });
 });
+
+/**
+ * A middleware with a terminate(), counting the calls.
+ */
+class CountsTerminations
+{
+    public static int $terminated = 0;
+
+    public function handle(Request $request, Closure $next): mixed
+    {
+        return $next($request);
+    }
+
+    public function terminate(Request $request, mixed $response): void
+    {
+        static::$terminated++;
+    }
+}

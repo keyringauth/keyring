@@ -297,7 +297,8 @@ type Impersonation struct {
 	// (RequireAssurance at AAL2) proved in the last 15 minutes
 	// (RequireFreshVerification), as the PHP package's
 	// ['keyring:aal2', 'keyring.fresh:15m']. Register fills it in when it's
-	// nil; an empty list asks for nothing more.
+	// nil; an empty list asks for nothing more. A bearer request skips it,
+	// as starting refuses it whatever the session proved (RefusalBearer).
 	Middleware []web.Middleware
 	// RedirectURL is where starting goes, and ReturnURL where stopping, or
 	// running out, goes back to: Home when empty.
