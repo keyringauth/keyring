@@ -123,7 +123,7 @@ Security keys can't start a sign-in, so their routes return `404`.
 
 ## Signing In by Email
 
-With [`EmailCodes::as_sign_in()`](factors.md#signing-in-with-email-alone), a user can sign in with a code emailed to their address. It takes two requests: one asks for a code, and one types it in.
+With [`EmailCodes::as_sign_in()`](factors.md#signing-in-with-an-emailed-code), a user can sign in with a code emailed to their address. It takes two requests: one asks for a code, and one types it in.
 
 Both routes are guest routes that take the session lock. They answer `404` until email sign-in is on.
 
@@ -683,7 +683,7 @@ The paths are the same in every port. Laravel for Rust's routes have no names.
 | `POST` | `/login` | Sign in with a password. |
 | `GET` | `/login/passkey/options`, `/login/{factor}/options` | Options for a sign in without a username. |
 | `POST` | `/login/passkey`, `/login/{factor}` | Sign in with another primary factor. |
-| `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-email-alone). |
+| `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-an-emailed-code). |
 | `POST` | `/login/email-code` | Signs in with the emailed code. Only with `as_sign_in()`. |
 | `GET` | `/auth/{provider}/redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back. |

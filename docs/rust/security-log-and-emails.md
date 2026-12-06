@@ -270,7 +270,7 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 | `confirm_email_change()` | `ConfirmEmailChange` | `url`, `expires_at`, `greeting` |
 | `email_change_notice()` | `EmailChangeNotice` | `email` (the new address, mostly hidden), `revert_url`, `confirm_url` when this address must confirm too, `contact`, and `greeting` |
 | `email_address_in_use()` | `EmailAddressInUse` | `greeting` |
-| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `signing_in` (an [email sign-in](factors.md#signing-in-with-email-alone)'s code), `without_password` (any other code, for a user with no password), `contact`, `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one, and `greeting` |
+| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `signing_in` (an [email sign-in](factors.md#signing-in-with-an-emailed-code)'s code), `without_password` (any other code, for a user with no password), `contact`, `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one, and `greeting` |
 
 `greeting` is the line from [Greeting the Reader by Name](#greeting-the-reader-by-name), such as "Hello Taylor,", or `None`.
 
