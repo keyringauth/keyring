@@ -52,7 +52,7 @@ Without it, the cookie is encrypted like any other. The `login` page's prop stil
 
 ## What's Remembered
 
-A sign in that completes sets the cookie to the method that started it: `password`, `passkey`, `email-code` for an [email sign-in](factors.md#signing-in-with-an-emailed-code), `sso:` and the provider's name, or the key of a [primary factor](factors.md) of your own. When it asks for a second factor too, the cookie still names the first, and it's only set once the second is proved. Registration that signs the new user in counts as a sign in with their password. `sign_in::as_user()` sets it like any other sign in, and one with nothing in `verified` sets nothing.
+A sign in that completes sets the cookie to the method that started it: `password`, `passkey`, `email-code` for an [email sign-in](factors.md#signing-in-with-email-alone), `sso:` and the provider's name, or the key of a [primary factor](factors.md) of your own. When it asks for a second factor too, the cookie still names the first, and it's only set once the second is proved. Registration that signs the new user in counts as a sign in with their password. `sign_in::as_user()` sets it like any other sign in, and one with nothing in `verified` sets nothing.
 
 A wrong password, a step-up, linking an account at a provider, impersonating someone, "remember me" signing someone back in, and signing out leave it as it was.
 
