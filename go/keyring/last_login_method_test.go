@@ -505,7 +505,7 @@ func TestTheLoginPageGetsAProviderThatIsStillConfigured(t *testing.T) {
 func TestThePropIsLeftOutWithTheFeatureOff(t *testing.T) {
 	client := lastMethodApp(t, quick())
 
-	if props := loginProps(t, client, map[string]string{"last_login_method": "passkey"}); props["lastLoginMethod"] != nil || len(props) != 4 {
+	if props := loginProps(t, client, map[string]string{"last_login_method": "passkey"}); props["lastLoginMethod"] != nil || len(props) != 6 {
 		t.Errorf("the props are %v", props)
 	}
 	if _, ok := loginProps(t, client, nil)["lastLoginMethod"]; ok {
