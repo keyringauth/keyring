@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { Browser, cookiesOnly } from '../src/browser'
 import { baseUrl } from '../src/config'
 import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, securityLog, type User } from '../src/hooks'
@@ -166,7 +166,8 @@ describe('signing in with an identity provider', () => {
     expect(await signedIn(browser)).toBe(true)
   })
 
-  test('remember on the redirect remembers the sign in it finishes', async () => {
+  // Over a bearer token "remember me" sets no cookie (bearer-tokens.test.ts).
+  test.if(cookiesOnly)('remember on the redirect remembers the sign in it finishes', async () => {
     const user = await createUser()
     const at = account()
     await link(user, at)

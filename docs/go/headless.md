@@ -167,6 +167,8 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 
 Bearer tokens need a session driver that keeps sessions on the server, such as `database` or `redis`. A bearer request with the `cookie` driver fails with a `500` saying so.
 
+Every `Authorization: Bearer` header on a `web` route is then read as Keyring's token, an API gateway's JWT included. A request like that gets a new guest session, and its session cookie is ignored, so keep other bearer tokens off the web group's routes.
+
 ### Asking for a Token
 
 The client's first request sends `Keyring-Session: bearer`. The answer carries the token in the `Keyring-Session-Token` header. Send it back on every request after that:
@@ -182,6 +184,8 @@ Keyring reads the token from the `Authorization` header only, never the query st
 > [!NOTE]
 > "Remember me" is accepted, but sets no cookie, so nothing brings a bearer session back once it ends. Impersonating someone over a bearer token is refused with the `bearer` reason. See [Impersonation](impersonation.md#bearer-tokens).
 
+A bearer request passes `ValidateCSRFToken` with the session's token, which `OriginOnly: true` doesn't read, so with it a bearer request that changes anything is refused with a `403` unless it comes with `Sec-Fetch-Site: same-origin`, which a frontend on another site or a mobile app never sends. Leave `OriginOnly` off with bearer tokens. For single sign-on, the token has to outlast the trip to the identity provider and back, which a token kept only in memory doesn't. See [What's Different Over a Token](../headless.md#whats-different-over-a-token).
+
 ### CORS for Bearer Tokens
 
 A browser frontend on another site needs CORS to allow the two request headers and to let it read the token:
@@ -190,7 +194,7 @@ A browser frontend on another site needs CORS to allow the two request headers a
 m.Global.Replace(middleware.HandleCORS{
     Paths:          []string{"*"},
     AllowedOrigins: []string{"https://app.example.org"},
-    AllowedHeaders: []string{"Authorization", "Keyring-Session", "Content-Type", "Accept"},
+    AllowedHeaders: []string{"Authorization", "Keyring-Session", "Content-Type", "Accept", "X-Requested-With"},
     ExposedHeaders: []string{"Keyring-Session-Token"},
 })
 ```

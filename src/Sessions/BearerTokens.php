@@ -52,6 +52,12 @@ class BearerTokens
     public const string ATTRIBUTE = 'keyring.bearer';
 
     /**
+     * The request attribute that holds the session ID the token named, if
+     * the session started with it.
+     */
+    public const string SENT = 'keyring.bearer.sent';
+
+    /**
      * Whether the request came with a token or asked for one, with the
      * feature on.
      */
@@ -121,7 +127,7 @@ class BearerTokens
      */
     public function close(Request $request, Response $response, Session $session, bool $saved): void
     {
-        $sent = app(ReplacedSessions::class)->sentId($request);
+        $sent = $request->attributes->get(self::SENT);
 
         if ($saved && $session->getId() !== $sent) {
             $response->headers->set(self::HEADER, $this->issue($session->getId()));

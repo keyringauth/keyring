@@ -173,7 +173,7 @@ laravel::Application::configure().with_config(|config, _| {
 });
 ```
 
-Laravel for Rust allows any request header by default. If you list them in `cors.headers`, include `Authorization` and `Keyring-Session`.
+Laravel for Rust allows any request header by default. If you list them in `cors.headers`, include every header the browser package sends: `Authorization`, `Keyring-Session`, `Content-Type`, `Accept` and `X-Requested-With`.
 
 ### What Changes Over a Token
 
@@ -181,6 +181,9 @@ Laravel for Rust allows any request header by default. If you list them in `cors
 - **CSRF.** A bearer request needs no CSRF token: it proved the session with its token, and a browser can't add the header to another site's request without a CORS preflight. Requests with cookies are checked as ever.
 - **"Remember me"** is accepted, and the session is recorded as remembered, but no cookie is sent: once the server's session is gone, nothing brings it back.
 - **Impersonation** can't be started over a token, and is refused with the reason `bearer`. See [Impersonation](impersonation.md#who-may-impersonate-whom).
+- **Origin-only CSRF.** A bearer request passes `PreventRequestForgery` with the session's token, which `PreventRequestForgery::new().origin_only()` doesn't read. With it, a bearer request that changes anything is refused with a `403` unless it comes with `Sec-Fetch-Site: same-origin`, which a frontend on another site or a mobile app never sends. Leave origin-only checks off with bearer tokens.
+- **Other bearer tokens.** Every `Authorization: Bearer` header on a `web` route is read as Keyring's token, an API gateway's JWT included. A request like that gets a new guest session, and its session cookie is ignored. Keep other bearer tokens off the `web` group's routes.
+- **Single sign-on** needs the token to outlast the trip to the identity provider and back, which a token kept only in memory doesn't. See [What's Different Over a Token](../headless.md#whats-different-over-a-token).
 
 ## Building the Frontend With Nuxt
 

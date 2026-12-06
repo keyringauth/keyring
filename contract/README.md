@@ -317,7 +317,7 @@ With `Features::bearerTokens()` on, as in every contract app, a client can hold 
 - Sends no `X-XSRF-TOKEN` header, and never loads `GET /login` first for one.
 - Still keeps the cookies it's given, as a mobile app's cookie jar would, so the device cookie works, and a test sees any session cookie that shouldn't be there.
 
-`copy()` copies the token too, as a stolen one would be. `bin/bearer-files` lists the session tests that run a second time with every browser on the bearer transport. A test there that only means something over cookies, such as one that impersonates, which a bearer client is refused, is `test.if(cookiesOnly)`.
+`copy()` copies the token too, as a stolen one would be. `bin/bearer-files` lists the session tests that run a second time with every browser on the bearer transport. A test there that only means something over cookies, such as one that impersonates, which a bearer client is refused, or one that signs back in with "remember me", whose cookie a bearer client never gets, is `test.if(cookiesOnly)`. `run-go` leaves its pending tests out of that run too.
 
 ## What's Covered
 
@@ -638,9 +638,10 @@ Every request sends `Keyring-Session: bearer`, and `Authorization: Bearer <token
 - The first answer has a token in `Keyring-Session-Token`, with `Cache-Control: no-store`, and sets neither the session cookie nor `XSRF-TOKEN`. While the session keeps its ID, answers carry no token.
 - A sign in that completes gives a new token, which is signed in. A second factor's challenge goes through over bearer with no XSRF token. "Remember me" ticked sets no cookie with `remember` in its name.
 - A token in the query string (`?token=`, `?access_token=`) is never read: the request is a guest's. A token that isn't the app's is a new session, with a new token.
-- A cookie session sent alongside a token is ignored, and so is one sent with `Keyring-Session: bearer` alone.
+- The scheme is read in any case, so `Authorization: bearer <token>` is signed in. So is a request with the token and no `Keyring-Session` header, whose answer sets neither the session cookie nor `XSRF-TOKEN`.
+- A cookie session sent alongside a token is ignored, and so is one sent with `Keyring-Session: bearer` alone. So are "remember me" cookies sent with `Keyring-Session: bearer`: the request is a guest's `401`, with a token, and its answer sets no cookie with `remember` in its name.
 - `GET /user/sessions` lists the bearer session beside the cookie ones, current to its client.
-- `POST /logout` is a `204` with a new guest token, and the old token is a guest's. Signing out everywhere else from a cookie session, or revoking the bearer session from its list, makes the token's next request the `signed-out` `401`. A rotation (`PUT /user/password`) gives a new token and signs out a copy of the old one.
+- `POST /logout` is a `204` with a new guest token, and the old token is a guest's. Signing out everywhere else from a cookie session, or revoking the bearer session from its list, makes the token's next request the `signed-out` `401`, which carries a new guest token. A rotation (`PUT /user/password`) and a step-up (`POST /confirm/password`) each give a new token and sign out a copy of the old one. `DELETE /user/sessions` from the bearer client gives it a new token, still signed in, and signs the cookie session out.
 - `POST /impersonate/{user}` over bearer is a `403` `{ "status": "impersonation-refused" }`, logged as `impersonation_refused` with `meta.reason` `bearer`.
 
 ## Details an Implementation Must Match

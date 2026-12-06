@@ -11,3 +11,14 @@ tests/policies.test.ts
 tests/enrollment.test.ts
 tests/authenticators.test.ts
 tests/security-log.test.ts
+tests/registration.test.ts
+tests/email-verification.test.ts
+tests/email-changes.test.ts
+tests/email-codes.test.ts
+tests/devices.test.ts
+tests/sign-in-link.test.ts
+tests/own-sign-in.test.ts
+tests/sso.test.ts
+tests/risk.test.ts
+tests/password-hold-enrollment.test.ts
+tests/primary-factors.test.ts

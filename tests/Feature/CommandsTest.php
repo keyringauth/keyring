@@ -98,7 +98,7 @@ describe('keyring:install', function () {
             ->and($config['enrollment_url'])->toBeNull()
             // There to fill in: nobody but the app knows where its support is.
             ->and($config)->toHaveKey('support_contact', null)
-            ->and(file_get_contents(config_path('keyring.php')))->toContain('// Features::devices(),')
+            ->and(file_get_contents(config_path('keyring.php')))->toContain('// Features::devices(),')->toContain('// Features::bearerTokens(),')
             // Keyring's emails are its own, so the provider lists none and
             // none are published.
             ->and($provider)->not->toContain('Notifications')
@@ -150,6 +150,20 @@ describe('keyring:install', function () {
             ->toContain("\n            // Factors\WebAuthn::securityKeys(),\n")->toContain("\n            // Factors\EmailCode::asExtraStep(),\n");
 
         expectValidPhp($this->sandbox.'/app/Providers/KeyringServiceProvider.php');
+        expectValidPhp(config_path('keyring.php'));
+    });
+
+    it('writes bearer tokens into the config when they are picked', function () {
+        $this->artisan('keyring:install', [
+            '--feature' => [Features::securityLog(), Features::bearerTokens()],
+            '--no-interaction' => true,
+        ])->assertSuccessful();
+
+        $config = require config_path('keyring.php');
+
+        expect($config['features'])->toBe([Features::securityLog(), Features::bearerTokens()])
+            ->and(file_get_contents(config_path('keyring.php')))->toContain("\n        Features::bearerTokens(),\n")->not->toContain('// Features::bearerTokens(),');
+
         expectValidPhp(config_path('keyring.php'));
     });
 

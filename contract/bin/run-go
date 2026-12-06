@@ -37,6 +37,7 @@ pending=(
 )
 
 options=("$@")
+exclude=()
 named=
 pattern=
 for argument in "$@"; do
@@ -64,7 +65,8 @@ if [ -z "$named" ]; then
         done
         echo
 
-        set -- "$@" -t "^(?!(?:$names)\$)"
+        exclude=(-t "^(?!(?:$names)\$)")
+        set -- "$@" "${exclude[@]}"
     fi
 fi
 
@@ -142,7 +144,7 @@ status=$?
 # again with every browser on a bearer token (KEYRING_CONTRACT_TRANSPORT).
 if [ -z "$named" ]; then
     mapfile -t bearer < contract/bin/bearer-files
-    (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${options[@]+"${options[@]}"} "${bearer[@]}") || status=$?
+    (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${options[@]+"${options[@]}"} ${exclude[@]+"${exclude[@]}"} "${bearer[@]}") || status=$?
 fi
 
 if [ $status -ne 0 ]; then

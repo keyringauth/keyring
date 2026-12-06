@@ -200,23 +200,33 @@ class KeyringServiceProvider extends ServiceProvider
      * Keyring's StartSession in place of Laravel's, wherever it's resolved:
      * the "web" group, Sanctum's stateful API, and any package that lists
      * Laravel's class. So no route's session is saved by a request sent
-     * before another replaced it. An app's own subclass of Laravel's is
-     * left as it is, with a warning unless it runs SkipsReplacedSessions,
-     * as is Laravel's own with "overlapping_requests" off. An instance the
-     * app puts in the container itself skips both, and is only warned
-     * about once Keyring replaces a session it started (ReplacedSessions).
+     * before another replaced it, and bearer tokens work. An app's own
+     * subclass of Laravel's is left as it is, with a warning unless it runs
+     * SkipsReplacedSessions, as is Laravel's own with "overlapping_requests"
+     * and bearer tokens both off. An instance the app puts in the container
+     * itself skips both, and is only warned about once Keyring replaces a
+     * session it started (ReplacedSessions).
      */
     protected function registerSessionMiddleware(): void
     {
-        $this->app->extend(StartSession::class, fn (StartSession $middleware, Application $app) => $middleware::class === StartSession::class && config('keyring.sessions.overlapping_requests')
+        $this->app->extend(StartSession::class, fn (StartSession $middleware, Application $app) => $middleware::class === StartSession::class && $this->needsKeyringSessionMiddleware()
             ? new KeyringStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class))
             : $middleware);
 
         $this->app->afterResolving(StartSession::class, function (StartSession $middleware) {
-            if (config('keyring.sessions.overlapping_requests') && ! $this->skipsReplacedSessions($middleware)) {
+            if ($this->needsKeyringSessionMiddleware() && ! $this->skipsReplacedSessions($middleware)) {
                 $this->warnOfOwnSessionMiddleware($middleware);
             }
         });
+    }
+
+    /**
+     * Whether sessions need starting by Keyring's StartSession: to keep
+     * overlapping requests from undoing a sign in, or for bearer tokens.
+     */
+    protected function needsKeyringSessionMiddleware(): bool
+    {
+        return config('keyring.sessions.overlapping_requests') || Features::enabled(Features::bearerTokens());
     }
 
     /**
@@ -259,8 +269,13 @@ class KeyringServiceProvider extends ServiceProvider
     {
         $class = $middleware::class;
 
+        $lost = array_filter([
+            config('keyring.sessions.overlapping_requests') ? "Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it" : null,
+            Features::enabled(Features::bearerTokens()) ? 'bearer session tokens do nothing: a request that sends or asks for one gets a cookie session and no token' : null,
+        ]);
+
         if (rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
-            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it. Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
+            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so ".implode(', and ', $lost).". Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
         }
     }
 

@@ -405,6 +405,11 @@ Add `Features::bearerTokens()` to the features in `config/keyring.php`:
 
 Bearer tokens need a session driver that keeps sessions on the server, such as `database` or `redis`. A bearer request on the `cookie` driver throws a `LogicException` saying so. Requests that don't ask for a token are unchanged.
 
+The token is read by Keyring's `StartSession`, which stands in for Laravel's while bearer tokens are on, whether or not [`sessions.overlapping_requests`](configuration.md#sessions) is. With `overlapping_requests` off, it saves every session as Laravel's does. If your app binds a `StartSession` of its own, extend `Keyring\Http\Middleware\StartSession` or use the `Keyring\Concerns\SkipsReplacedSessions` trait in it. Without either, a request with a token gets a cookie session and no token, and Keyring logs a warning saying so.
+
+> [!WARNING]
+> With the feature on, every `Authorization: Bearer` header on a route that starts the session is read as Keyring's token, a Sanctum personal access token or an API gateway's JWT included. A request like that gets a new guest session, and its session cookie is ignored. Keep other bearer tokens to routes outside the `web` group, such as `api` routes with `auth:sanctum`, or have the gateway take its header off before the request reaches Laravel.
+
 ### Asking for a Token
 
 A client with no token yet sends `Keyring-Session: bearer`. The answer carries a token in the `Keyring-Session-Token` header. The client sends it back on every request after that:
@@ -419,13 +424,15 @@ Keep the newest token you're given. A new one comes whenever the session gets a 
 The browser package does all of this with a store your app provides. See [Bearer Tokens](frontend.md#bearer-tokens) in the frontend docs:
 
 ```ts
+let token: string | null = null
+
 configureRequests({
   baseUrl: 'https://example-api.net',
   bearerToken: { get: () => token, set: (issued) => { token = issued } },
 })
 ```
 
-Keyring reads the token from the `Authorization` header alone, never from the query string, the body or a cookie. A bearer request needs no CSRF token, since a browser can't add the header to another site's request without CORS allowing it. It ignores the session cookie, `XSRF-TOKEN` and the "remember me" cookies, every session guard's and not only Keyring's, even when the client sends them, so a token and a cookie session on one request is the token's session. Its answers set none of those cookies. Where a browser frontend may keep the token is in [Bearer Tokens](security.md#bearer-tokens) on the security page.
+Keyring reads the token from the `Authorization` header alone, never from the query string, the body or a cookie. The scheme can be written in any case, `bearer` included. A bearer request needs no CSRF token, since a browser can't add the header to another site's request without CORS allowing it. It ignores the session cookie, `XSRF-TOKEN` and the "remember me" cookies, every session guard's and not only Keyring's, even when the client sends them, so a token and a cookie session on one request is the token's session. Its answers set none of those cookies. Where a browser frontend may keep the token is in [Bearer Tokens](security.md#bearer-tokens) on the security page.
 
 ### CORS for Bearer Tokens
 
@@ -453,12 +460,14 @@ Your own routes see a bearer session like a cookie one, as long as the session i
 Route::middleware(['web', 'auth'])->get('/api/user', fn (Request $request) => $request->user());
 ```
 
-Sanctum's `auth:sanctum` reads `Authorization: Bearer` as one of its own personal access tokens, so it doesn't see a Keyring bearer session.
+On a route with `auth:sanctum` alone, such as one in the `api` group, Sanctum reads `Authorization: Bearer` as one of its own personal access tokens, so it doesn't see a Keyring bearer session. On `['web', 'auth:sanctum']`, or a `statefulApi()` route called from one of your `sanctum.stateful` domains, Sanctum checks its `web` guard first, which sees the session the token names.
 
 ### What's Different Over a Token
 
 - **Starting an impersonation** is refused, with the `bearer` reason, as impersonating parks the impersonator's session and leans on the browser's cookies to come back. See [Impersonation](impersonation.md#who-may-impersonate-whom).
 - **"Remember me"** is accepted, and the session gets the remembered idle limit, but no cookie is sent: once the server's session is gone (`SESSION_LIFETIME` without a request), nothing brings it back. Raise the lifetime for clients that stay away long.
+- **Origin-only CSRF.** A bearer request passes Laravel's CSRF check with the session's token, which `preventRequestForgery(originOnly: true)` doesn't read. With origin-only checks on, a bearer request that changes anything is refused with a `403` unless it comes with `Sec-Fetch-Site: same-origin`, which a frontend on another site or a mobile app never sends. Leave origin-only checks off with bearer tokens.
+- **Single sign-on** sends the browser to the identity provider and back to your frontend's callback page, which passes the answer on with the token. A token kept only in memory is gone by then, and the sign-in with it. A browser frontend that offers identity providers keeps the token in `sessionStorage`, which survives the trip in the same tab, with the care [Bearer Tokens](security.md#bearer-tokens) on the security page asks for. A mobile app keeps it in its secure storage, as ever.
 - **Trusted devices** are recognised by the device cookie, which a bearer client may keep. A mobile app with a cookie jar does, and keeps "trust this device". A browser frontend on another site can't, so each sign-in is from a new device.
 
 ## Pages as JSON

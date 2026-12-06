@@ -47,6 +47,7 @@ use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
+use Keyring\Features;
 use Keyring\Http\Middleware\AuthenticateSession;
 use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\KeyringServiceProvider;
@@ -60,6 +61,7 @@ use Keyring\Risk\Finding;
 use Keyring\Risk\Risk;
 use Keyring\Risk\Signals\SessionFingerprintChanged;
 use Keyring\Risk\Signals\Signal;
+use Keyring\Sessions\BearerTokens;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\Sessions;
 use Keyring\Testing\FakeIdentityProvider;
@@ -565,6 +567,7 @@ describe('Keyring\'s session middleware', function () {
 
     it('leaves Laravel\'s alone with overlapping_requests off, and remembers nothing', function () {
         config(['keyring.sessions.overlapping_requests' => false]);
+        config(['keyring.features' => array_values(array_diff(Features::all(), [Features::bearerTokens()]))]);
         app()->forgetInstance(StartSession::class);
         useSessionDriver('database');
         $log = keepLog();
@@ -576,6 +579,27 @@ describe('Keyring\'s session middleware', function () {
 
         // As Laravel would: the options put the browser back in the guest
         // session.
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookie(sessionCookie(), $guest);
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+        expect(remembered($guest))->toBeNull()->and(warnings($log))->toBe([]);
+    });
+
+    // Bearer tokens need Keyring's, which then saves every session as
+    // Laravel's would.
+    it('starts sessions with Keyring\'s for bearer tokens with overlapping_requests off, and remembers nothing', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+        app()->forgetInstance(StartSession::class);
+        useSessionDriver('database');
+        $log = keepLog();
+
+        expect(app(StartSession::class))->toBeInstanceOf(KeyringStartSession::class);
+
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
         $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
         $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookie(sessionCookie(), $guest);
         $this->jar = arrived(arrived($this->jar, $signIn), $options);
@@ -1531,6 +1555,21 @@ it('keeps nothing of a request on the one middleware every request goes through,
         ->and((array) $middleware)->toBe($state);
 })->with('session drivers');
 
+it('gives no bearer token for a session another request replaced while it ran', function () {
+    useSessionDriver('database');
+    $guest = fromBrowser([], 'GET', '/login', headers: ['Keyring-Session' => 'bearer'])->assertOk()->headers->get(BearerTokens::HEADER);
+    $bearer = ['Authorization' => 'Bearer '.$guest];
+
+    // The sign in runs in the middle of the options, with the same token.
+    whileRunning('keyring.login.options', fn () => fromBrowser([], 'POST', '/login', passwordForm(), headers: $bearer)->assertOk());
+    fromBrowser([], 'GET', '/login/passkey/options', headers: $bearer)->assertOk()->assertHeaderMissing(BearerTokens::HEADER);
+    $token = $this->meanwhile->headers->get(BearerTokens::HEADER);
+
+    expect($token)->toBeString()->not->toBe($guest);
+    fromBrowser([], 'GET', '/home', headers: ['Authorization' => 'Bearer '.$token])->assertOk();
+    fromBrowser([], 'GET', '/home', headers: $bearer)->assertUnauthorized();
+});
+
 describe('an app with a StartSession of its own', function () {
     it('is left alone, and told once in the log', function () {
         $log = keepLog();
@@ -1557,8 +1596,9 @@ describe('an app with a StartSession of its own', function () {
             ->and(warnings($log)[1])->toContain("its StartSession didn't start");
     });
 
-    it('says nothing with overlapping_requests off', function () {
+    it('says nothing with overlapping_requests and bearer tokens off', function () {
         config(['keyring.sessions.overlapping_requests' => false]);
+        config(['keyring.features' => array_values(array_diff(Features::all(), [Features::bearerTokens()]))]);
         $log = keepLog();
         useSessionDriver('database');
         app()->singleton(StartSession::class, fn ($app) => new AppStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
@@ -1567,6 +1607,18 @@ describe('an app with a StartSession of its own', function () {
         fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
 
         expect(warnings($log))->toBe([]);
+    });
+
+    it('says bearer tokens do nothing with overlapping_requests off and bearer tokens on', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new AppStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+
+        openLoginPage();
+
+        expect(warnings($log))->toHaveCount(1)
+            ->and(warnings($log)[0])->toContain(AppStartSession::class)->toContain('bearer session tokens do nothing')->not->toContain('undoing');
     });
 
     it('is told about in the log when a session it started is put in the container as it is', function () {

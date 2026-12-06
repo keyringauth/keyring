@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
@@ -301,4 +304,32 @@ it('skips a guard that can\'t be built when looking for "remember me" cookies', 
     expect(app(BearerTokens::class)->cookies(app('session')->driver()))->toContain(Auth::guard()->getRecallerName());
 
     bearer(bearerSignIn())->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
+});
+
+it('works with overlapping_requests off', function () {
+    config(['keyring.sessions.overlapping_requests' => false]);
+    app()->forgetInstance(StartSession::class);
+
+    $guest = tokenFrom(bearer()->getJson('/login'));
+    bearer($guest)->getJson('/login')->assertOk()->assertHeaderMissing(BearerTokens::HEADER);
+    $token = tokenFrom(bearer($guest)->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk());
+
+    bearer($token)->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
+    bearer($guest)->getJson('/home')->assertUnauthorized();
+});
+
+it('takes the session lock on the token\'s session', function () {
+    Route::middleware(['web'])->post('/blocking', fn () => ['ran' => true])->block(10, 1);
+    $token = bearerSignIn();
+    $lock = Cache::store(config('session.block_store'))->lock('session:'.app(BearerTokens::class)->sessionId($token), 10);
+
+    expect($lock->get())->toBeTrue();
+
+    // Another request holds the session, so this one waits, then gives up.
+    $this->withoutExceptionHandling();
+    expect(fn () => bearer($token)->postJson('/blocking'))->toThrow(LockTimeoutException::class);
+
+    $this->withExceptionHandling();
+    $lock->release();
+    bearer($token)->postJson('/blocking')->assertOk()->assertJson(['ran' => true]);
 });

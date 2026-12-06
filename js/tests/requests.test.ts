@@ -39,7 +39,7 @@ beforeEach(() => {
 
 // The settings are one object for the whole process, like the routes.
 afterEach(() => {
-  configureRequests({ baseUrl: null, credentials: undefined, csrfCookie: null, fetch: undefined, bearerToken: null })
+  configureRequests({ baseUrl: null, credentials: undefined, csrfCookie: null, fetch: undefined, tokenOrigins: null, bearerToken: null })
   configureRoutes({ prefix: '' })
   restore()
 })
@@ -451,6 +451,56 @@ describe('a bearer token', () => {
     answer = () => from('https://api.example.net/login')
     await json('GET', '/login')
     expect(kept.token).toBe('planted')
+  })
+
+  test('keeps a token from an internal url a fetch of the app\'s own sends to only once its origin is named', async () => {
+    const { kept, store: bearerToken } = store('held')
+    const from = (url: string, redirected = false, token = 'issued') => {
+      const response = new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': token } })
+      Object.defineProperty(response, 'url', { value: url })
+      Object.defineProperty(response, 'redirected', { value: redirected })
+
+      return response
+    }
+    // As the docs' server rendering suggests: the baseUrl's requests go to
+    // an internal URL.
+    configureRequests({
+      baseUrl: 'https://api.example.net',
+      bearerToken,
+      fetch: (url, init) => record(url.replace('https://api.example.net', 'http://laravel.internal:8000'), init),
+    })
+    answer = (url) => from(url)
+
+    await json('GET', '/login')
+    expect(requests[0].url).toBe('http://laravel.internal:8000/login')
+    expect(kept.token).toBe('held')
+
+    configureRequests({ tokenOrigins: ['http://laravel.internal:8000/'] })
+    await json('GET', '/login')
+    expect(requests[1].headers.Authorization).toBe('Bearer held')
+    expect(kept.token).toBe('issued')
+
+    // A redirect from there to elsewhere still hands over nothing.
+    answer = () => from('https://elsewhere.example/landing', true)
+    await json('GET', '/login')
+    expect(kept.stored).toEqual(['issued'])
+
+    // The origin alone: the token still goes nowhere new.
+    await json('POST', 'http://laravel.internal:8000/hook')
+    expect(requests[3].headers.Authorization).toBeUndefined()
+
+    configureRequests({ tokenOrigins: null })
+    answer = (url) => from(url, false, 'later')
+    await json('GET', '/login')
+    expect(kept.token).toBe('issued')
+  })
+
+  test('takes only http or https origins as tokenOrigins', () => {
+    for (const value of ['laravel.internal:8000', 'ftp://laravel.internal', 'http://laravel.internal/api', 'http://user:secret@laravel.internal', 'http://laravel.internal?x=1', 'http://laravel.internal#here', '/api', 42 as unknown as string]) {
+      expect(() => configureRequests({ tokenOrigins: [value] })).toThrow(TypeError)
+    }
+
+    expect(() => configureRequests({ tokenOrigins: ['https://LARAVEL.internal:443', 'http://127.0.0.1:8001'] })).not.toThrow()
   })
 
   test('goes back to cookies with null', async () => {

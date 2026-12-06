@@ -756,7 +756,7 @@ Two things aren't covered. A request that reads the session after your code dest
 
 On Laravel's `cookie` session driver the session lives in the browser, so a browser can send back an older copy of it. [Known Limitations](security.md#other-limits) covers what that allows.
 
-To turn all of this off, set `sessions.overlapping_requests` to `false`. Keyring then remembers nothing, and an overlapping sign-in, step-up or sign-out can undo, as in any Laravel app:
+To turn all of this off, set `sessions.overlapping_requests` to `false`. Keyring then remembers nothing, and an overlapping sign-in, step-up or sign-out can undo, as in any Laravel app. With [bearer tokens](headless.md#bearer-tokens) on, Keyring's `StartSession`, or yours with the trait, still starts the session to read the token, but saves every session as Laravel's does:
 
 ```php
 // config/keyring.php

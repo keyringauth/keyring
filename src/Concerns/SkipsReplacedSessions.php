@@ -42,6 +42,9 @@ use Symfony\Component\HttpFoundation\Response;
  * token instead of the cookie, everything else as above, and gets its new
  * token in a header rather than cookies.
  *
+ * With "overlapping_requests" off, it saves every session as Laravel's
+ * does, and only the bearer tokens are its own.
+ *
  * @mixin StartSession
  */
 trait SkipsReplacedSessions
@@ -55,7 +58,11 @@ trait SkipsReplacedSessions
      */
     public function handle($request, Closure $next)
     {
-        $request->attributes->set(ReplacedSessions::STARTED, Date::now()->getTimestamp());
+        // Only with "overlapping_requests" on: without it the session is
+        // saved as Laravel's saves it, whatever replaced it.
+        if (config('keyring.sessions.overlapping_requests')) {
+            $request->attributes->set(ReplacedSessions::STARTED, Date::now()->getTimestamp());
+        }
 
         $bearer = app(BearerTokens::class);
 
@@ -90,19 +97,25 @@ trait SkipsReplacedSessions
         // An ID Laravel refused, and gave a new one in its place, is no one's.
         $sent = $request->cookies->get($session->getName());
         $sent = is_string($sent) && $sent === $session->getId() ? $sent : null;
-        $found = $sent === null ? null : $this->replaced()->find($sent);
 
-        $request->attributes->set(ReplacedSessions::SENT, $sent);
-        $request->attributes->set(ReplacedSessions::SIGNED_IN, $this->replaced()->signedIn($session));
+        // With "overlapping_requests" off, as Laravel's, but for bearer
+        // tokens: nothing looked up, noted or remembered.
+        if (config('keyring.sessions.overlapping_requests')) {
+            $found = $sent === null ? null : $this->replaced()->find($sent);
 
-        if ($found !== null) {
-            $this->startReplaced($request, $session, $found);
+            $request->attributes->set(ReplacedSessions::SENT, $sent);
+            $request->attributes->set(ReplacedSessions::SIGNED_IN, $this->replaced()->signedIn($session));
+
+            if ($found !== null) {
+                $this->startReplaced($request, $session, $found);
+            }
         }
 
         // A bearer request proved the session with its token, and a browser
         // can't add the header to another site's request without asking
         // first (CORS), so it passes Laravel's CSRF check.
         if (BearerTokens::carries($request)) {
+            $request->attributes->set(BearerTokens::SENT, $sent);
             $request->headers->set('X-CSRF-TOKEN', $session->token());
         }
 
@@ -138,7 +151,7 @@ trait SkipsReplacedSessions
      */
     protected function saveSession($request)
     {
-        if ($this->shouldSave($request)) {
+        if (! config('keyring.sessions.overlapping_requests') || $this->shouldSave($request)) {
             parent::saveSession($request);
 
             return;

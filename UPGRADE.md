@@ -8,7 +8,11 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### A New Impersonation Refusal
 
-`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it, as does one over the Rust crate's `ImpersonationRefusal`. Nothing else changes unless you turn on `Features::bearerTokens()`, though `Features::all()` now includes it.
+`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it. The Rust crate's `ImpersonationRefusal` gains `Bearer` too, but it's `#[non_exhaustive]`, so a `match` over it already has a wildcard arm and needs nothing. Nothing else changes unless you turn on `Features::bearerTokens()`, though `Features::all()` now includes it.
+
+### A New Field in the Rust Crate's Features
+
+The Rust crate's `Features` has a new field, `bearer_tokens`. Code of yours that builds `Features` as a struct literal needs it, or `..Default::default()` at the end. Setting fields one at a time, as in `keyring.features.registration = true`, needs nothing.
 
 ## From 0.5 to 0.6
 
