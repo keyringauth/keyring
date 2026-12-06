@@ -22,8 +22,8 @@ Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` of
 
 `sso::link_new_account()` and `LinkNewAccount` now also refuse a user who isn't new. That's a user with:
 
-- a session record or a device, ended or not;
-- a password stored on their row, even if the user you pass has none.
+- a session record or a device;
+- a password stored on their row, even if the user you pass has none, or the app turns it off now.
 
 If you only pass a user you just created, nothing changes. If you pass one you looked up, such as one found by email, stop: link it from the user's settings instead.
 

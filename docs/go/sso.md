@@ -231,12 +231,14 @@ func signedUpWithGoogle(r *web.Request) *web.Response {
 
 `k.LinkNewAccount(ctx, &user, identity)` links the provider's account to a user you just created with it, and returns the link's ID. It stores the row as the PHP example does, under the issuer and subject, so Keyring's own button signs them in. It dispatches no `AuthenticatorAdded`. Under the lock on the user, it refuses:
 
-- a user with a password, read from their stored row;
+- a user with a password stored on their row, even one `AllowPasswordsWhen` turns off now;
 - a user with any stored authenticator;
 - a user with a session record or a device, ended or not;
 - an account at the provider someone already linked.
 
-The emailed code every user has while `Factors.EmailCodes` is `EmailCodesAsSignIn()` doesn't count. Nobody adds it, so signing up works the same with email sign-in on.
+The emailed code every user has while `Factors.EmailCodes` is `EmailCodesAsSignIn()` doesn't count. Nobody adds it, so signing up works the same with email sign-in on. A stored `email-code` row is set aside while codes sign in, so it doesn't count either.
+
+A session record counts under any `connection:table` for the users' table, as the PHP package may write another connection's name.
 
 > [!WARNING]
 > Pass only a user you just created, never one you looked up, such as one found by email. `LinkNewAccount` skips the password and the freeze that adding a sign-in method asks of an existing account. Your check that the address isn't taken is what protects existing accounts. The session and device check is only a backstop: Keyring prunes both in time, so a user who hasn't signed in for a while may have neither.
