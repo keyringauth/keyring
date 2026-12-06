@@ -49,6 +49,49 @@ macro_rules! integer_id {
 
 integer_id!(i32, i64, u32, u64);
 
+type Found<U> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = laravel::Result<Option<U>>> + Send>>;
+
+/// Finds the users of one provider by ID, set as the provider is added, so
+/// a function that takes only the user can read it again as it's stored.
+pub(crate) struct Find<U: laravel::auth::Authenticatable>(
+    std::sync::Arc<dyn Fn(U::Id) -> Found<U> + Send + Sync>,
+);
+
+impl<U: laravel::auth::Authenticatable> Find<U> {
+    pub(crate) fn of<P>() -> Self
+    where
+        P: laravel::auth::UserProvider<User = U>,
+    {
+        Self(std::sync::Arc::new(|id: U::Id| {
+            Box::pin(async move {
+                let users = laravel::container::resolve::<P>().await?;
+
+                users.find(&id).await
+            })
+        }))
+    }
+}
+
+/// The user as it's stored now, through the provider Keyring was added
+/// with. `None` for one the provider doesn't find. `what` names the caller
+/// for the error when Keyring's service provider wasn't added.
+pub(crate) async fn stored<U>(user: &U, what: &str) -> laravel::Result<Option<U>>
+where
+    U: laravel::auth::Authenticatable,
+{
+    let find = laravel::config()
+        .get::<Find<U>>()
+        .map(|find| std::sync::Arc::clone(&find.0))
+        .ok_or_else(|| {
+            laravel::Error::msg(format!(
+                "{what} needs KeyringServiceProvider added for this user type"
+            ))
+        })?;
+
+    find(user.auth_id()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

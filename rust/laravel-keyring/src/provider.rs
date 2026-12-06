@@ -462,6 +462,8 @@ where
         // How the app's own code takes a password away, which saves through
         // the provider.
         config.set(crate::passwords::ForceRemove::<P::User>::of::<P>());
+        // How a function that takes only the user finds it again as stored.
+        config.set(crate::user::Find::<P::User>::of::<P>());
     }
 
     // A setting that can't work stops the application at startup, as the PHP

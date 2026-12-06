@@ -420,6 +420,187 @@ async fn signs_up_and_in_again(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// While codes sign in, the emailed code doesn't count, but everything
+/// else does: a password, read as it's stored now, and having signed in
+/// before, with nothing else stored.
+#[laravel::test(app = emailed_codes_beside_a_password)]
+async fn a_user_who_isnt_new_is_still_refused_beside_a_password(
+    app: Application,
+) -> laravel::Result<()> {
+    refuses_whoever_isnt_new().await?;
+
+    // Loaded before a password was saved: the stored one counts.
+    let id = support::user_without_password("loaded@example.test").await?;
+    let loaded = Users.find(&id).await?.expect("the user");
+    let hash = laravel::hash::make(PASSWORD).await?;
+    let hash = hash.as_str();
+    db::query!("UPDATE users SET password = {hash} WHERE id = {id}")
+        .update()
+        .await?;
+    assert_refused(&loaded, "loaded").await;
+
+    // Signed in with a password, which then went: the session's record
+    // stays.
+    let id = user("signed-in@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/sign-in-as", json!({ "user": id }))
+        .await
+        .assert_ok();
+    db::query!("UPDATE users SET password = NULL WHERE id = {id}")
+        .update()
+        .await?;
+    let signed_in = Users.find(&id).await?.expect("the user");
+    assert_refused(&signed_in, "signed-in").await;
+
+    assert_eq!(links().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = without_passwords)]
+async fn a_user_who_isnt_new_is_still_refused_without_passwords(
+    _app: Application,
+) -> laravel::Result<()> {
+    refuses_whoever_isnt_new().await?;
+    assert_eq!(links().await?, 0);
+
+    Ok(())
+}
+
+/// An emailed code saved while codes were a step after the password is
+/// left aside while they sign in, so it doesn't stop the link.
+#[laravel::test(app = without_passwords)]
+async fn a_stored_emailed_code_doesnt_stop_the_link(_app: Application) -> laravel::Result<()> {
+    let id = support::user_without_password("taylor@example.test").await?;
+    let (row, now, meta) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+        json!({}),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, meta,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'email-code', 'Email', NULL, {meta}, {now}, {now},
+            {now})"
+    )
+    .insert()
+    .await?;
+    let user = Users.find(&id).await?.expect("the user");
+    let request = AuthorizationRequest {
+        provider: "acme".into(),
+        purpose: "sign-up".into(),
+        redirect_uri: String::new(),
+        state: String::new(),
+        nonce: String::new(),
+        code_verifier: String::new(),
+        expires_at: 0,
+        data: Map::new(),
+        max_age: None,
+        created_at: 0,
+        login_hint: None,
+    };
+
+    sso::link_new_account(&user, &Identity::new(&request, "acme", ISSUER, "taylor")).await?;
+    assert_eq!(links().await?, 1);
+
+    Ok(())
+}
+
+/// A stored authenticator app or passkey, a session record (ended or not)
+/// or a device: each is refused.
+async fn refuses_whoever_isnt_new() -> laravel::Result<()> {
+    let id = support::user_without_password("totp@example.test").await?;
+    totp(id, MORPH_CLASS).await?;
+    assert_refused(&Users.find(&id).await?.expect("the user"), "totp").await;
+
+    let id = support::user_without_password("passkey@example.test").await?;
+    let (row, now, meta) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+        json!({}),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, meta, credential_id,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'passkey', 'Passkey', 'encrypted', {meta}, {row}, {now},
+            {now}, {now})"
+    )
+    .insert()
+    .await?;
+    assert_refused(&Users.find(&id).await?.expect("the user"), "passkey").await;
+
+    let id = support::user_without_password("session@example.test").await?;
+    let (record, user_id, user_type) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        id.to_string(),
+        support::session_user_type(),
+    );
+    let at = laravel::now().timestamp().as_second();
+    db::query!(
+        "INSERT INTO keyring_sessions (id, user_id, user_type, guard, authenticated_at,
+            last_activity_at, expires_at, revoked_at)
+        VALUES ({record}, {user_id}, {user_type}, 'web', {at}, {at}, {at}, {at})"
+    )
+    .insert()
+    .await?;
+    assert_refused(&Users.find(&id).await?.expect("the user"), "session").await;
+
+    let id = support::user_without_password("device@example.test").await?;
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    db::query!(
+        "INSERT INTO keyring_devices
+            (id, authenticatable_type, authenticatable_id, token_hash, last_seen_at, created_at,
+                updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, {row}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    assert_refused(&Users.find(&id).await?.expect("the user"), "device").await;
+
+    Ok(())
+}
+
+/// Linking the provider's account as `subject` to the user is refused as a
+/// user who isn't new.
+async fn assert_refused(user: &User, subject: &str) {
+    let request = AuthorizationRequest {
+        provider: "acme".into(),
+        purpose: "sign-up".into(),
+        redirect_uri: String::new(),
+        state: String::new(),
+        nonce: String::new(),
+        code_verifier: String::new(),
+        expires_at: 0,
+        data: Map::new(),
+        max_age: None,
+        created_at: 0,
+        login_hint: None,
+    };
+    let identity = Identity::new(&request, "acme", ISSUER, subject);
+
+    let refused = sso::link_new_account(user, &identity).await;
+
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("no sign-in method")),
+        "linking {subject} answered {refused:?}"
+    );
+}
+
+/// How many links there are.
+async fn links() -> laravel::Result<i64> {
+    Ok(
+        db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+            .scalar()
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
 fn second_factor() -> Application {
     app_with(
         |_| {},

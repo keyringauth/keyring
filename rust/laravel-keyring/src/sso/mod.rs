@@ -51,6 +51,7 @@ mod token;
 
 use std::fmt;
 
+use laravel::db;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -569,21 +570,35 @@ pub async fn linked(identity: &Identity) -> laravel::Result<Option<String>> {
 }
 
 /// Link the account at the provider an [`Identity`] names to a user the
-/// application has just created with it, as the PHP package's sign-up
-/// example creates the authenticator: a confirmed single sign-on link,
-/// named after the provider and the address, stored under
-/// [`credential_id`] with the provider, issuer, subject and address in its
-/// `meta`, so Keyring's own button signs the same user in and a password
-/// reset unlinks it. `AuthenticatorAdded` is dispatched, and logged, as for
-/// any new sign-in method. Returns the authenticator's ID.
+/// application has just created with it. It stores a confirmed single
+/// sign-on link, as the PHP package's sign-up example creates the
+/// authenticator. The link is named after the provider and the address. It's
+/// stored under [`credential_id`], with the provider, issuer, subject and
+/// address in its `meta`. So Keyring's own button signs the same user in,
+/// and a password reset unlinks it. `AuthenticatorAdded` is dispatched, and
+/// logged, as for any new sign-in method. Returns the authenticator's ID.
 ///
-/// It skips what adding a sign-in method asks of an account that has one
-/// (the password, the freeze), so it only links to an account with no
-/// sign-in method at all, password included: anyone else links from their
-/// settings, with `POST /user/authenticators/sso`. The emailed code every
-/// user signs in with while emailed codes sign in
-/// (`EmailCodes::as_sign_in()`) doesn't count, as nobody adds it. An
-/// account at the provider someone already linked is refused too.
+/// Pass only a user you just created, never one you looked up. It skips
+/// what adding a sign-in method asks of an existing account: the password,
+/// and the freeze. What protects existing accounts is your check that the
+/// address isn't taken, before you create the user. Under the lock on the
+/// user, it refuses:
+///
+/// - a user with a password, read from their stored row;
+/// - a user with any stored authenticator;
+/// - a user with a session record or a device, ended or not;
+/// - an account at the provider someone already linked.
+///
+/// The session and device check is only a backstop. Both are pruned in
+/// time, so a user who hasn't signed in for a while may have neither. The
+/// emailed code every user has while codes sign in
+/// (`EmailCodes::as_sign_in()`) doesn't count, as nobody adds it.
+///
+/// # Errors
+///
+/// Fails for a user it refuses, or one the user provider doesn't find. Fails
+/// too when Keyring's service provider wasn't added for the user type, or
+/// the database can't be read or written.
 pub async fn link_new_account<U>(user: &U, identity: &Identity) -> laravel::Result<String>
 where
     U: laravel::auth::Authenticatable,
@@ -591,29 +606,43 @@ where
 {
     let config = laravel::config();
     let config = config.section::<KeyringConfig>();
+    let account = crate::account::Account::of(user, config)?;
 
-    // The emailed code every user signs in with while codes sign in isn't
-    // one they added, and a new account always has it.
-    let held = crate::changes::load(user, config).await?;
+    let check = || async {
+        // The user as stored now: a password set since the caller loaded
+        // them counts.
+        let Some(stored) = crate::user::stored(user, "link_new_account()").await? else {
+            return Err(laravel::Error::msg(
+                "Keyring found no such user to link a provider's account to.",
+            ));
+        };
+        // The emailed code every user signs in with while codes sign in
+        // isn't one they added, and a new account always has it.
+        let held = crate::changes::load(&stored, config).await?;
+        let holds_any = held.iter().any(|authenticator| {
+            !(authenticator.is_virtual() && authenticator.factor == crate::login::Factor::EmailCode)
+        });
 
-    if held.iter().any(|authenticator| {
-        !(authenticator.is_virtual() && authenticator.factor == crate::login::Factor::EmailCode)
-    }) {
-        return Err(laravel::Error::msg(
-            "Keyring only links a provider's account to a user with no sign-in method yet. \
-             Link it from the user's settings instead.",
-        ));
-    }
+        // A user who signed in before isn't new, whatever they hold.
+        if holds_any || signed_in_before(&account).await? {
+            return Err(laravel::Error::msg(
+                "Keyring only links a provider's account to a user with no sign-in method yet. \
+                 Link it from the user's settings instead.",
+            ));
+        }
 
-    if flow::taken(identity).await? {
-        return Err(laravel::Error::msg(format!(
-            "That account at [{}] is linked already.",
-            identity.provider
-        )));
-    }
+        if flow::taken(identity).await? {
+            return Err(laravel::Error::msg(format!(
+                "That account at [{}] is linked already.",
+                identity.provider
+            )));
+        }
+
+        Ok(())
+    };
 
     let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
-    let added = crate::changes::add(
+    let added = crate::changes::add_checked(
         user,
         flow::adding(identity, &label_of(config, &identity.provider)),
         None,
@@ -621,6 +650,7 @@ where
         true,
         config,
         &encrypter,
+        check,
     )
     .await;
 
@@ -633,6 +663,34 @@ where
             "The user's sign-in methods are frozen, so nothing can be linked now.",
         )),
     }
+}
+
+/// Whether the account has a session record or a device, ended or not. A
+/// new account has neither. Both are pruned in time, so a user who hasn't
+/// signed in for a while may have neither too.
+async fn signed_in_before(account: &crate::account::Account) -> laravel::Result<bool> {
+    let (kind, user) = (account.session_kind.clone(), account.session_user_id());
+    let sessions = db::query!(
+        "SELECT COUNT(*) FROM keyring_sessions WHERE user_type = {kind} AND user_id = {user}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+
+    if sessions > 0 {
+        return Ok(true);
+    }
+
+    let (kind, id) = (account.kind.clone(), account.id);
+    let devices = db::query!(
+        "SELECT COUNT(*) FROM keyring_devices
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+
+    Ok(devices > 0)
 }
 
 /// The query string, as the provider sent it: the last of a name given
