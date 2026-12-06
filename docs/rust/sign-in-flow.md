@@ -81,7 +81,7 @@ A passkey signs in without a username, in two requests, as in the PHP package. `
 
 ## Signing In by Email
 
-With [`EmailCodes::as_sign_in()`](factors.md#signing-in-with-email-alone), a user signs in with a code emailed to their address, in two requests, as in the PHP package. Both routes are guest routes that take the session lock, and answer `404` until email sign-in is on.
+With [`EmailCodes::as_sign_in()`](factors.md#signing-in-with-an-emailed-code), a user signs in with a code emailed to their address, in two requests, as in the PHP package. Both routes are guest routes that take the session lock, and answer `404` until email sign-in is on.
 
 ### Asking for a Code
 
@@ -388,7 +388,7 @@ The paths are the PHP package's. Laravel for Rust's routes have no names.
 | `POST` | `/login` | Sign in with a password. |
 | `GET` | `/login/passkey/options`, `/login/{factor}/options` | Options for a sign in without a username. |
 | `POST` | `/login/passkey`, `/login/{factor}` | Sign in with another primary factor. |
-| `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-email-alone). |
+| `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-an-emailed-code). |
 | `POST` | `/login/email-code` | Signs in with the emailed code. Only with `as_sign_in()`. |
 | `GET` | `/auth/{provider}/redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back. |
