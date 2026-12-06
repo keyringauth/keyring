@@ -12,7 +12,7 @@ The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel fo
 ```toml
 [dependencies]
 laravel-rust = "=0.2.0"
-laravel-keyring = { version = "0.2", features = ["inertia", "postgres"] }
+laravel-keyring = { version = "0.6", features = ["inertia", "postgres"] }
 ```
 
 Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
@@ -149,6 +149,8 @@ KEYRING_TEST_DATABASE_URL=mysql://root:password@127.0.0.1/keyring_rust_test carg
 
 The crate is published to crates.io by [`.github/workflows/rust-release.yml`](../../.github/workflows/rust-release.yml) when a tag `rust/laravel-keyring/vX.Y.Z` is pushed, through crates.io's Trusted Publishing, so no token is stored in the repository. The tag has to name the version in `Cargo.toml`, or the workflow stops before publishing.
 
+The crate shares its version with the PHP package, the browser package and the Go module, and is released with them (see [Versions and Releases](../../README.md#versions-and-releases)).
+
 1. Set `version` in `rust/laravel-keyring/Cargo.toml`, add the release to `CHANGELOG.md`, and merge to `main`.
 2. Check the package builds on its own. It needs a driver, as docs.rs builds it with `sqlite`:
 
@@ -159,7 +161,7 @@ The crate is published to crates.io by [`.github/workflows/rust-release.yml`](..
 3. Tag the merge commit and push the tag:
 
    ```bash
-   git tag rust/laravel-keyring/v0.2.1 && git push origin rust/laravel-keyring/v0.2.1
+   git tag rust/laravel-keyring/v0.6.0 && git push origin rust/laravel-keyring/v0.6.0
    ```
 
 Trusted Publishing is set up on the crate's settings page on crates.io (Settings, then Trusted Publishing), naming this repository, `rust-release.yml` and the environment `crates-io`, which the publish job runs in. Create that environment in the repository's settings and have it allow only tags matching `rust/laravel-keyring/v*`. crates.io only offers that once the crate exists, so its first version is published by hand with an API token, and every release after it from the tag.

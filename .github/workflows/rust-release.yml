@@ -1,7 +1,7 @@
 name: rust release
 
 # Publishes laravel-keyring to crates.io when its tag is pushed, such as
-# rust/laravel-keyring/v0.2.0. The tag has to name the version in
+# rust/laravel-keyring/v0.6.0. The tag has to name the version in
 # rust/laravel-keyring/Cargo.toml.
 on:
   push:

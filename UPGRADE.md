@@ -4,7 +4,17 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
-## Unreleased
+## From 0.5 to 0.6
+
+### One Version for Every Package
+
+From 0.6.0, the PHP package, `@keyringjs/keyring`, the `laravel-keyring` crate and the `keyringauth.com/go` module share one version number and are released together. The ports jump to it, so change the version you depend on:
+
+- Rust: `laravel-keyring = { version = "0.6", features = [...] }` in `Cargo.toml`. `"0.2"` doesn't take 0.6.0.
+- JavaScript: `"@keyringjs/keyring": "^0.6.0"` in `package.json`, or `0.6.0` if you pin it exactly. `^0.2.0` doesn't take 0.6.0.
+- Go: `go get keyringauth.com/go@v0.6.0`.
+
+Composer's `^0.5` doesn't take 0.6.0 either, as with any minor release before 1.0, so require `keyring/keyring:^0.6`. See [Versions and Releases](README.md#versions-and-releases).
 
 ### A Reason in Refusals
 
