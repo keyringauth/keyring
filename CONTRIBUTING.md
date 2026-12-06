@@ -60,6 +60,28 @@ The guides in `docs/` are for someone building an app with Keyring. Write them t
 - **Page shape.** An `#` title, a contents list of every `##` and `###` heading, then `## Introduction`: a few sentences on what the feature does and when you'd use it. Task sections follow in the order someone would need them. Reference tables (options, events, statuses) go after the tasks. Inner workings, if a page needs them at all, go in a short `## How It Works` at the end.
 - **Code first.** Open a section with a sentence or two on what you can do, show the code, then add a sentence or two on options. Don't explain a sample line by line.
 - **Short and plain.** Talk to the reader as "you", and call their app "your app". One idea per paragraph, said once. Use everyday words and say what actually happens. Leave out detail a developer can't act on. If a qualifier matters, keep it rather than overstate.
+- **One thing per sentence.** Aim for under 25 words, and split anything over 35. Don't hang extra clauses off the end (", its error saying why", ", as the PHP package does", ", which..."). Start a new sentence instead.
+- **Conditions as a list.** When what happens depends on two or more settings, list them rather than chaining them with commas and "and".
+- **What, then why.** Say what happens first and the reason second, in its own sentence. Lead a section with what the reader is trying to do, not with how Keyring works inside.
+- **Name things before using them.** The first time a page uses a Keyring term (a pending attempt, a timebox, an assurance level), say what it is in plain words or link to where it's explained.
+- **Port pages stand on their own.** A Go or Rust page says what that port does. Don't narrate the PHP package in passing. Real differences go in the port's `differences.md`, or in one `> [!NOTE]` where they matter.
+- **Read it aloud.** If a sentence runs out of breath, or needs reading twice, rewrite it.
+
+For example, this is too much for one sentence:
+
+> Registration then needs email sign-in, or a new account would have no way in: with `Factors.Password` off, `Features.Registration` on and emailed codes not signing in, every `POST /register` fails with a `500` before anything is saved, its error saying why, as the PHP package throws its `EmailSignInRequired`.
+
+Say it like this instead:
+
+> A new account has no password, so it signs in with an emailed code. Registration needs email sign-in turned on:
+>
+> ```go
+> cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
+> ```
+>
+> Without it, every `POST /register` answers `500` and nothing is saved. The error says what to turn on.
+
+`bin/docs-prose` lists the sentences in `docs/` that run over 35 words, so you can check a page before opening a pull request.
 - **Callouts** are `> [!NOTE]` and `> [!WARNING]`, and only for the few things that will bite someone. Keep the lead-in and any code outside the callout.
 - **Words.** "Sign in" and "sign out" as verbs, "sign-in" as a noun or before one ("a sign-in", "a sign-in method"). "Second factor" for the factor, "two-factor" before a noun. Headings in Title Case.
 - **Code blocks** are tagged `php`, `bash`, `blade`, `ts`, `tsx`, `vue`, `json`, `rust`, `toml` or `go`, and run as written against the current API and default config. Rust samples assume the reader's own provider and handlers (`Users`, `delete_account` and so on), and Go samples the reader's own `models.User` and handlers. Some pages' examples run in tests (`DocsExamplesTest`, `SsoProviderDocsTest` and others), so update the test with the sample.

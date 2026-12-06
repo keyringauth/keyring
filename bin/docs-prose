@@ -1,0 +1,150 @@
+#!/usr/bin/env php
+<?php
+
+// Lists the sentences in the docs that run over a word limit, so a page can
+// be checked before it's published. Code blocks, inline code, tables,
+// headings and link targets are left out of the count. Run from the
+// repository root:
+//
+//     bin/docs-prose                  every page in docs/, over 35 words
+//     bin/docs-prose docs/go/sso.md   only the pages named
+//     bin/docs-prose --max=30         a different limit
+//     bin/docs-prose --summary        one line per page, longest first
+//
+// It exits 1 when it finds any.
+
+$max = 35;
+$summary = false;
+$paths = [];
+
+foreach (array_slice($argv, 1) as $arg) {
+    if (str_starts_with($arg, '--max=')) {
+        $max = (int) substr($arg, 6);
+    } elseif ($arg === '--summary') {
+        $summary = true;
+    } else {
+        $paths[] = $arg;
+    }
+}
+
+if ($paths === []) {
+    $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator('docs', FilesystemIterator::SKIP_DOTS));
+
+    foreach ($iterator as $file) {
+        if ($file->getExtension() === 'md') {
+            $paths[] = $file->getPathname();
+        }
+    }
+
+    sort($paths);
+}
+
+$found = 0;
+$pages = [];
+
+foreach ($paths as $path) {
+    $long = longSentences((string) file_get_contents($path), $max);
+    $found += count($long);
+
+    if ($summary) {
+        $pages[$path] = count($long);
+
+        continue;
+    }
+
+    foreach ($long as [$line, $words, $sentence]) {
+        echo "{$path}:{$line} ({$words} words) {$sentence}\n\n";
+    }
+}
+
+if ($summary) {
+    arsort($pages);
+
+    foreach (array_filter($pages) as $path => $count) {
+        printf("%4d  %s\n", $count, $path);
+    }
+}
+
+fwrite(STDERR, "{$found} sentences over {$max} words\n");
+
+exit($found > 0 ? 1 : 0);
+
+/**
+ * @return list<array{int, int, string}>
+ */
+function longSentences(string $markdown, int $max): array
+{
+    $long = [];
+    $inCode = false;
+
+    foreach (paragraphs($markdown, $inCode) as [$line, $text]) {
+        foreach (preg_split('/(?<=[.!?:])\s+(?=[A-Z`*"(\[])/', $text) ?: [] as $sentence) {
+            $words = str_word_count(preg_replace('/`[^`]*`/', 'code', $sentence) ?? '');
+
+            if ($words > $max) {
+                $long[] = [$line, $words, trim($sentence)];
+            }
+        }
+    }
+
+    return $long;
+}
+
+/**
+ * Prose paragraphs and list items, each with the line it starts on, links
+ * reduced to their text.
+ *
+ * @return list<array{int, string}>
+ */
+function paragraphs(string $markdown, bool &$inCode): array
+{
+    $paragraphs = [];
+    $current = null;
+
+    foreach (explode("\n", $markdown) as $index => $line) {
+        $trimmed = trim($line);
+
+        if (str_starts_with($trimmed, '```')) {
+            $inCode = ! $inCode;
+            $current = endParagraph($paragraphs, $current);
+
+            continue;
+        }
+
+        if ($inCode || $trimmed === '' || str_starts_with($trimmed, '#') || str_starts_with($trimmed, '|') || str_starts_with($trimmed, '<')) {
+            $current = endParagraph($paragraphs, $current);
+
+            continue;
+        }
+
+        // A list item or callout line starts its own paragraph.
+        if (preg_match('/^(?:[-*]|\d+\.|>)\s*(?:\[![A-Z]+\]\s*)?(.*)$/', $trimmed, $match) === 1) {
+            $current = endParagraph($paragraphs, $current);
+            $trimmed = $match[1];
+
+            if ($trimmed === '') {
+                continue;
+            }
+        }
+
+        $text = preg_replace('/\[([^\]]*)\]\([^)]*\)/', '$1', $trimmed) ?? $trimmed;
+        $current = $current === null ? [$index + 1, $text] : [$current[0], $current[1].' '.$text];
+    }
+
+    endParagraph($paragraphs, $current);
+
+    return $paragraphs;
+}
+
+/**
+ * @param  list<array{int, string}>  $paragraphs
+ * @param  array{int, string}|null  $current
+ */
+function endParagraph(array &$paragraphs, ?array $current): null
+{
+    if ($current !== null) {
+        $paragraphs[] = $current;
+    }
+
+    return null;
+}
