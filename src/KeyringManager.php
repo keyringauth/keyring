@@ -34,6 +34,7 @@ use Keyring\Enums\Purpose;
 use Keyring\Exceptions\EmailVerificationRequired;
 use Keyring\Exceptions\ImpersonationRefused;
 use Keyring\Exceptions\MissingTrait;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\FactorRegistry;
 use Keyring\Factors\Password;
 use Keyring\Impersonation\Impersonation;
@@ -429,16 +430,18 @@ class KeyringManager
      * the account has no password, with a code emailed to the address
      * ($provesAddress, an email sign-in), which verifies it.
      *
-     * An unverified account with any password stored, one the app lets it
-     * have or not, never signs in by email, whether or not registration
-     * hides who has an account: whoever registered the address chose that
-     * password, and the owner signing in by email would leave it working.
+     * An unverified account with any other sign-in method stored never
+     * signs in by email, whether or not registration hides who has an
+     * account: a password, one the app lets it have or not, a linked
+     * identity provider, a passkey or any other authenticator. Whoever
+     * registered the address chose it, and the owner signing in by email
+     * would leave it working.
      */
     public function allowsSignIn(Authenticatable&Model $user, bool $provesAddress = false): bool
     {
         $unverified = $user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail();
 
-        if ($provesAddress && $unverified && filled($user->getAuthPassword())) {
+        if ($provesAddress && $unverified && $this->hasSignInMethodStored($user)) {
             return false;
         }
 
@@ -447,6 +450,17 @@ class KeyringManager
         }
 
         return $this->signInGate === null || ($this->signInGate)($user);
+    }
+
+    /**
+     * Whether the account has a way in stored besides the emailed code: a
+     * password, or any confirmed authenticator but an emailed code's own
+     * (left aside while codes sign in), of a factor registered or not.
+     */
+    protected function hasSignInMethodStored(Authenticatable&Model $user): bool
+    {
+        return filled($user->getAuthPassword())
+            || $this->authenticatorModel()::query()->ownedBy($user)->confirmed()->where('factor', '!=', EmailCode::KEY)->exists();
     }
 
     /**

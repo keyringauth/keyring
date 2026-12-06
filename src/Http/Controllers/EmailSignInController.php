@@ -18,6 +18,7 @@ use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Login\AttemptStore;
 use Keyring\Login\EmailSignIns;
+use Keyring\Login\OutOfGuesses;
 use Keyring\Pipeline\Context;
 use Keyring\Pipeline\Verifier;
 use Keyring\Support\Duration;
@@ -102,24 +103,43 @@ class EmailSignInController
         }
 
         // Out of guesses, with an account or without: only asking again,
-        // for a new sign in, goes on from here. The address, and its
-        // account, have a cap of their own across sign-ins and browsers.
-        if ($factor->guessesFor($pending['id']) >= $factor->maxGuesses()
-            || $this->throttle->guessingSignIn($factor->key(), $pending['address'], $this->signIns->user($pending), $factor->maxGuesses(), $request)) {
-            $this->signIns->forget();
-
-            return $this->startAgain($request, __('keyring::keyring.too_many_codes'), RefusalReason::TooManyCodes);
+        // for a new sign in, goes on from here.
+        if ($factor->guessesFor($pending['id']) >= $factor->maxGuesses()) {
+            return $this->outOfGuesses($request);
         }
 
-        app(AttemptStore::class)->forget(Purpose::Login);
+        // The address, and its account, have a cap of their own across
+        // sign-ins and browsers. Counted in the timebox the code is checked
+        // in: with an account it costs more (the account is looked up, its
+        // browsers checked, and its own count kept), and that mustn't show.
+        try {
+            return $this->verifier->respond(new Context($request, Purpose::Login, $factor), function () use ($factor, $pending, $request) {
+                if ($this->throttle->guessingSignIn($factor->key(), $pending['address'], $this->signIns->user($pending), $factor->maxGuesses(), $request)) {
+                    throw new OutOfGuesses;
+                }
 
-        return $this->verifier->respond(new Context($request, Purpose::Login, $factor));
+                app(AttemptStore::class)->forget(Purpose::Login);
+            });
+        } catch (OutOfGuesses) {
+            return $this->outOfGuesses($request);
+        }
+    }
+
+    /**
+     * Forget the sign in and send the browser back to ask again, as one
+     * that ran out of guesses.
+     */
+    protected function outOfGuesses(Request $request): Response
+    {
+        $this->signIns->forget();
+
+        return $this->startAgain($request, __('keyring::keyring.too_many_codes'), RefusalReason::TooManyCodes);
     }
 
     /**
      * Whether a code may be sent to this account to sign in: it belongs to
      * the guard, the app lets it sign in, and an unverified one has no
-     * password (KeyringManager::allowsSignIn()).
+     * other way in stored (KeyringManager::allowsSignIn()).
      */
     protected function maySignIn(Authenticatable&Model $user): bool
     {

@@ -19,6 +19,14 @@ func OnSweepingRecordForTest(cleanup func(func()), f func(ctx context.Context) e
 	cleanup(func() { sweepingRecord = previous })
 }
 
+// OnStartingTimeboxForTest runs f as each timebox starts, until the test
+// ends.
+func OnStartingTimeboxForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := startingTimebox
+	startingTimebox = f
+	cleanup(func() { startingTimebox = previous })
+}
+
 // WithoutMLDSAForTest has Keyring find ML-DSA unavailable, as in a build
 // against the FIPS 140-3 Go Cryptographic Module v1.0.0, until the test
 // ends.

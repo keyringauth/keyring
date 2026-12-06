@@ -1612,8 +1612,9 @@ pub struct Limits {
     /// `None` for no limit.
     pub forms: Option<u32>,
     /// The same from one IP address while signed out (registering, asking
-    /// for a reset link, resetting the password): the other half of the
-    /// `keyring` limiter, six a minute. `None` for no limit.
+    /// for a reset link or an emailed sign-in code, resetting the
+    /// password): the other half of the `keyring` limiter, six a minute.
+    /// `None` for no limit.
     pub guest_forms: Option<u32>,
     /// Opening an emailed link's page (the email verification link's, an
     /// email change's, a device report's and an emailed code's sign-in

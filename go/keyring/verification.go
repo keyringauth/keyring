@@ -18,6 +18,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/mail"
 	"go.laravel.com/urls"
@@ -160,9 +161,12 @@ func (k *Keyring[U]) AllowsSignIn(r *web.Request, user *U) bool {
 	return k.allowsSignIn(r, user)
 }
 
-// allowsSignIn is AllowsSignIn.
+// allowsSignIn is AllowsSignIn. Without proving the address it asks
+// nothing of the database, so it can't fail.
 func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
-	return k.allowsSignInBy(r, user, false)
+	allowed, _ := k.allowsSignInBy(r, user, false)
+
+	return allowed
 }
 
 // allowsSignInBy is AllowsSignIn for a sign in that does or doesn't prove
@@ -170,26 +174,45 @@ func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
 // provesAddress:): where registration hides who has an account, an
 // unverified account signs in from the browser that followed its link, or
 // with an emailed code that signs in, which proves the address and
-// verifies it. An unverified account with any password stored, one the
-// application lets it have or not, never signs in by email, whatever
-// registration does: whoever registered the address chose that password,
-// and the owner signing in by email would leave it working.
-func (k *Keyring[U]) allowsSignInBy(r *web.Request, user *U, provesAddress bool) bool {
+// verifies it. An unverified account with any way in stored, a password
+// (one the application lets it have or not) or any confirmed authenticator
+// (an identity provider linked, a passkey, an app, or the application's
+// own), never signs in by email, whatever registration does: whoever
+// registered the address set that way in, and the owner signing in by
+// email would leave it working. The emailed code's own rows count for
+// nothing, as they do while codes sign in.
+func (k *Keyring[U]) allowsSignInBy(r *web.Request, user *U, provesAddress bool) (bool, error) {
 	unverified := !k.addressVerified(user)
-	if provesAddress && unverified && passwordOf(user) != "" {
-		return false
+	if provesAddress && unverified {
+		if passwordOf(user) != "" {
+			return false, nil
+		}
+		ctx := context.Background()
+		if r != nil {
+			ctx = r
+		}
+		owner := accountOf(k.config, user)
+		stored, err := db.Table("keyring_authenticators").
+			Where("authenticatable_type", "=", owner.kind).
+			Where("authenticatable_id", "=", owner.id).
+			WhereNotNull("confirmed_at").
+			Where("factor", "!=", "email-code").
+			Exists(ctx)
+		if err != nil || stored {
+			return false, err
+		}
 	}
 	if k.config.hidesRegisteredAddresses() && unverified && !provesAddress && (r == nil || !r.HasSession() || !k.followedLinkFor(r, user)) {
-		return false
+		return false, nil
 	}
 	if k.signInGate == nil {
-		return true
+		return true, nil
 	}
 	if r == nil {
-		return k.signInGate(context.Background(), user)
+		return k.signInGate(context.Background(), user), nil
 	}
 
-	return k.signInGate(r, user)
+	return k.signInGate(r, user), nil
 }
 
 // followedLinkFor reports whether this browser followed the link sent to

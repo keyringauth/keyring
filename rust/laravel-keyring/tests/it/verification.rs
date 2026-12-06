@@ -900,6 +900,133 @@ async fn verifying_by_email_signs_out_whoever_was_signed_in(
     Ok(())
 }
 
+/// The ways in an account can have stored besides a password: a linked
+/// identity provider, a passkey and an authenticator app.
+const WAYS_IN: [&str; 3] = ["sso", "passkey", "totp"];
+
+/// Store a confirmed authenticator of `factor` for the member.
+async fn store_way_in(id: i64, factor: &str) -> laravel::Result<()> {
+    match factor {
+        "sso" => {
+            support::idp::link(id, &format!("subject-{id}")).await?;
+        }
+        "passkey" => {
+            support::passkey::VirtualPasskey::new().add_to(id).await?;
+        }
+        "totp" => {
+            support::totp(id, support::MORPH_CLASS).await?;
+        }
+        "email-code" => {
+            let (row, kind, now) = (
+                laravel::str::ulid().to_string().to_lowercase(),
+                support::MORPH_CLASS,
+                laravel::now(),
+            );
+            db::query!(
+                "INSERT INTO keyring_authenticators
+                    (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at,
+                        created_at, updated_at)
+                VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+            )
+            .insert()
+            .await?;
+        }
+        _ => unreachable!("no such way in"),
+    }
+
+    Ok(())
+}
+
+async fn verified_member(email: &str) -> laravel::Result<bool> {
+    Ok(Members
+        .find_for_login(email)
+        .await?
+        .expect("the member")
+        .has_verified_email())
+}
+
+// Whoever registered the address set that way in up, and would keep it once
+// the address's owner signed in by email.
+#[laravel::test(app = emailing_members)]
+async fn an_unverified_member_with_any_other_way_in_is_never_sent_a_sign_in_code(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+
+    for factor in WAYS_IN {
+        let email = format!("{factor}@example.test");
+        let id = support::user_without_password(&email).await?;
+        store_way_in(id, factor).await?;
+
+        Browser::new(&app, factor)
+            .post("/login/email-code/send", json!({ "email": email }))
+            .await
+            .assert_ok()
+            .assert_json_path("status", "code-sent");
+
+        assert!(
+            crate::email_sign_in::codes_to(&mail, &email, 1)
+                .await
+                .is_empty(),
+            "{factor}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn a_way_in_stored_after_the_code_was_sent_keeps_an_unverified_member_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+
+    for factor in WAYS_IN {
+        let email = format!("{factor}@example.test");
+        let id = support::user_without_password(&email).await?;
+        let mut browser = Browser::new(&app, factor);
+        browser
+            .post("/login/email-code/send", json!({ "email": email }))
+            .await
+            .assert_ok();
+        let code = crate::email_sign_in::codes_to(&mail, &email, 1)
+            .await
+            .pop()
+            .expect("a code");
+        store_way_in(id, factor).await?;
+
+        browser
+            .post("/login/email-code", json!({ "code": code }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+
+        assert!(!browser.signed_in().await, "{factor}");
+        assert!(!verified_member(&email).await?, "{factor}");
+    }
+
+    Ok(())
+}
+
+// Left from when emailed codes were a step: nothing signs in with it while
+// the codes sign in on their own.
+#[laravel::test(app = emailing_members)]
+async fn an_unverified_member_whose_only_row_is_an_emailed_code_signs_in_by_email(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = unverified_without_password().await?;
+    store_way_in(id, "email-code").await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    sign_in_by_email(&mut browser, &mail, 1).await?;
+
+    assert!(browser.signed_in().await);
+    assert!(verified().await?);
+
+    Ok(())
+}
+
 static RESET_LANDS: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// A reset action whose write lands only once the test lets it, after

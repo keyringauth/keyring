@@ -263,7 +263,7 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			// (EmailCodesAsSignIn): asking for one, and typing it. Ahead
 			// of /login/{factor}, which is a 404 for email-code.
 			if k.config.emailSignsIn() {
-				route.Post("/login/email-code/send", k.sendEmailSignInCode).Middleware(BlockSession{}).Name("keyring.login.email.send")
+				route.Post("/login/email-code/send", k.sendEmailSignInCode).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.login.email.send")
 				route.Post("/login/email-code", k.signInWithEmailCode).Middleware(BlockSession{}).Name("keyring.login.email")
 			}
 

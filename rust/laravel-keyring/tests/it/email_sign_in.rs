@@ -9,6 +9,7 @@ use laravel::Application;
 use laravel::db;
 use laravel::mail::{MailFake, Message};
 use laravel::testing::prelude::*;
+use laravel_keyring::Requirement;
 use laravel_keyring::config::EmailCodes;
 use serde_json::Value;
 
@@ -414,34 +415,177 @@ fn two_codes() -> Application {
     app
 }
 
-#[laravel::test(app = two_codes)]
-async fn the_guesses_at_an_address_are_capped_across_sign_ins(
-    app: Application,
-) -> laravel::Result<()> {
+/// Ten guesses at the address, all its two codes could take, across two
+/// sign ins, and a third sign in asked for once the codes' window is over
+/// but the guesses' isn't: the browser that asked it, which has made no
+/// guess yet.
+async fn out_of_guesses<'a>(app: &'a Application, address: &str) -> Browser<'a> {
     let wrong = json!({ "code": "12345678" });
-    let mut first = Browser::new(&app, "Browser 1");
-    ask(&mut first, NOBODY).await;
-    // Five wrong guesses, and a sixth turned away.
-    for _ in 0..6 {
-        first.post("/login/email-code", wrong.clone()).await;
+    let mut first = Browser::new(app, "Browser 1");
+    ask(&mut first, address).await;
+    // The guesses' window starts a while after the codes' did.
+    app.travel(std::time::Duration::from_secs(6 * 60));
+    for _ in 0..5 {
+        first
+            .post("/login/email-code", wrong.clone())
+            .await
+            .assert_json_path("reason", "invalid_credentials");
     }
+    first
+        .post("/login/email-code", wrong.clone())
+        .await
+        .assert_json_path("reason", "too_many_codes");
 
-    let mut second = Browser::new(&app, "Browser 2");
-    ask(&mut second, NOBODY).await;
-    for _ in 0..4 {
+    let mut second = Browser::new(app, "Browser 2");
+    ask(&mut second, address).await;
+    for _ in 0..5 {
         second
             .post("/login/email-code", wrong.clone())
             .await
             .assert_json_path("reason", "invalid_credentials");
     }
 
-    // Four wrong guesses at its own code, but the address has had more
-    // than ten.
-    second
-        .post("/login/email-code", wrong)
+    app.travel(std::time::Duration::from_secs(5 * 60));
+    let mut third = Browser::new(app, "Browser 3");
+    ask(&mut third, address).await;
+
+    third
+}
+
+#[laravel::test(app = two_codes)]
+async fn the_guesses_at_an_address_are_capped_across_sign_ins(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut third = out_of_guesses(&app, NOBODY).await;
+
+    // Its own sign in has had no guess, but the address has had ten.
+    third
+        .post("/login/email-code", json!({ "code": "12345678" }))
         .await
         .assert_unprocessable()
         .assert_json_path("reason", "too_many_codes");
+    // And that sign in is over.
+    third
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_json_path("reason", "expired");
+
+    Ok(())
+}
+
+const TIMEBOX: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Two codes in ten minutes, with refusals waiting out a timebox.
+fn two_codes_in_a_timebox() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_sign_in());
+        keyring.limits.codes = 2;
+        keyring.timebox = TIMEBOX;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+// Counting the guess at the address's account means finding it, which
+// takes longer when there is one, so running out takes the timebox like a
+// wrong code does.
+#[laravel::test(app = two_codes_in_a_timebox)]
+async fn running_out_of_guesses_at_an_address_takes_the_timebox_with_an_account_or_without(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    for address in [EMAIL, NOBODY] {
+        let mut third = out_of_guesses(&app, address).await;
+
+        let started = std::time::Instant::now();
+        third
+            .post("/login/email-code", json!({ "code": "12345678" }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "too_many_codes");
+        assert!(started.elapsed() >= TIMEBOX, "{address}");
+    }
+
+    Ok(())
+}
+
+// Per IP address, so the `429` is the same whether the address has an
+// account or not, and it comes before anything is looked up or sent.
+#[laravel::test(app = signing_in)]
+async fn asking_for_codes_is_limited_per_ip_address_with_an_account_or_without(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let addresses: Vec<String> = (0..8).map(|n| format!("{n}@example.test")).collect();
+    for address in addresses.iter().step_by(2) {
+        user(address).await?;
+    }
+
+    // Six a minute from one IP address (`limits.guest_forms`), whichever
+    // addresses they're for.
+    for address in &addresses[..6] {
+        ask(&mut Browser::new(&app, address), address).await;
+    }
+    for address in &addresses[6..] {
+        Browser::new(&app, address)
+            .post("/login/email-code/send", json!({ "email": address }))
+            .await
+            .assert_status(429);
+    }
+
+    assert_eq!(codes_to(&mail, &addresses[4], 1).await.len(), 1);
+    assert!(codes_to(&mail, &addresses[6], 1).await.is_empty());
+
+    Ok(())
+}
+
+/// Two factors for whoever has them (`factors(2).if_enrolled()`).
+fn two_factors_if_enrolled() -> Application {
+    let app = support::configure_with(
+        |keyring| {
+            keyring.email_codes = Some(EmailCodes::as_sign_in());
+        },
+        |provider| provider.policy(|_, _| Requirement::factors(2).if_enrolled()),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// The code stands in for a password, never for the authenticator app the
+// user has instead of one.
+#[laravel::test(app = two_factors_if_enrolled)]
+async fn an_email_sign_in_doesnt_stand_in_for_an_authenticator_app(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = support::user_without_password(EMAIL).await?;
+    support::totp(id, MORPH_CLASS).await?;
+    // Established.
+    app.travel(std::time::Duration::from_secs(30 * 24 * 60 * 60));
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    ask(&mut browser, EMAIL).await;
+    let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_status(202)
+        .assert_json_path("status", "challenge");
+    assert!(!browser.signed_in().await);
+
+    browser
+        .get("/login/challenge")
+        .await
+        .assert_json_path("props.factor", "totp");
+    browser
+        .post("/login/challenge/totp", json!({ "code": support::code(0) }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    assert!(browser.signed_in().await);
 
     Ok(())
 }

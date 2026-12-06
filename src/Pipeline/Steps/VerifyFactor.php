@@ -127,7 +127,7 @@ class VerifyFactor
     /**
      * Whether whoever the factor found can be signed in here. A code sent to
      * the address proves it, so it may sign in an account nobody verified
-     * yet, when that account has no password (KeyringManager::allowsSignIn()).
+     * yet, when that account has no other way in (KeyringManager::allowsSignIn()).
      */
     protected function maySignIn(mixed $user, bool $provesAddress = false): bool
     {

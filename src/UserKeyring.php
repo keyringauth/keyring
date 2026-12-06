@@ -257,7 +257,12 @@ class UserKeyring
             ->all());
         $provable = array_values($counted->all()->map($keyring->provableNow(...))->all());
 
-        return $requirement->isMetBy($provable) ? $requirement : $requirement->limitedTo($provable);
+        // An emailed code that signs in isn't a step: it stands in for the
+        // password, so it never makes the whole of a requirement reachable,
+        // which would ask for it beside the password. limitedTo() plans it.
+        $steps = array_values(array_filter($provable, fn (Verification $verification) => ! $verification->signsIn));
+
+        return $requirement->isMetBy($steps) ? $requirement : $requirement->limitedTo($provable);
     }
 
     /**

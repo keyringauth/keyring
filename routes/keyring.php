@@ -92,7 +92,7 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
     // ask for one, then type it. A 404 unless the factor signs in. Ahead of
     // /login/{factor}, which would take the second.
     Route::middleware(RequireEmailSignIn::class)->group(function () {
-        Route::post('/login/email-code/send', [EmailSignInController::class, 'send'])->block()->name('keyring.login.email.send');
+        Route::post('/login/email-code/send', [EmailSignInController::class, 'send'])->middleware('keyring.throttle')->block()->name('keyring.login.email.send');
         Route::post('/login/email-code', [EmailSignInController::class, 'store'])->block()->name('keyring.login.email');
     });
 

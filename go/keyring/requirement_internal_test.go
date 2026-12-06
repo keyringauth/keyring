@@ -130,3 +130,35 @@ func TestAnEmailSignInNeverStandsInForAFactorTheUserHasBesidesAPassword(t *testi
 		t.Error("an email sign in alone doesn't sign in a user with nothing else")
 	}
 }
+
+func TestStepsIfEnrolledTakeAnEmailSignInInPlaceOfThePasswordAndNeverAskForIt(t *testing.T) {
+	ctx := laraveltest.New(t, laravel.Options{}).Context()
+	cfg := Config{}
+	password := authenticator{ID: "password", Factor: "password", virtual: true}
+	totp := authenticator{ID: "01j", Factor: "totp"}
+	signsIn := emailSignInAuthenticator()
+	steps := func(n int) requirement {
+		r := aal1()
+		r.Steps = n
+
+		return r.ifEnrolled()
+	}
+
+	// With a password alone, as many steps as asked come down to the
+	// password, or the emailed code in its place.
+	for _, n := range []int{2, 3} {
+		got := reachable(ctx, cfg, steps(n), []authenticator{password, signsIn})
+		if !got.isMetBy([]verification{passwordProved}) || !got.isMetBy([]verification{emailSignedIn}) {
+			t.Errorf("for a password, steps(%d) asks %+v, which the password or the emailed code alone doesn't meet", n, got)
+		}
+	}
+
+	// With a password and an app, the emailed code is never a third step.
+	got := reachable(ctx, cfg, steps(3), []authenticator{password, totp, signsIn})
+	if !got.isMetBy([]verification{passwordProved, totpProved}) {
+		t.Errorf("for a password and an app, steps(3) asks %+v, which they don't meet", got)
+	}
+	if got.isMetBy([]verification{emailSignedIn}) || got.isMetBy([]verification{passwordProved}) {
+		t.Errorf("for a password and an app, steps(3) asks %+v, which one of them meets", got)
+	}
+}

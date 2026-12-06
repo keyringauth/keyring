@@ -657,7 +657,12 @@ func reachable(ctx context.Context, cfg Config, required requirement, authentica
 		}
 	}
 
-	if required.isMetBy(provable) {
+	// Whether the user can meet it in full goes by their factors alone: an
+	// emailed code that signs in would count as a step there, and asking
+	// for it beside them. It's still left to limitedTo, which takes it in
+	// place of the one factor it stands in for.
+	withoutSignIn := slices.DeleteFunc(slices.Clone(provable), func(v verification) bool { return v.SignsIn })
+	if required.isMetBy(withoutSignIn) {
 		return required
 	}
 

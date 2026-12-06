@@ -179,7 +179,12 @@ func TestWithoutAskingForACodeThereIsNothingToTypeItFor(t *testing.T) {
 }
 
 func TestAnAddressIsSentThreeCodesInTenMinutesWithAnAccountOrWithout(t *testing.T) {
-	client, fake := emailSigningIn(t)
+	// Without the six presses a minute an IP address gets, which would
+	// refuse the last of these first: one of its own checks it.
+	client, fake := emailSigningIn(t, func(cfg *keyring.Config) { cfg.Limits.GuestForms = 0 })
+	// The wait said is counted from now: a second ticking over would
+	// shorten it.
+	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
 
 	for _, email := range []string{"taylor@example.test", "nobody@example.test"} {
@@ -435,4 +440,157 @@ func TestGuessesAreCappedAtAnAddressAndItsAccountAtWhatTheirCodesCouldTake(t *te
 	b := browser(client, "Browser 1")
 	askForCode(b, "taylor@example.test").AssertOK()
 	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
+}
+
+func TestAskingForCodesIsLimitedByTheIPAddressWithAnAccountOrWithout(t *testing.T) {
+	client, fake := emailSigningIn(t)
+	for _, email := range []string{"a@example.test", "c@example.test", "e@example.test", "g@example.test"} {
+		createUser(t, client, email)
+	}
+
+	// Six presses a minute from one IP address, whichever addresses they
+	// ask for: the seventh is refused before anything is looked up.
+	for _, email := range []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test", "e@example.test", "f@example.test"} {
+		askForCode(browser(client, "Browser "+email), email).AssertOK().AssertJSONPath("status", "code-sent")
+	}
+	askForCode(browser(client, "Browser g@example.test"), "g@example.test").AssertStatus(429)
+	askForCode(browser(client, "Browser h@example.test"), "h@example.test").AssertStatus(429)
+
+	if codes := codesTo(fake, "g@example.test"); len(codes) != 0 {
+		t.Fatalf("%d codes were sent after the limit", len(codes))
+	}
+	for _, email := range []string{"a@example.test", "c@example.test", "e@example.test"} {
+		if codes := codesTo(fake, email); len(codes) != 1 {
+			t.Fatalf("%d codes were sent to %s, want 1", len(codes), email)
+		}
+	}
+}
+
+// countingUsers counts the users Keyring looks up by ID.
+type countingUsers struct {
+	auth.ModelUsers[user]
+	finds *int
+}
+
+func (u countingUsers) Find(ctx context.Context, id string) (*user, error) {
+	*u.finds++
+
+	return u.ModelUsers.Find(ctx, id)
+}
+
+func TestTypingAnEmailedCodeLooksTheAccountUpOnlyInsideTheTimebox(t *testing.T) {
+	finds, findsBefore := 0, -1
+	keyring.OnStartingTimeboxForTest(t.Cleanup, func(context.Context) {
+		if findsBefore < 0 {
+			findsBefore = finds
+		}
+	})
+	k := signingInByEmail().FindUsersWith(countingUsers{finds: &finds})
+	client := newApp(t, k, webRoutes(func(route *routing.Router) {
+		route.Post("/guess", func(r *web.Request) *web.Response {
+			_, err := keyring.GuessingSignInForTest[user](r, r.URL.Query().Get("address"), nil)
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return web.JSON(map[string]any{})
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	createUser(t, client, "ada@example.test")
+
+	typed := func(b *laraveltest.Client, code, reason string) {
+		t.Helper()
+		finds, findsBefore = 0, -1
+		typeCode(b, code).AssertUnprocessable().AssertJSONPath("reason", reason)
+		if findsBefore != 0 {
+			t.Fatalf("answering %s looked up %d users before the timebox", reason, findsBefore)
+		}
+	}
+
+	// A wrong guess, with an account and without.
+	for _, email := range []string{"taylor@example.test", "nobody@example.test"} {
+		b := browser(client, "Browser "+email)
+		askForCode(b, email).AssertOK()
+		typed(b, "00000000", "invalid_credentials")
+	}
+
+	// The address out of guesses across sign ins, with an account and
+	// without.
+	for _, email := range []string{"ada@example.test", "someone@example.test"} {
+		for range 15 {
+			client.PostJSON("/guess?address="+email, map[string]any{}).AssertOK()
+		}
+		b := browser(client, "Browser "+email)
+		askForCode(b, email).AssertOK()
+		typed(b, "00000000", "too_many_codes")
+		typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "expired")
+	}
+}
+
+func TestAnUnverifiedAccountWithAnyWayInStoredIsSentNoCodeAndCantSignInByEmail(t *testing.T) {
+	for _, factor := range []string{"sso", "passkey", "totp"} {
+		t.Run(factor, func(t *testing.T) {
+			client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
+			stored := createUserWithoutPassword(t, client, "ada@example.test", true)
+			addStep(t, client, stored, factor, nil, 30)
+
+			askForCode(browser(client, "Browser 1"), "ada@example.test").AssertOK().AssertJSONPath("status", "code-sent")
+			if codes := codesTo(fake, "ada@example.test"); len(codes) != 0 {
+				t.Fatalf("%d codes were sent", len(codes))
+			}
+
+			// One stored after the code was sent is checked again as it's
+			// typed.
+			later := createUserWithoutPassword(t, client, "grace@example.test", true)
+			b := browser(client, "Browser 2")
+			askForCode(b, "grace@example.test").AssertOK()
+			sent := latestCode(t, fake, "grace@example.test")
+			addStep(t, client, later, factor, nil, 30)
+
+			typeCode(b, sent).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+			if signedIn(t, b) {
+				t.Fatal("the browser signed in")
+			}
+			if verifiedAt(t, client, "grace@example.test") != nil {
+				t.Fatal("the address was verified")
+			}
+		})
+	}
+}
+
+func TestAnUnverifiedAccountWhoseOnlyRowIsAnEmailedCodeStillSignsInByEmail(t *testing.T) {
+	client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
+	id := createUserWithoutPassword(t, client, "ada@example.test", true)
+	// Left from when emailed codes were a step: it counts for nothing.
+	addStep(t, client, id, "email-code", nil, 30)
+	b := browser(client, "Browser 1")
+
+	askForCode(b, "ada@example.test").AssertOK()
+	typeCode(b, latestCode(t, fake, "ada@example.test")).AssertOK().AssertJSONPath("status", "authenticated")
+
+	if verifiedAt(t, client, "ada@example.test") == nil {
+		t.Fatal("the address wasn't verified")
+	}
+}
+
+func TestUnderTwoFactorsIfEnrolledAnEmailSignInDoesntStandInForTheApp(t *testing.T) {
+	client, fake := emailSigningInWith(t, signingInByEmail().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
+		return keyring.RequireFactors(2).IfEnrolled()
+	}))
+	id := createUserWithoutPassword(t, client, "taylor@example.test", false)
+	addAppAgo(t, client, id, 30)
+	b := browser(client, "Browser 1")
+
+	askForCode(b, "taylor@example.test").AssertOK()
+	typeCode(b, latestCode(t, fake, "taylor@example.test")).AssertStatus(202).AssertJSONPath("page", "challenge")
+	if signedIn(t, b) {
+		t.Fatal("the emailed code alone signed in")
+	}
+	b.GetJSON("/login/challenge").AssertJSONPath("props.factor", "totp")
+	answer(b, "totp", code(client, 0)).AssertOK().AssertJSONPath("status", "authenticated")
+
+	if !signedIn(t, b) {
+		t.Fatal("the browser isn't signed in")
+	}
 }

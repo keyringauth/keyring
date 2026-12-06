@@ -185,8 +185,14 @@ func (k *Keyring[U]) sendEmailSignInCode(r *web.Request) *web.Response {
 	}
 	// Only someone who may sign in by email is sent a code, or counted as
 	// an account.
-	if found != nil && !k.allowsSignInBy(r, found, true) {
-		found = nil
+	if found != nil {
+		allowed, err := k.allowsSignInBy(r, found, true)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if !allowed {
+			found = nil
+		}
 	}
 	quiet, err := k.sendingTo(r, address, found)
 	if err != nil {
@@ -432,9 +438,10 @@ func (k *Keyring[U]) mailSignInCode(ctx context.Context, user *U, settings codeS
 // EmailSignInController::store(): the code typed for the email sign in
 // this browser asked for. Without one, the browser starts again at the
 // login page; out of guesses, it starts again too, the sign in forgotten.
-// Otherwise it's checked inside the timebox, as every sign in is: signed
-// in, on to the challenge, or refused as a wrong code, the same for an
-// address with no account.
+// The caps on the address and its account, which look the account up, are
+// counted inside the timebox, as the code is checked: signed in, on to the
+// challenge, or refused as a wrong code or as out of guesses, in the same
+// time for an address with no account.
 func (k *Keyring[U]) signInWithEmailCode(r *web.Request) *web.Response {
 	input, err := r.Bind[map[string]any]()
 	if err != nil {
@@ -460,16 +467,27 @@ func (k *Keyring[U]) signInWithEmailCode(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	// Out of guesses, with an account or without: only asking again, for a
-	// new sign in, goes on from here. The address, and its account, have a
-	// cap of their own across sign ins and browsers.
-	over := guesses >= int64(settings.maxGuesses)
-	if !over {
-		if over, err = k.guessingAt(r, pending, settings); err != nil {
-			return web.Fail(err)
-		}
+	// new sign in, goes on from here.
+	if guesses >= int64(settings.maxGuesses) {
+		forgetEmailSignIn(r)
+
+		return k.startAgainAtLogin(r, ReasonTooManyCodes, tooManyCodesMessage)
+	}
+
+	// The address, and its account, have a cap of their own across sign
+	// ins and browsers. Counting it looks the account up, and costs more
+	// with one, so it's inside the timebox: running out answers in the same
+	// time with an account or without.
+	box := k.startTimebox(r)
+	over, err := k.guessingAt(r, pending, settings)
+	if err != nil {
+		box.wait()
+
+		return web.Fail(err)
 	}
 	if over {
 		forgetEmailSignIn(r)
+		box.wait()
 
 		return k.startAgainAtLogin(r, ReasonTooManyCodes, tooManyCodesMessage)
 	}
@@ -477,7 +495,6 @@ func (k *Keyring[U]) signInWithEmailCode(r *web.Request) *web.Response {
 	forgetPendingLogin(r)
 	asked := ticked{remember: boolean(input["remember"]), trust: boolean(input["trust"])}
 
-	box := k.startTimebox(r)
 	result, identified, err := k.attemptEmailCode(r, pending, settings, input, asked)
 	if err != nil {
 		box.wait()
@@ -647,7 +664,10 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 // nobody.
 func (k *Keyring[U]) identifyEmailSignIn(r *web.Request, pending *emailSignIn) (*U, error) {
 	user, err := k.pendingUser(r, pending)
-	if err != nil || user == nil || !k.allowsSignInBy(r, user, true) {
+	if err != nil || user == nil {
+		return nil, err
+	}
+	if allowed, err := k.allowsSignInBy(r, user, true); err != nil || !allowed {
 		return nil, err
 	}
 

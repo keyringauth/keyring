@@ -60,6 +60,10 @@ where
         return Err(laravel::abort(404));
     };
 
+    // Per IP address, as registering is, so a `429` here is the same
+    // whether the address has an account or not.
+    super::forms::limit::<P::User>(&config, &request, None, "keyring.login.email.send").await?;
+
     let input: Map<String, Value> = request.parse()?;
     let field = config.username.clone();
     let mut errors = InvalidInput::new();
@@ -304,66 +308,45 @@ where
         ));
     };
 
-    let found = match pending.user_id() {
-        Some(id) => users.find(&IntegerId::from_i64(id)?).await?,
-        None => None,
-    };
-    // The account it's for, while its password and address are the ones it
-    // had when the code was sent.
-    let still = found.as_ref().filter(|user| {
-        bool::from(
-            pending
-                .credentials
-                .as_bytes()
-                .ct_eq(attempts::credentials(*user).as_bytes()),
-        )
-    });
-    let guessed_account = match still {
-        Some(user) => Some(Account::of(user, &config)?),
-        None => None,
-    };
-    let bucket = match &guessed_account {
-        Some(account) => crate::codes::send_bucket(request, &config, account, false).await?,
-        None => "",
-    };
-
-    // Out of guesses, with an account or without: only asking again, for a
-    // new sign in, goes on from here. The address, and its account, have a
-    // cap of their own across sign ins and browsers.
-    let out_of_guesses = crate::codes::guesses(&Factor::EmailCode, &pending.id).await?
-        >= u64::from(settings.max_guesses);
-    let capped = crate::codes::guessing_sign_in(
-        &pending.address,
-        guessed_account.as_ref(),
-        bucket,
-        settings.max_guesses,
-        &config,
-    )
-    .await?;
-
-    if out_of_guesses || capped {
-        email_sign_in::forget(session);
-
-        return Ok(start_again(
-            request,
-            Purpose::Login,
-            &username,
-            (RefusalReason::TooManyCodes, TOO_MANY_CODES),
-        ));
+    // Out of guesses at this sign in: only asking again, for a new one,
+    // goes on from here. Keyed on the pending sign in alone, so it costs
+    // the same with an account or without.
+    if crate::codes::guesses(&Factor::EmailCode, &pending.id).await?
+        >= u64::from(settings.max_guesses)
+    {
+        return Ok(too_many_codes(session, request, &username));
     }
-
-    attempts::forget_for(session, Purpose::Login);
 
     let factor = Factor::EmailCode;
     let ticked = login::Ticked::from_input(input);
     let timebox = Timebox::start(config.timebox);
+
+    // Inside the timebox from here: finding the account, and the caps on
+    // guesses at the address and the account, take longer when there is
+    // one.
+    let found = match guessing(users, request, &pending, &settings, &config).await {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            timebox.wait().await;
+
+            return Ok(too_many_codes(session, request, &username));
+        }
+        Err(error) => {
+            timebox.wait().await;
+
+            return Err(error);
+        }
+    };
+
+    attempts::forget_for(session, Purpose::Login);
+
     let encrypter = request.encrypter()?;
     let identified: Mutex<Option<P::User>> = Mutex::default();
     // A right code a later step refused: no wrong answer to say.
     let refused_after = AtomicBool::new(false);
 
-    // Only the address's limit, as for any proof that finds its user: the
-    // guesses are capped per sign in and per address already
+    // Only the IP address's limit, as for any proof that finds its user:
+    // the guesses are capped per sign in and per address already
     // (`guessing_sign_in`), and an account's limits would lock its owner
     // out of the one way they sign in, for guesses from anywhere.
     let limits = throttle::identifying_limits(&config.limits, &factor, config.client_ip(request));
@@ -492,8 +475,8 @@ where
                 })
                 .await
             },
-            // Only the address's limit counts an emailed code: nothing is
-            // ever refused for the account here.
+            // Only the IP address's limit counts an emailed code: nothing
+            // is ever refused for the account here.
             async || Ok(()),
         )
         .await
@@ -561,6 +544,68 @@ where
     }
 }
 
+/// Find the account the pending sign in is for, and count the guess
+/// against the caps on the address and the account across sign ins and
+/// browsers (`guessing_sign_in`). `None` once either has had too many, and
+/// otherwise the account found, if any, for [`identify`] to check.
+async fn guessing<P>(
+    users: &P,
+    request: &Request,
+    pending: &Pending,
+    settings: &crate::codes::Settings,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<Option<P::User>>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let found = match pending.user_id() {
+        Some(id) => users.find(&IntegerId::from_i64(id)?).await?,
+        None => None,
+    };
+    // The account it's for, while its password and address are the ones it
+    // had when the code was sent.
+    let still = found.as_ref().filter(|user| {
+        bool::from(
+            pending
+                .credentials
+                .as_bytes()
+                .ct_eq(attempts::credentials(*user).as_bytes()),
+        )
+    });
+    let account = match still {
+        Some(user) => Some(Account::of(user, config)?),
+        None => None,
+    };
+    let bucket = match &account {
+        Some(account) => crate::codes::send_bucket(request, config, account, false).await?,
+        None => "",
+    };
+    let capped = crate::codes::guessing_sign_in(
+        &pending.address,
+        account.as_ref(),
+        bucket,
+        settings.max_guesses,
+        config,
+    )
+    .await?;
+
+    Ok((!capped).then_some(found))
+}
+
+/// Out of guesses, with an account or without: the pending sign in is over,
+/// and only asking again starts another.
+fn too_many_codes(session: &Session, request: &Request, username: &str) -> Response {
+    email_sign_in::forget(session);
+
+    start_again(
+        request,
+        Purpose::Login,
+        username,
+        (RefusalReason::TooManyCodes, TOO_MANY_CODES),
+    )
+}
+
 /// Who the pending sign in is for, as the PHP package's
 /// `VerifyFactor::identify()` finds them: the account the address found,
 /// still there, whose password and address haven't changed since, and
@@ -572,6 +617,7 @@ async fn identify<U>(
 ) -> laravel::Result<Option<U>>
 where
     U: Authenticatable,
+    U::Id: IntegerId,
 {
     let Some(user) = found else {
         return Ok(None);

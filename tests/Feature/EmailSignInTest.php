@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Support\Timebox;
 use Illuminate\Testing\TestResponse;
 use Keyring\Contracts\CreatesNewUsers;
 use Keyring\Contracts\SessionRegistry;
@@ -242,6 +243,21 @@ describe('signing in with an emailed code', function () {
         askForCode($email)->assertTooManyRequests()->assertJsonValidationErrors('email')->assertJsonPath('reason', 'throttled');
     })->with(['an account' => 'taylor@example.com', 'no account' => 'nobody@example.com']);
 
+    it('takes six asks a minute from one IP address, whichever addresses they name, then refuses the same way with an account or without', function () {
+        $other = taylor(['name' => 'Other', 'email' => 'other@example.com', 'password' => null]);
+
+        foreach (['taylor@example.com', 'one@example.com', 'two@example.com', 'three@example.com', 'four@example.com', 'five@example.com'] as $email) {
+            askForCode($email)->assertOk();
+        }
+
+        $known = askForCode('other@example.com')->assertTooManyRequests()->assertJsonPath('reason', 'throttled');
+        $unknown = askForCode('nobody@example.com')->assertTooManyRequests();
+
+        expect($unknown->json())->toBe($known->json());
+        Notification::assertNotSentTo($other, VerificationCode::class);
+        Notification::assertSentToTimes($this->user, VerificationCode::class, 1);
+    });
+
     it('sends nothing to someone the app keeps out', function () {
         Keyring::allowSignInWhen(fn () => false);
 
@@ -323,6 +339,31 @@ describe('signing in with an emailed code', function () {
             ->and(Requirement::factors(2)->ifEnrolled()->limitedTo([$totp])->toArray()['categories'])->toBe([]);
     });
 
+    it('never counts the code as a step beside the factors a user has, for any number of steps asked for if enrolled', function () {
+        Keyring::factors([Password::class, Totp::class, EmailCode::asSignIn()]);
+        $this->user->forceFill(['password' => Hash::make('password')])->saveQuietly();
+        $email = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp(), signsIn: true);
+        $password = new Verification('password', null, [Category::Knowledge], at: now()->getTimestamp());
+
+        // A password alone: the code stands in for it, and is never asked
+        // for beside it.
+        foreach ([2, 3] as $steps) {
+            $reachable = $this->user->keyring->refresh()->reachable(Requirement::steps($steps)->ifEnrolled());
+
+            expect($reachable->isMetBy([$password]))->toBeTrue()
+                ->and($reachable->isMetBy([$email]))->toBeTrue();
+        }
+
+        // A password and an app: both, and not the code on top.
+        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+        $app = new Verification('totp', $totp->id, [Category::Possession], at: now()->getTimestamp());
+        $reachable = $this->user->keyring->refresh()->reachable(Requirement::steps(3)->ifEnrolled());
+
+        expect($reachable->isMetBy([$password, $app]))->toBeTrue()
+            ->and($reachable->isMetBy([$password]))->toBeFalse()
+            ->and($reachable->isMetBy([$email, $app]))->toBeFalse();
+    });
+
     it('meets a requirement for one factor of any kind alone, and adds nothing beside a factor', function () {
         $email = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp(), signsIn: true);
         $step = new Verification(EmailCode::KEY, null, [Category::Address], at: now()->getTimestamp());
@@ -390,6 +431,40 @@ describe('signing in with an emailed code', function () {
         Notification::assertNothingSent();
     });
 
+    it('keeps out an unverified account with any other way in stored, and leaves it unverified', function (string $stored) {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+
+        // Stored after the code was sent: refused when it's typed too.
+        askForCode()->assertOk();
+        $code = emailedSignIn($this->user)['code'];
+        Authenticator::factory()->{$stored}()->for($this->user, 'authenticatable')->create();
+
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
+        $this->assertGuest();
+
+        // And sent nothing once it's there.
+        app(EmailSignIns::class)->forget();
+        Notification::fake();
+        askForCode()->assertOk();
+
+        Notification::assertNothingSent();
+        expect($this->user->fresh()->hasVerifiedEmail())->toBeFalse();
+    })->with([
+        'a linked identity provider' => 'sso',
+        'a passkey' => 'passkey',
+        'an authenticator app' => 'totp',
+    ]);
+
+    it('lets in an unverified account whose only row is an emailed code\'s, left aside while codes sign in', function () {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        Authenticator::factory()->emailCode()->for($this->user, 'authenticatable')->create();
+
+        askForCode();
+        $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])->assertOk();
+
+        expect($this->user->fresh()->hasVerifiedEmail())->toBeTrue();
+    });
+
     it('signs out whoever registered the address once its owner verifies it by email', function () {
         $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
         $other = emailSignInOtherSession($this->user);
@@ -438,6 +513,43 @@ describe('signing in with an emailed code', function () {
         askForCode();
         $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'too_many_codes');
     });
+
+    it('looks the account up, and counts its guesses, only inside the timebox', function (string $email) {
+        $timebox = new class extends Timebox
+        {
+            public static bool $inside = false;
+
+            public function call(callable $callback, int $microseconds)
+            {
+                self::$inside = true;
+
+                try {
+                    return parent::call($callback, 0);
+                } finally {
+                    self::$inside = false;
+                }
+            }
+        };
+        $this->app->bind(Timebox::class, $timebox::class);
+        $outside = [];
+        DB::listen(function ($query) use ($timebox, &$outside) {
+            if (! $timebox::$inside && str_contains($query->sql, 'users')) {
+                $outside[] = $query->sql;
+            }
+        });
+
+        askForCode($email);
+
+        foreach (range(1, 20) as $guess) {
+            $this->postJson(route('keyring.login.email'), ['code' => '0000000'.($guess % 10)]);
+
+            if (app(EmailSignIns::class)->current() === null) {
+                askForCode($email);
+            }
+        }
+
+        expect($outside)->toBe([]);
+    })->with(['an account' => 'taylor@example.com', 'no account' => 'nobody@example.com']);
 
     it('sends an account three codes however its address is typed, then nothing, with the same answer', function () {
         Keyring::findUsersUsing(fn ($request) => User::query()->where('email', 'taylor@example.com')->first());
