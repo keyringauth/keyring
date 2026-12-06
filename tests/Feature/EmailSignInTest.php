@@ -510,6 +510,14 @@ describe('an app without passwords', function () {
         $this->postJson('/reset-password', [])->assertNotFound();
     });
 
+    it('answers a guest, and a session that needs a fresh verification, with the same 404 on the password routes', function () {
+        $this->putJson('/user/password', [])->assertNotFound();
+        $this->deleteJson('/user/password', [])->assertNotFound();
+
+        $this->actingAs($this->user)->putJson('/user/password', [])->assertNotFound();
+        $this->actingAs($this->user)->deleteJson('/user/password', [])->assertNotFound();
+    });
+
     it('registers without a password, and the new account signs in by email', function () {
         Keyring::createUsersUsing(CreateUserWithoutPassword::class);
 

@@ -37,6 +37,24 @@ describe.skipIf(!passwordless)('an app without passwords', () => {
     expect((await browser.post('/reset-password', { token: 'some-token', email: 'someone@example.test', password: 'saffron kettle orbit meadow', password_confirmation: 'saffron kettle orbit meadow' })).status).toBe(404)
   })
 
+  test('setting and removing a password are a 404 for a guest too', async () => {
+    const browser = new Browser()
+
+    expect((await browser.put('/user/password', { password: 'saffron kettle orbit meadow', password_confirmation: 'saffron kettle orbit meadow' })).status).toBe(404)
+    expect((await browser.delete('/user/password', { current_password: 'anything' })).status).toBe(404)
+  })
+
+  test('setting and removing a password are a 404 for a session that would need a fresh verification', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    expect((await signInByEmail(browser, user.email)).status).toBe(200)
+
+    browser.travel(16 * 60)
+
+    expect((await browser.put('/user/password', { password: 'saffron kettle orbit meadow', password_confirmation: 'saffron kettle orbit meadow' })).status).toBe(404)
+    expect((await browser.delete('/user/password', { current_password: 'anything' })).status).toBe(404)
+  })
+
   test('setting and removing a password are a 404', async () => {
     const user = await createUser()
     const browser = new Browser()
