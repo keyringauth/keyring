@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../../src/browser'
 import { baseUrl } from '../../src/config'
-import { codeFor, emailSignIn, signInByEmail, signedIn, signInWithPassword } from '../../src/flows'
+import { codeFor, emailSignIn, signInByEmail, signedIn, signInWithPassword, signUpWithProvider } from '../../src/flows'
 import { addEmailCode, addTotp, CODE_SUBJECT, codeIn, createUser, linkIn, mailTo } from '../../src/hooks'
 
 // Emailed codes that sign in (`EmailCode::asSignIn()->withLink()`) in an
@@ -179,5 +179,22 @@ describe.skipIf(!emailSignIn)('email sign-in beside a password', () => {
     await signInWithPassword(browser, user)
 
     expect((await browser.post('/user/authenticators/email-code', {})).status).toBe(404)
+  })
+
+  test('signing up with a provider makes an account without a password and signs it in, as without email sign-in', async () => {
+    const subject = `sign-up-${crypto.randomUUID()}`
+    const at = { subject, email: `${subject}@idp.test` }
+    const browser = new Browser()
+
+    const answer = await signUpWithProvider(browser, at)
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toEqual({ status: 'signed-up', user: expect.any(Number) })
+    expect(await signedIn(browser)).toBe(true)
+
+    const again = await signUpWithProvider(new Browser(), at)
+
+    expect(again.status).toBe(200)
+    expect(again.body).toEqual({ status: 'authenticated', redirect: expect.any(String), alerts: [] })
   })
 })

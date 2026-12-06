@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../../src/browser'
-import { passwordless, signInByEmail, signedIn } from '../../src/flows'
+import { passwordless, signInByEmail, signedIn, signUpWithProvider } from '../../src/flows'
 import { createUser, linkIn, mailTo } from '../../src/hooks'
 import { VirtualPasskey } from '../../src/passkey'
 
@@ -8,7 +8,8 @@ import { VirtualPasskey } from '../../src/passkey'
 // answers the same whoever had the address, and the new account, which has
 // no password, signs in with a code emailed to it. That first sign-in proves
 // the address, so it verifies it, and is fresh enough to add a passkey
-// straight away.
+// straight away. Signing up with a provider, through the app's own routes,
+// makes an account without a password too, signed in straight away.
 
 function newAddress(): string {
   return `register-${crypto.randomUUID()}@example.test`
@@ -85,5 +86,22 @@ describe.skipIf(!passwordless)('registering without a password', () => {
     expect(linkIn(mail!, '/email/verify/')).toBeNull()
     expect(linkIn(mail!, '/login')).toBe('/login')
     expect(linkIn(mail!, '/forgot-password')).toBeNull()
+  })
+
+  test('signing up with a provider makes an account and signs it in, and it signs in through the pipeline after', async () => {
+    const subject = `register-${crypto.randomUUID()}`
+    const at = { subject, email: `${subject}@idp.test` }
+    const browser = new Browser()
+
+    const answer = await signUpWithProvider(browser, at)
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toEqual({ status: 'signed-up', user: expect.any(Number) })
+    expect(await signedIn(browser)).toBe(true)
+
+    const again = await signUpWithProvider(new Browser(), at)
+
+    expect(again.status).toBe(200)
+    expect(again.body).toEqual({ status: 'authenticated', redirect: expect.any(String), alerts: [] })
   })
 })

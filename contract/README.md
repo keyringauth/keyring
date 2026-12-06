@@ -574,6 +574,7 @@ In [passwordless mode](#passwordless-mode):
 - `POST /register` with nothing: `422` on `name` and `email` only.
 - `{ "name", "email" }` for a new address: the `registration-received` answer, signed out, and the verification email. An email sign-in then signs in, and `GET /email/verify` answers `{ "status": "email-verified", "justNow": false }`. Signed in that way, the user adds a passkey straight away, which then signs in alone.
 - A taken address: the same answer, and the "already registered" email, with a link to `/login` and none to `/forgot-password`.
+- Through the app's [sign-up routes](#what-a-contract-app-must-be), an account nobody has: `200` `{ "status": "signed-up", "user" }`, signed in, though every user has the emailed code. The same account again, from another browser: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`.
 
 ### Email sign-in beside a password (`email-sign-in/email-sign-in.test.ts`)
 
@@ -586,6 +587,7 @@ In [email sign-in mode](#email-sign-in-mode):
 - An email sign-in alone, as a password alone, gets `403` `enroll-first` from `GET /contract/aal2`.
 - The code is never a factor. With an established authenticator app, an email sign-in is `202` with the challenge page showing `totp`, and the app's code is another `202` with it showing `password`, signed out still: the code and the app are one factor, so the default policy asks for the password too, and the password then signs in, reaching `GET /contract/aal2`. A `Wary` user with an authenticator app, whom the policy asks for one factor, signs in with the code alone, `200`, and that session gets `423` with `page: "confirm"` from `GET /contract/aal2`.
 - An account registered with a password and not yet verified gets the same `200` from `POST /login/email-code/send` and is sent no code (only the verification link), and a code is the usual wrong-code `422`.
+- Through the app's [sign-up routes](#what-a-contract-app-must-be), an account nobody has: `200` `{ "status": "signed-up", "user" }`, signed in, as without email sign-in, though every user has the emailed code. The same account again, from another browser: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`.
 
 ### The last login method beside a password (`email-sign-in/last-login-method.test.ts`)
 
