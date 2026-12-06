@@ -402,8 +402,10 @@ pub struct VerificationCode {
     /// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)),
     /// where no password was typed, so the email says nothing of one.
     pub signing_in: bool,
-    /// Whether the user has no password, for any other code: the email then
-    /// says nothing of one either.
+    /// Whether the user has no password, as the PHP package's
+    /// `$withoutPassword`: for any code but one that signs in (which says
+    /// nothing of a password whatever this is), the email then says nothing
+    /// of one either.
     pub without_password: bool,
     /// `support_contact`: a URL or an address.
     pub contact: Option<String>,

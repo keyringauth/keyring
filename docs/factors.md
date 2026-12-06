@@ -387,7 +387,7 @@ Keyring::useAuthenticatorModel(Authenticator::class);
 | `password` | `Password` | knowledge | yes | no | 40 |
 | `totp` | `Totp` | possession | no | yes | 60 |
 | `email-code` | `EmailCode::asExtraStep()`, with `->withLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
-| `email-code` | [`EmailCode::asSignIn()`](#signing-in-with-an-emailed-code), with `->withLink()` | address (not a factor, but one sign-in alone) | yes | no, every user has one | 35 |
+| `email-code` | [`EmailCode::asSignIn()`](#signing-in-with-an-emailed-code), with `->withLink()` | address (not a factor, but one sign-in alone) | yes | no, every user has one | 30 |
 | `recovery` | `RecoveryCodes` | possession | no | yes, one set | 0 |
 | `passkey` | `WebAuthn::passkeys()` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `security-key` | `WebAuthn::securityKeys()` | possession, plus inherence when the user was verified | no | yes | 90 |

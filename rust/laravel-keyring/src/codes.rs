@@ -1273,7 +1273,7 @@ where
         minutes: settings.ttl.as_secs() / 60,
         enrolling,
         signing_in,
-        without_password: !signing_in && !crate::passwords::has_password(user),
+        without_password: !crate::passwords::has_password(user),
         contact: config.support_contact.clone(),
         url,
         greeting: config

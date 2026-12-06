@@ -362,16 +362,6 @@ class EmailCode extends CodeFactor implements PrimaryFactor
         return [Category::Address];
     }
 
-    /**
-     * Never the one a challenge page starts on: as a sign in, it's what
-     * the user typed their address for, and it's asked for after a
-     * password only when nothing better would do.
-     */
-    public function priority(): int
-    {
-        return $this->signIn ? 35 : parent::priority();
-    }
-
     public function present(Authenticator $authenticator): array
     {
         return [...parent::present($authenticator), 'hint' => MailText::maskAddress((string) $authenticator->user()->getAttribute(Keyring::email()))];
