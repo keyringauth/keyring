@@ -199,7 +199,7 @@ where
 
 /// Whether the user has a password stored, or a confirmed authenticator of
 /// any factor but the emailed code.
-async fn has_sign_in_method<U>(user: &U) -> laravel::Result<bool>
+pub(crate) async fn has_sign_in_method<U>(user: &U) -> laravel::Result<bool>
 where
     U: Authenticatable,
     U::Id: IntegerId,

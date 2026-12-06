@@ -189,7 +189,10 @@ What follows:
 - It meets a requirement for one factor of any kind, such as `Requirement::aal1()`, and nothing more. It never meets a requirement for a category, such as `including(Category::Knowledge)`.
 - It's never a second factor, never comes with recovery codes, and doesn't count when adding a second factor.
 - Users can't add or remove it. `POST /user/authenticators/email-code` answers `404`, and every user has one `email-code` authenticator with no ID, as they have the password.
-- A first email sign-in verifies the address, since the code went there, and signs out the account's other sessions. An unverified account with any other sign-in method stored can't sign in this way: a password, a linked identity provider, a passkey or any other authenticator. Whoever registered the address chose it, and it would keep working. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
+- A first email sign-in verifies the address, since the code went there, and signs out the account's other sessions. An unverified account with any other sign-in method stored can't sign in this way: a password, a linked identity provider, a passkey or any other authenticator. Whoever registered the address chose it, and it would keep working. That's checked again as the address is marked verified, under the user's row lock that adding a sign-in method takes, so one saved while the code is being typed refuses the code, as a wrong one, and leaves the account unverified. A sign-in whose account can't use it any more counts its guesses as one for an address with no account does. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
+
+> [!WARNING]
+> That rule only holds for a user model that implements `MustVerifyEmail`. Without email verification, an address someone else registered with a password of their choosing signs in by email, and their password keeps working beside it. Use email verification with `asSignIn()`.
 
 `asSignIn()` and `asExtraStep()` are two ways of registering the same factor, so an app has one or the other. When you switch to `asSignIn()`, email code rows users added before are ignored.
 

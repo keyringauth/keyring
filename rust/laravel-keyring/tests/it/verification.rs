@@ -144,16 +144,32 @@ fn members_configured(
     resetting_late: bool,
     more: impl FnOnce(&mut KeyringConfig) + 'static,
 ) -> Application {
+    members_provided(
+        move |provider| {
+            if resetting_late {
+                provider.reset_user_passwords_using(ResetsLate)
+            } else {
+                provider
+            }
+        },
+        resetting_late,
+        more,
+    )
+}
+
+/// The members' application, with Keyring's provider as `provide` leaves it.
+fn members_provided(
+    provide: impl FnOnce(KeyringServiceProvider<Members>) -> KeyringServiceProvider<Members> + 'static,
+    resetting_late: bool,
+    more: impl FnOnce(&mut KeyringConfig) + 'static,
+) -> Application {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
-            let provider = KeyringServiceProvider::<Members>::new().verify_emails();
-            providers.add(if resetting_late {
-                provider.reset_user_passwords_using(ResetsLate)
-            } else {
-                provider
-            });
+            providers.add(provide(
+                KeyringServiceProvider::<Members>::new().verify_emails(),
+            ));
         })
         .with_config(move |config, _| {
             let keyring = config.section_mut::<KeyringConfig>();
@@ -1004,6 +1020,96 @@ async fn a_way_in_stored_after_the_code_was_sent_keeps_an_unverified_member_out(
         assert!(!browser.signed_in().await, "{factor}");
         assert!(!verified_member(&email).await?, "{factor}");
     }
+
+    Ok(())
+}
+
+/// Set to have the sign-in gate store a passkey for whoever it's asked
+/// about next, as though whoever registered the address saved one from
+/// their own session just after the account passed the check.
+static RACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A gate that lets everyone in, storing a passkey while [`RACING`].
+struct StoresAPasskey;
+
+impl laravel_keyring::AuthorizesSignIn<Member> for StoresAPasskey {
+    async fn allows(&self, member: &Member) -> laravel::Result<bool> {
+        if RACING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            store_way_in(member.id, "passkey").await?;
+        }
+
+        Ok(true)
+    }
+}
+
+fn emailing_members_racing() -> Application {
+    members_provided(
+        |provider| provider.allow_sign_in_when(StoresAPasskey),
+        false,
+        |keyring| {
+            keyring.registration.verified_before_sign_in = false;
+            keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+        },
+    )
+}
+
+// Stored between the check as the code is typed and the verification: the
+// verification checks again under the lock that storing one takes.
+#[laravel::test(app = emailing_members_racing)]
+async fn a_way_in_stored_after_the_account_was_looked_up_leaves_it_unverified(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    unverified_without_password().await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    let code = crate::email_sign_in::codes_to(&mail, EMAIL, 1)
+        .await
+        .pop()
+        .expect("a code");
+
+    RACING.store(true, std::sync::atomic::Ordering::SeqCst);
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+
+    assert!(!RACING.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!browser.signed_in().await);
+    assert!(!verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn guesses_at_a_sign_in_whose_account_cant_use_it_any_more_run_out_as_with_no_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let _mail = laravel::mail::fake();
+    let id = unverified_without_password().await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    store_way_in(id, "passkey").await?;
+
+    for _ in 0..5 {
+        browser
+            .post("/login/email-code", json!({ "code": "12345678" }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+    }
+    browser
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "too_many_codes");
 
     Ok(())
 }

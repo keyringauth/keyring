@@ -576,18 +576,10 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 		}
 
 		// Used up, so the sign in is over, and the address it went to is
-		// proven. Whoever registered the address may still be signed in:
-		// their sessions end now it's the owner's. This sign in isn't
-		// registered yet, so it isn't among them.
+		// proven (verifyEmailSignInAddress).
 		forgetEmailSignIn(r)
 		if k.config.Features.EmailVerification && !emailVerified(user) {
-			if err := k.recordVerified(r, user); err != nil {
-				return false, err
-			}
-			if _, err := k.signOutEverywhere(r, user, "", reasonRevoked); err != nil {
-				return false, err
-			}
-			if err := event.Dispatch(r, Verified[U]{User: user}); err != nil {
+			if allowed, err := k.verifyEmailSignInAddress(r, user); err != nil || !allowed {
 				return false, err
 			}
 		}
@@ -656,6 +648,52 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 	}
 
 	return result, true, nil
+}
+
+// verifyEmailSignInAddress marks an unverified account's address verified
+// by the code just typed, as the PHP package's EmailCode::verifyAddress().
+// Whoever registered the address may still be signed in: their sessions
+// end now it's the owner's. This sign in isn't registered yet, so it isn't
+// among them. It says false, leaving the account unverified, when a way in
+// was stored since the account was looked up (storedSignInMethod): whoever
+// registered the address, still signed in, could have saved a password or
+// a passkey in between, and it would outlive the verification. Checked,
+// verified and signed out under the owner's lock and the user's row
+// (changing), as saving a sign-in method is, so one waits for the other,
+// and a method saved after this finds its session ended.
+func (k *Keyring[U]) verifyEmailSignInAddress(r *web.Request, user *U) (bool, error) {
+	owner := accountOf(k.config, user)
+	allowed, marked := false, false
+	err := changing(r, owner, func(ctx context.Context) error {
+		fresh, err := k.findUser(ctx, owner.id)
+		if err != nil || fresh == nil {
+			return err
+		}
+		if emailVerified(fresh) {
+			allowed = true
+
+			return nil
+		}
+		if stored, err := k.storedSignInMethod(ctx, fresh); err != nil || stored {
+			return err
+		}
+		if err := k.recordVerified(ctx, user); err != nil {
+			return err
+		}
+		marked = true
+		if _, err := k.signOutEverywhere(ctx, user, "", reasonRevoked); err != nil {
+			return err
+		}
+		allowed = true
+
+		return nil
+	})
+	if err != nil || !marked {
+		return allowed, err
+	}
+
+	// Once the locks have gone, so no listener runs while they're held.
+	return true, event.Dispatch(r, Verified[U]{User: user})
 }
 
 // identifyEmailSignIn is who the email sign in is for: its user, while

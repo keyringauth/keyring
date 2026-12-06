@@ -455,6 +455,40 @@ describe('signing in with an emailed code', function () {
         'an authenticator app' => 'totp',
     ]);
 
+    it('refuses the code, and leaves the account unverified, when a way in is stored after the account was looked up', function () {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        askForCode();
+        $code = emailedSignIn($this->user)['code'];
+
+        // Whoever registered the address saves a passkey from their own
+        // session after the code's account passed the check, and before
+        // the code verifies the address.
+        Keyring::allowSignInWhen(function (User $user) {
+            if (! Authenticator::query()->where('authenticatable_id', $user->id)->exists()) {
+                Authenticator::factory()->passkey()->for($user, 'authenticatable')->create();
+            }
+
+            return true;
+        });
+
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
+
+        $this->assertGuest();
+        expect($this->user->fresh()->hasVerifiedEmail())->toBeFalse();
+    });
+
+    it('counts guesses at a sign-in whose account can\'t use it any more, so it runs out as one with no account does', function () {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        askForCode();
+        Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create();
+
+        foreach (range(1, 5) as $guess) {
+            $this->postJson(route('keyring.login.email'), ['code' => '0000000'.$guess])->assertJsonPath('reason', 'invalid_credentials');
+        }
+
+        $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'too_many_codes');
+    });
+
     it('lets in an unverified account whose only row is an emailed code\'s, left aside while codes sign in', function () {
         $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
         Authenticator::factory()->emailCode()->for($this->user, 'authenticatable')->create();

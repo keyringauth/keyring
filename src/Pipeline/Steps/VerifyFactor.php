@@ -16,6 +16,7 @@ use Keyring\Factors\EmailCode;
 use Keyring\KeyringManager;
 use Keyring\Login\Attempt;
 use Keyring\Login\AttemptStore;
+use Keyring\Login\EmailSignIns;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
 use Keyring\Pipeline\Context;
@@ -117,6 +118,15 @@ class VerifyFactor
 
         if ($authenticator === null || $this->maySignIn($authenticator->authenticatable, $factor instanceof EmailCode)) {
             return $authenticator;
+        }
+
+        // An email sign-in sent to an account that can't use it any more:
+        // the guess counts against it, as one at an address with no account
+        // does, so it runs out of guesses the same way.
+        $pending = $request->attributes->get(EmailSignIns::ATTRIBUTE);
+
+        if ($factor instanceof EmailCode && is_string($pending)) {
+            $factor->guessedFor($pending);
         }
 
         $factor->stall();

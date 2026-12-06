@@ -184,21 +184,11 @@ func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
 func (k *Keyring[U]) allowsSignInBy(r *web.Request, user *U, provesAddress bool) (bool, error) {
 	unverified := !k.addressVerified(user)
 	if provesAddress && unverified {
-		if passwordOf(user) != "" {
-			return false, nil
-		}
 		ctx := context.Background()
 		if r != nil {
 			ctx = r
 		}
-		owner := accountOf(k.config, user)
-		stored, err := db.Table("keyring_authenticators").
-			Where("authenticatable_type", "=", owner.kind).
-			Where("authenticatable_id", "=", owner.id).
-			WhereNotNull("confirmed_at").
-			Where("factor", "!=", "email-code").
-			Exists(ctx)
-		if err != nil || stored {
+		if stored, err := k.storedSignInMethod(ctx, user); err != nil || stored {
 			return false, err
 		}
 	}
@@ -213,6 +203,23 @@ func (k *Keyring[U]) allowsSignInBy(r *web.Request, user *U, provesAddress bool)
 	}
 
 	return k.signInGate(r, user), nil
+}
+
+// storedSignInMethod reports whether the user has a way in stored besides
+// the emailed code, as the PHP package's hasSignInMethodStored(): a
+// password, or any confirmed authenticator but an emailed code's own.
+func (k *Keyring[U]) storedSignInMethod(ctx context.Context, user *U) (bool, error) {
+	if passwordOf(user) != "" {
+		return true, nil
+	}
+	owner := accountOf(k.config, user)
+
+	return db.Table("keyring_authenticators").
+		Where("authenticatable_type", "=", owner.kind).
+		Where("authenticatable_id", "=", owner.id).
+		WhereNotNull("confirmed_at").
+		Where("factor", "!=", "email-code").
+		Exists(ctx)
 }
 
 // followedLinkFor reports whether this browser followed the link sent to

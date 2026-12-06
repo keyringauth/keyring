@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -593,4 +594,47 @@ func TestUnderTwoFactorsIfEnrolledAnEmailSignInDoesntStandInForTheApp(t *testing
 	if !signedIn(t, b) {
 		t.Fatal("the browser isn't signed in")
 	}
+}
+
+func TestAWayInStoredAfterTheAccountWasLookedUpLeavesItUnverifiedAndRefusesTheCode(t *testing.T) {
+	var client *laraveltest.Client
+	racing := false
+	// Whoever registered the address saves a passkey from their own
+	// session after the account passed the check, and before the code
+	// verifies the address.
+	k := registering(registrar{}, signingInByEmailToo).AllowSignInWhen(func(ctx context.Context, u *user) bool {
+		if racing {
+			racing = false
+			addStep(t, client, u.ID, "passkey", nil, 0)
+		}
+
+		return true
+	})
+	client, fake := emailSigningInWith(t, k)
+	createUserWithoutPassword(t, client, "ada@example.test", true)
+	b := browser(client, "Browser 1")
+
+	askForCode(b, "ada@example.test").AssertOK()
+	racing = true
+	typeCode(b, latestCode(t, fake, "ada@example.test")).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+
+	if signedIn(t, b) {
+		t.Fatal("the browser signed in")
+	}
+	if verifiedAt(t, client, "ada@example.test") != nil {
+		t.Fatal("the address was verified")
+	}
+}
+
+func TestGuessesAtASignInWhoseAccountCantUseItAnyMoreRunOutAsWithNoAccount(t *testing.T) {
+	client, _ := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
+	id := createUserWithoutPassword(t, client, "ada@example.test", true)
+	b := browser(client, "Browser 1")
+
+	askForCode(b, "ada@example.test").AssertOK()
+	addStep(t, client, id, "passkey", nil, 0)
+	for guess := range 5 {
+		typeCode(b, "0000000"+strconv.Itoa(guess+1)).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	}
+	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
 }

@@ -407,7 +407,9 @@ where
                 }
 
                 email_sign_in::forget(session);
-                let user = verify_address(users, user, &config).await?;
+                let Some(user) = verify_address(users, user, &config).await? else {
+                    return Ok(None);
+                };
                 let proof = login::keyring::verified(&authenticator, None, &config).proved_now();
 
                 events::dispatch(events::FactorVerified {
@@ -640,32 +642,57 @@ where
 /// following the verification link would, and the user as they are since.
 /// Whoever registered the address may still be signed in, so every session
 /// of the account ends (`revoked`): the one signing in isn't one yet.
+///
+/// `None`, leaving the account unverified, when a way in was stored since
+/// the account was looked up: whoever registered the address, still signed
+/// in, could have saved a password or a passkey in between, and it would
+/// outlive the verification. Checked, verified and signed out under the
+/// lock on the user and their row ([`crate::changes::holding`]), as saving
+/// a sign-in method is, so one waits for the other, and a method saved
+/// after this finds its session ended. The PHP package's
+/// `EmailCode::verifyAddress()`.
 async fn verify_address<P>(
     users: &P,
     user: P::User,
     config: &KeyringConfig,
-) -> laravel::Result<P::User>
+) -> laravel::Result<Option<P::User>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let actions = crate::actions::of::<P::User>().await?;
     let Some(emails) = actions.emails().filter(|emails| !emails.verified(&user)) else {
-        return Ok(user);
+        return Ok(Some(user));
     };
+    let account = Account::of(&user, config)?;
 
-    emails.mark_verified(user.clone()).await?;
-    let user = users.find(&user.auth_id()).await?.unwrap_or(user);
+    crate::changes::holding(&account, || async {
+        let Some(fresh) = users.find(&user.auth_id()).await? else {
+            return Ok(None);
+        };
 
-    super::sign_out_everywhere(
-        users,
-        &user,
-        &Account::of(&user, config)?,
-        None,
-        crate::sessions::EndReason::Revoked,
-        unix_now(),
-    )
-    .await?;
+        if emails.verified(&fresh) {
+            return Ok(Some(fresh));
+        }
 
-    Ok(user)
+        if crate::verification::has_sign_in_method(&fresh).await? {
+            return Ok(None);
+        }
+
+        emails.mark_verified(fresh.clone()).await?;
+        let user = users.find(&fresh.auth_id()).await?.unwrap_or(fresh);
+
+        super::sign_out_everywhere(
+            users,
+            &user,
+            &account,
+            None,
+            crate::sessions::EndReason::Revoked,
+            unix_now(),
+        )
+        .await?;
+
+        Ok(Some(user))
+    })
+    .await
 }

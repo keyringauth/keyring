@@ -28,6 +28,7 @@ use Keyring\Sessions\Sessions;
 use Keyring\Support\Duration;
 use Keyring\Support\Input;
 use Keyring\Support\MailText;
+use Keyring\Support\RowLock;
 use Keyring\Support\Url;
 
 use function Illuminate\Support\defer;
@@ -208,15 +209,54 @@ class EmailCode extends CodeFactor implements PrimaryFactor
         // The code went to the address, so it's proven, as a reset proves it.
         $user = $authenticator->user();
 
-        // Whoever registered the address may still be signed in: their
-        // sessions end now it's the owner's.
-        if ($user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail() && $user->markEmailAsVerified()) {
-            app(Sessions::class)->because(SessionEndReason::Revoked, fn () => app(Sessions::class)->signOutEverywhere($user));
-
-            event(new Verified($user));
+        if ($user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail() && ! $this->verifyAddress($user)) {
+            return null;
         }
 
         return $this->verified($authenticator);
+    }
+
+    /**
+     * Mark an unverified account's address verified by the code just typed,
+     * and end whoever registered it's sessions now it's the owner's. False,
+     * leaving it unverified, when a way in was stored since it was looked
+     * up: whoever registered the address and is still signed in could have
+     * saved a password or a passkey in between, and it would outlive the
+     * verification. Checked and verified under the user's row, the lock
+     * saving a sign-in method takes, so one waits for the other, and a
+     * method saved after this finds its session ended.
+     */
+    protected function verifyAddress(Authenticatable&Model&MustVerifyEmail $user): bool
+    {
+        $marked = false;
+
+        $allowed = RowLock::hold($user, function (?Model $fresh) use ($user, &$marked): bool {
+            if ($fresh === null) {
+                return false;
+            }
+
+            if ($fresh->hasVerifiedEmail()) {
+                return true;
+            }
+
+            if (! Keyring::allowsSignIn($fresh, provesAddress: true)) {
+                return false;
+            }
+
+            if ($marked = $user->markEmailAsVerified()) {
+                app(Sessions::class)->because(SessionEndReason::Revoked, fn () => app(Sessions::class)->signOutEverywhere($user));
+            }
+
+            return true;
+        });
+
+        // Out here, once the lock's transaction is over, so a listener
+        // doesn't run inside it.
+        if ($marked) {
+            event(new Verified($user));
+        }
+
+        return $allowed;
     }
 
     /**

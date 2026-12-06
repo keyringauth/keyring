@@ -18,8 +18,10 @@ export interface SignInAnswer {
  * (`EmailCode::asSignIn()`). The answer is the same whether or not the
  * address has an account, so say "check your inbox" either way. A fourth
  * ask for one address within ten minutes throws a KeyringRequestError with
- * status 429, with the error on the field, and so does a seventh from one
- * IP address within a minute, whichever addresses it names.
+ * status 429, with the error on the field, and so does one past the
+ * `keyring` limiter's six a minute from one IP address, a budget shared with
+ * Keyring's other guest forms (registration, password resets), whichever
+ * addresses it names.
  *
  * The address goes in the username field the server reads (`email` unless
  * you changed `keyring.username`); name yours with `field`.
