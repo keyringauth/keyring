@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/web"
@@ -240,8 +241,10 @@ func (k *Keyring[U]) LinkedSSO(ctx context.Context, identity *Identity) (string,
 // It skips what adding a sign-in method asks of an account that has one
 // (the password, the freeze), so it only links to an account with no
 // sign-in method at all, password included: anyone else links from their
-// settings, with POST /user/authenticators/sso. An account at the provider
-// someone already linked is refused too, as is a nil identity.
+// settings, with POST /user/authenticators/sso. The emailed code every user
+// signs in with while emailed codes sign in ([EmailCodesAsSignIn]) doesn't
+// count, as nobody adds it. An account at the provider someone already
+// linked is refused too, as is a nil identity.
 //
 // Nothing is dispatched, AuthenticatorAdded included, as the PHP package's
 // example creates the row: the account is new, so there's nobody to tell,
@@ -266,6 +269,9 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 		if err != nil {
 			return err
 		}
+		// The emailed code every user signs in with while codes sign in
+		// isn't one they added, and a new account always has it.
+		held = slices.DeleteFunc(held, func(a authenticator) bool { return a.virtual && a.Factor == "email-code" })
 		if len(held) > 0 {
 			return errors.New("keyring: LinkNewAccount only links a provider's account to a user with no sign-in method yet; link it from the user's settings instead")
 		}

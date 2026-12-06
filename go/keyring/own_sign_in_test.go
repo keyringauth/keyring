@@ -301,6 +301,34 @@ func TestLinkNewAccountOnlyLinksAnAccountWithNoSignInMethod(t *testing.T) {
 	}
 }
 
+func TestANewAccountSignsUpWhileEmailedCodesSignIn(t *testing.T) {
+	// Every user has the emailed code while codes sign in, without adding
+	// it, so a new account isn't refused for it, with passwords or without,
+	// as the PHP package's example links it.
+	for name, configure := range map[string]func(cfg *keyring.Config){
+		"beside a password": signingInByEmailToo,
+		"without passwords": passwordsOff,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, p := signUpApp(t, configure)
+			b := browser(client, "Browser 1")
+
+			signUpAt(t, p, b, account{subject: "taylor", email: "taylor@example.test"}, "").AssertOK().
+				AssertJSONPath("signedUp", true)
+			if !signedIn(t, b) {
+				t.Fatal("the new account wasn't signed in")
+			}
+			if rows := ssoRows(t, client); len(rows) != 1 {
+				t.Errorf("%d links, want 1", len(rows))
+			}
+
+			// Signed up already, it signs in through the pipeline.
+			signUpAt(t, p, browser(client, "Browser 2"), account{subject: "taylor", email: "taylor@example.test"}, "").AssertOK().
+				AssertJSONPath("status", "authenticated")
+		})
+	}
+}
+
 // newUserWithoutPassword is a user with no sign-in method at all, as a
 // sign-up route creates one.
 func newUserWithoutPassword(t testing.TB, client *laraveltest.Client, email string) *user {
