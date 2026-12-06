@@ -266,3 +266,29 @@ async fn a_user_the_app_refuses_a_password_cant_change_it(app: Application) -> l
 
     Ok(())
 }
+
+#[laravel::test(app = some_without)]
+async fn taking_away_a_password_the_account_didnt_count_on_starts_no_freeze(
+    _app: Application,
+) -> laravel::Result<()> {
+    let changed = async || {
+        db::query!("SELECT changed_at FROM keyring_sign_in_changes")
+            .scalar::<Option<laravel::time::Timestamp>>()
+            .await
+            .map(Option::flatten)
+    };
+    let id = user("ada@nopasswords.test").await?;
+    let ada = Users.find(&id).await?.expect("the user");
+
+    assert!(laravel_keyring::force_remove_password(&ada).await?);
+    assert!(changed().await?.is_none());
+
+    // One it counted on does.
+    let id = user("taylor@example.test").await?;
+    let taylor = Users.find(&id).await?.expect("the user");
+
+    assert!(laravel_keyring::force_remove_password(&taylor).await?);
+    assert!(changed().await?.is_some());
+
+    Ok(())
+}

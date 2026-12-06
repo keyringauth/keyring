@@ -827,7 +827,10 @@ where
             return Ok(None);
         }
 
-        let established = crate::changes::password_established(&account, &config).await?;
+        // A password the account didn't count on (`allow_passwords_when()`
+        // says no) starts no freeze: nothing it stood for is gone.
+        let established = allows_password(&stored)
+            && crate::changes::password_established(&account, &config).await?;
         save_none(users, &stored).await?;
         crate::changes::date_password(&account, false).await?;
 
