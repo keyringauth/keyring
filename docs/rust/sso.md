@@ -480,7 +480,7 @@ Laravel for Rust's test client doesn't carry cookies between requests, so carry 
 
 The Socialite recipe was for PHP, so there's no Rust version of it to migrate from. A PHP application that migrated already has links Keyring for Rust reads, since the rows are the same.
 
-If your Rust application stored GitHub IDs of its own, turn on `features.sso` with a `github` provider, and move each ID into a `keyring_authenticators` row as the [PHP migration](../sso.md#migrating-from-the-socialite-recipe) does: factor `sso`, `credential_id` from `sso::credential_id("https://github.com", &id)`, and `meta` `{ "provider", "issuer", "subject", "email" }`. For a user with no other sign-in method, `sso::link_new_account()` does it from an `Identity`.
+If your Rust application stored GitHub IDs of its own, turn on `features.sso` with a `github` provider, and move each ID into a `keyring_authenticators` row as the [PHP migration](../sso.md#migrating-from-the-socialite-recipe) does: factor `sso`, `credential_id` from `sso::credential_id("https://github.com", &id)`, and `meta` `{ "provider", "issuer", "subject", "email" }`. Write the rows directly, even for a user with no other sign-in method. `sso::link_new_account()` is only for a user you just created.
 
 ## Reference
 
