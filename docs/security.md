@@ -519,6 +519,7 @@ A [bearer token](headless.md#bearer-tokens) is the whole session: whoever holds 
 - **A mobile app:** the platform's secure storage, the iOS Keychain or Android's Keystore-backed storage, never plain preferences or files.
 - **A browser frontend:** in memory, in a variable of your app's own, which a page reload loses, so the user signs in again. `sessionStorage` lasts for the tab and `localStorage` for good, but any script on the page can read both, so a cross-site scripting bug hands over the session. Keep the token there only with a strict [Content Security Policy](#a-content-security-policy) and no third-party scripts you don't trust. If the frontend has a server of its own, a [proxy on one origin](headless.md#one-origin) with cookies is safer than any of these.
 - **Never** in a URL, a cookie of the frontend's own, a log, an analytics event or an error report. Keyring never reads a token from a URL, and sends each new one with `Cache-Control: no-store`.
+- **Scrub the headers.** The token travels in the `Authorization` request header and comes back in the `Keyring-Session-Token` response header. Keep both out of what logs headers: a proxy's or load balancer's access log, request logging, APM traces, and error reporters such as Sentry, which may send request headers along with an exception. Keyring logs neither.
 
 Sign out with `POST /logout` rather than dropping the token, so the session ends on the server too. A token that leaks can be ended from the user's [sessions list](devices-and-sessions.md#listing-and-ending-sessions), or by signing out everywhere.
 
@@ -545,7 +546,7 @@ If you rotate `APP_KEY` and keep the old key in `APP_PREVIOUS_KEYS`, encrypted v
 |---|---|---|
 | Laravel's encrypter (`app.cipher`: AES-256-CBC with HMAC-SHA-256 by default, or AES-256-GCM) | Authenticator secrets, the addresses in a pending change, and pending logins, enrollments and flashed results in the session | Secrets and addresses at rest. |
 | Laravel's cookie encryption, the same cipher | Keyring's device and "remember me" cookies, when your `web` group encrypts cookies | Tokens in the browser. |
-| Laravel's encrypter, the same cipher | [Bearer tokens](headless.md#bearer-tokens): the session ID, under a purpose prefix | Tokens held by the client. A database's session IDs make no token without `APP_KEY`. |
+| Laravel's encrypter, the same cipher | [Bearer tokens](headless.md#bearer-tokens): the session ID, with an HMAC-SHA-256 of it under a purpose key | Tokens held by the client. A database's session IDs make no token without `APP_KEY`. |
 | HMAC-SHA-256 under a purpose key | Recovery codes, emailed codes while they wait, the lookup hash of an address an email change holds, the WebAuthn user handle, and the session handle a page uses | Values only compared or looked up, never read back. |
 | SHA-256, unkeyed | Device tokens and email change tokens | Long random tokens, each with well over 128 bits, which is why a plain hash is enough and a copied table isn't a usable token. |
 | SHA-256, unkeyed | The mark a pending login keeps of the password hash and address, inside the encrypted session | Noticing a change. Not a secret. |

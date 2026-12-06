@@ -215,7 +215,9 @@ async function send(target: Target, { headers, ...init }: Omit<RequestInit, 'hea
     },
   })
 
-  const issued = store === null ? null : response.headers.get(BEARER_TOKEN_HEADER)
+  // A redirect fetch() followed somewhere else can't hand over a token.
+  const landed = !response.redirected || locate(response.url).trusted
+  const issued = store === null || !landed ? null : response.headers.get(BEARER_TOKEN_HEADER)
 
   if (store !== null && issued) {
     await store.set(issued)

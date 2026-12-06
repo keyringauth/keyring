@@ -607,7 +607,10 @@ configureRequests({
 
 Every request then sends `Keyring-Session: bearer`, and `Authorization: Bearer` with the token once it has one. Whenever an answer carries a new token in the `Keyring-Session-Token` header, the first one, a sign in's, or one after a step-up or a sign-out, the package hands it to `set()`, failed answers included. It sends no XSRF token, never fetches `csrfCookie`, and sends no cookies to another origin unless you set `credentials`. The token only goes to the page's origin and the `baseUrl`, never to a full URL elsewhere.
 
-`get()` and `set()` may be async, as a mobile app's secure storage is. Where a browser frontend may keep the token is in [Security](security.md#bearer-tokens).
+`get()` and `set()` may be async, as a mobile app's secure storage is. A token from an answer that a redirect brought from another origin is never kept.
+
+> [!WARNING]
+> `configureRequests()` is one setting for the whole process. When rendering on the server, a store kept in a module variable would hand one visitor's token to the next. Configure the store in the browser only, such as in a client-only plugin, or give it a `get()` and `set()` that read and write the current request's own storage. Where a browser frontend may keep the token is in [Security](security.md#bearer-tokens).
 
 ### Headless Vue and React
 
