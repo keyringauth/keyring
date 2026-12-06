@@ -675,8 +675,8 @@ fn signing_in_without_addresses() -> Application {
     signing_in_with(|| support::Users)
 }
 
-/// Users found by a handle of their own, kept in a `handles` table, rather
-/// than by the address their mail goes to.
+/// Users found by a handle of their own rather than by the address their
+/// mail goes to.
 struct Handles;
 
 impl laravel::auth::UserProvider for Handles {
@@ -687,13 +687,9 @@ impl laravel::auth::UserProvider for Handles {
     }
 
     async fn find_for_login(&self, handle: &str) -> laravel::Result<Option<support::User>> {
-        db::query!(
-            "SELECT users.id, users.email, users.password, users.remember_token
-            FROM users INNER JOIN handles ON handles.user_id = users.id
-            WHERE handles.handle = {handle}"
-        )
-        .select_one_as()
-        .await
+        db::query!("SELECT id, email, password, remember_token FROM users WHERE handle = {handle}")
+            .select_one_as()
+            .await
     }
 
     async fn update_password(
@@ -753,11 +749,8 @@ async fn a_code_is_refused_once_the_mail_goes_elsewhere_whatever_finds_the_accou
 ) -> laravel::Result<()> {
     let mail = laravel::mail::fake();
     let id = user(EMAIL).await?;
-    db::query!("CREATE TABLE handles (user_id BIGINT NOT NULL, handle VARCHAR(255) NOT NULL)")
+    db::query!("UPDATE users SET handle = 'taylor' WHERE id = {id}")
         .update()
-        .await?;
-    db::query!("INSERT INTO handles (user_id, handle) VALUES ({id}, 'taylor')")
-        .insert()
         .await?;
     let mut browser = Browser::new(&app, "Browser 1");
     ask(&mut browser, "taylor").await;
