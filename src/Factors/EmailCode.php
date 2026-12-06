@@ -239,7 +239,7 @@ class EmailCode extends CodeFactor implements PrimaryFactor
         $sessions = app(Sessions::class);
         $emailChanges = app(EmailChanges::class);
         $stillAllowed = fn (?Model $fresh): bool => $fresh instanceof Authenticatable
-            && ! (method_exists($fresh, 'trashed') && $fresh->trashed())
+            && (! method_exists($fresh, 'trashed') || ! $fresh->trashed())
             && Keyring::allowsSignIn($fresh, provesAddress: true);
 
         $before = $user->newQueryWithoutScopes()->whereKey($user->getKey())->first();
