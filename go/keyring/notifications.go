@@ -117,7 +117,7 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 	"password_removed": {
 		subject:  "Your password was removed",
 		intro:    "The password for your account was just removed. You now sign in another way, such as with a passkey.",
-		ifNotYou: noticeIfNotYou,
+		ifNotYou: "If this wasn't you, someone else may be signed in to your account. Sign out of your account everywhere and remove any sign-in method you don't recognise straight away.",
 	},
 	"password_outcome_unknown": {
 		subject:  "Your password may have been changed",

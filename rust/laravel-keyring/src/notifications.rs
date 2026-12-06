@@ -189,7 +189,9 @@ impl SecurityNotice {
                 "Your account was just signed in to from a device we haven't seen before.".into()
             }
             NoticeKind::PasswordChanged => "The password for your account was just changed.".into(),
-            NoticeKind::PasswordRemoved => "The password for your account was just removed.".into(),
+            NoticeKind::PasswordRemoved => "The password for your account was just removed. You \
+                now sign in another way, such as with a passkey."
+                .into(),
             NoticeKind::PasswordOutcomeUnknown => {
                 "A change to the password for your account may have gone through, so your other \
                 sessions were signed out."
@@ -269,6 +271,12 @@ impl SecurityNotice {
             NoticeKind::PasswordOutcomeUnknown => {
                 "If this wasn't you, reset your password and check your sign-in methods straight \
                 away."
+            }
+            // Not a password to change: there's none now.
+            NoticeKind::PasswordRemoved => {
+                "If this wasn't you, someone else may be signed in to your account. Sign out of \
+                your account everywhere and remove any sign-in method you don't recognise \
+                straight away."
             }
             NoticeKind::RecoveryCodesGenerated => {
                 "If you didn't make them, someone else may be signed in to your account. Sign out \
@@ -1466,6 +1474,23 @@ mod tests {
         assert!(!message.contains("href=\"https://evil.example"));
 
         Ok(())
+    }
+
+    #[test]
+    fn a_removed_password_says_how_the_user_signs_in_now_and_asks_for_no_password() {
+        let removed = notice(NoticeKind::PasswordRemoved);
+
+        assert_eq!(removed.subject(), "Your password was removed");
+        assert_eq!(
+            removed.intro(),
+            "The password for your account was just removed. You now sign in another way, such \
+            as with a passkey."
+        );
+        assert_eq!(
+            removed.if_not_you(),
+            "If this wasn't you, someone else may be signed in to your account. Sign out of your \
+            account everywhere and remove any sign-in method you don't recognise straight away."
+        );
     }
 
     #[test]
