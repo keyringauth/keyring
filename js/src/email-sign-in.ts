@@ -18,7 +18,8 @@ export interface SignInAnswer {
  * (`EmailCode::asSignIn()`). The answer is the same whether or not the
  * address has an account, so say "check your inbox" either way. A fourth
  * ask for one address within ten minutes throws a KeyringRequestError with
- * status 429, with the error on the field.
+ * status 429, with the error on the field, and so does a seventh from one
+ * IP address within a minute, whichever addresses it names.
  *
  * The address goes in the username field the server reads (`email` unless
  * you changed `keyring.username`); name yours with `field`.
@@ -50,9 +51,28 @@ export async function followSignInLink(props: SignInLinkProps): Promise<SignInAn
     throw new TypeError('This sign-in link only works in the browser where signing in started.')
   }
 
-  if (!props.url.startsWith('/') || props.url.startsWith('//') || props.url.startsWith('/\\')) {
+  if (!isPathOnThisSite(props.url)) {
     throw new TypeError(`Keyring won't post a sign-in code to [${props.url}], which isn't a path on this site.`)
   }
 
   return await json('POST', props.url, { code: props.code })
+}
+
+/**
+ * Whether the URL is a path, read the way the browser will read it: URL
+ * parsing drops tabs and newlines, so "/\t/elsewhere.example" is
+ * "//elsewhere.example" to a browser. A path lands on whatever origin it's
+ * resolved against, and anything with a control character is refused.
+ */
+function isPathOnThisSite(url: string): boolean {
+  if (!url.startsWith('/') || /[\u0000-\u001F\u007F\\]/.test(url)) {
+    return false
+  }
+
+  try {
+    return new URL(url, 'https://one.keyring.invalid').origin === 'https://one.keyring.invalid'
+      && new URL(url, 'https://two.keyring.invalid').origin === 'https://two.keyring.invalid'
+  } catch {
+    return false
+  }
 }

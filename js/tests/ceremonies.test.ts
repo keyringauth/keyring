@@ -425,7 +425,7 @@ describe('signing in with an emailed code', () => {
   test('posts nothing from another browser, or to anywhere but a path on this site, and rejects', async () => {
     await expect(followSignInLink({ code: null, sameBrowser: false, url: null, expiresAt: null })).rejects.toThrow(TypeError)
 
-    for (const url of ['https://elsewhere.example/steal', '//elsewhere.example/steal', '/\\elsewhere.example']) {
+    for (const url of ['https://elsewhere.example/steal', '//elsewhere.example/steal', '/\\elsewhere.example', '/\t/elsewhere.example', '/\n/elsewhere.example', '/\r\n/elsewhere.example', '/x\u0000', '//[elsewhere']) {
       await expect(followSignInLink({ code: '12345678', sameBrowser: true, url, expiresAt: null })).rejects.toThrow(TypeError)
     }
 
