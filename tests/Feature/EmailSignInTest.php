@@ -142,6 +142,8 @@ describe('signing in with an emailed code', function () {
             ->assertJsonPath('props.canSignInWithPassword', false)
             ->assertJsonPath('props.canResetPassword', false);
 
+        // Frozen, so the code expires ten minutes from the second it was sent.
+        $this->freezeSecond();
         askForCode('nobody@example.com');
 
         $this->getJson('/login')->assertJsonPath('props.emailSignIn.sent', true)
