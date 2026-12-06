@@ -396,6 +396,14 @@ describe('signing in with an emailed code', () => {
     ])
   })
 
+  test('asks under the username field the app names', async () => {
+    answers.push({ status: 200, body: { status: 'code-sent', message: 'We sent you a new code.' } })
+
+    await requestSignInCode('taylor@example.com', { field: 'login' })
+
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/login/email-code/send', body: { login: 'taylor@example.com' } })
+  })
+
   test('throws a wrong code as a refusal on "code"', async () => {
     answers.push({ status: 422, body: { message: 'These credentials do not match our records.', errors: { code: ['These credentials do not match our records.'] }, reason: 'invalid_credentials' } })
 
@@ -414,11 +422,11 @@ describe('signing in with an emailed code', () => {
     expect(requests[0]).toMatchObject({ method: 'POST', url: '/login/challenge/email-code/link', body: { code: '12345678' } })
   })
 
-  test('posts nothing from another browser, or to anywhere but a path on this site', () => {
-    expect(() => followSignInLink({ code: null, sameBrowser: false, url: null, expiresAt: null })).toThrow(TypeError)
+  test('posts nothing from another browser, or to anywhere but a path on this site, and rejects', async () => {
+    await expect(followSignInLink({ code: null, sameBrowser: false, url: null, expiresAt: null })).rejects.toThrow(TypeError)
 
     for (const url of ['https://elsewhere.example/steal', '//elsewhere.example/steal', '/\\elsewhere.example']) {
-      expect(() => followSignInLink({ code: '12345678', sameBrowser: true, url, expiresAt: null })).toThrow(TypeError)
+      await expect(followSignInLink({ code: '12345678', sameBrowser: true, url, expiresAt: null })).rejects.toThrow(TypeError)
     }
 
     expect(requests).toEqual([])

@@ -18,10 +18,13 @@ export interface SignInAnswer {
  * (`EmailCode::asSignIn()`). The answer is the same whether or not the
  * address has an account, so say "check your inbox" either way. A fourth
  * ask for one address within ten minutes throws a KeyringRequestError with
- * status 429.
+ * status 429, with the error on the field.
+ *
+ * The address goes in the username field the server reads (`email` unless
+ * you changed `keyring.username`); name yours with `field`.
  */
-export function requestSignInCode(email: string): Promise<{ status: 'code-sent', message: string }> {
-  return json('POST', routes.emailSignInSend(), { email })
+export function requestSignInCode(address: string, options: { field?: string } = {}): Promise<{ status: 'code-sent', message: string }> {
+  return json('POST', routes.emailSignInSend(), { [options.field ?? 'email']: address })
 }
 
 /**
@@ -37,12 +40,12 @@ export function signInWithCode(code: string, options: { remember?: boolean, trus
 /**
  * The sign-in link page's button: post the code the page holds to where it
  * says, which only works in the browser that asked for it (`sameBrowser`).
- * Anywhere else there's nothing to post, so this throws a TypeError: show
- * the page's "type the code where you started" message instead. The URL
- * must be a path on this site, as Keyring gives it, so the code is never
- * sent anywhere else.
+ * Anywhere else there's nothing to post, so the promise rejects with a
+ * TypeError: show the page's "type the code where you started" message
+ * instead. The URL must be a path on this site, as Keyring gives it, so the
+ * code is never sent anywhere else.
  */
-export function followSignInLink(props: SignInLinkProps): Promise<SignInAnswer> {
+export async function followSignInLink(props: SignInLinkProps): Promise<SignInAnswer> {
   if (!props.sameBrowser || props.code === null || props.url === null) {
     throw new TypeError('This sign-in link only works in the browser where signing in started.')
   }
@@ -51,5 +54,5 @@ export function followSignInLink(props: SignInLinkProps): Promise<SignInAnswer> 
     throw new TypeError(`Keyring won't post a sign-in code to [${props.url}], which isn't a path on this site.`)
   }
 
-  return json('POST', props.url, { code: props.code })
+  return await json('POST', props.url, { code: props.code })
 }
