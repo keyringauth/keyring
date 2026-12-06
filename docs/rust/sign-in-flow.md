@@ -621,7 +621,7 @@ A browser's refusal on fields is given a `422`, so Laravel for Rust redirects it
 
 Every action that isn't a sign-in or confirmation answers with `KeyringResponse::Status`. The slugs, messages and data are the same in every port (see [Status Responses](../sign-in-flow.md#status-responses)).
 
-A JSON request gets the slug, its message and the data. Other requests are redirected, with the slug flashed as `status`. The data is flashed encrypted, under `keyring.result`.
+A JSON request gets the slug, its message, the redirect and the data. Other requests are redirected, with the slug flashed as `status`. The data is flashed encrypted, under `keyring.result`.
 
 - `http::result(&session, None)` reads the data.
 - `http::result(&session, Some("recoveryCodes"))` reads one key.
