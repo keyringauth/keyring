@@ -89,6 +89,8 @@ The codes follow the [email code rules](factors.md#email-codes): `EmailCodes.Len
 
 The sign in the browser keeps is the same shape and length whether or not the address has an account, so a session the browser holds itself, the cookie driver, says nothing about which.
 
+A code only signs in while the account's address and password are the ones it had when the code was sent, checked again under the user's row as it's used, so an email change confirmed meanwhile refuses it with the `422` a wrong code gets, counting the guess.
+
 With `WithLink()`, the email carries a [sign-in link](factors.md#signing-in-from-the-email) that signs in from the browser that asked, as for a challenge.
 
 ## Starting a Sign In Yourself

@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### Signing In
+
+- An emailed sign-in code, or its link, only signs in while the account's address and password are still the ones it had when the code was sent, checked again under the user's row lock as the code is used, in every port. Before, an email change confirmed after the account was looked up, and before the code was checked, let the holder of a code sent to the old address sign in, and with an unverified account the sign-in went on as if the account was verified meanwhile. The code is now refused as a wrong one, its guess counted, and the sign-in carries on as after a wrong code, so nothing says the code was right; an email change waiting for confirmation is no longer cancelled for it. The same goes for a sign-in refused because a way in was stored while its code was typed, which no longer ends the sign-in either. Outstanding codes aren't forgotten when an email change is confirmed, as they're kept by sign-in, not by account: the check as the code is used is what refuses them. See [Signing In With an Emailed Code](docs/factors.md#signing-in-with-an-emailed-code).
+
 ## v0.6.1 - 2026-12-06
 
 ### Signing In
