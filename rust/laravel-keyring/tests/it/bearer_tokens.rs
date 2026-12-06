@@ -669,6 +669,48 @@ async fn the_cookie_session_driver_refuses_bearer_requests(
     Ok(())
 }
 
+#[laravel::test(app = cookie_sessions)]
+async fn the_cookie_session_driver_refuses_a_token_of_the_apps(
+    app: Application,
+) -> laravel::Result<()> {
+    let config = laravel::config();
+    let current = laravel::crypt::Encrypter::new(
+        config.app.key.as_deref().expect("the app's key"),
+        config.app.cipher,
+    )?;
+    let id = "a".repeat(40);
+    let token = current.encrypt_string(&format!(
+        "{}|{id}",
+        keyed(current.key(), "bearer-tokens", &id)
+    ))?;
+
+    let answer = with_token(app.get("/login"), Some(&token)).await;
+
+    answer.assert_status(500);
+    let error = answer.error().expect("the error is rendered").to_string();
+    assert!(error.contains("keeps sessions on the server"), "{error}");
+
+    Ok(())
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn the_cookie_session_driver_leaves_a_foreign_token_to_the_cookies(
+    app: Application,
+) -> laravel::Result<()> {
+    for token in foreign_tokens()? {
+        let answer = with_token(app.get("/login"), Some(&token)).await;
+
+        answer.assert_ok();
+        assert_eq!(issued(&answer), None, "{token}");
+        assert!(
+            cookies_set(&answer).contains(&laravel::config().session.cookie),
+            "{token}"
+        );
+    }
+
+    Ok(())
+}
+
 #[laravel::test(app = feature_off)]
 async fn with_the_feature_off_the_headers_are_ignored(app: Application) -> laravel::Result<()> {
     user(TAYLOR).await?;

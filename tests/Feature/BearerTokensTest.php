@@ -218,11 +218,17 @@ it('signs out a token whose session ended, whatever cookie comes with it', funct
 
     // Not asking for a token: only the ended one, and the other's cookie.
     $response = browser([config('session.cookie') => $cookie])->withHeader('Authorization', 'Bearer '.$token)
-        ->getJson('/home')
-        ->assertUnauthorized();
+        ->getJson('/user/sessions')
+        ->assertUnauthorized()
+        ->assertJsonPath('status', 'signed-out');
 
     expect(tokenFrom($response))->not->toBe($token)
         ->and($response->getCookie(config('session.cookie')))->toBeNull();
+
+    // The other's cookie session carries on.
+    test()->flushSession();
+    test()->flushHeaders();
+    browser([config('session.cookie') => $cookie])->getJson('/home')->assertOk()->assertJson(['user' => User::query()->where('email', 'other@example.com')->value('id')]);
 });
 
 it('lets bearer requests through origin-only CSRF checks', function () {
@@ -309,6 +315,20 @@ it('refuses the cookie session driver', function () {
 
     $this->withoutExceptionHandling()->withHeader('Keyring-Session', 'bearer')->getJson('/login');
 })->throws(LogicException::class, 'server');
+
+it('refuses the cookie session driver for a token of the app\'s', function () {
+    config(['session.driver' => 'cookie']);
+
+    $this->withoutExceptionHandling()->withToken(app(BearerTokens::class)->issue(Str::random(40)))->getJson('/login');
+})->throws(LogicException::class, 'server');
+
+it('leaves a foreign token on the cookie session driver to the cookies', function (string $token) {
+    config(['session.driver' => 'cookie']);
+
+    $response = $this->withToken($token)->getJson('/login')->assertOk()->assertHeaderMissing(BearerTokens::HEADER);
+
+    expect($response->getCookie(config('session.cookie')))->not->toBeNull();
+})->with('foreign tokens');
 
 it('leaves requests alone with the feature off', function () {
     withFeatures(array_values(array_diff(Features::all(), [Features::bearerTokens()])));

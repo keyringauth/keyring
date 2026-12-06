@@ -547,6 +547,32 @@ func TestBearerTokensRefuseTheCookieSessionDriver(t *testing.T) {
 	}
 }
 
+func TestBearerTokensRefuseTheCookieSessionDriverForATokenOfTheApps(t *testing.T) {
+	client := newApp(t, bearing(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
+	token := mustIssue(t, encrypterOf(t, client), session.NewID())
+
+	res := browser(client, "App").WithToken(token).GetJSON("/user/sessions").AssertStatus(500)
+	if res.Cause == nil || !strings.Contains(res.Cause.Error(), "server-side") {
+		t.Errorf("the request failed with %v", res.Cause)
+	}
+}
+
+func TestBearerTokensLeaveAForeignTokenOnTheCookieSessionDriverToTheCookies(t *testing.T) {
+	client := newApp(t, bearing(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
+
+	for name, token := range foreignTokens(t, client) {
+		t.Run(name, func(t *testing.T) {
+			res := browser(client, "App").WithToken(token).GetJSON("/user/sessions").AssertStatus(401)
+			if res.Header.Get("Keyring-Session-Token") != "" {
+				t.Error("a cookie request was given a token")
+			}
+			if res.Cookie(sessionCookie(client)) == nil {
+				t.Error("the answer set no session cookie")
+			}
+		})
+	}
+}
+
 func TestBearerHeadersAreIgnoredWithTheFeatureOff(t *testing.T) {
 	client := newApp(t, quick())
 	b := newBearer(t, client, "App")
