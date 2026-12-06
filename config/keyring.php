@@ -420,9 +420,11 @@ return [
     | lets can sign in as another user, and come back to their own account.
     | Starting takes the "middleware": by default, two factors proved in the
     | last 15 minutes. An empty list asks for nothing more: any signed-in
-    | session the callback allows can start, with no step-up. It ends by
-    | itself after "lifetime". Nothing proved before carries over, and
-    | Keyring refuses every change to how the user signs in until it ends.
+    | session the callback allows can start, with no step-up. A bearer
+    | request skips the middleware, as starting is refused over one anyway.
+    | It ends by itself after "lifetime". Nothing proved before carries
+    | over, and Keyring refuses every change to how the user signs in until
+    | it ends.
     |
     | With "show_in_sessions" the user sees it in their sessions list, with
     | who is in it, and can end it. With "show_in_activity" its start and end

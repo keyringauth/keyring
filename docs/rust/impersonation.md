@@ -63,7 +63,7 @@ The confirm for AAL2 asks for both factors afresh, where the PHP package's build
 
 ## Who May Impersonate Whom
 
-Until you give the provider `allow_impersonation_when()`, nobody may (`no_callback`, with a warning in the application's log). It's given the impersonator and then the user, as the PHP closure is. Whatever it says, Keyring refuses yourself, a user who may not sign in, an ID nobody has, a second impersonation, a session with no record, and a session signed in with a [bearer token](headless.md#bearer-tokens) (`bearer`): impersonating parks the impersonator's session and counts on the browser's cookies to come back, so it's kept to cookie sessions.
+Until you give the provider `allow_impersonation_when()`, nobody may (`no_callback`, with a warning in the application's log). It's given the impersonator and then the user, as the PHP closure is. Whatever it says, Keyring refuses yourself, a user who may not sign in, an ID nobody has, a second impersonation, a session with no record, and a session signed in with a [bearer token](headless.md#bearer-tokens) (`bearer`): impersonating parks the impersonator's session and counts on the browser's cookies to come back, so it's kept to cookie sessions. A bearer request is refused before `requires_aal2` and `fresh_for` are asked, on Keyring's route and in `impersonate()`, so the client is never asked to confirm first.
 
 The closure runs on every request of a running impersonation, so decide from its two arguments alone. When it needs to look something up, implement `laravel_keyring::AuthorizesImpersonation` instead: an error then counts as a no while it runs, and is a server error before it starts.
 
@@ -135,7 +135,7 @@ use laravel::http::Method;
 config.section_mut::<KeyringConfig>().sessions.block.push((Method::POST, "/admin/users/{user}/impersonate".to_owned()));
 ```
 
-`impersonate()` asks what Keyring's route asks first, and returns `ImpersonationStart::StepUp` with the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. Send `Clear-Site-Data: "storage"` with a start or a stop that went back, and `"cache", "storage"` with a stop that signed the browser out, as Keyring's routes do.
+`impersonate()` asks what Keyring's route asks first, and returns `ImpersonationStart::StepUp` with the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. A bearer request isn't asked: it's refused as `bearer` straight away. Send `Clear-Site-Data: "storage"` with a start or a stop that went back, and `"cache", "storage"` with a stop that signed the browser out, as Keyring's routes do.
 
 ## What Happens to the Sessions
 

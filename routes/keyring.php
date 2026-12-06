@@ -22,6 +22,7 @@ use Keyring\Http\Controllers\SingleSignOnController;
 use Keyring\Http\Middleware\RequireEmailSignIn;
 use Keyring\Http\Middleware\RequirePasswords;
 use Keyring\Http\Middleware\RequireSignInLinks;
+use Keyring\Http\Middleware\StepUpToImpersonate;
 use Keyring\Http\Middleware\ValidatePostedSignature;
 
 $guard = config('keyring.guard');
@@ -193,11 +194,12 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
 
     // Signing in as another user takes what impersonation.middleware asks,
     // by default two factors proved in the last 15 minutes, and isn't
-    // offered to a browser that's impersonating already. Stopping is for
-    // anyone who is.
+    // offered to a browser that's impersonating already. A bearer request
+    // skips the step-up, to be refused as bearer rather than asked to
+    // confirm first (StepUpToImpersonate). Stopping is for anyone who is.
     if (Features::enabled(Features::impersonation())) {
         Route::post('/impersonate/{user}', [ImpersonationController::class, 'store'])
-            ->middleware(['keyring.not-impersonating', ...(array) config('keyring.impersonation.middleware'), 'keyring.throttle'])
+            ->middleware(['keyring.not-impersonating', StepUpToImpersonate::class, 'keyring.throttle'])
             ->block()
             ->name('keyring.impersonation.store');
         Route::match(['POST', 'DELETE'], '/impersonate', [ImpersonationController::class, 'destroy'])->block()->name('keyring.impersonation.destroy');
