@@ -558,10 +558,9 @@ func TestSettlingSendsAnImpersonatorBack(t *testing.T) {
 	}
 }
 
-// A second change stopped later adds to the account's mark without making
-// it last any longer: once it has run out, a late write doesn't run a
-// second pass.
-func TestAMarkKeepsItsFirstExpiryWhenAnotherStopAddsToIt(t *testing.T) {
+// A second change stopped on the same password renews the account's mark:
+// nothing has landed since, so it lasts from the later stop.
+func TestAStopOnTheSamePasswordRenewsTheMark(t *testing.T) {
 	land := make(chan struct{})
 	client := lateApp(t, lateAction{land: land})
 	client.FreezeSecond()
@@ -571,13 +570,37 @@ func TestAMarkKeepsItsFirstExpiryWhenAnotherStopAddsToIt(t *testing.T) {
 	client.Travel(20 * 24 * time.Hour)
 	signedInBrowser(t, client, "Browser 2").PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
 
+	// Past the first stop's 30 days, Sessions.Absolute, not the second's.
+	client.Travel(15 * 24 * time.Hour)
+	landLate(t, client, land)
+	signedInWith(t, client, "Browser 3", fresh)
+
+	if changed := loggedOf(t, client, "password_changed"); len(changed) != 1 {
+		t.Errorf("%d password_changed entries, want the late write's", len(changed))
+	}
+}
+
+// A change that goes through after one was stopped moves the mark on
+// without making it last any longer: once it has run out, a late write
+// doesn't run a second pass.
+func TestARetryThatGoesThroughKeepsTheMarksFirstExpiry(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land, once: &atomic.Bool{}})
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1").PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	client.Travel(20 * 24 * time.Hour)
+	retried := "a second choice of password"
+	signedInBrowser(t, client, "Browser 2").PutJSON("/user/password", changing(password, retried)).AssertOK()
+
 	// Past the first stop's 30 days, Sessions.Absolute.
 	client.Travel(15 * 24 * time.Hour)
 	landLate(t, client, land)
 	signedInWith(t, client, "Browser 3", fresh)
 
-	if changed := loggedOf(t, client, "password_changed"); len(changed) != 0 {
-		t.Errorf("a mark that ran out was settled: %d password_changed entries", len(changed))
+	if changed := loggedOf(t, client, "password_changed"); len(changed) != 1 {
+		t.Errorf("%d password_changed entries, want the retry's alone", len(changed))
 	}
 }
 
@@ -634,5 +657,54 @@ func TestAChangeStoppedAfterAResetWasLeavesTheAddressUnproven(t *testing.T) {
 	}
 	if slices.Contains(subjectsTo(fake, "taylor@example.test"), "Your password was changed") {
 		t.Error("an address the change left unproven was told as though the reset's link proved it")
+	}
+}
+
+// A change that goes through doesn't take a stopped reset's place: once
+// the reset's late write lands, the identity providers linked since go.
+func TestAChangeThatGoesThroughKeepsAStoppedResetsSecondPass(t *testing.T) {
+	land := make(chan struct{})
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.ResetPasswords = true
+		cfg.Features.UpdatePasswords = true
+	}).ResetPasswordsWith(lateAction{land: land}).UpdatePasswordsWith(passwordAction{saving: func(input map[string]any) string { return input["password"].(string) }}))
+	deadlineForTest(t)
+	id := createUser(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+
+	here := signedInBrowser(t, client, "Browser 2")
+	here.PutJSON("/user/password", changing(password, "a second choice of password")).AssertOK()
+	linkIdentityProvider(t, client, id)
+
+	landLate(t, client, land)
+	signedIn(t, here)
+
+	if linked, _ := db.Table("keyring_authenticators").Where("factor", "=", "sso").Count(client.Context()); linked != 0 {
+		t.Error("the identity provider linked since the reset was stopped is still linked")
+	}
+}
+
+// A first password a change stopped early may still set is dated as one
+// set from a session: it isn't established until it's had a while.
+func TestAFirstPasswordAChangeStoppedEarlyMayStillSetIsDated(t *testing.T) {
+	land := make(chan struct{})
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.UpdatePasswords = true
+	}).UpdatePasswordsWith(lateAction{land: land}), webRoutes(signingInWithoutAPassword))
+	deadlineForTest(t)
+	id := createUser(t, client, "taylor@example.test")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+	b.PostJSON("/test/sign-in", nil).AssertNoContent()
+
+	b.PutJSON("/user/password", map[string]any{"password": fresh, "password_confirmation": fresh}).AssertStatus(500)
+	landLate(t, client, land)
+
+	set, err := db.Table("keyring_sign_in_changes").Where("authenticatable_id", "=", id).Value[*string](client.Context(), "password_set_at")
+	if err != nil || set == nil {
+		t.Errorf("the password the late write set isn't dated (%v)", err)
 	}
 }

@@ -110,11 +110,11 @@ impl Mark {
 
 /// Mark the account: its password, `before` until now, may still change. A
 /// reset's `proven` is the address its link went to. Run under the lock on
-/// the user, it adds to a mark the account has: the oldest hash and the
-/// first expiry stay, so a write of either action still counts and the mark
-/// still goes when it would have, and a reset's stays a reset, so its
-/// identity providers still go. A change after it means the reset's link no
-/// longer proves the address.
+/// the user, it adds to a mark the account has: the oldest hash stays, so a
+/// write of either action still counts, the later expiry while no write has
+/// landed and the first one once one has, and a reset's stays a reset, so
+/// its identity providers still go. A change after it means the reset's link
+/// no longer proves the address.
 pub(crate) async fn mark(
     account: &Account,
     before: &str,
@@ -130,8 +130,14 @@ pub(crate) async fn mark(
     };
 
     if let Some(held) = held(account).await? {
+        // A mark whose hash is still the password's is one this stop renews,
+        // as nothing has landed since: it lasts from now. One a write has
+        // landed on since keeps its expiry.
+        if held.before != mark.before {
+            mark.expires_at = held.expires_at;
+        }
+        mark.expires_at = mark.expires_at.max(held.expires_at);
         mark.before = held.before;
-        mark.expires_at = held.expires_at;
         if held.via == Via::Reset {
             mark.via = Via::Reset;
         }
@@ -143,16 +149,20 @@ pub(crate) async fn mark(
 /// Point the account's mark, if it has one, at the hash a reset or change
 /// that went through just saved, under the lock on the user: it took away
 /// all a saved password does, so only a late write of the action stopped
-/// before it, which would replace that hash, still counts, and that's said
-/// as a change: nothing proves an address any more, and the identity
-/// providers linked since the reset that went through stay.
-pub(crate) async fn settled_by(account: &Account, saved: &str) -> laravel::Result<()> {
+/// before it, which would replace that hash, still counts, and nothing
+/// proves an address any more. After a reset that went through, `by`, that
+/// write is said as a change, and the identity providers linked since stay.
+/// A change that went through doesn't take a reset's place: it unlinks
+/// nothing, so a reset's late write still does.
+pub(crate) async fn settled_by(account: &Account, saved: &str, by: Via) -> laravel::Result<()> {
     let Some(mut mark) = held(account).await? else {
         return Ok(());
     };
     mark.before = fingerprint(saved);
-    mark.via = Via::Change;
     mark.proven = None;
+    if by == Via::Reset {
+        mark.via = Via::Change;
+    }
 
     mark.keep(account).await
 }

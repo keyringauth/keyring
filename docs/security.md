@@ -397,6 +397,10 @@ class ClientIpFromHost
 
         if (filter_var($ip, FILTER_VALIDATE_IP) !== false) {
             $request->headers->set('X-Forwarded-For', $ip);
+        } else {
+            // A request that came some other way keeps nothing a client
+            // could have sent.
+            $request->headers->remove('X-Forwarded-For');
         }
 
         return $next($request);
