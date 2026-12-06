@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Http\Middleware\HandlePrecognitiveRequests;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -485,6 +486,36 @@ it('sends no other session guard\'s "remember me" cookie over bearer', function 
 
     expect($response->getCookie(Auth::guard('admin')->getRecallerName()))->toBeNull();
 });
+
+it('takes the cookies off by the request it handles, not the container\'s', function () {
+    config(['auth.guards.admin' => ['driver' => 'session', 'provider' => 'users']]);
+    Route::middleware(['web'])->post('/admin/login', function () {
+        Auth::guard('admin')->login(User::query()->where('email', 'taylor@example.com')->sole(), remember: true);
+
+        // As a sub-request, or a request before under Octane, can leave
+        // it: the container's request is a cookie one.
+        app()->instance('request', Request::create('/elsewhere', 'POST'));
+
+        return ['signed-in' => true];
+    });
+
+    $response = bearer(tokenFrom(bearer()->getJson('/login')))->postJson('/admin/login')->assertOk();
+
+    expect($response->getCookie(Auth::guard('admin')->getRecallerName()))->toBeNull();
+});
+
+it('takes the cookies off by the container\'s request when not given one', function (bool $bearer) {
+    config(['auth.guards.admin' => ['driver' => 'session', 'provider' => 'users']]);
+    $name = Auth::guard('admin')->getRecallerName();
+    $request = Request::create('/elsewhere', 'POST');
+    $request->attributes->set(BearerTokens::ATTRIBUTE, $bearer);
+    app()->instance('request', $request);
+    $response = response('ok')->withCookie(cookie($name, 'recaller'));
+
+    (fn () => $this->removeCookies($response))->call(app(StartSession::class));
+
+    expect($response->headers->getCookies())->toHaveCount($bearer ? 0 : 1);
+})->with(['a bearer request' => true, 'a cookie request' => false]);
 
 it('skips a guard that can\'t be built when looking for "remember me" cookies', function () {
     config(['auth.guards.broken' => ['driver' => 'missing', 'provider' => 'users']]);
