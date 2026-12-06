@@ -1023,7 +1023,9 @@ where
 
     let held_over = matches(Some(new), held.as_deref()).await;
     let same = held_over || matches(Some(new), Some(&before)).await;
-    let changed = before.is_empty() || !same;
+    // The held password is no new one, even over none: a removal lifts the
+    // hold, and a reset back to it after one puts it back.
+    let changed = !held_over && (before.is_empty() || !same);
 
     // Whoever chose it proved the address: it's the owner's, and
     // established, whoever set the one before it. Only noted: an account

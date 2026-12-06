@@ -495,6 +495,7 @@ async fn forget_oldest(
         &oldest,
         crate::sessions::EndReason::DeviceLimit,
         crate::login::unix_now(),
+        false,
     )
     .await?;
 
@@ -657,7 +658,8 @@ pub(crate) async fn list(
 }
 
 /// Sign the device out everywhere and stop trusting it, as the PHP
-/// package's `DeviceManager::revoke()`: its sessions end, for
+/// package's `DeviceManager::revoke()`: its sessions end, with any that
+/// signed in on it and "remember me" has moved off it since, for
 /// `device_reported` when the user said it wasn't them and `device_revoked`
 /// otherwise, the owner gets a new remember token, and
 /// [`DeviceRevoked`](events::DeviceRevoked) says so. The token is changed
@@ -692,9 +694,14 @@ where
     };
     // Whether or not the owner can still be loaded: the sessions on it are
     // the device's, and a deactivated account may be let back.
-    let ended =
-        crate::sessions::end_on_devices(account, &[id.as_str()], reason, crate::login::unix_now())
-            .await;
+    let ended = crate::sessions::end_on_devices(
+        account,
+        &[id.as_str()],
+        reason,
+        crate::login::unix_now(),
+        true,
+    )
+    .await;
 
     let Some(user) = user else {
         return ended.map(|_| ());

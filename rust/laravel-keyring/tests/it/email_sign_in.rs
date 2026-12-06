@@ -404,6 +404,56 @@ async fn a_guess_with_no_code_on_record_still_counts(app: Application) -> larave
     Ok(())
 }
 
+/// A browser that signed in to taylor@example.test with its password, then
+/// signed out: one the account knows.
+async fn known_browser(app: &Application) -> Browser<'_> {
+    let mut browser = Browser::new(app, "Owner");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser.post("/logout", json!({})).await.assert_no_content();
+    browser
+}
+
+/// Codes signing in, without the asks a minute an IP address gets, which
+/// would refuse the stranger's and the owner's alike.
+fn signing_in_from_one_address() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_sign_in());
+        keyring.limits.guest_forms = None;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+// The known browsers' codes count under a key no typed address can spell:
+// with `|known` on the end of everyone else's, an address typed as
+// `taylor@example.test|known` shared it.
+#[laravel::test(app = signing_in_from_one_address)]
+async fn a_stranger_cant_use_up_the_known_browsers_codes_whatever_address_they_type(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    user(EMAIL).await?;
+    let mut owner = known_browser(&app).await;
+
+    for typed in ["taylor@example.test|known", EMAIL] {
+        let mut stranger = Browser::new(&app, typed);
+        for _ in 0..3 {
+            ask(&mut stranger, typed).await;
+        }
+        stranger
+            .post("/login/email-code/send", json!({ "email": typed }))
+            .await
+            .assert_status(429);
+
+        ask(&mut owner, EMAIL).await;
+    }
+
+    assert_eq!(codes_to(&mail, EMAIL, 5).await.len(), 5);
+
+    Ok(())
+}
+
 /// Two codes an address may be sent in ten minutes, so ten guesses at it.
 fn two_codes() -> Application {
     let app = support::configure(|keyring| {
@@ -469,6 +519,24 @@ async fn the_guesses_at_an_address_are_capped_across_sign_ins(
         .post("/login/email-code", json!({ "code": "12345678" }))
         .await
         .assert_json_path("reason", "expired");
+
+    Ok(())
+}
+
+#[laravel::test(app = two_codes)]
+async fn a_stranger_cant_use_up_the_known_browsers_guesses_with_an_address_typed_to_look_like_theirs(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut owner = known_browser(&app).await;
+    out_of_guesses(&app, "taylor@example.test|known").await;
+
+    ask(&mut owner, EMAIL).await;
+    owner
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
 
     Ok(())
 }

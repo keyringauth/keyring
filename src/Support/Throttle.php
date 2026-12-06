@@ -463,8 +463,9 @@ class Throttle
     public function sendingSignIn(string $factor, string $address, (Authenticatable&Model)|null $user, Request $request): bool
     {
         $account = $user === null ? null : $this->accountOf($user);
-        $bucket = $account !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account)) ? '|known' : '';
-        $key = 'keyring-send:'.sha1($factor.'|sign-in|'.$address.$bucket);
+        $known = $account !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account));
+        $bucket = $known ? '|known' : '';
+        $key = 'keyring-send:'.sha1($this->signInBucket($factor, $address, $known));
         $per = Duration::seconds(config('keyring.limits.codes_per'));
 
         if ($this->limiter->hit($key, $per) > (int) config('keyring.limits.codes')) {
@@ -490,8 +491,9 @@ class Throttle
         $per = Duration::seconds(config('keyring.limits.codes_per'));
         $cap = (int) config('keyring.limits.codes') * $perCode;
         $account = $user === null ? null : $this->accountOf($user);
-        $bucket = $account !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account)) ? '|known' : '';
-        $keys = ['keyring-guess:'.sha1($factor.'|sign-in|'.$address.$bucket), ...($account === null ? [] : ['keyring-guess:'.sha1($factor.'|sign-in-account|'.$account.$bucket)])];
+        $known = $account !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account));
+        $bucket = $known ? '|known' : '';
+        $keys = ['keyring-guess:'.sha1($this->signInBucket($factor, $address, $known)), ...($account === null ? [] : ['keyring-guess:'.sha1($factor.'|sign-in-account|'.$account.$bucket)])];
 
         return array_reduce($keys, fn (bool $over, string $key) => $this->limiter->hit($key, $per) > $cap || $over, false);
     }
@@ -676,6 +678,17 @@ class Throttle
     protected function bucket(string $factor, string $account, bool $known = false): string
     {
         return $factor.($known ? '|account-known|' : '|account|').$account;
+    }
+
+    /**
+     * The key of the codes, or the guesses, an address asked for to sign in
+     * with has had, as typed, or its known browsers'. The kind comes before
+     * the address: after it, an address typed with the same ending, such as
+     * "victim@example.com|known", would share the known browsers' count.
+     */
+    protected function signInBucket(string $factor, string $address, bool $known): string
+    {
+        return $factor.($known ? '|sign-in-known|' : '|sign-in|').$address;
     }
 
     /**

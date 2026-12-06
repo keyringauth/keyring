@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
-import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
+import { Browser, cookiesOnly } from '../src/browser'
+import { codeFor, confirm, RFC_3339, sessionCookie, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, linkIn, mailTo, securityLog, type User } from '../src/hooks'
 
 // Devices, with Features::devices() on: the browsers a user has signed in
@@ -127,6 +127,32 @@ describe('signing devices out', () => {
     expect(answer.status).toBe(200)
     expect(answer.body).toEqual({ status: 'device-revoked', message: expect.any(String), page: 'login', redirect: expect.stringMatching(/\/login$/) })
     expect(await signedIn(browser!)).toBe(false)
+  })
+
+  // "Remember me" is cookies alone.
+  test.if(cookiesOnly)('signing out the device this session was taken from signs this browser out', async () => {
+    const user = await createUser()
+    const owner = new Browser()
+    expect((await owner.post('/login', { email: user.email, password: user.password, remember: true })).status).toBe(200)
+    const [original] = await devices(owner)
+
+    // A copy of the cookies, without the device cookie, comes back with no
+    // session, so "remember me" moves the session to a device of its own.
+    const copy = owner.copy('KeyringContract/1.0 (Somewhere else)')
+    copy.cookies.delete(sessionCookie())
+    copy.cookies.delete('known_device')
+    expect(await signedIn(copy)).toBe(true)
+    expect((await devices(copy)).find(device => device.current).id).not.toBe(original.id)
+
+    let answer = await copy.delete(`/user/devices/${original.id}`)
+    if (answer.status === 423) {
+      expect((await confirm(copy, { password: user.password })).status).toBe(200)
+      answer = await copy.delete(`/user/devices/${original.id}`)
+    }
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toEqual({ status: 'device-revoked', message: expect.any(String), page: 'login', redirect: expect.stringMatching(/\/login$/) })
+    expect(await signedIn(copy)).toBe(false)
   })
 
   test('someone else\'s device, or one that doesn\'t exist, is a 404 on record', async () => {

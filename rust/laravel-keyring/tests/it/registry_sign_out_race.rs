@@ -27,11 +27,14 @@ fn successor() -> String {
 /// The cache driver, but its `revoke_all` and `revoke_device` list the
 /// owner's sessions, then move the first they would revoke to a new record,
 /// once, as a request in another process could between the listing and the
-/// revokes, and then revoke what they listed.
+/// revokes, and then revoke what they listed. With `off_the_device`, the
+/// new record is on no device, as a "remember me" cookie brought back
+/// without the device's cookie at the device limit moves it.
 #[derive(Debug, Clone)]
 struct MovingOnce {
     inner: CacheSessionRegistry,
     moved: Arc<Mutex<bool>>,
+    off_the_device: bool,
 }
 
 impl Default for MovingOnce {
@@ -39,6 +42,7 @@ impl Default for MovingOnce {
         Self {
             inner: CacheSessionRegistry::new(None),
             moved: Arc::new(Mutex::new(false)),
+            off_the_device: false,
         }
     }
 }
@@ -146,6 +150,11 @@ impl MovingOnce {
             let moved = SessionRecord {
                 id: successor(),
                 origin: Some(first.origin().to_owned()),
+                device_id: if self.off_the_device {
+                    None
+                } else {
+                    first.device_id.clone()
+                },
                 ..first.clone()
             };
             assert!(self.inner.replace(&first.id, &moved, false, now).await?);
@@ -166,6 +175,22 @@ impl MovingOnce {
 fn app() -> Application {
     let app = support::configure(|keyring| {
         keyring.sessions.extend("moving", MovingOnce::default());
+        keyring.sessions.driver = "moving".to_owned();
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+fn moving_off_app() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.sessions.extend(
+            "moving",
+            MovingOnce {
+                off_the_device: true,
+                ..MovingOnce::default()
+            },
+        );
         keyring.sessions.driver = "moving".to_owned();
     })
     .create();
@@ -237,6 +262,47 @@ async fn a_record_moved_while_signing_out_a_device_doesnt_stay_open(
         .await?
         .expect("the moved record");
     assert_eq!(moved.device_id.as_deref(), Some(other.as_str()));
+    assert!(moved.revoked_at.is_some(), "the moved record is still open");
+    assert_eq!(registry.for_user(&owner, now).await?.len(), 1);
+    assert!(mine.signed_in().await);
+    assert!(!theirs.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = moving_off_app)]
+async fn a_record_moved_off_a_device_while_signing_it_out_doesnt_stay_open(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut mine = Browser::new(&app, "Browser 1");
+    mine.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let mut theirs = Browser::new(&app, "Browser 2");
+    theirs.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let other: String =
+        laravel::db::query!("SELECT id FROM keyring_devices ORDER BY created_at DESC, id DESC")
+            .scalar()
+            .await?
+            .expect("the other device");
+
+    mine.delete(&format!("/user/devices/{other}"))
+        .await
+        .assert_ok();
+
+    // The other device's session moved to a record on no device after the
+    // registry listed the device's, and before anything looked again: the
+    // record it moved from was on the device, so it ended too.
+    let registry = CacheSessionRegistry::new(None);
+    let owner = SessionOwner {
+        user_type: support::session_user_type(),
+        user_id: id.to_string(),
+    };
+    let now = laravel::now().timestamp().as_second();
+    let moved = registry
+        .find(&successor())
+        .await?
+        .expect("the moved record");
+    assert_eq!(moved.device_id, None);
     assert!(moved.revoked_at.is_some(), "the moved record is still open");
     assert_eq!(registry.for_user(&owner, now).await?.len(), 1);
     assert!(mine.signed_in().await);

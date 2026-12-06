@@ -347,6 +347,7 @@ The suite checks that:
 - signing out announces the ended session once, with a [`RegisteredSessionEnded`](devices-and-sessions.md#hearing-about-ended-sessions).;
 - the `database` driver's table has the columns that record which ended sessions were announced, so [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) can run (skipped on other drivers);
 - the registry keeps the `origin` a session started on when the session moves, so its [handle](devices-and-sessions.md#listing-and-ending-sessions) holds;
+- the registry's `find()` still returns a record a session moved off, with its `replacedBy` and `deviceId`, so revoking or reporting a device ends a session that [moved to another browser](devices-and-sessions.md#remember-me) since it signed in there;
 - every route that uses the `auth` middleware for Keyring's guard also runs [`keyring.session`](devices-and-sessions.md#the-session-middleware);
 - passwords of 64 characters are allowed: `passwords.max` is at least 64, and the hasher isn't bcrypt, which stops at 72 bytes;
 - the password broker has a `throttle`, so one account can't be sent [a reset link](protected-changes.md#resetting-the-password) as often as anyone asks (skipped without `Features::resetPasswords()`);

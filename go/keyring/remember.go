@@ -273,7 +273,8 @@ func (k *Keyring[U]) resume(r *web.Request, user *U, retry bool) *web.Response {
 	// proved nothing, so it never makes room for one under Devices.Limit:
 	// at the limit, a browser the account hasn't used gets none, its
 	// session is on no device rather than the one its record named, and
-	// the owner is told all the same.
+	// the owner is told all the same. Signing out or reporting the device
+	// it signed in on still ends it (endOnDevices).
 	device, err := k.recordDevice(r, owner, deviceProof{})
 	if err != nil {
 		return web.Fail(err)
@@ -496,6 +497,8 @@ func resumeRecord(ctx context.Context, owner account, id string, ip, userAgent *
 					return false, err
 				}
 
+				resumingRecord(ctx)
+
 				_, err = db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id,
 						assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
 						impersonator_id, impersonator_type, impersonator_session)
@@ -519,6 +522,10 @@ func resumeRecord(ctx context.Context, owner account, id string, ip, userAgent *
 
 	return moved, nil
 }
+
+// resumingRecord runs in resumeRecord once the old record names the new
+// one, before the new one is stored, for a test to act meanwhile.
+var resumingRecord = func(context.Context) {}
 
 // rememberRegistered gives a session the application's own auth.Login
 // signed in with "remember me" (recorded at the end of its request,

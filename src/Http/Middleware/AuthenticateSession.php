@@ -333,7 +333,8 @@ class AuthenticateSession
         // proved nothing, so it never makes room for one under the device
         // limit. At the limit, a browser the account hasn't used gets none:
         // its session is on no device, rather than the one its record named,
-        // and the owner is told all the same.
+        // and the owner is told all the same. Revoking or reporting the
+        // device it signed in on still ends it (Sessions::revokeDevice()).
         $device = $this->devices->signIn($request, $user, proved: false);
         $unrecorded = $device === null && Features::enabled(Features::devices());
         $deviceId = $unrecorded ? null : ($device->id ?? $current->deviceId);

@@ -151,7 +151,7 @@ Asking is limited three ways:
 - **By account.** Several ways of typing an address may find one account, so the account is counted too. Over the limit, nothing is sent. The answer is the usual one, as for an address with no account.
 - **By IP address.** The `keyring` limiter allows `limits.guest_forms` (six a minute) from one IP address, whichever addresses it names. The other guest forms share this budget, such as registration and password resets. A request past it is a `429` with `reason: "throttled"`, whether or not there's an account.
 
-The address and account counts each have two buckets: browsers that have signed in to that address's account, and everyone else.
+The address and account counts each have two buckets: browsers that have signed in to that address's account, and everyone else. The address's are counted under `email-code|sign-in-known|{address}` and `email-code|sign-in|{address}`, the PHP package's keys, so no address can be typed to share the known browsers'.
 
 Asking again for the same address carries on the same email sign-in. Its wrong guesses still count, and the new code replaces the last. If it's out of guesses, asking starts a fresh email sign-in instead, so the new code can be used.
 

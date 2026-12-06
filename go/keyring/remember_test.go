@@ -2,10 +2,12 @@ package keyring_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -652,6 +654,305 @@ func TestAtTheDeviceLimitResumingRecordsNoDeviceAndSaysSo(t *testing.T) {
 	if len(entries) != 2 || entries[1].DeviceID != nil || text(entries[1].Meta) != `{"device":"Firefox on Linux"}` {
 		t.Errorf("the new_device entries are %+v, want the second on no device", entries)
 	}
+}
+
+func TestRevokingOrReportingTheDeviceASessionWasTakenFromSignsItOut(t *testing.T) {
+	for _, limit := range []struct {
+		name  string
+		limit int
+	}{{"under the device limit", 0}, {"at the device limit", 2}} {
+		for _, reported := range []bool{false, true} {
+			name := limit.name + ", revoked"
+			if reported {
+				name = limit.name + ", reported"
+			}
+			t.Run(name, func(t *testing.T) {
+				client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
+					cfg.Devices.Limit = limit.limit
+				}))
+				id := createUser(t, client, "taylor@example.test")
+				held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+				original := sessionRows(t, client)[0].ID
+				device := deviceOn(t, client, "Browser 1")
+				// Another browser of the owner's, signed in on its own:
+				// the first device going leaves it be.
+				own := signedInBrowser(t, client, "Browser 2")
+
+				// A copy of the cookies comes back twice from browsers that
+				// keep nothing, so its session moves off the device it
+				// signed in on, and then again.
+				delete(held.cookies, "known_device")
+				first := lostSession(t, client, held, "Browser 3")
+				held.update(first.GetJSON("/user/sessions").AssertOK())
+				delete(held.cookies, "known_device")
+				copied := lostSession(t, client, held, "Browser 4")
+				res := copied.GetJSON("/user/sessions").AssertOK()
+
+				resumed := carriedOn(t, client)
+				if len(resumed) != 2 {
+					t.Fatalf("the records in use are %v, want the owner's and the copy's", resumed)
+				}
+				var moved sessionRow
+				for _, row := range sessionRows(t, client) {
+					if row.Origin != nil && *row.Origin == original && slices.Contains(resumed, row.ID) {
+						moved = row
+					}
+				}
+				if moved.ID == "" {
+					t.Fatalf("the copy's session wasn't carried on")
+				}
+				switch {
+				case limit.limit == 0 && (moved.DeviceID == nil || *moved.DeviceID == device):
+					t.Fatalf("the copy's record is on %v, want a device of its own", moved.DeviceID)
+				case limit.limit != 0 && moved.DeviceID != nil:
+					t.Fatalf("the copy's record is on %s, want none", *moved.DeviceID)
+				}
+				if res.Cookie("known_device") != nil && limit.limit != 0 {
+					t.Fatal("at the limit the copy was given a device cookie")
+				}
+
+				token := "the old token"
+				if err := keyring.RevokeDeviceForTest(client.Context(), &user{ID: id, RememberToken: &token}, id, device, reported); err != nil {
+					t.Fatal(err)
+				}
+
+				want := "device_revoked"
+				if reported {
+					want = "device_reported"
+				}
+				if reason := endReasonOf(t, client, moved.ID); reason != want {
+					t.Errorf("the copy's session ended for %q, want %s", reason, want)
+				}
+				if signedIn(t, copied) {
+					t.Error("the browser holding the copy is still signed in")
+				}
+				if !signedIn(t, own) {
+					t.Error("the owner's other browser was signed out")
+				}
+			})
+		}
+	}
+}
+
+// movedTwice signs taylor@example.test in on "Browser 1" with "remember
+// me" ticked, and brings a copy of its cookies back from "Browser 3", then
+// from "Browser 4", each keeping nothing, so the session moves to a device
+// of its own and then to another. It returns the browser holding the copy,
+// the record the session started on, and the three devices in order.
+func movedTwice(t *testing.T, client *laraveltest.Client) (*laraveltest.Client, string, []string) {
+	t.Helper()
+
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	original := sessionRows(t, client)[0].ID
+	devices := []string{deviceOn(t, client, "Browser 1")}
+
+	var copied *laraveltest.Client
+	for _, agent := range []string{"Browser 3", "Browser 4"} {
+		delete(held.cookies, "known_device")
+		copied = lostSession(t, client, held, agent)
+		held.update(copied.GetJSON("/user/sessions").AssertOK())
+		devices = append(devices, deviceOn(t, client, agent))
+	}
+	if len(slices.Compact(slices.Sorted(slices.Values(devices)))) != 3 {
+		t.Fatalf("the session was on devices %v, want three", devices)
+	}
+
+	return copied, original, devices
+}
+
+// latestOf is the record the session that started on origin is on now,
+// the one of its records that hasn't moved on.
+func latestOf(t testing.TB, client *laraveltest.Client, origin string) sessionRow {
+	t.Helper()
+
+	id, err := db.Table("keyring_sessions").Where("origin", "=", origin).WhereNull("replaced_by").Value[string](client.Context(), "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range sessionRows(t, client) {
+		if row.ID == id {
+			return row
+		}
+	}
+	t.Fatalf("the session that started on %s has no latest record", origin)
+
+	return sessionRow{}
+}
+
+func TestRevokingADeviceASessionMovedThroughSignsItOut(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	id := createUser(t, client, "taylor@example.test")
+	copied, original, devices := movedTwice(t, client)
+	own := signedInBrowser(t, client, "Browser 2")
+	moved := latestOf(t, client, original)
+	if moved.DeviceID == nil || *moved.DeviceID != devices[2] {
+		t.Fatalf("the session is on %v, want %s", moved.DeviceID, devices[2])
+	}
+
+	// The device it passed through: neither the one it signed in on nor
+	// the one it's on now.
+	token := "the old token"
+	if err := keyring.RevokeDeviceForTest(client.Context(), &user{ID: id, RememberToken: &token}, id, devices[1], false); err != nil {
+		t.Fatal(err)
+	}
+
+	if reason := endReasonOf(t, client, moved.ID); reason != "device_revoked" {
+		t.Errorf("the copy's session ended for %q, want device_revoked", reason)
+	}
+	if signedIn(t, copied) {
+		t.Error("the browser holding the copy is still signed in")
+	}
+	if !signedIn(t, own) {
+		t.Error("the owner's other browser was signed out")
+	}
+}
+
+func TestRevokingADeviceEndsMoreMovedSessionsThanOneStatementNames(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	id := createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	own := signedInBrowser(t, client, "Browser 2")
+	device := deviceOn(t, client, "Browser 1")
+	signedInThere := recordOn(t, client, "Browser 1")
+
+	// More sessions that signed in on the device and moved off it than
+	// one statement names, so they're looked for a chunk at a time.
+	ctx := client.Context()
+	const moved = 260
+	for i := range moved {
+		started, now := fmt.Sprintf("started-%03d", i), fmt.Sprintf("moved-%03d", i)
+		if _, err := db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+				ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered, replaced_by, replaced_at)
+			select ?, null, user_id, user_type, guard, device_id, assurance, ip, user_agent, authenticated_at,
+				last_activity_at, expires_at, true, ?, last_activity_at from keyring_sessions where id = ?`, started, now, signedInThere); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+				ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered)
+			select ?, ?, user_id, user_type, guard, null, 0, ip, user_agent, authenticated_at,
+				last_activity_at, expires_at, true from keyring_sessions where id = ?`, now, started, signedInThere); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	token := "the old token"
+	if err := keyring.RevokeDeviceForTest(ctx, &user{ID: id, RememberToken: &token}, id, device, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if open := carriedOn(t, client); len(open) != 1 || open[0] != recordOn(t, client, "Browser 2") {
+		t.Errorf("%d records are open, want the owner's other browser's alone", len(open))
+	}
+	for _, i := range []int{0, 249, 250, moved - 1} {
+		if reason := endReasonOf(t, client, fmt.Sprintf("moved-%03d", i)); reason != "device_revoked" {
+			t.Errorf("moved session %d ended for %q, want device_revoked", i, reason)
+		}
+	}
+	if !signedIn(t, own) {
+		t.Error("the owner's other browser was signed out")
+	}
+}
+
+func TestRevokingADeviceAsASessionMovesOffItSignsItOut(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	original := sessionRows(t, client)[0].ID
+	device := deviceOn(t, client, "Browser 1")
+	own := signedInBrowser(t, client, "Browser 2")
+	delete(held.cookies, "known_device")
+	first := lostSession(t, client, held, "Browser 3")
+	held.update(first.GetJSON("/user/sessions").AssertOK())
+
+	// The owner signs out the device the session signed in on while a copy
+	// coming back again moves it once more: the record it's on names the
+	// next, which isn't stored yet.
+	revoked := make(chan *webtest.Response, 1)
+	var waited atomic.Bool
+	keyring.OnResumingRecordForTest(t.Cleanup, func(context.Context) {
+		if waited.Load() {
+			return
+		}
+		go func() { revoked <- own.DeleteJSON("/user/devices/" + device) }()
+		select {
+		case res := <-revoked:
+			revoked <- res
+			t.Error("the device was signed out while the session was moving")
+		case <-time.After(300 * time.Millisecond):
+		}
+		waited.Store(true)
+	})
+	delete(held.cookies, "known_device")
+	copied := lostSession(t, client, held, "Browser 4")
+	copied.GetJSON("/user/sessions")
+	select {
+	case res := <-revoked:
+		res.AssertOK()
+	case <-time.After(10 * time.Second):
+		t.Fatal("signing the device out never finished")
+	}
+
+	if !waited.Load() {
+		t.Fatal("the session didn't move")
+	}
+	// It waited for the move, then found the record the session moved to
+	// by the one it started on, and ended it.
+	if reason := endReasonOf(t, client, latestOf(t, client, original).ID); reason != "device_revoked" {
+		t.Errorf("the session's latest record ended for %q, want device_revoked", reason)
+	}
+	if signedIn(t, copied) {
+		t.Error("the browser holding the copy is still signed in")
+	}
+	if !signedIn(t, own) {
+		t.Error("the owner's other browser was signed out")
+	}
+}
+
+func TestRevokingTheDeviceThisSessionWasTakenFromSignsThisBrowserOut(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	original := deviceOn(t, client, "Browser 1")
+	own := signedInBrowser(t, client, "Browser 2")
+
+	// A copy of the cookies carried on in a browser of its own signs out
+	// the device the session was taken from, and with it this session.
+	delete(held.cookies, "known_device")
+	copied := lostSession(t, client, held, "Browser 3")
+	copied.GetJSON("/user/sessions").AssertOK()
+	copied.GetJSON("/confirm").AssertOK()
+	copied.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+
+	copied.DeleteJSON("/user/devices/" + original).AssertOK().AssertExactJSON(map[string]any{
+		"status":   "device-revoked",
+		"message":  "That device has been signed out.",
+		"page":     "login",
+		"redirect": site("/login"),
+	})
+
+	if signedIn(t, copied) {
+		t.Error("the browser whose session was taken from the device is still signed in")
+	}
+	if !signedIn(t, own) {
+		t.Error("the owner's other browser was signed out")
+	}
+}
+
+func TestRevokingTheDeviceThisSessionWasTakenFromSendsABrowserToLogIn(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	original := deviceOn(t, client, "Browser 1")
+	delete(held.cookies, "known_device")
+	copied := lostSession(t, client, held, "Browser 3")
+	copied.GetJSON("/user/sessions").AssertOK()
+	copied.GetJSON("/confirm").AssertOK()
+	copied.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+
+	copied.WithHeader("Accept", "text/html").WithoutRedirects().Delete("/user/devices/"+original).
+		AssertFound().
+		AssertHeader("Location", site("/login")).
+		AssertSessionHas("status", "device-revoked")
 }
 
 func TestTheApplicationsOwnRememberedSignInGetsKeyringsCookieAndComesBack(t *testing.T) {
