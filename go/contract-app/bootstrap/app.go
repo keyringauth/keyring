@@ -57,9 +57,11 @@ func Options() laravel.Options {
 		// partner's one-time token names, as the PHP app has it.
 		AddPrimaryFactor(factors.Partner()).
 		// A policy only users with certain names notice, who may sign in at
-		// all, and a step of the app's own, as the PHP app has them.
+		// all, who may have a password, and a step of the app's own, as the
+		// PHP app has them.
 		Require(policies.Policy).
 		AllowSignInWhen(policies.AllowSignIn).
+		AllowPasswordsWhen(policies.AllowPasswords).
 		Pipeline(policies.Pipeline).
 		// Every signal that runs without the network, each only for a
 		// request that names it, as the PHP app has them.
@@ -157,10 +159,13 @@ func Keyring(cfg *keyring.Config) {
 	// Emailed codes as a step at sign in, as the PHP app's
 	// EmailCode::asExtraStep(): eight digits, ten minutes, five guesses.
 	// In passwordless mode there's no password, and they sign users in
-	// instead, as the PHP app's EmailCode::asSignIn().
+	// instead, as the PHP app's EmailCode::asSignIn(). In email sign-in mode
+	// they sign users in beside the password.
 	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
 	if services.Passwordless() {
 		cfg.Factors.Password = false
+	}
+	if services.Passwordless() || services.EmailSignIn() {
 		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
 	}
 	// The app's own name for its own user agent, KeyringContractApp, and

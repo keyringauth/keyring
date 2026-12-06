@@ -9,12 +9,13 @@
 # Builds the contract app in rust/contract-app, migrates a SQLite file of its
 # own in a temporary directory, starts it on a free port of 127.0.0.1, waits
 # for it, runs `bun test` against it, and stops it. Then does the same with
-# the app in passwordless mode for tests/passwordless. Unless the arguments
-# name files, each run then goes again over bearer session tokens
-# (KEYRING_CONTRACT_TRANSPORT): the session tests in bin/bearer-files on
-# the usual app, and tests/passwordless on its own. Needs cargo, python3
-# (to find a free port), curl (to wait for the server), and `bun install` in
-# contract/ first. The server's log is printed when a test fails.
+# the app in email sign-in mode for tests/email-sign-in, and in passwordless
+# mode for tests/passwordless. Unless the arguments name files, each run
+# then goes again over bearer session tokens (KEYRING_CONTRACT_TRANSPORT):
+# the session tests in bin/bearer-files on the usual app, and each mode's
+# directory on its own. Needs cargo, python3 (to find a free port), curl (to
+# wait for the server), and `bun install` in contract/ first. The server's
+# log is printed when a test fails.
 
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -110,18 +111,22 @@ failed() {
 # until it does, so CI and `bun run test:rust` stay green.
 passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/passkey-login.test.ts tests/logout.test.ts tests/sessions.test.ts tests/security-log.test.ts tests/registration.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/password-removal.test.ts tests/email-verification.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/devices.test.ts tests/remember.test.ts tests/sso.test.ts tests/impersonation.test.ts tests/email-changes.test.ts tests/risk.test.ts tests/pages.test.ts tests/policies.test.ts tests/guest-pages.test.ts tests/password-rules.test.ts tests/enrollment.test.ts tests/own-sign-in.test.ts tests/primary-factors.test.ts tests/own-sign-out.test.ts tests/sign-in-link.test.ts tests/step-up-idle.test.ts tests/password-hold-enrollment.test.ts tests/ml-dsa-passkeys.test.ts tests/last-login-method.test.ts tests/bearer-tokens.test.ts)
 
-# Files in tests/passwordless run against an app in passwordless mode (no
-# password factor, emailed codes that sign in), and skip themselves in the
-# usual one. Every other file runs against the usual app. Named files run in
-# the mode their directory says; with none named, both runs happen, the
+# Files in tests/email-sign-in run against an app in email sign-in mode
+# (emailed codes that sign in beside the password), and those in
+# tests/passwordless against one in passwordless mode (no password factor,
+# emailed codes that sign in). Each skips itself in any other mode. Every
+# other file runs against the usual app. Named files run in the mode their
+# directory says; with none named, every run happens, the
 # usual one with the files above. Give an option its value as
 # --option=value, or the value counts as a file.
 flags=()
 usual=()
+email_sign_in=()
 passwordless=()
 
 for arg in "$@"; do
     case $arg in
+        tests/email-sign-in*) email_sign_in+=("$arg") ;;
         tests/passwordless*) passwordless+=("$arg") ;;
         -*) flags+=("$arg") ;;
         *) usual+=("$arg") ;;
@@ -129,9 +134,10 @@ for arg in "$@"; do
 done
 
 named=1
-if [ ${#usual[@]} -eq 0 ] && [ ${#passwordless[@]} -eq 0 ]; then
+if [ ${#usual[@]} -eq 0 ] && [ ${#email_sign_in[@]} -eq 0 ] && [ ${#passwordless[@]} -eq 0 ]; then
     named=
     usual=("${passing[@]}")
+    email_sign_in=(tests/email-sign-in)
     passwordless=(tests/passwordless)
 fi
 
@@ -147,6 +153,20 @@ if [ ${#usual[@]} -gt 0 ]; then
     fi
     [ -n "$run_failed" ] && { status=1; failed; }
     stop
+fi
+
+if [ ${#email_sign_in[@]} -gt 0 ]; then
+    : >"$log"
+    export KEYRING_CONTRACT_EMAIL_SIGN_IN=1 KEYRING_CONTRACT_MODE=email-sign-in
+    start "$tmp/email-sign-in"
+    run_failed=
+    (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${email_sign_in[@]}") || run_failed=1
+    if [ -z "$named" ]; then
+        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${email_sign_in[@]}") || run_failed=1
+    fi
+    [ -n "$run_failed" ] && { status=1; failed; }
+    stop
+    unset KEYRING_CONTRACT_EMAIL_SIGN_IN
 fi
 
 if [ ${#passwordless[@]} -gt 0 ]; then

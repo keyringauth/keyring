@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### HTTP Contract, Rust and Go
+
+- The contract suite runs a third contract app in email sign-in mode (`KEYRING_CONTRACT_EMAIL_SIGN_IN=1`) for the files in `tests/email-sign-in`: the usual app, but with emailed codes that sign in beside the password (`EmailCode::asSignIn()`, `EmailCodes::as_sign_in()`, `EmailCodesAsSignIn()`). It checks that a user with a password signs in by code and by link, that the password still works and takes no emailed step after it, even for a user with an email-code authenticator stored for one, which is left aside, that the code is never a factor (alone it's AAL1, and with an authenticator app the policy still asks for the password to reach AAL2), that an unverified account that registered with a password is sent no code, and that the last login method remembers either one. It also covers `allowPasswordsWhen()` (`allow_passwords_when()`, `AllowPasswordsWhen()`) over HTTP for the first time: every contract app now says no for a user whose name starts with `Keyless`, and a new `POST /_keyring-test/name` hook renames a user, so the tests turn a password off and on again and check that it then signs nobody in, `PUT` and `DELETE /user/password` answer `404`, a reset sends them nothing and refuses a link sent before, nothing holds them until they change it, and saying yes again brings the stored password back. Every port already passed them.
+
 ## v0.6.1 - 2026-12-06
 
 ### Signing In

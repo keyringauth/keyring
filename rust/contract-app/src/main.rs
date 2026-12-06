@@ -15,6 +15,10 @@
 //!   tests/passwordless: no password factor, emailed codes that sign in
 //!   (`EmailCodes::as_sign_in()`), registration without a password, and users
 //!   from the users hook without one.
+//! - `KEYRING_CONTRACT_EMAIL_SIGN_IN=1`: email sign-in mode, for the suite's
+//!   tests/email-sign-in: the usual app, but with emailed codes that sign in
+//!   beside the password (`EmailCodes::as_sign_in()`), in place of the step
+//!   after it.
 
 mod actions;
 mod clock;
@@ -78,6 +82,12 @@ pub(crate) fn passwordless() -> bool {
     std::env::var("KEYRING_CONTRACT_PASSWORDLESS").as_deref() == Ok("1")
 }
 
+/// Whether the app runs in email sign-in mode (`KEYRING_CONTRACT_EMAIL_SIGN_IN`),
+/// as the PHP contract app's `ContractServiceProvider::emailSignIn()`.
+pub(crate) fn email_sign_in() -> bool {
+    std::env::var("KEYRING_CONTRACT_EMAIL_SIGN_IN").as_deref() == Ok("1")
+}
+
 fn main() -> ExitCode {
     let mut env = vec![
         // Bound to this machine alone, whatever the environment says.
@@ -138,6 +148,10 @@ fn main() -> ExitCode {
                     // As the PHP app: anyone whose name starts with
                     // "Banished" may never sign in.
                     .allow_sign_in_when(|user: &User| !user.name.starts_with("Banished"))
+                    // As the PHP app: anyone whose name starts with
+                    // "Keyless" may not have a password. The name hook
+                    // renames a user, so a test turns it off and on again.
+                    .allow_passwords_when(|user: &User| !user.name.starts_with("Keyless"))
                     // As the PHP app: nobody whose name starts with
                     // "Private" has their sign in remembered.
                     .remember_last_login_method_when(
@@ -191,11 +205,14 @@ fn main() -> ExitCode {
             // Emailed codes as a step at sign in, with the sign-in link, as
             // the PHP app registers `EmailCode::asExtraStep()->withLink()`.
             // In passwordless mode, there's no password factor and the codes
-            // sign in (`EmailCodes::as_sign_in()`), as the PHP app has it.
+            // sign in (`EmailCodes::as_sign_in()`), as the PHP app has it. In
+            // email sign-in mode, they sign in beside the password.
             keyring.email_codes =
                 Some(laravel_keyring::config::EmailCodes::as_extra_step().with_link());
             if passwordless() {
                 keyring.factors.password = false;
+            }
+            if passwordless() || email_sign_in() {
                 keyring.email_codes =
                     Some(laravel_keyring::config::EmailCodes::as_sign_in().with_link());
             }
