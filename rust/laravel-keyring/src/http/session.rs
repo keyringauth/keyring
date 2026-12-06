@@ -830,6 +830,8 @@ where
     // announced as a new device. The cookie proved nothing, so it never
     // makes room for one under the device limit: at the limit, a browser
     // the account hasn't used gets none, and the owner is told all the same.
+    // Revoking or reporting the device it signed in on still ends it
+    // (`sessions::end_on_devices`).
     let device = devices::sign_in(request, config, account, devices::Proved::default()).await?;
     let unrecorded = device.is_none() && config.features.devices;
     let device_id = if unrecorded {

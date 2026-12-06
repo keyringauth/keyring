@@ -273,7 +273,8 @@ func (k *Keyring[U]) resume(r *web.Request, user *U, retry bool) *web.Response {
 	// proved nothing, so it never makes room for one under Devices.Limit:
 	// at the limit, a browser the account hasn't used gets none, its
 	// session is on no device rather than the one its record named, and
-	// the owner is told all the same.
+	// the owner is told all the same. Signing out or reporting the device
+	// it signed in on still ends it (endOnDevices).
 	device, err := k.recordDevice(r, owner, deviceProof{})
 	if err != nil {
 		return web.Fail(err)

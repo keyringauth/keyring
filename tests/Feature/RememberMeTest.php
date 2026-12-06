@@ -21,6 +21,7 @@ use Illuminate\Testing\TestResponse;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Devices\DeviceManager;
 use Keyring\Enums\Assurance;
+use Keyring\Enums\SessionEndReason;
 use Keyring\Events\NewDeviceSignedIn;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Events\RememberMeReused;
@@ -1401,6 +1402,65 @@ describe('a "remember me" cookie brought back by a browser the account has not u
 
         Notification::assertSentTo($this->user, NewDevice::class, fn (NewDevice $notice) => $notice->url === null && $notice->device === 'Chrome on macOS');
     });
+
+    it('is signed out when the device it was taken from is revoked or reported, :dataset', function (string $driver, ?int $limit, bool $reported) {
+        config(['keyring.devices.limit' => $limit, 'keyring.sessions.driver' => $driver]);
+
+        $cookies = rememberedSignIn();
+        $original = Device::query()->sole();
+
+        // Another browser of the owner's, signed in on its own: revoking
+        // the first device leaves it be.
+        $this->travel(1)->minutes();
+        rememberedSignIn(CHROME);
+        $ownSession = session(Sessions::KEY);
+        $this->travel(1)->minutes();
+
+        // A copy of the first browser's cookies comes back twice from
+        // browsers that keep nothing, so its session moves off the device
+        // it signed in on, and then again.
+        $cookies = Arr::except($cookies, 'known_device');
+
+        foreach (range(1, 2) as $copy) {
+            $this->travel(1)->minutes();
+            $response = comeBack($cookies, CHROME)->assertOk();
+            $cookies = [...Arr::except($cookies, 'known_device'), ...Arr::except(keptCookies($response), 'known_device')];
+        }
+
+        $resumed = app(SessionRegistry::class)->find(session(Sessions::KEY));
+        $copySession = session()->all();
+
+        expect($resumed->deviceId)->not->toBe($original->id);
+
+        if ($limit === null) {
+            expect($resumed->deviceId)->not->toBeNull();
+        } else {
+            expect($resumed->deviceId)->toBeNull();
+        }
+
+        $ended = new Collection;
+        Event::listen(fn (RegisteredSessionEnded $event) => $ended->push($event));
+
+        app(DeviceManager::class)->revoke($original, reported: $reported);
+
+        expect(app(SessionRegistry::class)->find($resumed->id)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($ownSession)->revokedAt)->toBeNull()
+            ->and($ended->map(fn (RegisteredSessionEnded $event) => [$event->handle, $event->reason])->all())
+            ->toBe([[app(Sessions::class)->handle($resumed), $reported ? SessionEndReason::DeviceReported : SessionEndReason::DeviceRevoked]]);
+
+        // The browser holding the copy is signed out, its Laravel session
+        // and all.
+        carryOn($copySession, $cookies, CHROME)->assertRedirect('/login');
+        $this->assertGuest();
+
+        expect(app(SessionRegistry::class)->forUser($this->user)->map->id->all())->toBe([$ownSession]);
+    })->with('session registries')->with([
+        'under the device limit' => null,
+        'at the device limit' => 2,
+    ])->with([
+        'revoked' => false,
+        'reported' => true,
+    ]);
 
     it('still gets a device of its own, and is announced, while there\'s room', function () {
         config(['keyring.devices.limit' => 2]);

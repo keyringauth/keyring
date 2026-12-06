@@ -263,7 +263,7 @@ func HoldingUserRowForTest[U any](ctx context.Context, user *U, change func(ctx 
 // EndOnDevicesForTest ends user's open sessions on devices, as signing a
 // device out does.
 func EndOnDevicesForTest[U any](ctx context.Context, user *U, devices []string) error {
-	_, err := endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reasonDeviceLimit, unixNow(ctx))
+	_, err := endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reasonDeviceLimit, unixNow(ctx), false)
 
 	return err
 }

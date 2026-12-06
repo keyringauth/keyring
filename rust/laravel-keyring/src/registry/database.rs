@@ -352,6 +352,57 @@ impl DatabaseSessionRegistry {
         .await
     }
 
+    /// The IDs of the owner's open records whose session has any record kept
+    /// on these devices, open, moved on or ended, by ID, from the database
+    /// that was written to. Every record a session moves to keeps the ID of
+    /// the one it started on (`origin`), and the ones it moved from are kept
+    /// until it expires, so this finds a session "remember me" moved off a
+    /// device after it signed in there.
+    pub(crate) async fn open_ids_started_on(
+        &self,
+        owner: &SessionOwner,
+        devices: &[&str],
+    ) -> laravel::Result<Vec<String>> {
+        let (user_id, user_type) = (&owner.user_id, &owner.user_type);
+
+        let started: Vec<String> = self
+            .on(async {
+                self.table()
+                    .select(COLUMNS)
+                    .filter(db::raw!(
+                        "user_type = {user_type} AND user_id = {user_id}
+                        AND device_id IN ({...devices})"
+                    ))
+                    .use_write_connection()
+                    .get::<SessionRecord>()
+                    .await
+            })
+            .await?
+            .into_iter()
+            .map(|record| record.origin.unwrap_or(record.id))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        if started.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.on(async {
+            self.table()
+                .filter(db::raw!(
+                    "user_type = {user_type} AND user_id = {user_id}
+                    AND (origin IN ({...started}) OR id IN ({...started}))
+                    AND revoked_at IS NULL AND replaced_by IS NULL"
+                ))
+                .order_by("id")
+                .use_write_connection()
+                .pluck::<String>("id")
+                .await
+        })
+        .await
+    }
+
     /// The IDs of the open impersonations that parked this record.
     pub(crate) async fn parked_by(&self, parked: &str, now: i64) -> laravel::Result<Vec<String>> {
         self.on(async {

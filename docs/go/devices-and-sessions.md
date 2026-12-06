@@ -72,9 +72,11 @@ A sign in from a browser the account hasn't used dispatches `NewDeviceSignedIn`,
 
 Where `Devices.Limit` leaves no room for a "remember me" sign in, `UnrecordedDeviceSignedIn` is dispatched instead.
 
+A browser that comes back on "remember me" without the device cookie, because it was cleared or because a copy of the cookies is being used elsewhere, gets a device of its own, or none at `Devices.Limit`, never the one the session signed in on, as in the PHP package. Signing out or reporting the device a session signed in on still ends it, wherever it has moved since. Taking a device's place under `Devices.Limit` only ends the sessions still on it.
+
 ### The "This Wasn't Me" Link
 
-The new-device email's button is a link to `/devices/{device}/report`, signed relative to the site as Laravel signs it, for `Devices.ReportLinkFor` (7 days), so a link either side sends opens on the other. It starts at `LinkRoot`, which is `APP_URL` unless you set it, never the request's host. `GET` answers the `device-report` page and changes nothing. Its button `POST`s `expires` and `signature` in the body, and signs the device out whoever is signed in: its sessions end (`device_reported`), it stops being trusted, its owner gets a new remember token, and `DeviceRevoked` says so, with `Reported` true. A link that's refused is `LinkRefused` and a `403`.
+The new-device email's button is a link to `/devices/{device}/report`, signed relative to the site as Laravel signs it, for `Devices.ReportLinkFor` (7 days), so a link either side sends opens on the other. It starts at `LinkRoot`, which is `APP_URL` unless you set it, never the request's host. `GET` answers the `device-report` page and changes nothing. Its button `POST`s `expires` and `signature` in the body, and signs the device out whoever is signed in: its sessions end (`device_reported`), with any that signed in on it and has since [moved to another browser](#new-device-sign-ins) on "remember me", it stops being trusted, its owner gets a new remember token, and `DeviceRevoked` says so, with `Reported` true. A link that's refused is `LinkRefused` and a `403`.
 
 There's no `revokeUrl()` on the event: the email makes the link itself.
 
@@ -160,7 +162,7 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 ## Listing and Revoking Devices
 
-`GET /user/devices` lists the user's devices that haven't been signed out, most recently seen first, each `{ "id", "name", "description", "ip", "location", "lastActiveAt", "trusted", "current", "sessions" }`. `DELETE /user/devices/{device}` signs one out, behind `ChangesMiddleware`: its sessions end (`device_revoked`), it stops being trusted, the user gets a new remember token, and `DeviceRevoked` says so. Signing out this browser's device answers `device-revoked` with `page` `login`. Someone else's device, one signed out, or one that never existed is a `404` (`{"message":"Not Found"}`, where the PHP package names its model) and `AccessRefused`. `DELETE /user/devices` signs out everywhere else, as `DELETE /user/sessions` does.
+`GET /user/devices` lists the user's devices that haven't been signed out, most recently seen first, each `{ "id", "name", "description", "ip", "location", "lastActiveAt", "trusted", "current", "sessions" }`. `DELETE /user/devices/{device}` signs one out, behind `ChangesMiddleware`: its sessions end (`device_revoked`), with any that signed in on it and has since moved to another browser on "remember me", it stops being trusted, the user gets a new remember token, and `DeviceRevoked` says so. Signing out this browser's device answers `device-revoked` with `page` `login`. Someone else's device, one signed out, or one that never existed is a `404` (`{"message":"Not Found"}`, where the PHP package names its model) and `AccessRefused`. `DELETE /user/devices` signs out everywhere else, as `DELETE /user/sessions` does.
 
 ## Listing and Ending Sessions
 

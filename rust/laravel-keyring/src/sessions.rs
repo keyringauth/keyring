@@ -1410,11 +1410,22 @@ pub(crate) async fn revoke_others(
 /// End the owner's sessions on these devices, for `reason`: a device past
 /// `devices.limit` is signed out everywhere. On the database, the ones
 /// written for the user under another `session_user_type` end too.
+///
+/// With `signed_in_there`, every session that was on one of them in any
+/// record before the one it's on now ends as well, as the PHP package's
+/// `Sessions::revokeDevice()` does when a device is revoked or reported. A
+/// "remember me" cookie brought back without the device's cookie moves its
+/// session to the browser it came from, or to no device at the limit, so a
+/// stolen copy never counts as the owner's device; revoking or reporting the
+/// device it was taken from still ends it. Making room under
+/// `devices.limit` leaves it be: that's the owner's device going, not a
+/// copy's.
 pub(crate) async fn end_on_devices(
     account: &Account,
     devices: &[&str],
     reason: EndReason,
     now: i64,
+    signed_in_there: bool,
 ) -> laravel::Result<u64> {
     if devices.is_empty() {
         return Ok(0);
@@ -1422,6 +1433,12 @@ pub(crate) async fn end_on_devices(
 
     let owner = account.session_owner();
     let registry = registry::current()?;
+    let on_devices = |record: &Record| {
+        record
+            .device_id
+            .as_deref()
+            .is_some_and(|device| devices.contains(&device))
+    };
 
     holding(account, || async {
         match &registry {
@@ -1434,14 +1451,14 @@ pub(crate) async fn end_on_devices(
                             strays(database, &owner)
                                 .await?
                                 .into_iter()
-                                .filter(|record| {
-                                    record
-                                        .device_id
-                                        .as_deref()
-                                        .is_some_and(|device| devices.contains(&device))
-                                })
+                                .filter(on_devices)
                                 .map(|record| record.id),
                         );
+                        if signed_in_there {
+                            ids.extend(database.open_ids_started_on(&owner, devices).await?);
+                            ids.sort();
+                            ids.dedup();
+                        }
 
                         Ok(ids)
                     },
@@ -1451,15 +1468,16 @@ pub(crate) async fn end_on_devices(
                 .await
             }
             Registry::Other(other) => {
+                let moved = if signed_in_there {
+                    moved_off(&**other, &owner, devices, now).await?
+                } else {
+                    Vec::new()
+                };
+
                 revoke_while_open(
                     &**other,
                     &owner,
-                    |record| {
-                        record
-                            .device_id
-                            .as_deref()
-                            .is_some_and(|device| devices.contains(&device))
-                    },
+                    |record| on_devices(record) || moved.contains(&record.id),
                     || async {
                         let mut revoked = Vec::new();
 
@@ -1477,6 +1495,13 @@ pub(crate) async fn end_on_devices(
                             }
                         }
 
+                        for id in &moved {
+                            match revoke_moved(&**other, id, reason, now).await {
+                                Ok(record) => revoked.extend(record),
+                                Err(error) => return Err(PartialRevocation { revoked, error }),
+                            }
+                        }
+
                         Ok(revoked)
                     },
                     reason,
@@ -1487,6 +1512,94 @@ pub(crate) async fn end_on_devices(
         }
     })
     .await
+}
+
+/// How many records of one session [`moved_off`] and [`revoke_moved`]
+/// follow, as a bound: a session moves once for each "remember me" resume
+/// and each new ID it's given, nowhere near this many before it expires.
+const MOVES_FOLLOWED: usize = 1000;
+
+/// The IDs of the owner's open records, on none of these devices, whose
+/// session was on one of them in a record before. Every record a session
+/// moves to keeps the ID of the one it started on (`origin`), and every
+/// record it moved from names the next (`replaced_by`) and is kept until
+/// the session expires, so the way it came is followed from there.
+async fn moved_off(
+    other: &dyn ErasedRegistry,
+    owner: &crate::registry::SessionOwner,
+    devices: &[&str],
+    now: i64,
+) -> laravel::Result<Vec<String>> {
+    let mut moved = Vec::new();
+
+    for session in other.for_user(owner, now).await? {
+        let (Some(origin), false) = (
+            session.origin.as_deref(),
+            session
+                .device_id
+                .as_deref()
+                .is_some_and(|device| devices.contains(&device)),
+        ) else {
+            continue;
+        };
+
+        let mut record = other.find(origin).await?;
+        for _ in 0..MOVES_FOLLOWED {
+            let Some(found) = record.filter(|found| found.id != session.id) else {
+                break;
+            };
+            if found.user_id != owner.user_id || found.user_type != owner.user_type {
+                break;
+            }
+            if found
+                .device_id
+                .as_deref()
+                .is_some_and(|device| devices.contains(&device))
+            {
+                moved.push(session.id.clone());
+                break;
+            }
+            record = match &found.replaced_by {
+                Some(next) => other.find(next).await?,
+                None => None,
+            };
+        }
+    }
+
+    Ok(moved)
+}
+
+/// Revoke a record, and wherever it moved to if it moved before it was
+/// revoked, so a session can't step off a record the moment it's ended.
+/// Returns the record the session was still on, once revoked.
+async fn revoke_moved(
+    other: &dyn ErasedRegistry,
+    id: &str,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
+    let mut id = id.to_owned();
+
+    for _ in 0..MOVES_FOLLOWED {
+        // One revoked already may have moved on as it ended, and the
+        // session with it.
+        let (revoked, next) = match other.revoke(&id, reason, now).await? {
+            Some(record) => match record.replaced_by.clone() {
+                Some(next) => (None, Some(next)),
+                None => (Some(record), None),
+            },
+            None => (
+                None,
+                other.find(&id).await?.and_then(|record| record.replaced_by),
+            ),
+        };
+        match next {
+            Some(next) => id = next,
+            None => return Ok(revoked),
+        }
+    }
+
+    Ok(None)
 }
 
 /// Record the level a confirm reached, for the sessions list. A level only

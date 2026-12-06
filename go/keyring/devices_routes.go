@@ -264,7 +264,8 @@ func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
 }
 
 // revokeDevice signs the device out everywhere and stops trusting it, as
-// the PHP package's DeviceManager::revoke(): its sessions end, for
+// the PHP package's DeviceManager::revoke(): its sessions end, with any
+// that signed in on it and "remember me" has moved off it since, for
 // device_reported when the user said it wasn't them and device_revoked
 // otherwise, the user gets a new remember token, so no "remember me"
 // cookie brings a session on it back, and DeviceRevoked says so.
@@ -286,7 +287,7 @@ func (k *Keyring[U]) revokeDevice(ctx context.Context, user *U, owner account, d
 	if reported {
 		reason = reasonDeviceReported
 	}
-	_, ended := endOnDevices(ctx, owner, []string{device.ID}, reason, unixNow(ctx))
+	_, ended := endOnDevices(ctx, owner, []string{device.ID}, reason, unixNow(ctx), true)
 	if user == nil {
 		return ended
 	}
@@ -450,7 +451,7 @@ func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
 		// failed press never got to is said now (DeviceRevoked, Reported);
 		// the remember token it changed already. With none left open
 		// nothing more is said.
-		ended, err := endOnDevices(r, owner, []string{device.ID}, reasonDeviceReported, unixNow(r))
+		ended, err := endOnDevices(r, owner, []string{device.ID}, reasonDeviceReported, unixNow(r), true)
 		if err != nil {
 			return web.Fail(err)
 		}
