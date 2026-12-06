@@ -6,6 +6,7 @@ use std::time::Duration;
 use laravel::cache::{self, LockTimeout};
 use laravel::config::session::Driver;
 use laravel::http::{Method, Middleware, Next, Request, Response, header};
+use laravel::session::Session;
 use serde::Deserialize;
 
 use super::BLOCKING;
@@ -157,6 +158,9 @@ impl Middleware for EndUnsavedSignIns {
 
         if left.left() {
             take_off_session_cookies(&mut response);
+            // Nor is it handed out as a bearer token (`BearerTokens`), as
+            // the PHP package passes `saved: false`.
+            response.extensions_mut().remove::<Session>();
         }
 
         Ok(response)
