@@ -15,6 +15,7 @@ use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::notification;
 use laravel::session::Session;
 use laravel::testing::prelude::*;
+use laravel_keyring::config::EmailCodes;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
 use laravel_keyring::pipeline::{self, Context, Flow, Handling, Step};
 use laravel_keyring::risk::{Assessing, Assessment, Finding, Signal};
@@ -356,6 +357,65 @@ async fn someone_who_signed_up_already_signs_in_through_the_pipeline(
         2,
         "{logged:?}"
     );
+
+    Ok(())
+}
+
+fn emailed_codes_beside_a_password() -> Application {
+    app_with(
+        |keyring| keyring.email_codes = Some(EmailCodes::as_sign_in()),
+        |provider| provider,
+    )
+}
+
+fn without_passwords() -> Application {
+    app_with(
+        |keyring| {
+            keyring.factors.password = false;
+            keyring.email_codes = Some(EmailCodes::as_sign_in());
+        },
+        |provider| provider,
+    )
+}
+
+/// Every user has the emailed code while codes sign in, without adding
+/// it, so a new account isn't refused for it, with passwords or without,
+/// as the PHP package's example links it.
+#[laravel::test(app = emailed_codes_beside_a_password)]
+async fn a_new_account_signs_up_while_emailed_codes_sign_in_beside_a_password(
+    app: Application,
+) -> laravel::Result<()> {
+    signs_up_and_in_again(&app).await
+}
+
+#[laravel::test(app = without_passwords)]
+async fn a_new_account_signs_up_without_passwords(app: Application) -> laravel::Result<()> {
+    signs_up_and_in_again(&app).await
+}
+
+/// A new account signs up and is signed in, and signs in through the
+/// pipeline once it has.
+async fn signs_up_and_in_again(app: &Application) -> laravel::Result<()> {
+    let mut signing_up = Browser::new(app, "Browser 1");
+    through(&mut signing_up, "/sign-up/acme", "taylor").await;
+    signing_up
+        .last()
+        .assert_ok()
+        .assert_json_path("signedUp", true);
+    assert!(signing_up.signed_in().await);
+    let links: i64 = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar()
+        .await?
+        .unwrap_or_default();
+    assert_eq!(links, 1);
+
+    // Signed up already, it signs in through the pipeline.
+    let mut browser = Browser::new(app, "Browser 2");
+    through(&mut browser, "/sign-up/acme", "taylor").await;
+    browser
+        .last()
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
 
     Ok(())
 }

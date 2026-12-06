@@ -580,8 +580,10 @@ pub async fn linked(identity: &Identity) -> laravel::Result<Option<String>> {
 /// It skips what adding a sign-in method asks of an account that has one
 /// (the password, the freeze), so it only links to an account with no
 /// sign-in method at all, password included: anyone else links from their
-/// settings, with `POST /user/authenticators/sso`. An account at the
-/// provider someone already linked is refused too.
+/// settings, with `POST /user/authenticators/sso`. The emailed code every
+/// user signs in with while emailed codes sign in
+/// (`EmailCodes::as_sign_in()`) doesn't count, as nobody adds it. An
+/// account at the provider someone already linked is refused too.
 pub async fn link_new_account<U>(user: &U, identity: &Identity) -> laravel::Result<String>
 where
     U: laravel::auth::Authenticatable,
@@ -590,7 +592,13 @@ where
     let config = laravel::config();
     let config = config.section::<KeyringConfig>();
 
-    if !crate::changes::load(user, config).await?.is_empty() {
+    // The emailed code every user signs in with while codes sign in isn't
+    // one they added, and a new account always has it.
+    let held = crate::changes::load(user, config).await?;
+
+    if held.iter().any(|authenticator| {
+        !(authenticator.is_virtual() && authenticator.factor == crate::login::Factor::EmailCode)
+    }) {
         return Err(laravel::Error::msg(
             "Keyring only links a provider's account to a user with no sign-in method yet. \
              Link it from the user's settings instead.",
