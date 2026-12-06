@@ -258,7 +258,7 @@ class EmailCode extends CodeFactor implements PrimaryFactor
 
         $before = $user->newQueryWithoutScopes()->whereKey($user->getKey())->first();
 
-        if ($unverified($before) && $stillSentTo($before) && Keyring::allowsSignIn($before, provesAddress: true)) {
+        if ($before instanceof Authenticatable && $unverified($before) && $stillSentTo($before) && Keyring::allowsSignIn($before, provesAddress: true)) {
             $emailChanges->cancel($user);
         }
 
@@ -288,7 +288,7 @@ class EmailCode extends CodeFactor implements PrimaryFactor
 
         // Out here, once the lock's transaction is over, so a listener
         // doesn't run inside it.
-        if ($marked) {
+        if ($marked && $user instanceof MustVerifyEmail) {
             $emailChanges->cancel($user);
 
             event(new Verified($user));
