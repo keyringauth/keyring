@@ -189,6 +189,8 @@ Some requests answer `422` with `page` `login` and a `redirect`, as the challeng
 - With no sign-in in the browser, `reason` is `expired`.
 - Once the sign-in has run out of guesses, `reason` is `too_many_codes`.
 
+A code also stops working if the account's address or password changes. Keyring checks this again under the user's row as the code is used. A code refused this way gets the wrong code answer, and the guess counts.
+
 With `WithLink()`, the email carries a [sign-in link](factors.md#signing-in-from-the-email). It signs in from the browser that asked, as for a challenge.
 
 ## Starting a Sign In Yourself

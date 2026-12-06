@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Browser } from '../../src/browser'
 import { baseUrl } from '../../src/config'
 import { codeFor, passwordless, RFC_3339, signInByEmail, signedIn } from '../../src/flows'
-import { addTotp, CODE_SUBJECT, codeIn, codesTo, createUser, latestCodeTo, linkIn, mailTo, securityLog } from '../../src/hooks'
+import { addTotp, CODE_SUBJECT, codeIn, codesTo, createUser, latestCodeTo, linkIn, mailTo, securityLog, sessionRecords, type SentMail } from '../../src/hooks'
 import { VirtualPasskey } from '../../src/passkey'
 
 // Signing in with a code emailed to the account's address
@@ -25,6 +25,36 @@ function expectSent(answer: { status: number, body: any }) {
 function expectWrong(answer: { status: number, body: any }) {
   expect(answer.status).toBe(422)
   expect(answer.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] }, reason: 'invalid_credentials' })
+}
+
+/** The email with this subject sent to an address, waiting for it. */
+async function mailed(email: string, subject: string): Promise<SentMail> {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const found = (await mailTo(email)).find(sent => sent.subject === subject)
+
+    if (found !== undefined) {
+      return found
+    }
+
+    await Bun.sleep(50)
+  }
+
+  throw new Error(`No email "${subject}" arrived at ${email}.`)
+}
+
+/** The path of the link in an email change's email that confirms it. */
+function emailChangeLink(mail: SentMail): string {
+  const body = `${mail.text ?? ''}\n${mail.html ?? ''}`
+
+  for (const match of body.matchAll(/https?:\/\/[^\s"'<>)\]]+/g)) {
+    const url = new URL(match[0].replaceAll('&amp;', '&'))
+
+    if (url.pathname.startsWith('/email-changes/') && url.pathname.includes('/confirm/')) {
+      return url.pathname
+    }
+  }
+
+  throw new Error(`The email "${mail.subject}" has no link to confirm the change.`)
 }
 
 function expectStartAgain(answer: { status: number, body: any }, reason: string) {
@@ -304,6 +334,41 @@ describe.skipIf(!passwordless)('signing in with an emailed code', () => {
 
     expect(pressed.status).toBe(200)
     expect(pressed.body).toEqual({ status: 'authenticated', redirect: baseUrl() + '/dashboard', alerts: [] })
+  })
+
+  test('a code, and its link, sent before the address changed don\'t sign in', async () => {
+    const user = await createUser()
+    const here = new Browser()
+    expect((await signInByEmail(here, user.email)).status).toBe(200)
+
+    // Asked for in two browsers, one to type the code and one to press the link.
+    const typing = new Browser()
+    const pressing = new Browser()
+    expectSent(await typing.post('/login/email-code/send', { email: user.email }))
+    const typed = await latestCodeTo(user.email, 2)
+    expectSent(await pressing.post('/login/email-code/send', { email: user.email }))
+    const pressed = await latestCodeTo(user.email, 3)
+    const link = linkIn((await mailTo(user.email, 3)).filter(sent => sent.subject === CODE_SUBJECT).at(-1)!, LINK)!
+    expect((await pressing.get(link)).body.props).toMatchObject({ code: pressed, sameBrowser: true })
+
+    // The signed-in browser moves the account to another address, confirmed
+    // from both.
+    const email = `moved-${crypto.randomUUID()}@example.test`
+    expect((await here.post('/user/email', { email })).status).toBe(200)
+    const press = async (sent: SentMail) => {
+      const page = await here.get(emailChangeLink(sent))
+      return await here.post(page.body.props.url, { token: page.body.props.token })
+    }
+    await press(await mailed(email, 'Confirm your new email address'))
+    expect((await press(await mailed(user.email, 'Your email address is being changed'))).body.status).toBe('email-changed')
+    const before = (await sessionRecords({ email })).length
+
+    expectWrong(await typing.post('/login/email-code', { code: typed }))
+    expectWrong(await pressing.post(LINK, { code: pressed }))
+
+    expect(await signedIn(typing)).toBe(false)
+    expect(await signedIn(pressing)).toBe(false)
+    expect((await sessionRecords({ email })).length).toBe(before)
   })
 
   test('the code confirms a change, as a step-up', async () => {

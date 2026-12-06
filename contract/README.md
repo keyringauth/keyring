@@ -559,6 +559,7 @@ In [passwordless mode](#passwordless-mode):
 - Three codes per address: the fourth ask is `429` on `email`, `reason: "throttled"`, with an account or without. Someone the app keeps out (`Banished`) gets the same `200` and nothing is sent.
 - A user with an established authenticator app gets `202` `{ "status": "challenge", "page": "challenge" }`, the challenge page shows `totp`, and the app's code signs in. The code isn't a factor, so that session doesn't reach `GET /contract/aal2`. With an established passkey instead, the challenge shows `passkey`, and the passkey, user verified, makes that session reach it.
 - The email's [sign-in link](#an-emailed-codes-sign-in-link-sign-in-linktestts) shows `sameBrowser: false` and no code anywhere else, and `sameBrowser: true`, the code and `url` `/login/challenge/email-code/link` in the browser that asked, where its button signs in.
+- A code, and the link's button, asked for before the account moved to another address (`POST /user/email`, confirmed from both addresses): the wrong-code `422`, signed out, and no session recorded.
 - More than 15 minutes later, `DELETE /user/sessions` is a `423`, the confirm page shows `email-code` (`authenticator.id` `null`, a `hint`), `POST /confirm/email-code/send` sends a code, and that code confirms.
 
 ### The last login method without passwords (`passwordless/last-login-method.test.ts`)

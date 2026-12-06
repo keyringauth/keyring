@@ -176,7 +176,7 @@ Some requests are sent back to the login page instead:
 
 JSON requests get these as a `422` with `page`, `redirect` and `reason`, like a [sign-in that ran out](#responses).
 
-A code only works in the browser that asked for it. It also stops working if the account's address or password changes. The sign-in link's page treats a request for a code like a pending sign-in, so its button finishes the sign-in in that browser.
+A code only works in the browser that asked for it. It also stops working if the account's address or password changes. Keyring checks this again under the user's row lock as the code is used. A code refused this way gets the wrong code answer, and the guess counts. The sign-in link's page treats a request for a code like a pending sign-in, so its button finishes the sign-in in that browser.
 
 ## Starting a Sign In Yourself
 

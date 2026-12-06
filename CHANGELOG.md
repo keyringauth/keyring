@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Signing In
+
+- An emailed sign-in code, or its link, now signs in only while the account still has the address and password it had when the code was sent. Every port checks this under the user's row lock as the code is used. Before, an email change could be confirmed after the account was looked up and before the code was checked. Then:
+    - An unverified account signed in with the code sent to its old address.
+    - A verified account was refused as the sign-in finished, with an answer unlike a wrong code's, and no guess counted.
+
+  Now the code is refused as a wrong code is. The guess counts, and the sign-in carries on, so nothing says the code was right. A waiting email change is no longer cancelled for a refused sign-in. A sign-in refused because a sign-in method was stored while its code was typed now works the same way. Codes aren't forgotten when an email change is confirmed, since they're kept per sign-in, not per account. The Rust crate also refuses a code once its address no longer finds the account through `find_for_login()`, or once the user's `mail_address()` isn't the one the code was mailed to. That covers a user type whose address Keyring can't read, with neither `verify_emails()` nor an email changes action. See [Signing In With an Emailed Code](docs/factors.md#signing-in-with-an-emailed-code).
+
 ### Sessions
 
 - With bearer tokens on, an `Authorization: Bearer` header that holds no token of the app's, such as a Sanctum token or an API gateway's JWT, now leaves the request a cookie request: its cookies are kept, the CSRF check is a cookie request's, and its answer carries no token. Only a token that decrypts and whose keyed hash checks out, under `APP_KEY` or a previous key, makes a bearer request on its own. Before, any such header had the request's cookies ignored and started a new guest session, so a request carrying another token lost its cookie session. A request that also sends `Keyring-Session: bearer` still gets a new guest session and a token, and a token of the app's whose session has ended is still signed out, whatever cookies come with it. See [Bearer Tokens](docs/headless.md#bearer-tokens) and [the upgrade guide](UPGRADE.md#other-bearer-tokens-keep-the-cookie-session).

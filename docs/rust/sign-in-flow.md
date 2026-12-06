@@ -172,7 +172,9 @@ What happens next:
 - **A wrong code**: a `422` on `code` with `reason: "invalid_credentials"`, as a wrong password gets.
 - **A right code**: signs the user in, or sends them on to the [challenge](#the-challenge-page) when the policy asks for more. It answers as a password sign-in does.
 
-A code for an address with no account gets the wrong code answer. So does a code with no code on record, because it expired or the cache lost it. Each still counts as a guess.
+A code for an address with no account gets the wrong code answer. So does a code with no code on record, because it expired or the cache lost it. So does a right code once the account no longer matches it, as [Signing In With an Emailed Code](factors.md#signing-in-with-an-emailed-code) describes. Each still counts as a guess.
+
+Keyring checks a right code against the account again under the lock on the user, as the code is used.
 
 The address, and the account it found, also have a cap across sign-ins and browsers. By default that's at most 15 guesses every 10 minutes: three codes, five guesses each (`limits.codes` times `max_guesses`, every `limits.codes_per`). It uses the same two buckets as sending, so guessing elsewhere can't lock the owner out. Over the cap, the answer is the same as for too many wrong codes.
 
