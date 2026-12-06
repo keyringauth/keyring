@@ -22,7 +22,6 @@ use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Console\AboutCommand;
-use Illuminate\Foundation\Http\Kernel as FoundationKernel;
 use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Session\SessionManager;
@@ -196,11 +195,7 @@ class KeyringServiceProvider extends ServiceProvider
         // An app without passwords answers the password routes with a 404
         // before anything asks who's signed in or how recently, as the
         // other ports do: a guest gets the 404, not a 401.
-        $kernel = $this->app->make(HttpKernel::class);
-
-        if ($kernel instanceof FoundationKernel) {
-            $kernel->addToMiddlewarePriorityBefore(AuthenticatesRequests::class, RequirePasswords::class);
-        }
+        $this->app->make(HttpKernel::class)->addToMiddlewarePriorityBefore(AuthenticatesRequests::class, RequirePasswords::class);
 
         if (config('keyring.sessions.middleware')) {
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);
