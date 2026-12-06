@@ -111,6 +111,24 @@ fn device_bound_key() -> Verification {
 }
 
 #[test]
+fn an_email_sign_in_with_a_user_verified_passkey_is_aal2_and_with_an_app_aal1() {
+    let totp = Verification {
+        categories: vec!["possession"],
+        ..proved("totp")
+    };
+
+    assert_eq!(Assurance::of(&[signed_in_by_email()]), Assurance::Aal1);
+    assert_eq!(
+        Assurance::of(&[signed_in_by_email(), totp]),
+        Assurance::Aal1
+    );
+    assert_eq!(
+        Assurance::of(&[signed_in_by_email(), passkey_verified()]),
+        Assurance::Aal2
+    );
+}
+
+#[test]
 fn a_verification_counts_for_the_categories_it_names() {
     // As the PHP package's `Verification::$categories`: what was recorded,
     // and the factor's own only when it names none.

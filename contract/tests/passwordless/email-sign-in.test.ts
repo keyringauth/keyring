@@ -3,6 +3,7 @@ import { Browser } from '../../src/browser'
 import { baseUrl } from '../../src/config'
 import { codeFor, passwordless, RFC_3339, signInByEmail, signedIn } from '../../src/flows'
 import { addTotp, CODE_SUBJECT, codeIn, codesTo, createUser, latestCodeTo, linkIn, mailTo, securityLog } from '../../src/hooks'
+import { VirtualPasskey } from '../../src/passkey'
 
 // Signing in with a code emailed to the account's address
 // (`EmailCode::asSignIn()->withLink()`): asked for by address, answered the
@@ -257,6 +258,26 @@ describe.skipIf(!passwordless)('signing in with an emailed code', () => {
 
     // The code isn't a factor, so the app's code is the only one: AAL1.
     expect((await browser.get('/contract/aal2')).status).not.toBe(200)
+  })
+
+  test('with a passkey that verifies the user after it, the session is AAL2', async () => {
+    const user = await createUser()
+    const passkey = await VirtualPasskey.for(user, { addedDaysAgo: 8 })
+    const browser = new Browser()
+
+    const answer = await signInByEmail(browser, user.email)
+
+    expect(answer.status).toBe(202)
+
+    const page = await browser.get('/login/challenge/passkey')
+    expect(page.body.props.factor).toBe('passkey')
+
+    const done = await browser.post('/login/challenge/passkey', { credential: await passkey.assert(page.body.props.challenge.options) })
+    expect(done.status).toBe(200)
+    expect(done.body.status).toBe('authenticated')
+
+    // The passkey is two factors alone; the code adds nothing, and takes nothing away.
+    expect((await browser.get('/contract/aal2')).status).toBe(200)
   })
 
   test('the email carries a link that signs in from the browser that asked', async () => {
