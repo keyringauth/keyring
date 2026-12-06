@@ -1571,6 +1571,12 @@ it('gives no bearer token for a session another request replaced while it ran', 
 });
 
 describe('an app with a StartSession of its own', function () {
+    // Bearer tokens warn of their own, which the tests that turn them on
+    // look for.
+    beforeEach(function () {
+        config(['keyring.features' => array_values(array_diff(Features::all(), [Features::bearerTokens()]))]);
+    });
+
     it('is left alone, and told once in the log', function () {
         $log = keepLog();
         useSessionDriver('database');
@@ -1610,16 +1616,50 @@ describe('an app with a StartSession of its own', function () {
     });
 
     it('says bearer tokens do nothing with overlapping_requests off and bearer tokens on', function () {
-        config(['keyring.sessions.overlapping_requests' => false]);
+        config(['keyring.sessions.overlapping_requests' => false, 'keyring.features' => Features::all()]);
         $log = keepLog();
         useSessionDriver('database');
         app()->singleton(StartSession::class, fn ($app) => new AppStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
 
         openLoginPage();
+        app()->forgetInstance(StartSession::class);
+        fromBrowser([], 'GET', '/login')->assertOk();
 
         expect(warnings($log))->toHaveCount(1)
-            ->and(warnings($log)[0])->toContain(AppStartSession::class)->toContain('bearer session tokens do nothing')->not->toContain('undoing');
+            ->and(warnings($log)[0])->toContain(AppStartSession::class)->toContain('bearer session tokens are on')->toContain('"Bearer Tokens"')->not->toContain('undoing');
     });
+
+    it('says both, each once, with overlapping_requests and bearer tokens on', function () {
+        config(['keyring.features' => Features::all()]);
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new AppStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+
+        openLoginPage();
+        app()->forgetInstance(StartSession::class);
+        fromBrowser([], 'GET', '/login')->assertOk();
+
+        expect(warnings($log))->toHaveCount(2)
+            ->and(warnings($log)[0])->toContain('undoing')->toContain('"Requests That Overlap a Sign In"')
+            ->and(warnings($log)[1])->toContain('bearer session tokens are on')->toContain('"Bearer Tokens"');
+    });
+
+    it('says bearer tokens do nothing when a session it started is put in the container as it is', function (bool $overlapping) {
+        config(['keyring.sessions.overlapping_requests' => $overlapping, 'keyring.features' => Features::all()]);
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->instance(StartSession::class, new StartSession(app(SessionManager::class), fn () => app(CacheFactory::class)));
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        fromBrowser($this->jar, 'POST', '/logout')->assertSuccessful();
+
+        $bearer = array_values(array_filter(warnings($log), fn (string $warning) => str_contains($warning, 'bearer session tokens are on')));
+
+        expect($bearer)->toHaveCount(1)
+            ->and($bearer[0])->toContain('"Bearer Tokens"')
+            ->and(warnings($log))->toHaveCount($overlapping ? 2 : 1);
+    })->with(['overlapping_requests on' => [true], 'overlapping_requests off' => [false]]);
 
     it('is told about in the log when a session it started is put in the container as it is', function () {
         $log = keepLog();

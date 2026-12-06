@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Foundation\Http\Middleware\HandlePrecognitiveRequests;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Auth;
@@ -332,4 +333,18 @@ it('takes the session lock on the token\'s session', function () {
     $this->withExceptionHandling();
     $lock->release();
     bearer($token)->postJson('/blocking')->assertOk()->assertJson(['ran' => true]);
+});
+
+// Laravel saves no session for a precognitive request, so its ID would
+// name nothing.
+it('gives no token for a precognitive request', function () {
+    Route::middleware(['web', HandlePrecognitiveRequests::class])->post('/precognitive', fn () => ['ran' => true]);
+
+    bearer()->withHeader('Precognition', 'true')->postJson('/precognitive')
+        ->assertNoContent()
+        ->assertHeader('Precognition', 'true')
+        ->assertHeaderMissing(BearerTokens::HEADER);
+
+    $token = tokenFrom(bearer()->getJson('/login'));
+    bearer($token)->withHeader('Precognition', 'true')->postJson('/precognitive')->assertNoContent()->assertHeaderMissing(BearerTokens::HEADER);
 });

@@ -78,7 +78,7 @@ trait SkipsReplacedSessions
         }
 
         if (BearerTokens::carries($request) && $response instanceof Response) {
-            $bearer->close($request, $response, $this->manager->driver(), saved: ! $skipped && $request->hasSession());
+            $bearer->close($request, $response, $this->manager->driver(), saved: ! $skipped && $request->hasSession() && ! $request->isPrecognitive());
         }
 
         return $response;
@@ -93,6 +93,7 @@ trait SkipsReplacedSessions
     protected function startSession(Request $request, $session)
     {
         $session = parent::startSession($request, $session);
+        $request->attributes->set(ReplacedSessions::KEYRING_STARTED, true);
 
         // An ID Laravel refused, and gave a new one in its place, is no one's.
         $sent = $request->cookies->get($session->getName());

@@ -1097,6 +1097,14 @@ async fn installing_says_what_to_set(app: Application) -> laravel::Result<()> {
         .assert_exit_code(1)
         .assert_error_output_contains("Unknown --factor: sms.");
 
+    app.command("keyring:install --feature=webhooks")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Unknown --feature: webhooks.")
+        .assert_error_output_contains(
+            "security-log, impersonation, last-login-method, bearer-tokens.",
+        );
+
     Ok(())
 }
 

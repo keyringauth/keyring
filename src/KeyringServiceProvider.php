@@ -262,20 +262,20 @@ class KeyringServiceProvider extends ServiceProvider
 
     /**
      * Say in the log that the app starts its sessions with a StartSession
-     * of its own: once a day where the default cache store is shared by
-     * every process, and otherwise once in each process.
+     * of its own, once for what overlapping requests lose and once for
+     * bearer tokens: each once a day where the default cache store is
+     * shared by every process, and otherwise once in each process.
      */
     protected function warnOfOwnSessionMiddleware(StartSession $middleware): void
     {
         $class = $middleware::class;
 
-        $lost = array_filter([
-            config('keyring.sessions.overlapping_requests') ? "Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it" : null,
-            Features::enabled(Features::bearerTokens()) ? 'bearer session tokens do nothing: a request that sends or asks for one gets a cookie session and no token' : null,
-        ]);
+        if (config('keyring.sessions.overlapping_requests') && rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
+            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it. Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
+        }
 
-        if (rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
-            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so ".implode(', and ', $lost).". Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
+        if (Features::enabled(Features::bearerTokens()) && rescue(fn () => cache()->add('keyring:own-start-session-bearer:'.sha1($class), true, 86400), true, report: false)) {
+            rescue(fn () => logger()->warning("Keyring's bearer session tokens are on, but the app starts sessions with its own {$class}, which doesn't read them, so a request that sends or asks for a token gets a cookie session and no token. Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Bearer Tokens\" in Keyring's headless frontends docs."), report: false);
         }
     }
 

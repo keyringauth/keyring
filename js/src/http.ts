@@ -32,9 +32,13 @@ export interface RequestOptions {
    * over a bearer token, such as "http://laravel.internal:8000" when your
    * fetch sends the baseUrl's requests there. Only a token from an answer
    * that came from the page's origin, the baseUrl's or one of these is
-   * kept, so a redirect elsewhere can't plant one. Each must be an http or
-   * https origin. The token is still only added to requests for the page's
-   * origin and the baseUrl.
+   * kept, judged by the Response's url, so a redirect elsewhere can't plant
+   * one. Anything one of these answers sets the session, a redirect there
+   * from the baseUrl included: list only origins you control, and set it
+   * only where your fetch runs, on the server. A fetch of your own must
+   * return the Response it got; one with no url counts as the baseUrl's.
+   * Each must be an http or https origin. The token is still only added to
+   * requests for the page's origin and the baseUrl.
    */
   tokenOrigins?: string[] | null
   /**
@@ -85,6 +89,9 @@ export function configureRequests(given: RequestOptions): void {
     }
   }
 
+  // Checked before anything is set, so a bad one changes nothing.
+  const tokenOrigins = 'tokenOrigins' in given ? (given.tokenOrigins ?? []).map(exactOrigin) : null
+
   if ('baseUrl' in given) {
     settings.baseUrl = base(given.baseUrl)
   }
@@ -101,8 +108,8 @@ export function configureRequests(given: RequestOptions): void {
     settings.fetch = given.fetch
   }
 
-  if ('tokenOrigins' in given) {
-    settings.tokenOrigins = (given.tokenOrigins ?? []).map(exactOrigin)
+  if (tokenOrigins !== null) {
+    settings.tokenOrigins = tokenOrigins
   }
 
   if ('bearerToken' in given) {

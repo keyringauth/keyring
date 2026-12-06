@@ -8,7 +8,11 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### A New Impersonation Refusal
 
-`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it. The Rust crate's `ImpersonationRefusal` gains `Bearer` too, but it's `#[non_exhaustive]`, so a `match` over it already has a wildcard arm and needs nothing. Nothing else changes unless you turn on `Features::bearerTokens()`, though `Features::all()` now includes it.
+`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it. The Rust crate's `ImpersonationRefusal` gains `Bearer` too, but it's `#[non_exhaustive]`, so a `match` over it already has a wildcard arm and needs nothing. `Features::all()` now includes `Features::bearerTokens()`.
+
+### Your Own StartSession With Overlapping Requests Off
+
+A `StartSession` that runs `SkipsReplacedSessions`, whether it extends Keyring's or uses the trait, now saves every session as Laravel's does whenever `sessions.overlapping_requests` is off, whoever bound it. It used to keep requests that overlap a sign in from undoing it even then. If you bound one of your own and turned `overlapping_requests` off but still want that, turn it back on. Otherwise nothing changes unless you turn on `Features::bearerTokens()`. See [Requests That Overlap a Sign In](docs/devices-and-sessions.md#requests-that-overlap-a-sign-in).
 
 ### A New Field in the Rust Crate's Features
 

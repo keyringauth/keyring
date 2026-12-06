@@ -503,6 +503,14 @@ describe('a bearer token', () => {
     expect(() => configureRequests({ tokenOrigins: ['https://LARAVEL.internal:443', 'http://127.0.0.1:8001'] })).not.toThrow()
   })
 
+  test('changes nothing when tokenOrigins is refused', async () => {
+    expect(() => configureRequests({ baseUrl: 'https://api.example.net', tokenOrigins: ['not an origin'] })).toThrow(TypeError)
+
+    await json('GET', '/user/sessions')
+
+    expect(requests[0].url).toBe('/user/sessions')
+  })
+
   test('goes back to cookies with null', async () => {
     configureRequests({ bearerToken: store('held').store })
     configureRequests({ bearerToken: null })

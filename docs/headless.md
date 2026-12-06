@@ -419,7 +419,7 @@ Keyring-Session: bearer
 Authorization: Bearer eyJpdiI6...
 ```
 
-Keep the newest token you're given. A new one comes whenever the session gets a new ID, which is when a cookie session would get a new cookie: the first request, a sign in completing, a step-up, a password change, signing out the other sessions, an applied email change, a new sign-in method, and signing out, which gives a guest session's token. Answers that keep the session's ID carry no token, and every answer with one has `Cache-Control: no-store`. A token that isn't one of your app's starts a new guest session, with a new token, as a missing cookie would.
+Keep the newest token you're given. A new one comes whenever the session gets a new ID, which is when a cookie session would get a new cookie: the first request, a sign in completing, a step-up, a password change, signing out the other sessions, an applied email change, a new sign-in method, and signing out, which gives a guest session's token. Answers that keep the session's ID carry no token, and neither does an answer to a [precognitive](https://laravel.com/docs/precognition) request, whose session Laravel doesn't save. Every answer with one has `Cache-Control: no-store`. A token that isn't one of your app's starts a new guest session, with a new token, as a missing cookie would.
 
 The browser package does all of this with a store your app provides. See [Bearer Tokens](frontend.md#bearer-tokens) in the frontend docs:
 
@@ -436,7 +436,7 @@ Keyring reads the token from the `Authorization` header alone, never from the qu
 
 ### CORS for Bearer Tokens
 
-A browser frontend on another site needs CORS to allow the two request headers, and to let it read the token. In `config/cors.php`:
+A browser frontend on another site needs CORS to allow `Keyring-Session`, `Authorization` and the other headers the browser package sends, and to let it read the token. In `config/cors.php`:
 
 ```php
 'paths' => ['api/*', 'auth/*'],

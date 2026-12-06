@@ -188,7 +188,7 @@ A bearer request passes `ValidateCSRFToken` with the session's token, which `Ori
 
 ### CORS for Bearer Tokens
 
-A browser frontend on another site needs CORS to allow the two request headers and to let it read the token:
+A browser frontend on another site needs CORS to allow `Keyring-Session`, `Authorization` and the other headers the browser package sends, and to let it read the token:
 
 ```go
 m.Global.Replace(middleware.HandleCORS{

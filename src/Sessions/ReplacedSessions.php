@@ -14,6 +14,7 @@ use Illuminate\Contracts\Session\Session;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
+use Keyring\Features;
 use Keyring\KeyringManager;
 use Throwable;
 
@@ -95,6 +96,12 @@ class ReplacedSessions
     public const string SIGNED_IN = 'keyring.replaced_sessions.signed_in';
 
     /**
+     * The request attribute that says Keyring's StartSession started the
+     * session, whether or not "overlapping_requests" is on.
+     */
+    public const string KEYRING_STARTED = 'keyring.replaced_sessions.keyring_started';
+
+    /**
      * The request attribute that says the session wasn't saved.
      */
     public const string SKIPPED = 'keyring.replaced_sessions.skipped';
@@ -164,6 +171,12 @@ class ReplacedSessions
             // A session that Keyring's StartSession didn't start: one of
             // the app's own, or one made with new or instance().
             $this->warnOnce('unstarted', "Keyring replaced a session that its StartSession didn't start, so a request sent before a sign in, step-up or sign-out can still undo it. Bind a subclass of Keyring\\Http\\Middleware\\StartSession, or use Keyring\\Concerns\\SkipsReplacedSessions in yours. See \"Requests That Overlap a Sign In\" in Keyring's docs.");
+        }
+
+        // Bearer tokens are only read by Keyring's StartSession, with
+        // "overlapping_requests" on or off.
+        if (Features::enabled(Features::bearerTokens()) && ! $request->attributes->has(self::KEYRING_STARTED) && ! app('request')->attributes->has(self::KEYRING_STARTED)) {
+            $this->warnOnce('unstarted-bearer', BearerTokens::UNSTARTED);
         }
     }
 

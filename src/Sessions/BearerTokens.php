@@ -58,6 +58,12 @@ class BearerTokens
     public const string SENT = 'keyring.bearer.sent';
 
     /**
+     * What Keyring logs when the app starts sessions with a StartSession
+     * that doesn't read the token.
+     */
+    public const string UNSTARTED = "Keyring's bearer session tokens are on, but the app starts sessions with a StartSession that doesn't read them, so a request that sends or asks for a token gets a cookie session and no token. Bind a subclass of Keyring\\Http\\Middleware\\StartSession, or use Keyring\\Concerns\\SkipsReplacedSessions in yours. See \"Bearer Tokens\" in Keyring's headless frontends docs.";
+
+    /**
      * Whether the request came with a token or asked for one, with the
      * feature on.
      */
