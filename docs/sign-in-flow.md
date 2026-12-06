@@ -464,7 +464,7 @@ Keyring renders these pages:
 
 | Name | Props |
 |---|---|
-| `login` | `canResetPassword`, `canRegister`, `canSignInWithPassword` (whether the `Password` factor is registered), `emailSignIn` (with [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): `length`, `sent`, whether this browser asked for a code, and `expiresAt`, when it stops working, otherwise `null`), `status` (a translated message), `providers` (once `SingleSignOn` is registered: each with `name`, `label` and `url`). |
+| `login` | `canResetPassword`, `canRegister`, `canSignInWithPassword` (whether the `Password` factor is registered), `emailSignIn` (with [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): `length`, `sent`, whether this browser asked for a code, and `expiresAt`, when it stops working, otherwise `null`), `status` (a translated message), `providers` (once `SingleSignOn` is registered: each with `name`, `label` and `url`), and with `Features::lastLoginMethod()` on, `lastLoginMethod` (how the browser last signed in, or `null`; see [Last Login Method](last-login-method.md)). |
 | `challenge` | See [Page Props](#page-props). Sign-ins. |
 | `confirm` | As `challenge`, with `purpose: "confirm"`. Step-up. |
 | `register` | None. The action expects `name`, `email`, `password` and `password_confirmation`. |

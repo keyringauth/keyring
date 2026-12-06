@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -37,9 +38,11 @@ import (
 
 // notificationTypes are every notification the PHP package sends, the
 // security notices first, then the emails a flow needs, as its
-// ManagesNotifications::NOTIFICATIONS lists them.
+// ManagesNotifications::NOTIFICATIONS lists them, and
+// password_outcome_unknown, which only the ports send: the PHP package has
+// no deadline to stop a password action at.
 var notificationTypes = []string{
-	"new_device", "password_changed", "password_removed", "authenticator_added", "authenticator_removed",
+	"new_device", "password_changed", "password_removed", "password_outcome_unknown", "authenticator_added", "authenticator_removed",
 	"second_factor_failed", "recovery_code_used", "recovery_codes_generated", "suspicious_activity",
 	"clone_suspected", "account_locked", "email_changed", "email_change_reverted",
 	"verification_code", "confirm_email_change", "email_change_notice", "email_address_in_use",
@@ -56,9 +59,13 @@ var notificationTypes = []string{
 type SecurityNotice struct {
 	Type string
 	// When is At as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC, as
-	// the PHP package's toDayDateTimeString() writes it.
+	// the PHP package's toDayDateTimeString() writes it. WhenShown is the
+	// time as the email shows it.
 	When string
 	At   time.Time
+	// Timezone is the one the email shows At in: the user's, as
+	// [Keyring.TimezoneUsing] gives it, or nil for UTC.
+	Timezone *time.Location
 	// Device is what the browser of the request it happened in is, such
 	// as "Firefox on Windows", or "" for one Keyring couldn't name.
 	Device string
@@ -77,6 +84,10 @@ type SecurityNotice struct {
 	// Reasons are what the risk signals found, each finding's reason one
 	// after another, for suspicious_activity, or "".
 	Reasons string
+	// Greeting is the greeting for who it's to, such as "Hello Taylor,",
+	// from [Keyring.GreetUsing], or "" for none. It's plain text, so escape
+	// it in HTML.
+	Greeting string
 	// addressProven is whether what it's about proves the address is the
 	// user's, so it goes to an address that isn't verified too: a password
 	// changed from a reset link, say.
@@ -100,6 +111,11 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		subject:  "Your password was removed",
 		intro:    "The password for your account was just removed. You now sign in another way, such as with a passkey.",
 		ifNotYou: noticeIfNotYou,
+	},
+	"password_outcome_unknown": {
+		subject:  "Your password may have been changed",
+		intro:    "A change to the password for your account may have gone through, so your other sessions were signed out.",
+		ifNotYou: "If this wasn't you, reset your password and check your sign-in methods straight away.",
 	},
 	"authenticator_removed": {
 		subject:  "A sign-in method was removed",
@@ -162,19 +178,38 @@ func (n SecurityNotice) IfNotYou() string {
 	return noticeTexts[n.Type].ifNotYou
 }
 
-// Build returns Keyring's own email for the notice, as the PHP package's
-// SecurityNotice::toMail() builds its lines: the intro, when, the device
-// and the IP address (those it has), the button when it has one, what to
-// do if it wasn't the user, and who to contact. A plain-text body, its
-// lines a blank line apart, and an HTML one with everything escaped. The
-// PHP package's email wraps the same lines in Laravel's notification
-// layout (a greeting, a sign-off and the button's URL again), which is
-// Laravel's and not Keyring's.
-func (n SecurityNotice) Build() mail.Message {
-	text := []string{n.Intro()}
-	htmlLines := []string{paragraph(n.Intro())}
+// WhenShown is At as the email shows it, as the PHP package's
+// SecurityNotice::whenFor() with an English locale: Carbon's llll, such as
+// "Thu, Dec 3, 2026 7:41 PM", in Timezone, or UTC without one. Each notice
+// is made for the one person it goes to, so it takes no notifiable. A
+// notice with no At shows When.
+func (n SecurityNotice) WhenShown() string {
+	if n.At.IsZero() {
+		return n.When
+	}
 
-	for _, detail := range [][2]string{{"When", n.When}, {"Device", n.Device}, {"IP address", n.IP}} {
+	return n.At.In(cmp.Or(n.Timezone, time.UTC)).Format(noticeTimeLayout)
+}
+
+// noticeTimeLayout is Carbon's llll in English, which is also the PHP
+// package's toDayDateTimeString().
+const noticeTimeLayout = "Mon, Jan 2, 2006 3:04 PM"
+
+// Build returns Keyring's own email for the notice, as the PHP package's
+// SecurityNotice::toMail() builds its lines: the Greeting when it has one,
+// the intro, when, the device and the IP address (those it has), the
+// button when it has one, what to do if it wasn't the user, and who to
+// contact. A plain-text body, its lines a blank line apart, and an HTML
+// one with everything escaped. The PHP package's email wraps the same
+// lines in Laravel's notification layout (Laravel's "Hello!" when there's
+// no name, a sign-off and the button's URL again), which is Laravel's and
+// not Keyring's.
+func (n SecurityNotice) Build() mail.Message {
+	text, htmlLines := opening(n.Greeting)
+	text = append(text, n.Intro())
+	htmlLines = append(htmlLines, paragraph(n.Intro()))
+
+	for _, detail := range [][2]string{{"When", n.WhenShown()}, {"Device", n.Device}, {"IP address", n.IP}} {
 		if detail[1] == "" {
 			continue
 		}
@@ -211,6 +246,114 @@ func (n SecurityNotice) Build() mail.Message {
 // paragraph is text as an HTML paragraph that shows it as it is.
 func paragraph(text string) string {
 	return "<p>" + html.EscapeString(text) + "</p>"
+}
+
+// opening is the start of an email's plain-text and HTML lines: the
+// greeting, when there's one, as the PHP package's MailText::message()
+// opens with it. It's the application's text, so it's escaped like any
+// other line.
+func opening(greeting string) (text, htmlLines []string) {
+	if greeting == "" {
+		return nil, nil
+	}
+
+	return []string{greeting}, []string{paragraph(greeting)}
+}
+
+// GreetUsing greets the reader of every email Keyring builds by name:
+// "Hello Taylor," where the email had no greeting, as the PHP package's
+// Keyring::greetUsing(). greet gets who the email is for, the user, or nil
+// and the bare address for the emails sent to one (the PHP package's
+// AnonymousNotifiable), and returns the name, or "" for no greeting, which
+// is also what every email has until it's given one. A later one replaces
+// it. Give no name until the user's address is verified: anyone can
+// register with someone else's address, and a name of their own.
+//
+// It covers the security notices and the emails a flow needs alike:
+// verification_code, confirm_email_change, email_change_notice,
+// email_address_in_use and already_registered. The reset and verification
+// links have Laravel's wording, which Keyring's own emails for them keep,
+// so they're greeted only by an [Notifications.AccountMail] of the
+// application's own, with [AccountEmail.Greeting]. Don't look a name up
+// from a bare address: the copy of email_change_reverted sent to the new
+// address may be read by whoever took over the account.
+func (k *Keyring[U]) GreetUsing(greet func(ctx context.Context, user *U, address string) string) *Keyring[U] {
+	k.greeter = greet
+
+	return k
+}
+
+// Greeting is the greeting for who an email is for ("Hello Taylor,"), or
+// "" without a name, as the PHP package's Keyring::greeting(): user is nil
+// for a bare address. The name is the application's text, often typed by
+// the user, so it's cut to one line of 100 characters, which any real name
+// fits, without control or format characters: plain text, to escape
+// wherever it's shown. A greet that panics is
+// reported and gives no greeting, so the email still goes.
+func (k *Keyring[U]) Greeting(ctx context.Context, user *U, address string) string {
+	if k.greeter == nil {
+		return ""
+	}
+
+	name := func() (name string) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				laravel.Report(ctx, fmt.Errorf("%w: %v", errGreetingPanicked, recovered))
+				name = ""
+			}
+		}()
+
+		return k.greeter(ctx, user, address)
+	}()
+
+	if name = greetingName(name); name == "" {
+		return ""
+	}
+
+	return "Hello " + name + ","
+}
+
+// errGreetingPanicked is reported when GreetUsing's function panics.
+var errGreetingPanicked = errors.New("keyring: the GreetUsing function panicked, so the email has no greeting")
+
+// greetingName is a name as the PHP package's greeting() takes it:
+// Str::limit(Str::squish(mb_scrub($name)), 100), so its spaces are
+// squished before it's counted, and a name cut short ends in "...".
+func greetingName(name string) string {
+	name = squished(withoutControls(scrubbed(name)))
+	if cut := limited(name, 100); cut != name {
+		return cut + "..."
+	}
+
+	return name
+}
+
+// withoutControls is a name without control or format characters, such
+// as a bidi override that would make the greeting read backwards, or an
+// invisible space: whitespace becomes a space first, and the zero-width
+// joiner and non-joiner stay, as Persian and Indic names and emoji need
+// them.
+func withoutControls(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == '\u200C' || r == '\u200D':
+			return r
+		case unicode.In(r, unicode.Cc, unicode.Cf):
+			return -1
+		}
+
+		return r
+	}, name)
+}
+
+// squished is text as Laravel's Str::squish() leaves it: trimmed as
+// Str::trim() trims it, and each run of whitespace within it one space.
+func squished(text string) string {
+	return strings.Join(strings.FieldsFunc(laravelTrimmed(text), func(r rune) bool {
+		return unicode.IsSpace(r) || r == 'ㅤ' || r == 'ᅠ'
+	}), " ")
 }
 
 // contactHref is where the support contact links to, as the PHP package's
@@ -267,9 +410,61 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 	if to.Email == "" {
 		return
 	}
+	notice.Greeting = k.Greeting(ctx, user, to.Email)
 
+	notice.Timezone = k.timezoneOf(ctx, user)
 	k.sendNotice(ctx, to, noticeKey(notice.Type, accountOf(k.config, user)), notice, true)
 }
+
+// TimezoneUsing shows the time in each user's security emails in the
+// timezone timezone gives for them, such as their own, as the PHP
+// package's SecurityNotice::timezoneUsing(). It's asked as the notice is
+// queued, in the request, since the email is made there. A blank answer
+// means UTC, the timezone the notices are made in, and so does one that
+// isn't a timezone, which is reported, and the email still goes. The
+// copies sent to an address the account no longer has aren't for a user,
+// so they're in UTC, as the PHP package's AnonymousNotifiable has no
+// timezone.
+func (k *Keyring[U]) TimezoneUsing(timezone func(ctx context.Context, user *U) string) *Keyring[U] {
+	k.noticeTimezone = timezone
+
+	return k
+}
+
+// timezoneOf is the timezone the user's notices show their time in:
+// TimezoneUsing's answer, or nil for UTC. One that isn't a timezone, or a
+// callback that panics, is reported, as the PHP package's rescue() does.
+func (k *Keyring[U]) timezoneOf(ctx context.Context, user *U) (location *time.Location) {
+	if k.noticeTimezone == nil {
+		return nil
+	}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w: the timezone from TimezoneUsing: %v", errNoticePanicked, recovered))
+			location = nil
+		}
+	}()
+
+	name := strings.TrimSpace(k.noticeTimezone(ctx, user))
+	if name == "" {
+		return nil
+	}
+
+	// LoadLocation reads "Local" as the server's own, which PHP doesn't know.
+	location, err := time.LoadLocation(name)
+	if err != nil || name == "Local" {
+		laravel.Report(ctx, fmt.Errorf("%w: %q", errUnknownTimezone, name))
+
+		return nil
+	}
+
+	return location
+}
+
+// errUnknownTimezone is reported when TimezoneUsing gives a timezone that
+// doesn't exist, and the email goes in UTC.
+var errUnknownTimezone = errors.New("keyring: TimezoneUsing gave a timezone that doesn't exist")
 
 // notifyAddress sends a security notice to a bare address rather than a
 // user, as the PHP package's Notification::route('mail', ...): the old
@@ -289,6 +484,7 @@ func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice S
 		return
 	}
 
+	notice.Greeting = k.Greeting(ctx, nil, address)
 	sum := sha1.Sum([]byte(notice.Type + "|mail:" + strings.ToLower(address)))
 	k.sendNotice(ctx, mail.Address{Email: address}, "keyring-notice:"+hex.EncodeToString(sum[:]), notice, describeRequest)
 }
@@ -505,9 +701,19 @@ func (k *Keyring[U]) noticedPasswordRemoval(ctx context.Context, e PasswordRemov
 // noticedPasswordReset tells the user their password was changed, after a
 // reset, as the PHP package's notice on PasswordReset: the link went to
 // the account's address, so whoever finished the reset reads that
-// mailbox, and it's told even if nobody verified it before.
+// mailbox, and it's told even if nobody verified it before. Not when the
+// account's address has changed since the link went out (notProven).
 func (k *Keyring[U]) noticedPasswordReset(ctx context.Context, e PasswordReset[U]) error {
-	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: true})
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: e.proven != notProven})
+
+	return nil
+}
+
+// noticedPasswordOutcome tells the user a reset or change of their password
+// may have gone through. One from a reset goes to an address that isn't
+// verified too, as the reset's own notice does: the link went there.
+func (k *Keyring[U]) noticedPasswordOutcome(ctx context.Context, e PasswordOutcomeUnknown[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_outcome_unknown", addressProven: e.Via == string(viaReset)})
 
 	return nil
 }

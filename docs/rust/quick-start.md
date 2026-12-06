@@ -191,6 +191,7 @@ features.impersonation = true;
 | `email_changes` | Email changes, confirmed from the new address, through your `ChangesEmails` action. The address becomes protected. | [Protected Changes](protected-changes.md#changing-the-email-address) |
 | `sso` | Signing in with identity providers in `sso.providers`. | [Single Sign-On](sso.md) |
 | `impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`. Nobody may impersonate until you give the provider `allow_impersonation_when()`. | [Impersonation](impersonation.md) |
+| `last_login_method` | A cookie naming how the browser last signed in, and the `login` page's `lastLoginMethod` prop, for a "Last used" hint. | [Last Login Method](last-login-method.md) |
 
 The security log isn't a feature: it's `security_log.enabled`, on by default. A few settings live outside the list:
 

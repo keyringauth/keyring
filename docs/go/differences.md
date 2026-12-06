@@ -15,6 +15,7 @@
     - [Devices](#devices)
     - [Sessions and the Registry](#sessions-and-the-registry)
     - [Impersonation](#impersonation)
+    - [Last Login Method](#last-login-method)
     - [Single Sign-On](#single-sign-on)
     - [Signing In From Your Own Routes](#signing-in-from-your-own-routes)
     - [Pages and Responses](#pages-and-responses)
@@ -209,6 +210,13 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **The claim that only one request ends an impersonation** is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
 - **`Impersonation.ShowInActivity`** is read by nothing yet, as there's no activity feed.
 
+### Last Login Method
+
+- **The cookie is left unencrypted by your application**, which adds `Keyring.UnencryptedCookies()` to the web group's `EncryptCookies` `Except`. The PHP package adds it to Laravel's `EncryptCookies::except()` itself, which Laravel for Go doesn't let a package do. Without it, the cookie is encrypted, the prop still works, and only the page's scripts can't read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted).
+- **`Keyring.RememberLastLoginMethodWhen`** takes the request, and one that panics is reported and counts as a no, where the PHP package's closure throws.
+- **`LastLoginMethod.Cookie` empty** is the default name, so there's no empty name to refuse. One that isn't a valid cookie name is reported at the first sign in, which goes ahead without the cookie.
+- **`Keyring.LastLoginMethod`** gives `""` for none, where the PHP package gives `null`. The login page's prop is still `null`.
+
 ### Single Sign-On
 
 - **All four of the PHP package's drivers** are there: `oidc`, `google`, `microsoft` and `github`, so links any of them made in PHP sign in here.
@@ -278,6 +286,8 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - **Keyring's own emails** have the PHP package's lines without Laravel's notification layout, which Laravel for Go hasn't got.
 - **Replacing one** is a function in `Notifications.Mail` or `Notifications.AccountMail` returning a `mail.Mailable`.
+- **Greeting the reader by name** is `GreetUsing()`, given the user, or `nil` and the address where the PHP package gives an `AnonymousNotifiable`, and returning a string, `""` for none, where the PHP callback returns a string, a `Stringable` or `null`. With no name an email has no greeting, rather than Laravel's "Hello!", which only Laravel's notification layout has. The function runs in the request, for the queued security notices too, and one that panics is reported where a PHP callback that throws is. The greeting is English only. Keyring's own reset and verification links keep Laravel's wording without a greeting, as in the PHP package; `Notifications.AccountMail` gets it as `AccountEmail.Greeting`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name).
+- **Times in emails** are always English, Carbon's `llll` as an `en` app writes it, since there's no locale, and in UTC unless `TimezoneUsing` gives the user's own. The function is given the user, and isn't asked for a copy to a bare address, which is in UTC, where the PHP package hands it an `AnonymousNotifiable`. It runs in the request, as the email is rendered there. There's no `notice_time` format to change: write your own email to show the time another way. See [Times in Emails](security-log-and-emails.md#times-in-emails).
 - **Security emails are queued** after commit. **Account emails** (the reset link, the verification link and `already_registered`) are sent with the mailer in the background, never queued, as the PHP package sends them in the request: a reset token never sits in the jobs table.
 - **Subjects** are those of the Laravel the PHP package runs on: "Reset your password" and "Verify your email address". The Rust crate uses Laravel's older wording.
 - **A taken address at registration** is mailed at the address its account has, and only when that's the address typed once both are normalised. The PHP package and the Rust crate mail the typed address, which on a collation that ignores accents tells another mailbox that an address is registered.
@@ -296,7 +306,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **The checks the Rust audit moved ahead of the action stay ahead of it**: the current password again, the held one, and one bcrypt can't take are refused before your action runs.
 - **A reset runs under the owner's lock**, so two resets with one link go through once, and is refused once the account's address has changed since the link was found. Laravel's broker takes no lock.
 - **A change's write rolls back** with the user's row lock on PostgreSQL and MySQL when the action fails. On SQLite it stands.
-- **The password actions run with a deadline**, 2 seconds before the owner's 10 second lock lapses, and the breach checks fit within it. A check that runs out counts as unchecked.
+- **The password actions run with a deadline**, 2 seconds before the owner's 10 second lock lapses, and the breach checks fit within it. A check that runs out counts as unchecked. An action still running then, or whose client goes away, fails the change or reset, and since a write it began may still land, Keyring signs out and forgets links as though the password had changed, as the Rust crate does (see [Changing the Password](protected-changes.md#changing-the-password)). A removal made from an action that ignores `ctx` and runs past the lock takes the lock again rather than running without it.
 - **`RequirePasswordChange`** takes the reason as a string, `""` for none.
 - **The password factor is a setting**, `Factors.Password`, on by default, where the PHP package leaves `Password` out of `Keyring::factors()`. Off, the reset routes and `PUT` and `DELETE /user/password` aren't added, and `POST /login` answers `404` from its handler, where the PHP package's routes are always there and a middleware answers `404`. The answers are the same.
 - **A removed password is saved as `""`**, through your users' `UpdatePassword`, which takes a hash as a string, where the PHP package saves `NULL`. Both sides read either as no password.
@@ -347,6 +357,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Factory states** are values given to `kt.Add(&user, ...)`. `RecoveryCodes()` is a new set Keyring made, returned with its codes, rather than the PHP factory's fixed ones, and there's no `securityKey()` or `attested()`, as Keyring for Go has no security keys or attestation.
 - **`VirtualAuthenticator`** registers with a `none` attestation only, and there's no `VirtualManufacturer`.
 - **`FakeIdentityProvider`** goes in Keyring's settings with `Register(name)` and is `Serve`d in the test, through `httpclienttest`.
+- **`FakeLocator`** is `keyring.FakeLocator`, beside `HeaderLocator`, so a local application doesn't need `keyringtest`. `keyring.NewFakeLocator(...)` and `keyring.FakeLocatorFromString(text)` return an error wrapping `ErrInvalidFakeLocation` rather than throwing. It goes in `Devices.Locator` itself, so outside `local` and `testing`, where the PHP package asks the locator `devices.locator` names, it fails with `ErrFakeLocatorInProduction` as the PHP package does when that's a fake too: the error is reported, and every location is unknown.
 - **`Conformance`** is a struct whose `Run(t)` runs each check as a subtest on an application of its own, rather than a trait of test methods. It acknowledges dangerous steps and unchecked routes with `AcknowledgedDangerousSteps` and `AcknowledgedUncheckedRoutes`, checks the email and password are protected through `model.Update` (or its `Update`, for an application with `GuardChangesManually`), and doesn't check that a registry returns what it revokes or keeps a session's handle when it moves (Keyring for Go has one registry), nor bcrypt's half of the 64-character password check (Laravel for Go only hashes with bcrypt).
 
 ## What Laravel for Go Would Need

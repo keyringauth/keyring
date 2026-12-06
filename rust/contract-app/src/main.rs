@@ -32,6 +32,7 @@ mod users;
 use std::process::ExitCode;
 
 use laravel::Application;
+use laravel::cookie::EncryptCookies;
 use laravel_keyring::http::RequireEnrollment;
 use laravel_keyring::sso::SsoProvider;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
@@ -137,6 +138,13 @@ fn main() -> ExitCode {
                     // As the PHP app: anyone whose name starts with
                     // "Banished" may never sign in.
                     .allow_sign_in_when(|user: &User| !user.name.starts_with("Banished"))
+                    // As the PHP app: nobody whose name starts with
+                    // "Private" has their sign in remembered.
+                    .remember_last_login_method_when(
+                        |_: &laravel::http::Request, user: &User, _: &str| {
+                            !user.name.starts_with("Private")
+                        },
+                    )
                     // As the PHP app: a policy closure and a pipeline step
                     // only users with certain names notice.
                     .policy(policies::policy)
@@ -166,6 +174,7 @@ fn main() -> ExitCode {
             keyring.features.email_changes = true;
             keyring.features.devices = true;
             keyring.features.impersonation = true;
+            keyring.features.last_login_method = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.
@@ -259,8 +268,15 @@ fn main() -> ExitCode {
             laravel_keyring::http::verification_page::<User>(auth);
         })
         .with_migrations(migrations())
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
             middleware.prepend(MoveClock::default());
+            // The last login method's cookie, left unencrypted, as the PHP
+            // package leaves it.
+            middleware.replace(EncryptCookies::except(
+                laravel_keyring::last_login_method::unencrypted_cookies(
+                    config.section::<KeyringConfig>(),
+                ),
+            ));
             // Inertia, as the PHP app has it, so an Inertia visit gets
             // Keyring's pages as page objects.
             middleware.web(|web| {

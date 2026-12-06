@@ -661,19 +661,21 @@ async fn create<U: Authenticatable>(
 
     // The identity providers to offer buttons for, once single sign-on is
     // on.
-    page(
-        &request,
-        "login",
-        json!({
-            "canResetPassword": config.features.reset_passwords
-                && config.registers(&Factor::Password),
-            "canRegister": config.features.registration,
-            "canSignInWithPassword": config.registers(&Factor::Password),
-            "emailSignIn": email_sign_in::props(&session, &config),
-            "status": status_message_of(&session),
-            "providers": crate::sso::buttons(&config),
-        }),
-    )
+    let mut props = json!({
+        "canResetPassword": config.features.reset_passwords
+            && config.registers(&Factor::Password),
+        "canRegister": config.features.registration,
+        "canSignInWithPassword": config.registers(&Factor::Password),
+        "emailSignIn": email_sign_in::props(&session, &config),
+        "status": status_message_of(&session),
+        "providers": crate::sso::buttons(&config),
+    });
+    // How this browser last signed in, only with the feature on.
+    if config.features.last_login_method {
+        props["lastLoginMethod"] = json!(crate::last_login_method::of(&request));
+    }
+
+    page(&request, "login", props)
 }
 
 /// `POST /login`: a password sign in.
@@ -986,7 +988,8 @@ fn session_ended(request: &Request, reason: &str) -> laravel::Result<Response> {
     };
 
     // As on sign out: nothing the session cached stays in the browser.
-    Ok(respond::clear_site_data(
+    Ok(respond::clear_site_data_on_sign_out(
+        request,
         response.with("status", "signed-out"),
     ))
 }

@@ -37,6 +37,7 @@ use Keyring\Exceptions\MissingTrait;
 use Keyring\Factors\FactorRegistry;
 use Keyring\Factors\Password;
 use Keyring\Impersonation\Impersonation;
+use Keyring\LastLoginMethod\LastLoginMethod;
 use Keyring\Login\Attempt;
 use Keyring\Login\AttemptStore;
 use Keyring\Login\EmailSignIns;
@@ -83,6 +84,9 @@ class KeyringManager
 
     /** @var (Closure(Authenticatable&Model, Authenticatable&Model): bool)|null */
     protected ?Closure $impersonationGate = null;
+
+    /** @var (Closure(Request, Authenticatable&Model, string): bool)|null */
+    protected ?Closure $lastLoginMethodGate = null;
 
     /** @var (Closure(Request): (string|null))|null */
     protected ?Closure $ipRecorder = null;
@@ -616,6 +620,54 @@ class KeyringManager
     public function stopImpersonating(Request $request): (Authenticatable&Model)|null
     {
         return app(Impersonation::class)->stop($request);
+    }
+
+    /**
+     * Decide whether to remember how the browser signed in, with
+     * Features::lastLoginMethod(): given the request, the user, and the
+     * method, such as by asking the app's own consent records. Anything but
+     * true sets no cookie and takes back the one the browser has. Until
+     * this is called, every sign in is remembered.
+     *
+     *     Keyring::rememberLastLoginMethodWhen(fn (Request $request) => $request->cookie('consent') === 'all');
+     *
+     * A consent cookie set by the page's scripts reads as null unless it's
+     * listed in encryptCookies(except:).
+     *
+     * @param  Closure(Request, Authenticatable&Model, string): bool  $callback
+     */
+    public function rememberLastLoginMethodWhen(Closure $callback): static
+    {
+        $this->lastLoginMethodGate = $callback;
+
+        return $this;
+    }
+
+    /**
+     * Whether to remember this sign in's method, as
+     * rememberLastLoginMethodWhen() decides.
+     */
+    public function remembersLastLoginMethod(Request $request, Authenticatable&Model $user, string $method): bool
+    {
+        return $this->lastLoginMethodGate === null || ($this->lastLoginMethodGate)($request, $user, $method) === true;
+    }
+
+    /**
+     * The method the browser last signed in with, such as "passkey" or
+     * "sso:google", or null when it has none the login page offers.
+     */
+    public function lastLoginMethod(?Request $request = null): ?string
+    {
+        return app(LastLoginMethod::class)->for($request ?? request());
+    }
+
+    /**
+     * Have the browser drop the last login method cookie, such as when the
+     * user declines consent.
+     */
+    public function forgetLastLoginMethod(?Request $request = null): void
+    {
+        app(LastLoginMethod::class)->forget($request ?? request());
     }
 
     /**

@@ -105,6 +105,7 @@ export interface LoginProps {
   emailSignIn: EmailSignIn | null
   status: string | null
   providers: IdentityProvider[]
+  lastLoginMethod?: string | null
 }
 
 /**

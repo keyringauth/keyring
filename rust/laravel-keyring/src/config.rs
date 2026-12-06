@@ -216,6 +216,10 @@ pub struct KeyringConfig {
     /// Signing in as another user, the PHP package's `impersonation`
     /// section, for `features.impersonation`.
     pub impersonation: Impersonation,
+    /// The cookie that remembers how each browser last signed in, the PHP
+    /// package's `last_login_method` section, for
+    /// `features.last_login_method`.
+    pub last_login_method: LastLoginMethod,
     /// When `keyring:prune` runs each day, `HH:MM` in UTC (Laravel for Rust's
     /// scheduler reads every time in UTC, where the PHP package's uses
     /// the app's timezone), as the PHP package's `prune_at`. A time that
@@ -470,6 +474,43 @@ pub struct Features {
     /// with [`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when).
     /// Off, as the PHP package's config starts it.
     pub impersonation: bool,
+    /// Remembering in a cookie how each browser last signed in, for a
+    /// "Last used" hint on the login page, which gets it as the
+    /// `lastLoginMethod` prop: `Features::lastLoginMethod()`. See
+    /// [`last_login_method`](crate::last_login_method). The application can
+    /// ask for consent first with
+    /// [`remember_last_login_method_when`](crate::KeyringServiceProvider::remember_last_login_method_when).
+    /// Off, as the PHP package's config starts it.
+    pub last_login_method: bool,
+}
+
+/// The cookie that remembers how each browser last signed in, as the PHP
+/// package's `last_login_method` section has it.
+#[derive(Debug, Clone)]
+pub struct LastLoginMethod {
+    /// The cookie's name. `None` names it `last_login_method` over plain
+    /// HTTP, and prefixes it over HTTPS as the device cookie is:
+    /// `__Host-last_login_method`, or `__Secure-last_login_method` when the
+    /// session cookie is shared with subdomains or kept to a path. The
+    /// cookie is never encrypted, so leave it out of `EncryptCookies` (see
+    /// [`unencrypted_cookies`](crate::last_login_method::unencrypted_cookies)).
+    pub cookie: Option<String>,
+    /// How long the browser keeps it after each sign in: 30 days. Anything
+    /// under a minute stops the application booting while the feature is on.
+    pub cookie_lifetime: Duration,
+    /// Whether the cookie is kept from the page's scripts, leaving only the
+    /// login page's prop with it: off, so they can read it.
+    pub http_only: bool,
+}
+
+impl Default for LastLoginMethod {
+    fn default() -> Self {
+        Self {
+            cookie: None,
+            cookie_lifetime: Duration::from_secs(30 * 24 * 60 * 60),
+            http_only: false,
+        }
+    }
 }
 
 /// Signing in as another user, as the PHP package's `impersonation`
@@ -497,6 +538,12 @@ pub struct Impersonation {
     pub redirect_url: Option<String>,
     /// Where stopping, or running out, goes back to, `home` when `None`.
     pub return_url: Option<String>,
+    /// Paths of the application's own routes that sign out, a trailing `*`
+    /// matching the rest, where the PHP package's `sign_out_routes` names
+    /// routes. Keyring's `POST /logout`, and these, always sign the browser
+    /// out, even when the impersonation is over by the time they arrive:
+    /// they never go back.
+    pub sign_out_routes: Vec<String>,
 }
 
 impl Default for Impersonation {
@@ -509,6 +556,7 @@ impl Default for Impersonation {
             fresh_for: Some(Duration::from_secs(15 * 60)),
             redirect_url: None,
             return_url: None,
+            sign_out_routes: Vec::new(),
         }
     }
 }
@@ -726,6 +774,10 @@ pub struct Notifications {
     pub new_device: bool,
     pub password_changed: bool,
     pub password_removed: bool,
+    /// A reset's or change's action was stopped early, so the password may
+    /// have changed: the ports' own notice, as the PHP package has no
+    /// deadline.
+    pub password_outcome_unknown: bool,
     pub authenticator_added: bool,
     pub authenticator_removed: bool,
     pub second_factor_failed: bool,
@@ -748,6 +800,9 @@ pub struct Notifications {
     /// The application's own flow emails, such as
     /// [`reset_link`](Self::reset_link).
     pub(crate) flow: crate::notifications::flow::FlowMail,
+    /// What to call who each email is for, from
+    /// [`greet_using`](Self::greet_using).
+    pub(crate) greeter: Option<crate::notifications::greeting::Greeter>,
 }
 
 /// The application's own email for one kind of notice, for
@@ -765,6 +820,7 @@ impl Notifications {
             NoticeKind::NewDevice => self.new_device,
             NoticeKind::PasswordChanged => self.password_changed,
             NoticeKind::PasswordRemoved => self.password_removed,
+            NoticeKind::PasswordOutcomeUnknown => self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => self.authenticator_removed,
             NoticeKind::SecondFactorFailed => self.second_factor_failed,
@@ -785,6 +841,7 @@ impl Notifications {
             NoticeKind::NewDevice => &mut self.new_device,
             NoticeKind::PasswordChanged => &mut self.password_changed,
             NoticeKind::PasswordRemoved => &mut self.password_removed,
+            NoticeKind::PasswordOutcomeUnknown => &mut self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => &mut self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => &mut self.authenticator_removed,
             NoticeKind::SecondFactorFailed => &mut self.second_factor_failed,
@@ -860,6 +917,7 @@ impl std::fmt::Debug for Notifications {
             .field("new_device", &self.new_device)
             .field("password_changed", &self.password_changed)
             .field("password_removed", &self.password_removed)
+            .field("password_outcome_unknown", &self.password_outcome_unknown)
             .field("authenticator_added", &self.authenticator_added)
             .field("authenticator_removed", &self.authenticator_removed)
             .field("second_factor_failed", &self.second_factor_failed)
@@ -880,6 +938,7 @@ impl std::fmt::Debug for Notifications {
                     .collect::<Vec<_>>(),
             )
             .field("flow", &self.flow.replaced())
+            .field("greeter", &self.greeter.is_some())
             .finish()
     }
 }
@@ -1677,6 +1736,9 @@ pub struct Sessions {
     /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
     /// #     fn remember_token(&self) -> Option<&str> { None }
     /// # }
+    /// # impl laravel::notification::ReceivesMail for User {
+    /// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+    /// # }
     /// # struct Users;
     /// # impl laravel::auth::UserProvider for Users {
     /// #     type User = User;
@@ -1902,6 +1964,7 @@ impl KeyringConfig {
                 new_device: true,
                 password_changed: true,
                 password_removed: true,
+                password_outcome_unknown: true,
                 authenticator_added: true,
                 authenticator_removed: true,
                 second_factor_failed: true,
@@ -1915,6 +1978,7 @@ impl KeyringConfig {
                 mail_using: None,
                 mail_for: Vec::new(),
                 flow: Default::default(),
+                greeter: None,
             },
             support_contact: None,
             authenticators_url: None,
@@ -1956,6 +2020,7 @@ impl KeyringConfig {
             protected: Vec::new(),
             sso: crate::sso::SsoConfig::default(),
             impersonation: Impersonation::default(),
+            last_login_method: LastLoginMethod::default(),
             prune_at: Some("03:00".to_owned()),
         }
     }

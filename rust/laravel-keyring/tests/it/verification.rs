@@ -111,17 +111,22 @@ impl UserProvider for Members {
 /// Unverified users may sign in here: the gate that keeps them out where
 /// registration hides who has an account is off.
 fn members() -> Application {
-    members_with(false)
+    members_with(false, false)
 }
 
 /// Unverified users are kept out, as the PHP package keeps them out while
 /// its registration hides who has an account.
 fn gated_members() -> Application {
-    members_with(true)
+    members_with(true, false)
 }
 
-fn members_with(verified_before_sign_in: bool) -> Application {
-    members_configured(move |keyring| {
+/// Members whose password resets save late ([`ResetsLate`]).
+fn members_resetting_late() -> Application {
+    members_with(false, true)
+}
+
+fn members_with(verified_before_sign_in: bool, resetting_late: bool) -> Application {
+    members_configured(resetting_late, move |keyring| {
         keyring.registration.verified_before_sign_in = verified_before_sign_in;
     })
 }
@@ -129,23 +134,32 @@ fn members_with(verified_before_sign_in: bool) -> Application {
 /// Members who sign in with emailed codes (`EmailCodes::as_sign_in()`),
 /// unverified ones among them.
 fn emailing_members() -> Application {
-    members_configured(|keyring| {
+    members_configured(false, |keyring| {
         keyring.registration.verified_before_sign_in = false;
         keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
     })
 }
 
-fn members_configured(more: impl FnOnce(&mut KeyringConfig) + 'static) -> Application {
+fn members_configured(
+    resetting_late: bool,
+    more: impl FnOnce(&mut KeyringConfig) + 'static,
+) -> Application {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
-            providers.add(KeyringServiceProvider::<Members>::new().verify_emails());
+            let provider = KeyringServiceProvider::<Members>::new().verify_emails();
+            providers.add(if resetting_late {
+                provider.reset_user_passwords_using(ResetsLate)
+            } else {
+                provider
+            });
         })
         .with_config(move |config, _| {
             let keyring = config.section_mut::<KeyringConfig>();
             keyring.timebox = std::time::Duration::ZERO;
             keyring.features.email_verification = true;
+            keyring.features.reset_passwords = resetting_late;
             more(keyring);
         })
         .with_services(|app| {
@@ -159,6 +173,10 @@ fn members_configured(more: impl FnOnce(&mut KeyringConfig) + 'static) -> Applic
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/members/sign-in-as", sign_in_as);
+                route.post(
+                    "/members/sign-in-as-in-a-transaction",
+                    sign_in_as_in_a_transaction,
+                );
             });
         })
         .refresh_database()
@@ -186,6 +204,33 @@ async fn sign_in_as(
         &[Verified::password()],
         false,
     )
+    .await?;
+
+    Ok(Json(json!({ "signedIn": true })).into_response())
+}
+
+/// The same, in a transaction of the application's own, which holds back
+/// the listeners of what's dispatched in it until it commits.
+async fn sign_in_as_in_a_transaction(
+    auth: Auth<Member>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
+    let input: serde_json::Map<String, serde_json::Value> = request.parse()?;
+    let email = input["email"].as_str().unwrap_or_default().to_owned();
+    let member = Members.find_for_login(&email).await?.expect("the member");
+
+    db::transaction(async |_| {
+        sign_in::as_user(
+            &auth,
+            &session,
+            &request,
+            &member,
+            &[Verified::password()],
+            false,
+        )
+        .await
+    })
     .await?;
 
     Ok(Json(json!({ "signedIn": true })).into_response())
@@ -623,6 +668,76 @@ async fn an_address_registered_again_gets_the_applications_own_email(
     Ok(())
 }
 
+/// Members, with registration hiding who has an account, and every email
+/// greeted: a member as "Taylor", a bare address with the address.
+fn greeting_members() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(
+                KeyringServiceProvider::<Members>::new()
+                    .verify_emails()
+                    .create_users_using(MemberAccounts),
+            );
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.features.registration = true;
+            keyring.features.reset_passwords = false;
+            keyring.registration.verified_before_sign_in = false;
+            keyring
+                .notifications
+                .greet_using(|notifiable| match notifiable.address() {
+                    Some(address) => Some(format!("there ({address})")),
+                    None => notifiable.user::<Member>().map(|_| "Taylor".to_owned()),
+                });
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            laravel_keyring::http::verification_page::<Member>(auth);
+        })
+        .with_migrations(support::migrations())
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = greeting_members)]
+async fn an_address_registered_again_is_greeted_as_a_bare_address(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    Members
+        .mark_email_as_verified(&Members.find(&id).await?.expect("the member"))
+        .await?;
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            "/register",
+            json!({ "email": EMAIL, "password": PASSWORD, "password_confirmation": PASSWORD }),
+        )
+        .await
+        .assert_successful();
+
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    let text = emails[0].text().unwrap_or_default();
+    assert!(
+        text.starts_with(&format!(
+            "Hello there ({EMAIL}),\n\nSomeone tried to create"
+        )),
+        "{text}"
+    );
+
+    Ok(())
+}
+
 /// Members, where `admin@` may impersonate anyone with a password alone.
 fn impersonating_members() -> Application {
     let app = Application::configure()
@@ -781,6 +896,89 @@ async fn verifying_by_email_signs_out_whoever_was_signed_in(
             .map(|row| row.try_get::<String>("end_reason"))
             .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(reasons, ["revoked"]);
+
+    Ok(())
+}
+
+static RESET_LANDS: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// A reset action whose write lands only once the test lets it, after
+/// Keyring has stopped it at its deadline.
+struct ResetsLate;
+
+impl laravel_keyring::ResetsUserPasswords<Member> for ResetsLate {
+    async fn reset(&self, member: &Member, _input: laravel_keyring::Input) -> laravel::Result<()> {
+        let (member, hash) = (member.clone(), laravel::hash::make(NEW).await?);
+        laravel::task::background(async move {
+            RESET_LANDS.notified().await;
+            Members.update_password(&member, &hash).await
+        })?;
+
+        std::future::pending().await
+    }
+}
+
+const NEW: &str = "saffron kettle orbit meadow";
+
+// A reset stopped early proves the address its link went to only while the
+// account still has it: one the account moved to since, unverified, isn't
+// told as though the link went there once the late write lands, even where
+// the application's own transaction holds the email back until it commits.
+#[laravel::test(app = members_resetting_late)]
+async fn a_reset_stopped_early_doesnt_prove_an_address_the_account_moved_to_since(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
+
+    let id = user(EMAIL).await?;
+    let notifications = laravel::notification::fake();
+    crate::accounts::php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", crate::accounts::reset_form(NEW))
+        .await
+        .assert_server_error();
+
+    db::query!(
+        "UPDATE users SET email = 'victim@example.test', email_verified_at = NULL WHERE id = {id}"
+    )
+    .update()
+    .await?;
+    let before = db::query!("SELECT password FROM users WHERE id = {id}")
+        .scalar::<String>()
+        .await?;
+    RESET_LANDS.notify_one();
+    while db::query!("SELECT password FROM users WHERE id = {id}")
+        .scalar::<String>()
+        .await?
+        == before
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Signing in loads the user, in a transaction of the application's own,
+    // whose listeners run once it commits.
+    Browser::new(&app, "Browser 2")
+        .post(
+            "/members/sign-in-as-in-a-transaction",
+            json!({ "email": "victim@example.test" }),
+        )
+        .await
+        .assert_ok();
+
+    let said = db::query!("SELECT COUNT(*) FROM keyring_events WHERE type = 'password_reset'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(said, Some(1));
+    assert!(
+        !notifications
+            .sent::<SecurityNotice>()
+            .iter()
+            .any(|sent| sent.notification().kind == NoticeKind::PasswordChanged)
+    );
+    let verified = db::query!("SELECT email_verified_at IS NOT NULL FROM users WHERE id = {id}")
+        .scalar::<bool>()
+        .await?;
+    assert_eq!(verified, Some(false));
 
     Ok(())
 }

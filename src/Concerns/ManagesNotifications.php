@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Keyring\Concerns;
 
+use Closure;
 use Illuminate\Notifications\Notification;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Keyring\Exceptions\MissingNotification;
 use Keyring\Notifications;
+use Stringable;
 
 /**
  * The notification for each email Keyring sends: its own, or the app's.
@@ -53,6 +56,9 @@ trait ManagesNotifications
 
     /** @var array<string, class-string<Notification>|null> What the app changed: its own notification for a type, or null for one it turned off. */
     protected array $notifications = [];
+
+    /** @var (Closure(object): (string|Stringable|null))|null */
+    protected ?Closure $greeter = null;
 
     /**
      * Change the notification Keyring sends for a type: the app's own class,
@@ -103,6 +109,67 @@ trait ManagesNotifications
     public function requiredNotification(string $type, array $arguments = []): Notification
     {
         return $this->notification($type, $arguments) ?? throw MissingNotification::for($type);
+    }
+
+    /**
+     * Greet the reader of every email Keyring builds by name: "Hello Taylor,"
+     * in place of Laravel's "Hello!". The callback gets who the email is for
+     * and returns the name, or null for the usual greeting. The emails sent
+     * to a bare address give it an AnonymousNotifiable, not your user. Give
+     * no name until the user's address is verified: anyone can register
+     * with someone else's address, and a name of their own.
+     *
+     * @param  Closure(object): (string|Stringable|null)  $callback
+     */
+    public function greetUsing(Closure $callback): static
+    {
+        $this->greeter = $callback;
+
+        return $this;
+    }
+
+    /**
+     * The greeting for who an email is for ("Hello Taylor,"), or null for
+     * Laravel's own, as plain text. The name is the app's text, often typed
+     * by the user, so it's cut to one line of 100 characters, which any real
+     * name fits, without control or format characters such as a bidi
+     * override, leaving little room for text dressed up as a name: escape
+     * it wherever it's shown.
+     * Blade's {{ }} is enough in an HTML view, but Laravel's mail template
+     * reads the greeting as Markdown, where a name could be a link: for
+     * ->greeting() or a Markdown view, pass it through MailText::plain(), or
+     * start from MailText::message(). A callback that throws is reported and
+     * gives no name, so the email still goes.
+     */
+    public function greeting(object $notifiable): ?string
+    {
+        // Cast inside rescue(), so a Stringable that throws is reported too.
+        $greeter = $this->greeter;
+        $name = $greeter === null ? null : rescue(function () use ($greeter, $notifiable) {
+            $name = $greeter($notifiable);
+
+            return is_string($name) || $name instanceof Stringable ? (string) $name : null;
+        });
+        $name = is_string($name) ? Str::limit(Str::squish(self::withoutControls(mb_scrub($name))), 100) : '';
+
+        if ($name === '') {
+            return null;
+        }
+
+        return __('Hello :name,', ['name' => $name]);
+    }
+
+    /**
+     * A name without control or format characters, such as a bidi override
+     * that would make the greeting read backwards, or an invisible space:
+     * whitespace becomes a space first, and the zero-width joiner and
+     * non-joiner stay, as Persian and Indic names and emoji need them.
+     */
+    private static function withoutControls(string $name): string
+    {
+        $name = (string) preg_replace('/\s/u', ' ', $name);
+
+        return (string) preg_replace('/(?![\x{200C}\x{200D}])[\p{Cc}\p{Cf}]/u', '', $name);
     }
 
     /**

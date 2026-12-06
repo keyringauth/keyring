@@ -183,6 +183,14 @@ func WaitForOwnerForTest(cleanup func(func()), wait time.Duration) {
 	cleanup(func() { waitForOwner = previous })
 }
 
+// ActionDeadlineForTest gives the password actions run under the owner's
+// lock this long, until the test ends.
+func ActionDeadlineForTest(cleanup func(func()), deadline time.Duration) {
+	previous := actionLeeway
+	actionLeeway = holdOwnerFor - deadline
+	cleanup(func() { actionLeeway = previous })
+}
+
 // HoldOwnerForTest takes the lock on user's sessions, as another request
 // changing them holds it, and returns what lets it go.
 func HoldOwnerForTest[U any](ctx context.Context, user *U) (func(), error) {
@@ -305,6 +313,10 @@ var ErrNoticeMailForTest = errNoticeMail
 // ErrNoticePanickedForTest is errNoticePanicked, for the tests to find
 // among the errors reported.
 var ErrNoticePanickedForTest = errNoticePanicked
+
+// ErrUnknownTimezoneForTest is reported when TimezoneUsing gives a
+// timezone that doesn't exist.
+var ErrUnknownTimezoneForTest = errUnknownTimezone
 
 // SpendChallengeForTest spends a challenge's options as an answer to them
 // does, and reports whether this was the first.
@@ -476,4 +488,22 @@ func GuessingSignInForTest[U any](r *web.Request, address string, user *U) (bool
 	}
 
 	return k.guessingAt(r, &pending, settings)
+}
+
+// ClaimImpersonationEndForTest claims the end of the impersonation with
+// this handle as another request would, holding claim, a Unix time or
+// anything else.
+func ClaimImpersonationEndForTest(ctx context.Context, handle string, claim any) {
+	key, err := impersonationEndKey(ctx, handle)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := cache.Add(ctx, key, claim, 24*time.Hour); err != nil {
+		panic(err)
+	}
+}
+
+// NowForTest is the time Keyring takes as now, in Unix seconds.
+func NowForTest(ctx context.Context) int64 {
+	return unixNow(ctx)
 }

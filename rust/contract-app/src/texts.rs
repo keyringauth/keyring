@@ -29,6 +29,7 @@ impl SendsCodes<User> for Texts {
             without_password: false,
             contact: None,
             url: None,
+            greeting: None,
         }
         .message();
 

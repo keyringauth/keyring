@@ -43,6 +43,14 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Limits.LongestIPLock", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = -time.Minute }},
 		{"Limits.LongestIPLock under a second", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = time.Millisecond }},
 		{"Devices.CookieLifetime", "Devices.CookieLifetime", func(cfg *keyring.Config) { cfg.Devices.CookieLifetime = -time.Hour }},
+		{"LastLoginMethod.CookieLifetime under a minute", "LastLoginMethod.CookieLifetime", func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod.CookieLifetime = 30 * time.Second
+		}},
+		{"LastLoginMethod.CookieLifetime assigned whole", "LastLoginMethod.CookieLifetime", func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod = keyring.LastLoginMethod{HTTPOnly: true}
+		}},
 		{"Devices.TrustFor", "Devices.TrustFor", func(cfg *keyring.Config) {
 			cfg.Features.Devices = true
 			cfg.Devices.TrustFor = -time.Hour
@@ -78,6 +86,7 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 			cfg.Limits.CodesPer = time.Millisecond
 		}},
 		{"Sessions.ContinueAsGuest", "Sessions.ContinueAsGuest", func(cfg *keyring.Config) { cfg.Sessions.ContinueAsGuest = []string{"docs.*", " "} }},
+		{"Impersonation.SignOutRoutes", "Impersonation.SignOutRoutes", func(cfg *keyring.Config) { cfg.Impersonation.SignOutRoutes = []string{"account.sign-out", ""} }},
 		{"Passwords.Max under the minimum", "Passwords.Max", func(cfg *keyring.Config) { cfg.Passwords.Max = 14 }},
 		{"Passwords.Max under the minimum with a second factor", "Passwords.Max", func(cfg *keyring.Config) {
 			cfg.Passwords.MinWithoutMFA, cfg.Passwords.MinWithMFA, cfg.Passwords.Max = 8, 12, 10
@@ -108,6 +117,44 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
 		t.Errorf("Keyring refused to start: %v", err)
+	}
+}
+
+func TestALastLoginMethodCookieLifetimeOfAMinuteStartsAndIsntCheckedWithTheFeatureOff(t *testing.T) {
+	for _, change := range []func(cfg *keyring.Config){
+		func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod.CookieLifetime = time.Minute
+		},
+		func(cfg *keyring.Config) { cfg.LastLoginMethod.CookieLifetime = 0 },
+	} {
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](change)}}); err != nil && strings.Contains(err.Error(), "keyring:") {
+			t.Errorf("Keyring refused to start: %v", err)
+		}
+	}
+}
+
+func TestALastLoginMethodCookieAnotherCookieHasStopsTheApplicationStarting(t *testing.T) {
+	for _, name := range []string{"laravel_session", "my_device", "__Host-known_device", "remembered_session", "__Secure-remembered_session", "known_browser"} {
+		k := keyring.New[user](func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.Devices.Cookie = "my_device"
+			cfg.LastLoginMethod.Cookie = name
+		})
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err == nil || !strings.Contains(err.Error(), "which another cookie has") {
+			t.Errorf("%s started with %v", name, err)
+		}
+	}
+	for _, change := range []func(cfg *keyring.Config){
+		func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod.Cookie = "signed_in_with"
+		},
+		func(cfg *keyring.Config) { cfg.LastLoginMethod.Cookie = "known_device" },
+	} {
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](change)}}); err != nil && strings.Contains(err.Error(), "keyring:") {
+			t.Errorf("Keyring refused to start: %v", err)
+		}
 	}
 }
 

@@ -273,7 +273,7 @@ var waitForOwner = 10 * time.Second
 // password action run under it (a change's or a reset's) has to be done:
 // what follows it under the lock, reading what it saved and using up the
 // link, needs the rest.
-const actionLeeway = 2 * time.Second
+var actionLeeway = 2 * time.Second
 
 // underOwnerLock is ctx for an application's action run while holding the
 // owner's lock, which was taken at taken: its deadline comes actionLeeway
@@ -284,6 +284,30 @@ const actionLeeway = 2 * time.Second
 // (breachTimeout).
 func underOwnerLock(ctx context.Context, taken time.Time) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(ctx, taken.Add(holdOwnerFor-actionLeeway))
+}
+
+// stoppedEarly says whether an action run under acting (underOwnerLock)
+// failed once its context had ended: at its deadline, or because the
+// client went away. Its outcome is then unknown. A driver gives up on a
+// statement when the context ends without waiting for the server, which
+// can still run it to the end and commit it, as MySQL does until it
+// notices the connection has gone, after Keyring has looked. A write the
+// action made somewhere other than the transaction holding the user's row
+// (another pool, or outside it) can land after that transaction rolls
+// back. So Keyring takes it as one that may have saved, wherever it ran.
+func stoppedEarly(acting context.Context, failed error) bool {
+	return failed != nil && acting.Err() != nil
+}
+
+// settleFor is how long what follows a password action may take once the
+// request's own context has ended (detached).
+const settleFor = 30 * time.Second
+
+// detached is ctx without its cancellation, for what has to follow a
+// password action even when the client went away meanwhile, which
+// cancels the request's context: for settleFor at most.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), settleFor)
 }
 
 // holding runs a change to which sessions the owner has while holding a
@@ -305,14 +329,18 @@ func underOwnerLock(ctx context.Context, taken time.Time) (context.Context, cont
 // ForceRemoveAllAuthenticators while a reset holds the lock, runs under the
 // lock that's held rather than waiting on it: the cache lock isn't
 // re-entrant, so it would wait on itself. What it ends is announced when the
-// outer change lets go, or by itself when the outer one let go first. A
-// nested change has to run on the outer one's goroutine, one after another:
-// two run at once from goroutines the outer change starts aren't kept
-// apart from each other, and one still running once the outer change has
-// returned takes the lock again.
+// outer change lets go, or by itself when the outer one let go first. Only
+// while the lock is still the outer change's, though: once it has lapsed,
+// as it does for an outer change that runs past holdOwnerFor (a password
+// action that ignores its context's deadline), the nested one takes it
+// again, waiting for anyone who took it meanwhile. A nested change has to
+// run on the outer one's goroutine, one after another: two run at once from
+// goroutines the outer change starts aren't kept apart from each other, and
+// one still running once the outer change has returned takes the lock
+// again.
 func holding(ctx context.Context, owner account, change func(ctx context.Context, ended *[]endedRecord) error) error {
 	name := ownerLockName(owner)
-	if held, ok := ctx.Value(heldOwnerLock{name}).(*heldLock); ok && !held.isReleased() {
+	if held, ok := ctx.Value(heldOwnerLock{name}).(*heldLock); ok && held.holds(date.Now(ctx)) {
 		var ended []endedRecord
 		changed := change(ctx, &ended)
 		if !held.add(ended) {
@@ -329,7 +357,10 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 	ran := false
 	err := lock.BlockRun(ctx, waitForOwner, func(ctx context.Context) error {
 		ran = true
-		held := &heldLock{own: &ended}
+		// Taken a moment before this, so it lapses a moment sooner than
+		// this says: well inside the leeway a password action leaves
+		// (actionLeeway).
+		held := &heldLock{own: &ended, lapses: date.Now(ctx).Add(holdOwnerFor)}
 		defer held.release()
 		changed = change(context.WithValue(ctx, heldOwnerLock{name}, held), &ended)
 
@@ -374,6 +405,9 @@ type heldLock struct {
 	own      *[]endedRecord
 	nested   []endedRecord
 	released bool
+	// lapses is when the cache lock expires, by the application's clock,
+	// which the lock's store keeps time by.
+	lapses time.Time
 }
 
 // isReleased says whether the change that holds the lock has returned.
@@ -382,6 +416,12 @@ func (h *heldLock) isReleased() bool {
 	defer h.mu.Unlock()
 
 	return h.released
+}
+
+// holds says whether the lock is still the holder's at now: it hasn't
+// returned, and the lock hasn't lapsed.
+func (h *heldLock) holds(now time.Time) bool {
+	return !h.isReleased() && now.Before(h.lapses)
 }
 
 // add notes what a nested change ended, for the holder to announce, and
@@ -486,7 +526,7 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 			return err
 		}
 
-		return change(ctx)
+		return change(context.WithValue(ctx, userRowHeld{}, true))
 	})
 	if err != nil {
 		*ended = (*ended)[:before]
@@ -496,6 +536,18 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 	}
 
 	return err
+}
+
+// userRowHeld marks the context holdingUserRow gives a change it runs in
+// the transaction holding the user's row.
+type userRowHeld struct{}
+
+// holdsUserRow says whether ctx is a change's that holdingUserRow runs in
+// the transaction holding the user's row, so its writes roll back with it.
+func holdsUserRow(ctx context.Context) bool {
+	held, _ := ctx.Value(userRowHeld{}).(bool)
+
+	return held
 }
 
 // lockUserRow locks the user's row in table, in the transaction that's

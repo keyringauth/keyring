@@ -647,9 +647,9 @@ func (k *Keyring[U]) mailChange(ctx context.Context, asked changeMail) error {
 		toNew = err
 	case wait != nil:
 	case asked.taken:
-		toNew = k.sendAccountMail(ctx, mail.Address{Email: asked.email}, AccountEmail{Type: "email_address_in_use"})
+		toNew = k.sendAccountMail(ctx, nil, mail.Address{Email: asked.email}, AccountEmail{Type: "email_address_in_use"})
 	default:
-		toNew = k.sendAccountMail(ctx, mail.Address{Email: asked.email}, AccountEmail{
+		toNew = k.sendAccountMail(ctx, nil, mail.Address{Email: asked.email}, AccountEmail{
 			Type:      "confirm_email_change",
 			URL:       link("confirm", asked.confirm),
 			ExpiresAt: asked.expiresAt,
@@ -666,7 +666,7 @@ func (k *Keyring[U]) mailChange(ctx context.Context, asked changeMail) error {
 	if asked.currentToken != "" {
 		notice.URL = link("confirm", asked.currentToken)
 	}
-	toCurrent := k.sendAccountMail(ctx, mail.Address{Email: asked.current}, notice)
+	toCurrent := k.sendAccountMail(ctx, nil, mail.Address{Email: asked.current}, notice)
 
 	return errors.Join(toNew, toCurrent)
 }

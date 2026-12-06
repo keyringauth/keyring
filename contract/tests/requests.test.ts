@@ -21,6 +21,7 @@ describe('pages as json', () => {
         emailSignIn: null,
         status: null,
         providers: expect.any(Array),
+        lastLoginMethod: null,
       },
     })
   })

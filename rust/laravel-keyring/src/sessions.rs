@@ -256,7 +256,7 @@ fn hold_for() -> Duration {
 /// gone and let another change or reset in alongside, as a reset link used
 /// twice. Have I Been Pwned is the slow step to expect, and a breach check
 /// fits its wait to the deadline ([`acting_until`]). An action that runs
-/// past it is stopped where it's waiting, and fails.
+/// past it is stopped where it's waiting, and fails with [`OutOfTime`].
 pub(crate) async fn before_lock_lapses<T>(
     taken: Instant,
     action: impl Future<Output = laravel::Result<T>>,
@@ -265,12 +265,29 @@ pub(crate) async fn before_lock_lapses<T>(
 
     tokio::time::timeout_at(deadline, ACTING_UNTIL.scope(deadline, action))
         .await
-        .unwrap_or_else(|_| {
-            Err(laravel::Error::msg(
-                "the password action ran out of time before the lock on the user lapsed",
-            ))
-        })
+        .unwrap_or_else(|_| Err(laravel::Error::new(500, OutOfTime)))
 }
+
+/// A password action [`before_lock_lapses`] stopped at its deadline. Its
+/// outcome is unknown: stopping it doesn't stop a write it had begun. A
+/// statement already sent runs on at the database, and Laravel for Rust
+/// finishes a commit in a task of its own, so the new password can land
+/// after the action was stopped, and after Keyring has looked for it. A
+/// change or reset that gets this treats the password as saved for what
+/// it takes away from whoever knew the old one.
+#[derive(Debug)]
+pub(crate) struct OutOfTime;
+
+impl std::fmt::Display for OutOfTime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "the password action ran out of time before the lock on the user lapsed, \
+            and may still have saved the password",
+        )
+    }
+}
+
+impl std::error::Error for OutOfTime {}
 
 /// When the application's password action running now has to be done by,
 /// if one is running ([`before_lock_lapses`]).
@@ -2303,7 +2320,7 @@ mod tests {
                 })
                 .await;
 
-                assert!(acted.is_err());
+                assert!(acted.is_err_and(|error| error.is::<OutOfTime>()));
                 assert!(taken.elapsed() < hold - ACTION_LEEWAY + Duration::from_millis(100));
 
                 Ok(())

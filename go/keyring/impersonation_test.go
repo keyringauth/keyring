@@ -103,6 +103,13 @@ func impersonatingApp(t testing.TB, k *keyring.Keyring[user], options ...laravel
 			return web.JSON(map[string]any{"active": k.Impersonating(r), "impersonator": id, "banner": k.Impersonation(r)})
 		})
 		route.Get("/enrolled", noContent).Middleware(keyring.RequireEnrollment[user]{})
+		route.Post("/own/sign-out", func(r *web.Request) *web.Response {
+			if err := auth.Logout(r); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.NoContent()
+		}).Name("own.sign-out")
 		route.Post("/own/impersonate/{user}", ownImpersonation)
 		route.Post("/own/impersonate-unregistered/{user}", func(r *web.Request) *web.Response {
 			r.Session().Forget("keyring.session")
@@ -336,7 +343,7 @@ func assertBack(t testing.TB, res *webtest.Response) {
 		"status":   "impersonation-ended",
 		"message":  "You're back in your own account.",
 		"redirect": site("/dashboard"),
-	})
+	}).AssertHeader("Clear-Site-Data", `"storage"`)
 }
 
 func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(t *testing.T) {
@@ -349,7 +356,7 @@ func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(
 		"status":   "impersonation-started",
 		"message":  "You're now signed in as someone else. Stop impersonating to go back to your own account.",
 		"redirect": site("/dashboard"),
-	}).AssertHeader("Clear-Site-Data", `"cache", "storage"`)
+	}).AssertHeader("Clear-Site-Data", `"storage"`)
 
 	rows := sessionRows(t, client)
 	if len(rows) != 2 {
@@ -387,7 +394,7 @@ func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(
 		"status":   "impersonation-ended",
 		"message":  "You're back in your own account.",
 		"redirect": site("/dashboard"),
-	})
+	}).AssertHeader("Clear-Site-Data", `"storage"`)
 	back := listedSessions(t, b)
 	if len(back) != 1 || back[0]["impersonated"] != false {
 		t.Fatalf("back, the browser lists %v", back)
@@ -1031,12 +1038,17 @@ func TestACopyThatFindsItOverAfterAStopLeavesItToTheStop(t *testing.T) {
 	b.DeleteJSON("/impersonate").AssertOK()
 
 	// The copy still holds the impersonation, on a record that has ended.
+	// Sent just after the stop, its answer could reach the browser after
+	// the stop's: it gives it no cookies, and doesn't clear the cache,
+	// which Chromium waits on.
 	res := copied.GetJSON("/user/sessions")
-	assertSignedOut(t, res)
-	// Nothing of the browser's "remember me" is touched: the stop's answer
-	// is the one that counts.
-	if set := res.Cookie(rememberedSession); set != nil {
-		t.Errorf("the copy's answer set %v", set)
+	res.AssertUnauthorized().AssertJSONPath("status", "signed-out").AssertHeader("Clear-Site-Data", `"storage"`)
+	// Nothing of the browser's "remember me" is touched either: the stop's
+	// answer is the one that counts.
+	for _, name := range []string{sessionCookie(client), "XSRF-TOKEN", rememberedSession} {
+		if set := res.Cookie(name); set != nil {
+			t.Errorf("the copy's answer set %v", set)
+		}
 	}
 	// Announced and logged once, by the stop, which went back.
 	if ended := metaOfType(t, client, taylor, "impersonation_ended"); len(ended) != 1 || ended[0]["reason"] != "stopped" {
@@ -1044,6 +1056,30 @@ func TestACopyThatFindsItOverAfterAStopLeavesItToTheStop(t *testing.T) {
 	}
 	if sessions := listedSessions(t, b); sessions[0]["impersonated"] != false {
 		t.Errorf("the browser lists %v", sessions)
+	}
+}
+
+// A browser that never got the stop's answer isn't left on a session that
+// keeps ending.
+func TestACopySentLongAfterAStopIsSignedOutOnANewSession(t *testing.T) {
+	client := impersonatingApp(t, impersonation(&gate{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
+	admin := createUser(t, client, "admin@example.test")
+	named(t, client, admin, "Admin Ada")
+	taylor := createUser(t, client, "taylor@example.test")
+	app := addTotp(t, client, admin, 30)
+	b := browser(client, "Admin's browser")
+	b.PostJSON("/admin-in?totp="+app+"&remember=1", map[string]any{}).AssertNoContent()
+	copied := copyOf(t, client, b.PostJSON("/impersonate/"+itoa(taylor), map[string]any{}).AssertOK().Cookie(sessionCookie(client)), "Admin's browser")
+	b.DeleteJSON("/impersonate").AssertOK()
+
+	// Past the few minutes the replaced session ID is remembered for, which
+	// would start it on a new session before it found the impersonation.
+	client.Travel(10 * time.Minute)
+	res := copied.GetJSON("/user/sessions")
+
+	assertSignedOut(t, res)
+	if res.Cookie(sessionCookie(client)) == nil {
+		t.Error("the copy's answer gave the browser no new session")
 	}
 }
 

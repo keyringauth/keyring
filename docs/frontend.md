@@ -10,6 +10,7 @@
 - [Signing In With a Passkey](#signing-in-with-a-passkey)
 - [Signing In With an Identity Provider](#signing-in-with-an-identity-provider)
 - [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
+- [Showing the Last Login Method](#showing-the-last-login-method)
 - [Challenge Helpers Without Vue or React](#challenge-helpers-without-vue-or-react)
 - [Managing Authenticators](#managing-authenticators)
     - [Frozen Changes](#frozen-changes)
@@ -322,6 +323,10 @@ window.location.assign(answer.redirect)
 | `followSignInLink(props)` | The `sign-in-link` page's button: posts `props.code` to `props.url`. Throws a `TypeError` unless `props.sameBrowser`, and for a `url` that isn't a path on this site, so the code is never posted elsewhere. |
 
 The `SignInLinkProps` type describes that page's props.
+
+## Showing the Last Login Method
+
+With [`Features::lastLoginMethod()`](last-login-method.md) on, the login page's `lastLoginMethod` prop names the method the browser last signed in with, such as `passkey` or `sso:google`. Compare it to a button's method, such as `props.lastLoginMethod === 'sso:google'`, for a "Last used" hint. To read the cookie in the browser instead, use `isLastLoginMethod(method)` or `lastLoginMethod()`. See [In JavaScript](last-login-method.md#in-javascript).
 
 ## Challenge Helpers Without Vue or React
 

@@ -327,6 +327,19 @@ type PasswordRemovalRefused[U any] struct {
 	Reason string
 }
 
+// PasswordOutcomeUnknown is dispatched when a password reset's or change's
+// action was stopped early, at its deadline or by the client going away, so
+// it may still save the new password: Keyring has taken away what a saved
+// password would, and the reset or change failed. Via is "reset" or
+// "change". If the password turns out to have changed, Keyring dispatches
+// PasswordReset or PasswordChanged once it next loads the user and sees
+// it. The security log has it as password_outcome_unknown, and the user is
+// told by email. The PHP package has no deadline, and no such event.
+type PasswordOutcomeUnknown[U any] struct {
+	User *U
+	Via  string
+}
+
 // PasswordReset is dispatched once a user set a new password with a reset
 // link, as the PHP package's event: every session is signed out, the links
 // to identity providers are gone and the account's sign-in limits are

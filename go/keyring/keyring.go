@@ -54,6 +54,10 @@ type Keyring[U any] struct {
 	// impersonationGate is who may impersonate whom, as the application
 	// decides it (AllowImpersonationWhen), or nil for nobody.
 	impersonationGate func(ctx context.Context, impersonator, user *U) bool
+	// lastLoginMethodGate is whether to remember how a browser signed in,
+	// as the application decides it (RememberLastLoginMethodWhen), or nil
+	// for every sign in.
+	lastLoginMethodGate func(r *web.Request, user *U, method string) bool
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
@@ -76,6 +80,9 @@ type Keyring[U any] struct {
 	// (AllowPasswordsWhen), or nil for everyone while Factors.Password is
 	// on.
 	passwordGate func(ctx context.Context, user *U) bool
+	// greeter is what to call who an email is for (GreetUsing), or nil for
+	// no greeting.
+	greeter func(ctx context.Context, user *U, address string) string
 	// pipelineChanges are the application's changes to the steps
 	// (Pipeline), and steps the steps they made, as Register left them.
 	pipelineChanges []func(steps Steps[U]) Steps[U]
@@ -85,6 +92,10 @@ type Keyring[U any] struct {
 	// (RespondToRisk), or nil for Keyring's own.
 	riskSignals   []Signal
 	riskResponder func(ctx context.Context, risk *Risk, at Checkpoint) Action
+	// noticeTimezone is the timezone each user's security emails show
+	// their time in, as the application decides it (TimezoneUsing), or nil
+	// for UTC.
+	noticeTimezone func(ctx context.Context, user *U) string
 }
 
 // New returns the package. Each configure function changes the settings
@@ -150,7 +161,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		cfg.primaryFactors = append(cfg.primaryFactors, factor.settings())
 	}
 	steps, refused := k.buildSteps()
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), refused); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
 		return err
 	}
 	// Known by their keys for the process, as the Rust crate classifies
@@ -183,6 +194,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice),
 		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
 		laravel.ListenAtDispatch(k.noticedPasswordRemoval),
+		laravel.ListenAtDispatch(k.noticedPasswordOutcome),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
 		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
 		laravel.ListenAtDispatch(k.noticedEmailChange), laravel.ListenAtDispatch(k.noticedEmailChangeRevert),

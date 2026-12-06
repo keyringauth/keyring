@@ -14,6 +14,7 @@ use Keyring\Events\LoggedOut;
 use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
+use Keyring\Features;
 use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
 use Keyring\KeyringManager;
 use Keyring\Login\EmailSignIns;
@@ -37,6 +38,7 @@ class AuthenticatedSessionController
             'emailSignIn' => $this->emailSignIn(),
             'status' => $this->statusMessage($request),
             'providers' => $this->providers(),
+            ...(Features::enabled(Features::lastLoginMethod()) ? ['lastLoginMethod' => $this->keyring->lastLoginMethod($request)] : []),
         ]);
     }
 

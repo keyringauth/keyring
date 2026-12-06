@@ -47,6 +47,7 @@ pub(crate) struct LinkRoot(pub(crate) Arc<dyn Fn() -> String + Send + Sync>);
 /// Laravel's `ResetPassword` notification, for a link good for `minutes`.
 pub(crate) fn reset_link(url: &str, minutes: u64) -> Message {
     message(
+        None,
         "Reset Password Notification",
         &[
             "You are receiving this email because we received a password reset request for your account.",
@@ -62,6 +63,7 @@ pub(crate) fn reset_link(url: &str, minutes: u64) -> Message {
 /// Laravel's `VerifyEmail` notification.
 pub(crate) fn verification_link(url: &str) -> Message {
     message(
+        None,
         "Verify Email Address",
         &["Please click the button below to verify your email address."],
         Some(("Verify Email Address", url)),
@@ -71,12 +73,17 @@ pub(crate) fn verification_link(url: &str) -> Message {
 
 /// Keyring's `AlreadyRegistered` notification, for an address that already
 /// has an account.
-pub(crate) fn already_registered(login: &str, reset: Option<&str>) -> Message {
+pub(crate) fn already_registered(
+    greeting: Option<&str>,
+    login: &str,
+    reset: Option<&str>,
+) -> Message {
     let reset = reset.map(|url| format!("Forgotten your password? Reset it here: {url}"));
     let mut after: Vec<&str> = reset.iter().map(String::as_str).collect();
     after.push("If this wasn't you, you can ignore this email.");
 
     message(
+        greeting,
         "You already have an account",
         &[
             "Someone tried to create an account with this email address. It already has one, so nothing was created or changed.",
@@ -88,8 +95,9 @@ pub(crate) fn already_registered(login: &str, reset: Option<&str>) -> Message {
 
 /// Keyring's `ConfirmEmailChange`, to the new address: confirm it's yours.
 /// `expires_in` is how long the link has left, in seconds.
-pub(crate) fn confirm_email_change(url: &str, expires_in: i64) -> Message {
+pub(crate) fn confirm_email_change(greeting: Option<&str>, url: &str, expires_in: i64) -> Message {
     message(
+        greeting,
         "Confirm your new email address",
         &["Please confirm this is the new email address for your account."],
         Some(("Confirm email address", url)),
@@ -103,8 +111,9 @@ pub(crate) fn confirm_email_change(url: &str, expires_in: i64) -> Message {
 /// Keyring's `EmailAddressInUse`, to an address that already has an
 /// account, in place of a link to confirm it: nothing tells whoever asked
 /// that it's taken.
-pub(crate) fn email_address_in_use() -> Message {
+pub(crate) fn email_address_in_use(greeting: Option<&str>) -> Message {
     message(
+        greeting,
         "Someone tried to use your email address",
         &[
             "Someone tried to change another account's email address to this one. This address already has an account, so nothing was changed.",
@@ -119,6 +128,7 @@ pub(crate) fn email_address_in_use() -> Message {
 /// being changed (to `masked`, most of its name hidden), with the link that
 /// undoes it, and the one to confirm from here too when it has to.
 pub(crate) fn email_change_notice(
+    greeting: Option<&str>,
     masked: &str,
     revert: &str,
     confirm: Option<&str>,
@@ -139,6 +149,7 @@ pub(crate) fn email_change_notice(
     after.extend(contact.as_deref());
 
     message(
+        greeting,
         "Your email address is being changed",
         &before,
         confirm.map(|url| ("Confirm the change", url)),
@@ -170,14 +181,26 @@ fn from_now(seconds: i64) -> String {
     format!("{count} {unit}{plural} from now")
 }
 
+/// The start of an email's plain-text and HTML lines: the greeting, when
+/// there's one, as the PHP package's `MailText::message()` opens with it.
+/// It's the application's text, so it's escaped like any other line.
+pub(crate) fn opening(greeting: Option<&str>) -> (Vec<String>, Vec<String>) {
+    match greeting {
+        Some(greeting) => (vec![greeting.to_owned()], vec![paragraph(greeting)]),
+        None => (Vec::new(), Vec::new()),
+    }
+}
+
 fn message(
+    greeting: Option<&str>,
     subject: &str,
     before: &[&str],
     action: Option<(&str, &str)>,
     after: &[&str],
 ) -> Message {
-    let mut text: Vec<String> = before.iter().map(|line| (*line).to_owned()).collect();
-    let mut html: Vec<String> = before.iter().map(|line| paragraph(line)).collect();
+    let (mut text, mut html) = opening(greeting);
+    text.extend(before.iter().map(|line| (*line).to_owned()));
+    html.extend(before.iter().map(|line| paragraph(line)));
 
     if let Some((label, url)) = action {
         text.push(format!("{label}: {url}"));

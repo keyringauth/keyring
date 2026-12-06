@@ -211,7 +211,7 @@ pub(crate) fn name_from(input: &Map<String, Value>, default: &str) -> String {
 
 /// `Str::limit($value, $width, '')`: the text as it is when it fits, or as
 /// much of it as fits, with the spaces at its end trimmed.
-fn limit(value: &str, width: usize) -> String {
+pub(crate) fn limit(value: &str, width: usize) -> String {
     let columns = |character: char| {
         unicode_width::UnicodeWidthChar::width(character)
             .unwrap_or(1)

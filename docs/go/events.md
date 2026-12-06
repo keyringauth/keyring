@@ -103,8 +103,11 @@ Two differences: your own `auth.Logout` always gives `logged_out`, as there's no
 | `PasswordChanged[U]` | `User` |
 | `PasswordReset[U]` | `User` |
 | `PasswordRemoved[U]` | `User` |
+| `PasswordOutcomeUnknown[U]` | `User`, `Via` |
 | `PasswordChangeRequired[U]` | `User`, `Reason` |
 | `ProtectionBypassed[U]` | `Actor`, `Reason` |
+
+`PasswordOutcomeUnknown` is the module's own: a reset's or change's action was stopped at its deadline, or by the client going away, so the new password may have been saved. `Via` is `reset` or `change`. If the password turns out to have changed, `PasswordReset` or `PasswordChanged` follows, once, the next time Keyring loads the user. See [Changing the Password](protected-changes.md#changing-the-password).
 
 `Change` is a `keyring.EmailChange`, the PHP package's `PendingChange` without its tokens. `ProtectionBypassed` is dispatched before the change runs. Its `Actor` is whoever is signed in on the request making the change, or nil outside one, as the PHP package's listener reads it from the guard. See [Protected Changes](protected-changes.md#events).
 

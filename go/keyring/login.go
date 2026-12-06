@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -33,7 +34,7 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return k.render(r, "login", map[string]any{
+	props := map[string]any{
 		"canResetPassword": urls.Has(r, "password.request"),
 		"canRegister":      urls.Has(r, "register"),
 		// Whether the form takes a password, and, while emailed codes sign
@@ -45,7 +46,16 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 		// The identity providers to offer buttons for, once single sign-on
 		// is on.
 		"providers": k.ssoProviders(r),
-	})
+	}
+	// How this browser last signed in, only with the feature on.
+	if k.config.Features.LastLoginMethod {
+		props["lastLoginMethod"] = nil
+		if method := k.LastLoginMethod(r); method != "" {
+			props["lastLoginMethod"] = method
+		}
+	}
+
+	return k.render(r, "login", props)
 }
 
 // login answers POST /login: a sign in with a password, through the rate
@@ -483,6 +493,13 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 		}
 	}
 
+	// A reset or change stopped early may have saved since: what the old
+	// password started goes before this session starts. A failure is
+	// reported: it doesn't keep anyone from signing in.
+	if _, err := k.settleUnsettled(r, user); err != nil {
+		laravel.Report(r, err)
+	}
+
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
 	level := assuranceOf(proved)
@@ -529,6 +546,9 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	if err := k.verifyOnSignIn(r, user); err != nil {
 		return nil, err
 	}
+	// What started it, for the login page's "Last used" hint, as the PHP
+	// package's listener on Authenticated. It never fails the sign in.
+	k.rememberLastLoginMethod(r, user, proved)
 
 	// "Was this you?" for anything suspicious since the user last signed
 	// in. Flashed for the next page, JSON requests included, as the PHP
@@ -796,6 +816,18 @@ func (k *Keyring[U]) logout(r *web.Request) *web.Response {
 // package does on any sign out.
 func clearSiteData(res *web.Response) *web.Response {
 	return res.WithHeader("Clear-Site-Data", `"cache", "storage"`)
+}
+
+// clearSiteStorage has the browser drop what it stored for the site, but
+// not its HTTP cache, on an answer that moves it to a new session: starting
+// or ending an impersonation, as the PHP package's clearSiteStorage().
+// Chromium holds an answer with "cache" back, its new session cookie too,
+// until the cache is cleared, which takes seconds on a well-used profile,
+// and every request sent meanwhile carries the session ID just replaced.
+// Keyring's own answers are sent with no-store, so there's little cached to
+// hide.
+func clearSiteStorage(res *web.Response) *web.Response {
+	return res.WithHeader("Clear-Site-Data", `"storage"`)
 }
 
 // authenticated answers a sign in, as the PHP package's
