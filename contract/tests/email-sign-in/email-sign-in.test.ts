@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Browser } from '../../src/browser'
 import { baseUrl } from '../../src/config'
 import { codeFor, emailSignIn, signInByEmail, signedIn, signInWithPassword } from '../../src/flows'
-import { addTotp, CODE_SUBJECT, codeIn, createUser, latestCodeTo, linkIn, mailTo } from '../../src/hooks'
+import { addEmailCode, addTotp, CODE_SUBJECT, codeIn, createUser, linkIn, mailTo } from '../../src/hooks'
 
 // Emailed codes that sign in (`EmailCode::asSignIn()->withLink()`) in an
 // app that also has passwords: either one starts a sign in, the password
@@ -51,8 +51,11 @@ describe.skipIf(!emailSignIn)('email sign-in beside a password', () => {
     expect(await signedIn(browser)).toBe(true)
   })
 
-  test('the password still signs in, with no emailed step after it', async () => {
+  test('the password still signs in, with no emailed step after it, even for a user with a row stored for one', async () => {
+    // An email-code authenticator, as an extra step stores one: left aside
+    // while codes sign in.
     const user = await createUser()
+    await addEmailCode(user, { addedDaysAgo: 8 })
 
     await signInWithPassword(new Browser(), user)
 
@@ -76,13 +79,18 @@ describe.skipIf(!emailSignIn)('email sign-in beside a password', () => {
   test('an email sign-in alone is AAL1, as the password alone is', async () => {
     const user = await createUser()
 
+    // With no second factor, the AAL2 route sends either one to enroll.
     const byEmail = new Browser()
     expect((await signInByEmail(byEmail, user.email)).status).toBe(200)
-    expect((await byEmail.get('/contract/aal2')).status).not.toBe(200)
+    const fromEmail = await byEmail.get('/contract/aal2')
+    expect(fromEmail.status).toBe(403)
+    expect(fromEmail.body.status).toBe('enroll-first')
 
     const byPassword = new Browser()
     await signInWithPassword(byPassword, user)
-    expect((await byPassword.get('/contract/aal2')).status).not.toBe(200)
+    const fromPassword = await byPassword.get('/contract/aal2')
+    expect(fromPassword.status).toBe(403)
+    expect(fromPassword.body.status).toBe('enroll-first')
   })
 
   test('with an authenticator app, the code is no factor: the policy asks for the app and then the password after it', async () => {
@@ -118,16 +126,25 @@ describe.skipIf(!emailSignIn)('email sign-in beside a password', () => {
 
     expect(answer.status).toBe(200)
     expect(answer.body.status).toBe('authenticated')
-    expect((await browser.get('/contract/aal2')).status).not.toBe(200)
+
+    // Enrolled, so the AAL2 route asks for a step-up rather than enrollment.
+    const aal2 = await browser.get('/contract/aal2')
+    expect(aal2.status).toBe(423)
+    expect(aal2.body).toMatchObject({ page: 'confirm' })
   })
 
-  test('the code is never offered as a step after the password', async () => {
+  test('the code is never offered as a step after the password, even to a user with a row stored for one', async () => {
+    // With an authenticator app enrolled, an app wired with the extra step
+    // asks for the app here too; the test without one, above, is what tells
+    // the two apart. This one pins the challenge after the password.
     const user = await createUser()
+    await addEmailCode(user, { addedDaysAgo: 8 })
     const { secret } = await addTotp(user, { addedDaysAgo: 8 })
     const browser = new Browser()
 
     expect((await browser.post('/login', { email: user.email, password: user.password })).status).toBe(202)
-    expect((await browser.get('/login/challenge')).body.props.factor).toBe('totp')
+    const page = await browser.get('/login/challenge')
+    expect(page.body.props).toMatchObject({ factor: 'totp', alternatives: [] })
     expect((await browser.post('/login/challenge/email-code/send')).status).toBe(404)
 
     expect((await browser.post('/login/challenge/totp', { code: await codeFor(browser, secret) })).status).toBe(200)

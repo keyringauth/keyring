@@ -76,7 +76,18 @@ describe.skipIf(!emailSignIn)('who may have a password', () => {
     expect((await browser.put('/user/password', change(user))).status).toBe(200)
   })
 
-  test('a reset sends them nothing, with the usual answer, and refuses a link sent before', async () => {
+  test('a reset sends them nothing, with the usual answer', async () => {
+    const user = await createUser({ name: 'Keyless Kim' })
+
+    const asked = await new Browser().post('/forgot-password', { email: user.email })
+
+    expect(asked.status).toBe(200)
+    expect(asked.body).toEqual({ status: 'reset-link-sent', message: expect.any(String) })
+    // mailTo() waits for one to arrive, which none does.
+    expect(await mailTo(user.email)).toEqual([])
+  })
+
+  test('a reset link sent before the password was turned off is refused', async () => {
     const user = await createUser()
     expect((await new Browser().post('/forgot-password', { email: user.email })).status).toBe(200)
     const path = await latestLinkTo(user.email, '/reset-password/')
@@ -85,13 +96,6 @@ describe.skipIf(!emailSignIn)('who may have a password', () => {
     const token = url.pathname.split('/').pop()!
 
     await rename(user, 'Keyless Kim')
-
-    const asked = await new Browser().post('/forgot-password', { email: user.email })
-    expect(asked.status).toBe(200)
-    expect(asked.body).toEqual({ status: 'reset-link-sent', message: expect.any(String) })
-    // Still only the first link's email.
-    await Bun.sleep(200)
-    expect(await mailTo(user.email)).toHaveLength(1)
 
     const reset = await new Browser().post('/reset-password', { token, email: user.email, password: NEW_PASSWORD, password_confirmation: NEW_PASSWORD })
     expect(reset.status).toBe(422)
