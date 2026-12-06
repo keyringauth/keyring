@@ -126,9 +126,34 @@ fn cookies_set(response: &TestResponse) -> Vec<String> {
 fn session_of(token: &str) -> String {
     laravel::crypt::decrypt_string(token)
         .expect("a token of the app's")
-        .strip_prefix("keyring-bearer|")
+        .split_once('|')
         .expect("a bearer token")
+        .1
         .to_owned()
+}
+
+/// The keyed hash the PHP package's `KeyedHash` makes for `purpose`, worked
+/// out here rather than with the crate's own code.
+fn keyed(key: &[u8], purpose: &str, value: &str) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let mut derived = [0_u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, key)
+        .expand(format!("keyring:{purpose}").as_bytes(), &mut derived)
+        .unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&derived).unwrap();
+    mac.update(value.as_bytes());
+
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// The application's key as it was before a rotation.
+const OLD_KEY: &str = "base64:YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=";
+
+fn rotated() -> Application {
+    support::configure(|config| config.features.bearer_tokens = true)
+        .with_config(|config, _| config.app.previous_keys = vec![OLD_KEY.to_owned()])
+        .create()
 }
 
 #[laravel::test(app = app)]
@@ -269,12 +294,24 @@ async fn a_token_that_isnt_the_apps_starts_a_new_session(app: Application) -> la
     client.sign_in(TAYLOR).await.assert_ok();
     let id = session_of(&client.token());
 
-    // Garbage, the session ID itself, and its ID encrypted without the
-    // prefix: none names the signed-in session.
+    // Garbage, the session ID itself, its ID encrypted unsigned, as a
+    // value the app encrypts for anyone who asks would be, and signed with
+    // a keyed hash made for something else: none names the signed-in
+    // session.
+    let config = laravel::config();
+    let current = laravel::crypt::Encrypter::new(
+        config.app.key.as_deref().expect("the app's key"),
+        config.app.cipher,
+    )?;
     for token in [
         "not-a-token".to_owned(),
         id.clone(),
         laravel::crypt::encrypt_string(&id)?,
+        laravel::crypt::encrypt_string(&format!("keyring-bearer|{id}"))?,
+        laravel::crypt::encrypt_string(&format!(
+            "{}|{id}",
+            keyed(current.key(), "session-handles", &id)
+        ))?,
     ] {
         let answer = with_token(app.get("/user/sessions"), Some(&token)).await;
 
@@ -462,6 +499,69 @@ async fn with_the_feature_off_the_headers_are_ignored(app: Application) -> larav
     answer.assert_ok();
     assert_eq!(issued(&answer), None);
     assert!(cookies_set(&answer).contains(&laravel::config().session.cookie));
+
+    Ok(())
+}
+
+#[laravel::test(app = rotated)]
+async fn a_token_from_before_the_key_rotated_still_works(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(TAYLOR).await.assert_ok();
+    let id = session_of(&client.token());
+
+    // The same session's token, as the old key encrypted and signed it.
+    let old = laravel::crypt::Encrypter::new(OLD_KEY, laravel::config().app.cipher)?;
+    let token = old.encrypt_string(&format!("{}|{id}", keyed(old.key(), "bearer-tokens", &id)))?;
+
+    let answer = with_token(app.get("/user/sessions"), Some(&token)).await;
+
+    answer.assert_ok();
+    assert_eq!(issued(&answer), None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_bearer_request_isnt_signed_in_by_remember_me_cookies(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser");
+    browser
+        .post(
+            "/login",
+            json!({ "email": TAYLOR, "password": PASSWORD, "remember": true }),
+        )
+        .await
+        .assert_ok();
+    let remembered = |browser: &Browser<'_>| {
+        browser
+            .cookies()
+            .into_iter()
+            .filter(|(name, _)| name == "remember_web" || name == "remembered_session")
+            .collect::<Vec<_>>()
+    };
+    let pair = remembered(&browser);
+    assert_eq!(pair.len(), 2, "{pair:?}");
+
+    let mut request = app.get("/user/sessions");
+    for (name, value) in &pair {
+        request = request.cookie(name, value);
+    }
+    let answer = with_token(request, None).await;
+
+    answer.assert_status(401);
+
+    // The pair still brings the browser back with cookies, so it was one
+    // that would have.
+    let mut request = app
+        .get("/user/sessions")
+        .header("accept", "application/json");
+    for (name, value) in &pair {
+        request = request.cookie(name, value);
+    }
+    request.await.assert_ok();
 
     Ok(())
 }

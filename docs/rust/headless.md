@@ -129,7 +129,7 @@ A client that can't keep the application's cookies, such as a frontend on anothe
 config.section_mut::<laravel_keyring::KeyringConfig>().features.bearer_tokens = true;
 ```
 
-A token is the session ID encrypted with `APP_KEY`, so it names the same session a cookie would, and signing in, step-up, the sessions list and signing out work as they do with cookies. Sessions have to be kept on the server: a bearer request on the `cookie` session driver is a `500`.
+A token is the session ID, signed with a keyed hash and encrypted with `APP_KEY`, so it names the same session a cookie would, and signing in, step-up, the sessions list and signing out work as they do with cookies. Sessions have to be kept on the server: a bearer request on the `cookie` session driver is a `500`.
 
 ### Getting and Sending a Token
 

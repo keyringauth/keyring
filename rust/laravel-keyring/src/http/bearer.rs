@@ -3,8 +3,9 @@
 //! can't keep the app's cookies, such as a frontend on another site or a
 //! mobile app.
 //!
-//! A token is the session's ID, encrypted with the app's key, so it names
-//! the same session a cookie would, and everything Keyring does with
+//! A token is the session's ID, encrypted with the app's key and signed
+//! with a keyed hash of its own (`bearer-tokens`), so it names the same
+//! session a cookie would, and everything Keyring does with
 //! sessions works on it as it is: the registry record, rotating the ID,
 //! signing out and the session lock. The server keeps nothing new.
 //!
@@ -30,8 +31,10 @@ use laravel::crypt::Encrypter;
 use laravel::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use laravel::http::{Middleware, Next, Request, Response};
 use laravel::session::Session;
+use subtle::ConstantTimeEq;
 
 use crate::config::KeyringConfig;
+use crate::sessions::keyed_hash;
 
 /// The request header a client without a token yet sends, as
 /// `Keyring-Session: bearer`, to be given one.
@@ -40,9 +43,9 @@ const ASK: &str = "keyring-session";
 /// The response header a new token comes back in, `Keyring-Session-Token`.
 const HEADER: HeaderName = HeaderName::from_static("keyring-session-token");
 
-/// What every token's plaintext starts with, so nothing else Keyring or the
-/// app encrypts is taken for one.
-const PREFIX: &str = "keyring-bearer|";
+/// The keyed hash a token signs its session ID with, as the PHP package's
+/// `KeyedHash::BEARER_TOKENS`.
+const PURPOSE: &str = "bearer-tokens";
 
 /// The cookies Laravel for Rust names itself: the CSRF token's and "remember
 /// me"'s.
@@ -202,17 +205,28 @@ fn token(request: &Request) -> Option<&str> {
 
 /// The token for a session ID.
 fn issue(encrypter: &Encrypter, id: &str) -> laravel::Result<String> {
-    Ok(encrypter.encrypt_string(&format!("{PREFIX}{id}"))?)
+    let mac = keyed_hash(encrypter.key(), PURPOSE, id);
+
+    Ok(encrypter.encrypt_string(&format!("{mac}|{id}"))?)
 }
 
 /// The session ID a token names, or `None` for one that isn't the app's.
 fn session_id(encrypter: &Encrypter, token: &str) -> Option<String> {
     let plain = encrypter.decrypt_string(token).ok()?;
+    let (mac, id) = plain.split_once('|')?;
 
-    plain
-        .strip_prefix(PREFIX)
-        .filter(|id| super::lock::is_session_id(id))
-        .map(str::to_owned)
+    // Signed with a key of its own, so a value the app encrypts for anyone
+    // who asks, such as one put in a form, is never a token. Any of the
+    // app's keys, so a token given out before a key rotated still works.
+    let signed = encrypter.keys().any(|key| {
+        bool::from(
+            keyed_hash(key, PURPOSE, id)
+                .as_bytes()
+                .ct_eq(mac.as_bytes()),
+        )
+    });
+
+    (super::lock::is_session_id(id) && signed).then(|| id.to_owned())
 }
 
 /// The cookies that carry a session, with the names they had before the
