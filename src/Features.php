@@ -39,8 +39,8 @@ final class Features
             self::emailChanges(),
             self::securityLog(),
             self::impersonation(),
-            self::bearerTokens(),
             self::lastLoginMethod(),
+            self::bearerTokens(),
         ];
     }
 
