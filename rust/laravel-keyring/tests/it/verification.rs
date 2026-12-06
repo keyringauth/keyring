@@ -1034,8 +1034,7 @@ static RACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 static VERIFYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set to have the sign-in gate move whoever it's asked about next to
-/// another address, verified, as though they confirmed an email change
-/// meanwhile.
+/// another address, as though they confirmed an email change meanwhile.
 static MOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A gate that lets everyone in, storing a passkey while [`RACING`],
@@ -1055,13 +1054,11 @@ impl laravel_keyring::AuthorizesSignIn<Member> for StoresAPasskey {
                 .await?;
         }
         if MOVING.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let (id, now) = (member.id, laravel::now());
+            let id = member.id;
             let moved = format!("moved-{id}@example.test");
-            db::query!(
-                "UPDATE users SET email = {moved}, email_verified_at = {now} WHERE id = {id}"
-            )
-            .update()
-            .await?;
+            db::query!("UPDATE users SET email = {moved} WHERE id = {id}")
+                .update()
+                .await?;
         }
 
         Ok(true)
@@ -1074,9 +1071,31 @@ fn emailing_members_racing() -> Application {
         false,
         |keyring| {
             keyring.registration.verified_before_sign_in = false;
-            keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+            keyring.email_codes =
+                Some(laravel_keyring::config::EmailCodes::as_sign_in().with_link());
         },
     )
+}
+
+/// The sign-in link's button, which finishes an email sign-in as typing its
+/// code would.
+const BUTTON: &str = "/login/challenge/email-code/link";
+
+/// Five wrong guesses at a browser's email sign-in end it: `left` more
+/// are answered as wrong codes, then it's out of them.
+async fn guesses_left(browser: &mut Browser<'_>, left: usize) {
+    for _ in 0..left {
+        browser
+            .post("/login/email-code", json!({ "code": "00000001" }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+    }
+    browser
+        .post("/login/email-code", json!({ "code": "00000001" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "too_many_codes");
 }
 
 /// A new browser that asked for a code for `email`, and the code.
@@ -1121,6 +1140,8 @@ async fn the_verification_checks_the_account_again_under_its_lock(
     assert!(!RACING.load(SeqCst));
     assert!(!browser.signed_in().await);
     assert!(!verified_member(email).await?);
+    // The guess counted, and the sign in carries on as after a wrong code.
+    guesses_left(&mut browser, 4).await;
 
     // Verified meanwhile: signed in as it's stored.
     let email = "verified@example.test";
@@ -1136,25 +1157,40 @@ async fn the_verification_checks_the_account_again_under_its_lock(
     assert!(verified_member(email).await?);
 
     // Moved to another address meanwhile, as a confirmed email change does:
-    // the code went to the old one, so it's refused, verified or not, and
-    // counts as a guess, the sign in carrying on as after a wrong code.
-    for verified in [false, true] {
-        let email = if verified {
-            "moving-verified@example.test"
-        } else {
-            "moving@example.test"
-        };
-        let id = support::user_without_password(email).await?;
+    // the code went to the old one, so it's refused, verified or not, typed
+    // or from the link, and counts as a guess, the sign in carrying on as
+    // after a wrong code. An email change waiting for confirmation is left
+    // alone.
+    for (verified, link) in [(false, false), (false, true), (true, false), (true, true)] {
+        // Past the IP address's limit on guesses, which every case shares.
+        app.travel(std::time::Duration::from_secs(61));
+        let email = format!("moving-{verified}-{link}@example.test");
+        let id = support::user_without_password(&email).await?;
         if verified {
             let now = laravel::now();
             db::query!("UPDATE users SET email_verified_at = {now} WHERE id = {id}")
                 .update()
                 .await?;
         }
-        let (mut browser, code) = asked_for_code(&app, &mail, email).await;
+        let (kind, now) = (support::MORPH_CLASS, laravel::now());
+        let expires = now.clone() + std::time::Duration::from_secs(3600);
+        let change = format!("01pending{id:0>17}");
+        db::query!(
+            "INSERT INTO keyring_pending_changes
+                (id, authenticatable_type, authenticatable_id, attribute, value, confirm_token,
+                    revert_token, expires_at, created_at, updated_at)
+            VALUES ({change}, {kind}, {id}, 'email', 'encrypted', 'c', 'r',
+                {expires}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+        let (mut browser, code) = asked_for_code(&app, &mail, &email).await;
         MOVING.store(true, SeqCst);
         browser
-            .post("/login/email-code", json!({ "code": code }))
+            .post(
+                if link { BUTTON } else { "/login/email-code" },
+                json!({ "code": code }),
+            )
             .await
             .assert_unprocessable()
             .assert_json_path("reason", "invalid_credentials");
@@ -1166,19 +1202,15 @@ async fn the_verification_checks_the_account_again_under_its_lock(
                 .scalar::<i64>()
                 .await?;
         assert_eq!(sessions, Some(0));
+        let cancelled = db::query!(
+            "SELECT COUNT(*) FROM keyring_pending_changes
+            WHERE id = {change} AND cancelled_at IS NOT NULL"
+        )
+        .scalar::<i64>()
+        .await?;
+        assert_eq!(cancelled, Some(0), "verified: {verified}, link: {link}");
 
-        for _ in 0..4 {
-            browser
-                .post("/login/email-code", json!({ "code": "00000001" }))
-                .await
-                .assert_unprocessable()
-                .assert_json_path("reason", "invalid_credentials");
-        }
-        browser
-            .post("/login/email-code", json!({ "code": "00000001" }))
-            .await
-            .assert_unprocessable()
-            .assert_json_path("reason", "too_many_codes");
+        guesses_left(&mut browser, 4).await;
     }
 
     Ok(())

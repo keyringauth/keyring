@@ -616,7 +616,8 @@ func TestAWayInStoredAfterTheAccountWasLookedUpLeavesItUnverifiedAndRefusesTheCo
 
 	askForCode(b, "ada@example.test").AssertOK()
 	racing = true
-	typeCode(b, latestCode(t, fake, "ada@example.test")).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	sent := latestCode(t, fake, "ada@example.test")
+	typeCode(b, sent).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
 
 	if signedIn(t, b) {
 		t.Fatal("the browser signed in")
@@ -624,6 +625,13 @@ func TestAWayInStoredAfterTheAccountWasLookedUpLeavesItUnverifiedAndRefusesTheCo
 	if verifiedAt(t, client, "ada@example.test") != nil {
 		t.Fatal("the address was verified")
 	}
+	// The refused code was the first guess, and the sign in carries on as
+	// after a wrong code: four more run out.
+	typeCode(b, sent).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	for guess := range 3 {
+		typeCode(b, "0000000"+strconv.Itoa(guess+1)).AssertUnprocessable().AssertJSONPath("reason", "invalid_credentials")
+	}
+	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
 }
 
 func TestGuessesAtASignInWhoseAccountCantUseItAnyMoreRunOutAsWithNoAccount(t *testing.T) {
