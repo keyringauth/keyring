@@ -235,7 +235,10 @@ class EmailCode extends CodeFactor implements PrimaryFactor
                 return false;
             }
 
+            // Verified meanwhile: the user signing in is as it's stored.
             if ($fresh->hasVerifiedEmail()) {
+                $user->setRawAttributes($fresh->getAttributes(), sync: true);
+
                 return true;
             }
 

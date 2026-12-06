@@ -1029,13 +1029,24 @@ async fn a_way_in_stored_after_the_code_was_sent_keeps_an_unverified_member_out(
 /// their own session just after the account passed the check.
 static RACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A gate that lets everyone in, storing a passkey while [`RACING`].
+/// Set to have the sign-in gate verify the address of whoever it's asked
+/// about next, as though they followed the verification link meanwhile.
+static VERIFYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A gate that lets everyone in, storing a passkey while [`RACING`], and
+/// verifying the address while [`VERIFYING`].
 struct StoresAPasskey;
 
 impl laravel_keyring::AuthorizesSignIn<Member> for StoresAPasskey {
     async fn allows(&self, member: &Member) -> laravel::Result<bool> {
         if RACING.swap(false, std::sync::atomic::Ordering::SeqCst) {
             store_way_in(member.id, "passkey").await?;
+        }
+        if VERIFYING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let (id, now) = (member.id, laravel::now());
+            db::query!("UPDATE users SET email_verified_at = {now} WHERE id = {id}")
+                .update()
+                .await?;
         }
 
         Ok(true)
@@ -1053,34 +1064,61 @@ fn emailing_members_racing() -> Application {
     )
 }
 
-// Stored between the check as the code is typed and the verification: the
-// verification checks again under the lock that storing one takes.
-#[laravel::test(app = emailing_members_racing)]
-async fn a_way_in_stored_after_the_account_was_looked_up_leaves_it_unverified(
-    app: Application,
-) -> laravel::Result<()> {
-    let mail = laravel::mail::fake();
-    unverified_without_password().await?;
-    let mut browser = Browser::new(&app, "Browser 1");
+/// A new browser that asked for a code for `email`, and the code.
+async fn asked_for_code<'a>(
+    app: &'a Application,
+    mail: &laravel::mail::MailFake,
+    email: &str,
+) -> (Browser<'a>, String) {
+    let mut browser = Browser::new(app, email);
     browser
-        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .post("/login/email-code/send", json!({ "email": email }))
         .await
         .assert_ok();
-    let code = crate::email_sign_in::codes_to(&mail, EMAIL, 1)
+    let code = crate::email_sign_in::codes_to(mail, email, 1)
         .await
         .pop()
         .expect("a code");
 
-    RACING.store(true, std::sync::atomic::Ordering::SeqCst);
+    (browser, code)
+}
+
+// Between the check as the code is typed and the verification: the
+// verification checks the account again under the lock that storing a way
+// in takes. One test, as the gate's flags are the process's.
+#[laravel::test(app = emailing_members_racing)]
+async fn the_verification_checks_the_account_again_under_its_lock(
+    app: Application,
+) -> laravel::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mail = laravel::mail::fake();
+
+    // A passkey stored meanwhile: refused, and left unverified.
+    let email = "stored@example.test";
+    support::user_without_password(email).await?;
+    let (mut browser, code) = asked_for_code(&app, &mail, email).await;
+    RACING.store(true, SeqCst);
     browser
         .post("/login/email-code", json!({ "code": code }))
         .await
         .assert_unprocessable()
         .assert_json_path("reason", "invalid_credentials");
-
-    assert!(!RACING.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!RACING.load(SeqCst));
     assert!(!browser.signed_in().await);
-    assert!(!verified().await?);
+    assert!(!verified_member(email).await?);
+
+    // Verified meanwhile: signed in as it's stored.
+    let email = "verified@example.test";
+    support::user_without_password(email).await?;
+    let (mut browser, code) = asked_for_code(&app, &mail, email).await;
+    VERIFYING.store(true, SeqCst);
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_ok();
+    assert!(!VERIFYING.load(SeqCst));
+    assert!(browser.signed_in().await);
+    assert!(verified_member(email).await?);
 
     Ok(())
 }

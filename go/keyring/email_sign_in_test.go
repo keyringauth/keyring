@@ -638,3 +638,29 @@ func TestGuessesAtASignInWhoseAccountCantUseItAnyMoreRunOutAsWithNoAccount(t *te
 	}
 	typeCode(b, "00000000").AssertUnprocessable().AssertJSONPath("reason", "too_many_codes")
 }
+
+func TestAnAddressVerifiedAfterTheAccountWasLookedUpSignsInWithoutVerifyingAgain(t *testing.T) {
+	var client *laraveltest.Client
+	racing := false
+	k := registering(registrar{}, signingInByEmailToo).AllowSignInWhen(func(ctx context.Context, u *user) bool {
+		if racing {
+			racing = false
+			if _, err := db.Table("users").Where("id", "=", u.ID).Update(client.Context(), db.Values{"email_verified_at": date.Now(client.Context()).UTC()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return true
+	})
+	client, fake := emailSigningInWith(t, k)
+	createUserWithoutPassword(t, client, "ada@example.test", true)
+	b := browser(client, "Browser 1")
+
+	askForCode(b, "ada@example.test").AssertOK()
+	racing = true
+	typeCode(b, latestCode(t, fake, "ada@example.test")).AssertOK().AssertJSONPath("status", "authenticated")
+
+	if !signedIn(t, b) {
+		t.Fatal("the browser isn't signed in")
+	}
+}

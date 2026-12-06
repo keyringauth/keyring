@@ -477,6 +477,42 @@ describe('signing in with an emailed code', function () {
         expect($this->user->fresh()->hasVerifiedEmail())->toBeFalse();
     });
 
+    it('signs in, without verifying again, an account whose address was verified after it was looked up', function () {
+        Event::fake([Verified::class]);
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        askForCode();
+        $code = emailedSignIn($this->user)['code'];
+        $other = emailSignInOtherSession($this->user);
+
+        Keyring::allowSignInWhen(function (User $user) {
+            DB::table('users')->where('id', $user->id)->update(['email_verified_at' => now()]);
+
+            return true;
+        });
+
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertOk();
+
+        $this->assertAuthenticatedAs($this->user);
+        expect(app(SessionRegistry::class)->find($other)->revokedAt)->toBeNull();
+        Event::assertNotDispatched(Verified::class);
+    });
+
+    it('refuses the code for an account deleted after it was looked up', function () {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        askForCode();
+        $code = emailedSignIn($this->user)['code'];
+
+        Keyring::allowSignInWhen(function (User $user) {
+            DB::table('users')->where('id', $user->id)->delete();
+
+            return true;
+        });
+
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
+
+        $this->assertGuest();
+    });
+
     it('counts guesses at a sign-in whose account can\'t use it any more, so it runs out as one with no account does', function () {
         $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
         askForCode();

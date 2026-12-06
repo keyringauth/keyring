@@ -669,7 +669,9 @@ func (k *Keyring[U]) verifyEmailSignInAddress(r *web.Request, user *U) (bool, er
 		if err != nil || fresh == nil {
 			return err
 		}
+		// Verified meanwhile: the user signing in is as it's stored.
 		if emailVerified(fresh) {
+			*user = *fresh
 			allowed = true
 
 			return nil
