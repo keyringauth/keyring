@@ -589,3 +589,53 @@ async fn an_email_sign_in_doesnt_stand_in_for_an_authenticator_app(
 
     Ok(())
 }
+
+/// Whether any session was registered for the user.
+async fn sessions_of(id: i64) -> laravel::Result<i64> {
+    let id = id.to_string();
+
+    Ok(
+        db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE user_id = {id}")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+// The account's address changed after the code was sent, as a confirmed
+// email change does: the code went to the old one, so it signs nobody in,
+// typed or from the link.
+#[laravel::test(app = signing_in)]
+async fn a_code_for_an_address_the_account_moved_from_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = user(EMAIL).await?;
+    let mut typed = Browser::new(&app, "Browser 1");
+    let mut pressed = Browser::new(&app, "Browser 2");
+    ask(&mut typed, EMAIL).await;
+    ask(&mut pressed, EMAIL).await;
+    let codes = codes_to(&mail, EMAIL, 2).await;
+    let (first, second) = (codes[0].clone(), codes[1].clone());
+
+    db::query!("UPDATE users SET email = 'theirs@example.test' WHERE id = {id}")
+        .update()
+        .await?;
+
+    typed
+        .post("/login/email-code", json!({ "code": first }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+    pressed
+        .post(BUTTON, json!({ "code": second }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+
+    assert!(!typed.signed_in().await);
+    assert!(!pressed.signed_in().await);
+    assert_eq!(sessions_of(id).await?, 0);
+
+    Ok(())
+}

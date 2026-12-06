@@ -22,6 +22,7 @@ use Keyring\Enums\Purpose;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Facades\Keyring;
 use Keyring\Login\Attempt;
+use Keyring\Login\AttemptStore;
 use Keyring\Login\EmailSignIns;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
@@ -205,64 +206,78 @@ class EmailCode extends CodeFactor implements PrimaryFactor
             return null;
         }
 
-        app(EmailSignIns::class)->forget();
+        // The code went to the address, so it's proven, as a reset proves
+        // it, while the address is still the one it went to. Otherwise the
+        // guess counts, as one at a sign-in the account can't use does, and
+        // the sign-in carries on as after a wrong code.
+        if (! $this->claimAddress($authenticator->user())) {
+            $this->guessedFor($pending);
 
-        // The code went to the address, so it's proven, as a reset proves it.
-        $user = $authenticator->user();
-
-        if ($user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail() && ! $this->verifyAddress($user)) {
             return null;
         }
+
+        app(EmailSignIns::class)->forget();
 
         return $this->verified($authenticator);
     }
 
     /**
-     * Mark an unverified account's address verified by the code just typed,
-     * and end whoever registered it's sessions now it's the owner's. False,
-     * leaving it unverified, when a way in was stored since it was looked
-     * up: whoever registered the address and is still signed in could have
-     * saved a password or a passkey in between, and it would outlive the
-     * verification. Likewise for an account deleted, or soft deleted, since.
+     * Whether the code just typed still signs the user in: true while their
+     * address, and their password, are the ones they had when it was sent,
+     * which identify() found them with. An address changed since, by a
+     * confirmed email change say, went to someone else, so the code proves
+     * nothing about it now. Likewise for an account deleted, or soft
+     * deleted, since.
      *
-     * Checked, signed out and verified under the user's row, the lock saving
-     * a sign-in method takes, so one waits for the other, and a method saved
-     * after this finds its session ended. The sessions end before the
-     * address is marked, so a failure part way leaves it unverified. An
-     * email change waiting for confirmation (whoever registered the address
-     * may have asked for it) is cancelled outside the row, which confirming
-     * or undoing one takes after the change's own: before, once the account
-     * has been checked again, and after, for one asked for in between.
+     * An unverified address is marked verified by it, and whoever registered
+     * it has their sessions ended now it's the owner's. False, leaving it
+     * unverified, when a way in was stored since it was looked up: whoever
+     * registered the address and is still signed in could have saved a
+     * password or a passkey in between, and it would outlive the
+     * verification.
+     *
+     * Checked, signed out and verified under the user's row, the lock
+     * saving a sign-in method and confirming an email change take, so one
+     * waits for the other, and a method saved after this finds its session
+     * ended. The sessions end before the address is marked, so a failure
+     * part way leaves it unverified. An email change waiting for
+     * confirmation (whoever registered the address may have asked for it)
+     * is cancelled outside the row, which confirming or undoing one takes
+     * after the change's own: before, once the account has been checked
+     * again, and after, for one asked for in between.
      */
-    protected function verifyAddress(Authenticatable&Model&MustVerifyEmail $user): bool
+    protected function claimAddress(Authenticatable&Model $user): bool
     {
         $sessions = app(Sessions::class);
         $emailChanges = app(EmailChanges::class);
-        $stillAllowed = fn (?Model $fresh): bool => $fresh instanceof Authenticatable
+        $sentTo = AttemptStore::credentialsOf($user);
+        $stillSentTo = fn (?Model $fresh): bool => $fresh instanceof Authenticatable
             && (! method_exists($fresh, 'trashed') || ! $fresh->trashed())
-            && Keyring::allowsSignIn($fresh, provesAddress: true);
+            && hash_equals($sentTo, AttemptStore::credentialsOf($fresh));
+        $unverified = fn (?Model $fresh): bool => $fresh instanceof MustVerifyEmail && ! $fresh->hasVerifiedEmail();
 
         $before = $user->newQueryWithoutScopes()->whereKey($user->getKey())->first();
 
-        if ($before instanceof MustVerifyEmail && ! $before->hasVerifiedEmail() && $stillAllowed($before)) {
+        if ($unverified($before) && $stillSentTo($before) && Keyring::allowsSignIn($before, provesAddress: true)) {
             $emailChanges->cancel($user);
         }
 
         $marked = false;
 
-        $allowed = RowLock::hold($user, function (?Model $fresh) use ($user, $sessions, $stillAllowed, &$marked): bool {
-            if ($fresh === null || (method_exists($fresh, 'trashed') && $fresh->trashed())) {
+        $allowed = RowLock::hold($user, function (?Model $fresh) use ($user, $sessions, $stillSentTo, $unverified, &$marked): bool {
+            if ($fresh === null || ! $stillSentTo($fresh)) {
                 return false;
             }
 
-            // Verified meanwhile: the user signing in is as it's stored.
-            if ($fresh->hasVerifiedEmail()) {
+            // Verified, or verified meanwhile: the user signing in is as
+            // it's stored.
+            if (! $unverified($fresh)) {
                 $user->setRawAttributes($fresh->getAttributes(), sync: true);
 
                 return true;
             }
 
-            if (! $stillAllowed($fresh)) {
+            if (! $user instanceof MustVerifyEmail || ! Keyring::allowsSignIn($fresh, provesAddress: true)) {
                 return false;
             }
 

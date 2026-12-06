@@ -575,14 +575,18 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 			return false, nil
 		}
 
-		// Used up, so the sign in is over, and the address it went to is
-		// proven (verifyEmailSignInAddress).
-		forgetEmailSignIn(r)
-		if k.config.Features.EmailVerification && !emailVerified(user) {
-			if allowed, err := k.verifyEmailSignInAddress(r, user); err != nil || !allowed {
-				return false, err
+		// The address it went to is proven, while it's still the
+		// account's (claimEmailSignInAddress). Otherwise the guess counts,
+		// as one at a sign in the account can't use does, and the sign in
+		// carries on as after a wrong code. Used up, the sign in is over.
+		if allowed, err := k.claimEmailSignInAddress(r, user, pending); err != nil || !allowed {
+			if err == nil {
+				_, err = guessed(r, codes, pending.ExpiresAt-unixNow(r))
 			}
+
+			return false, err
 		}
+		forgetEmailSignIn(r)
 
 		proof := emailSignInAuthenticator().wouldProve(unixNow(r))
 		if err := event.Dispatch(r, FactorVerified[U]{User: user, Factor: key}); err != nil {
@@ -650,59 +654,73 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 	return result, true, nil
 }
 
-// verifyEmailSignInAddress marks an unverified account's address verified
-// by the code just typed, as the PHP package's EmailCode::verifyAddress().
-// Whoever registered the address may still be signed in: their sessions
-// end now it's the owner's. This sign in isn't registered yet, so it isn't
-// among them. It says false, leaving the account unverified, when a way in
-// was stored since the account was looked up (storedSignInMethod): whoever
-// registered the address, still signed in, could have saved a password or
-// a passkey in between, and it would outlive the verification. Likewise
-// for an account the users no longer find, a deleted one among them.
+// claimEmailSignInAddress reports whether the code just typed still signs
+// the user in, as the PHP package's EmailCode::claimAddress(): while their
+// password and address are the ones they had when it was sent, which
+// pendingUser found them with. An address changed since, by a confirmed
+// email change say, went to someone else, so the code proves nothing about
+// it now. Likewise for an account the users no longer find, a deleted one
+// among them.
+//
+// With email verification on, an unverified address is marked verified by
+// it. Whoever registered the address may still be signed in: their
+// sessions end now it's the owner's. This sign in isn't registered yet, so
+// it isn't among them. It says false, leaving the account unverified, when
+// a way in was stored since the account was looked up
+// (storedSignInMethod): whoever registered the address, still signed in,
+// could have saved a password or a passkey in between, and it would
+// outlive the verification.
 //
 // Checked, signed out and verified under the owner's lock and the user's
-// row (changing), as saving a sign-in method is, so one waits for the
-// other, and a method saved after this finds its session ended. The
-// sessions end before the address is marked, so a failure part way, as on
-// SQLite where there's no transaction to roll back, leaves it unverified.
-// An email change waiting for confirmation (whoever registered the address
-// may have asked for it) is cancelled outside the row, which confirming or
-// undoing one takes after the change's own: before, once the account has
-// been checked again, and after, for one asked for in between.
-func (k *Keyring[U]) verifyEmailSignInAddress(r *web.Request, user *U) (bool, error) {
+// row (changing), as saving a sign-in method and confirming an email
+// change are, so one waits for the other, and a method saved after this
+// finds its session ended. The sessions end before the address is marked,
+// so a failure part way, as on SQLite where there's no transaction to roll
+// back, leaves it unverified. An email change waiting for confirmation
+// (whoever registered the address may have asked for it) is cancelled
+// outside the row, which confirming or undoing one takes after the
+// change's own: before, once the account has been checked again, and
+// after, for one asked for in between.
+func (k *Keyring[U]) claimEmailSignInAddress(r *web.Request, user *U, pending *emailSignIn) (bool, error) {
 	owner := accountOf(k.config, user)
+	verifying := k.config.Features.EmailVerification
+	sentTo := func(fresh *U) bool {
+		return subtle.ConstantTimeCompare([]byte(pending.Credentials), []byte(credentialsOf(fresh))) == 1
+	}
 	stillAllowed := func(ctx context.Context, fresh *U) (bool, error) {
 		stored, err := k.storedSignInMethod(ctx, fresh)
 
 		return !stored, err
 	}
 
-	before, err := k.findUser(r, owner.id)
-	if err != nil {
-		return false, err
-	}
-	if before != nil && !emailVerified(before) {
-		allowed, err := stillAllowed(r, before)
+	if verifying {
+		before, err := k.findUser(r, owner.id)
 		if err != nil {
 			return false, err
 		}
-		if allowed {
-			if err := cancelEmailChanges(r, k.config, owner); err != nil {
+		if before != nil && !emailVerified(before) && sentTo(before) {
+			allowed, err := stillAllowed(r, before)
+			if err != nil {
 				return false, err
+			}
+			if allowed {
+				if err := cancelEmailChanges(r, k.config, owner); err != nil {
+					return false, err
+				}
 			}
 		}
 	}
 
 	allowed, marked := false, false
-	err = changing(r, owner, func(ctx context.Context) error {
+	err := changing(r, owner, func(ctx context.Context) error {
 		fresh, err := k.findUser(ctx, owner.id)
-		if err != nil || fresh == nil {
+		if err != nil || fresh == nil || !sentTo(fresh) {
 			return err
 		}
 		// The user signing in is as it's stored from here on.
 		*user = *fresh
-		// Verified meanwhile.
-		if emailVerified(fresh) {
+		// Verified, or verified meanwhile.
+		if !verifying || emailVerified(fresh) {
 			allowed = true
 
 			return nil

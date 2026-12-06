@@ -279,6 +279,70 @@ describe('signing in with an emailed code', function () {
         $this->assertGuest();
     });
 
+    // A confirmed email change that lands after the code's account was
+    // looked up, and before the code signs in: the code went to the old
+    // address, so whoever holds it doesn't sign in as the new one.
+    it('refuses the code, counting the guess, when the address changes after the account was looked up', function (bool $verified, string $route) {
+        Event::fake([Verified::class]);
+        Keyring::factors([EmailCode::asSignIn()->withLink()]);
+        $this->user->forceFill(['email_verified_at' => $verified ? now() : null])->saveQuietly();
+        $other = emailSignInOtherSession($this->user);
+        askForCode();
+        $pending = app(EmailSignIns::class)->current()['id'];
+        ['code' => $code, 'url' => $url] = emailedSignIn($this->user);
+        $this->getJson($url)->assertJsonPath('props.code', $code);
+
+        Keyring::allowSignInWhen(function (User $user) {
+            DB::table('users')->where('id', $user->id)->update(['email' => 'theirs@example.com', 'email_verified_at' => now()]);
+
+            return true;
+        });
+
+        $this->postJson(route($route), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
+
+        $this->assertGuest();
+        expect(app(SessionRegistry::class)->forUser($this->user)->pluck('id')->all())->toBe([$other])
+            ->and(app(SessionRegistry::class)->find($other)->revokedAt)->toBeNull()
+            ->and($this->user->fresh()->email)->toBe('theirs@example.com')
+            ->and(Keyring::factor('email-code')->guessesFor($pending))->toBe(1);
+        Event::assertNotDispatched(Verified::class);
+
+        // Carrying on as after a wrong code, so nothing says this one was right.
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertJsonPath('reason', 'invalid_credentials');
+        expect(Keyring::factor('email-code')->guessesFor($pending))->toBe(2);
+    })->with([
+        'verified, typed' => [true, 'keyring.login.email'],
+        'verified, from the link' => [true, 'keyring.login.link.store'],
+        'unverified, typed' => [false, 'keyring.login.email'],
+        'unverified, from the link' => [false, 'keyring.login.link.store'],
+    ]);
+
+    it('leaves an email change waiting alone when the address moved before the code was typed', function () {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        askForCode();
+        $code = emailedSignIn($this->user)['code'];
+        $change = tap(new PendingChange([
+            'attribute' => 'email',
+            'value' => 'next@example.com',
+            'previous_value' => 'moved@example.com',
+            'confirm_token' => PendingChange::hashToken('confirm'),
+            'revert_token' => PendingChange::hashToken('revert'),
+            'expires_at' => now()->addDay(),
+        ]), fn (PendingChange $change) => $change->authenticatable()->associate($this->user)->save());
+
+        Keyring::allowSignInWhen(function (User $user) {
+            DB::table('users')->where('id', $user->id)->update(['email' => 'moved@example.com']);
+
+            return true;
+        });
+
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable();
+
+        $this->assertGuest();
+        expect($change->fresh()->isPending())->toBeTrue()
+            ->and($this->user->fresh()->hasVerifiedEmail())->toBeFalse();
+    });
+
     it('forgets the sign-in when another kind starts, and drops one from another guard', function () {
         askForCode();
 

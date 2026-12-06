@@ -1033,8 +1033,14 @@ static RACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// about next, as though they followed the verification link meanwhile.
 static VERIFYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A gate that lets everyone in, storing a passkey while [`RACING`], and
-/// verifying the address while [`VERIFYING`].
+/// Set to have the sign-in gate move whoever it's asked about next to
+/// another address, verified, as though they confirmed an email change
+/// meanwhile.
+static MOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A gate that lets everyone in, storing a passkey while [`RACING`],
+/// verifying the address while [`VERIFYING`], and moving it while
+/// [`MOVING`].
 struct StoresAPasskey;
 
 impl laravel_keyring::AuthorizesSignIn<Member> for StoresAPasskey {
@@ -1047,6 +1053,15 @@ impl laravel_keyring::AuthorizesSignIn<Member> for StoresAPasskey {
             db::query!("UPDATE users SET email_verified_at = {now} WHERE id = {id}")
                 .update()
                 .await?;
+        }
+        if MOVING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let (id, now) = (member.id, laravel::now());
+            let moved = format!("moved-{id}@example.test");
+            db::query!(
+                "UPDATE users SET email = {moved}, email_verified_at = {now} WHERE id = {id}"
+            )
+            .update()
+            .await?;
         }
 
         Ok(true)
@@ -1119,6 +1134,52 @@ async fn the_verification_checks_the_account_again_under_its_lock(
     assert!(!VERIFYING.load(SeqCst));
     assert!(browser.signed_in().await);
     assert!(verified_member(email).await?);
+
+    // Moved to another address meanwhile, as a confirmed email change does:
+    // the code went to the old one, so it's refused, verified or not, and
+    // counts as a guess, the sign in carrying on as after a wrong code.
+    for verified in [false, true] {
+        let email = if verified {
+            "moving-verified@example.test"
+        } else {
+            "moving@example.test"
+        };
+        let id = support::user_without_password(email).await?;
+        if verified {
+            let now = laravel::now();
+            db::query!("UPDATE users SET email_verified_at = {now} WHERE id = {id}")
+                .update()
+                .await?;
+        }
+        let (mut browser, code) = asked_for_code(&app, &mail, email).await;
+        MOVING.store(true, SeqCst);
+        browser
+            .post("/login/email-code", json!({ "code": code }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+        assert!(!MOVING.load(SeqCst));
+        assert!(!browser.signed_in().await);
+        let user_id = id.to_string();
+        let sessions =
+            db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE user_id = {user_id}")
+                .scalar::<i64>()
+                .await?;
+        assert_eq!(sessions, Some(0));
+
+        for _ in 0..4 {
+            browser
+                .post("/login/email-code", json!({ "code": "00000001" }))
+                .await
+                .assert_unprocessable()
+                .assert_json_path("reason", "invalid_credentials");
+        }
+        browser
+            .post("/login/email-code", json!({ "code": "00000001" }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "too_many_codes");
+    }
 
     Ok(())
 }

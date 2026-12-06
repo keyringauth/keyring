@@ -406,10 +406,22 @@ where
                     return Ok(None);
                 }
 
-                email_sign_in::forget(session);
-                let Some(user) = verify_address(users, user, &config).await? else {
+                // The address it went to is proven, while it's still the
+                // account's. Otherwise the guess counts, as one at a sign in
+                // the account can't use does, and the sign in carries on as
+                // after a wrong code. Used up, the sign in is over.
+                let Some(user) = claim_address(users, user, &pending, &config).await? else {
+                    crate::codes::guessed(
+                        &factor,
+                        &pending.id,
+                        pending.expires_at.saturating_sub(unix_now()),
+                        &settings,
+                    )
+                    .await?;
+
                     return Ok(None);
                 };
+                email_sign_in::forget(session);
                 let proof = login::keyring::verified(&authenticator, None, &config).proved_now();
 
                 events::dispatch(events::FactorVerified {
@@ -638,30 +650,36 @@ where
     Ok(Some(user))
 }
 
-/// The code proved the inbox: an address that wasn't verified is now, as
-/// following the verification link would, and the user as they are since.
-/// Whoever registered the address may still be signed in, so every session
-/// of the account ends (`revoked`): the one signing in isn't one yet.
-///
-/// `None`, leaving the account unverified, when a way in was stored since
-/// the account was looked up: whoever registered the address, still signed
-/// in, could have saved a password or a passkey in between, and it would
-/// outlive the verification. Likewise for an account the users no longer
+/// Whether the code just typed still signs the user in, and the user as
+/// they are since: while their password and address are the ones they had
+/// when it was sent, which [`identify`] found them with. An address changed
+/// since, by a confirmed email change say, went to someone else, so the code
+/// proves nothing about it now. Likewise for an account the users no longer
 /// find, a deleted one among them. The PHP package's
-/// `EmailCode::verifyAddress()`.
+/// `EmailCode::claimAddress()`.
 ///
-/// Checked, signed out and verified under the lock on the user and their
-/// row ([`crate::changes::holding`]), as saving a sign-in method is, so one
-/// waits for the other, and a method saved after this finds its session
-/// ended. The sessions end before the address is marked, so a failure part
-/// way, as on SQLite where there's no transaction to roll back, leaves it
-/// unverified. An email change waiting for confirmation (whoever registered
-/// the address may have asked for it) is cancelled outside the row, which
-/// confirming or undoing one takes after the change's own: before, once the
-/// account has been checked again, and after, for one asked for in between.
-async fn verify_address<P>(
+/// The code proved the inbox: an address that wasn't verified is now, as
+/// following the verification link would. Whoever registered the address may
+/// still be signed in, so every session of the account ends (`revoked`): the
+/// one signing in isn't one yet. `None`, leaving the account unverified, when
+/// a way in was stored since the account was looked up: whoever registered
+/// the address, still signed in, could have saved a password or a passkey in
+/// between, and it would outlive the verification.
+///
+/// Checked, signed out and verified under the lock on the user and their row
+/// ([`crate::changes::holding`]), as saving a sign-in method and confirming
+/// an email change are, so one waits for the other, and a method saved after
+/// this finds its session ended. The sessions end before the address is
+/// marked, so a failure part way, as on SQLite where there's no transaction
+/// to roll back, leaves it unverified. An email change waiting for
+/// confirmation (whoever registered the address may have asked for it) is
+/// cancelled outside the row, which confirming or undoing one takes after
+/// the change's own: before, once the account has been checked again, and
+/// after, for one asked for in between.
+async fn claim_address<P>(
     users: &P,
     user: P::User,
+    pending: &Pending,
     config: &KeyringConfig,
 ) -> laravel::Result<Option<P::User>>
 where
@@ -669,27 +687,40 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let actions = crate::actions::of::<P::User>().await?;
-    let Some(emails) = actions.emails().filter(|emails| !emails.verified(&user)) else {
-        return Ok(Some(user));
-    };
+    let emails = actions.emails();
     let account = Account::of(&user, config)?;
+    let sent_to = |fresh: &P::User| {
+        bool::from(
+            pending
+                .credentials
+                .as_bytes()
+                .ct_eq(attempts::credentials(fresh).as_bytes()),
+        )
+    };
 
-    if let Some(before) = users.find(&user.auth_id()).await?
+    if let Some(emails) = emails
+        && let Some(before) = users.find(&user.auth_id()).await?
         && !emails.verified(&before)
+        && sent_to(&before)
         && !crate::verification::has_sign_in_method(&before).await?
     {
         crate::email_changes::cancel_holding(&account, config).await?;
     }
 
-    let verified = crate::changes::holding(&account, || async {
+    let claimed = crate::changes::holding(&account, || async {
         let Some(fresh) = users.find(&user.auth_id()).await? else {
             return Ok(None);
         };
 
-        // Verified meanwhile: the user signing in is as it's stored.
-        if emails.verified(&fresh) {
-            return Ok(Some((fresh, false)));
+        if !sent_to(&fresh) {
+            return Ok(None);
         }
+
+        // Verified, or verified meanwhile: the user signing in is as it's
+        // stored.
+        let Some(emails) = emails.filter(|emails| !emails.verified(&fresh)) else {
+            return Ok(Some((fresh, false)));
+        };
 
         if crate::verification::has_sign_in_method(&fresh).await? {
             return Ok(None);
@@ -710,7 +741,7 @@ where
     })
     .await?;
 
-    let Some((user, marked)) = verified else {
+    let Some((user, marked)) = claimed else {
         return Ok(None);
     };
 
