@@ -14,6 +14,17 @@ That includes a token of Keyring's that stops being read as one, such as one mad
 
 Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on. To pass them, Keyring sets a bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, in every port, so code of yours that runs after the session middleware and reads `Sec-Fetch-Site` sees `same-origin` on a bearer request.
 
+### Linking a New Account in Rust and Go
+
+`sso::link_new_account()` and `LinkNewAccount` now also refuse a user who isn't new. That's a user with:
+
+- a session record or a device, ended or not;
+- a password stored on their row, even if the user you pass has none.
+
+If you only pass a user you just created, nothing changes. If you pass one you looked up, such as one found by email, stop: link it from the user's settings instead.
+
+In Rust, `link_new_account()` now reads the user again through your provider. It fails unless `KeyringServiceProvider` was added for the user type.
+
 ## From 0.6.0 to 0.6.1
 
 ### Passwordless Sign-In

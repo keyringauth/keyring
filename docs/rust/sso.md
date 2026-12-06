@@ -200,7 +200,17 @@ As in the PHP package, Keyring never creates an account for someone who signs in
 
 `sso::start()` and `sso::complete()` send users to a provider and take them back at routes of your own, as `Keyring::sso()->start()` and `complete()` do. Give the request a purpose other than `login`, `link` or `confirm` (those are refused), build the URL the provider sends users back to with `sso::redirect_uri()`, from `APP_URL` as Keyring's own callback is, never with `laravel::url::to()`, which goes by the request's host, and check the purpose when the identity comes back.
 
-`sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, stored under `sso::credential_id()` so Keyring's own button signs them in, and dispatches `AuthenticatorAdded`. The PHP example creates the row itself. It refuses a user who already has any sign-in method, a password included, and an account someone already linked. The emailed code every user signs in with while `email_codes` is `EmailCodes::as_sign_in()` doesn't count, since nobody adds it, so signing up works the same with email sign-in on, with passwords or without.
+`sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, and returns the link's ID. It stores the row under `sso::credential_id()`, so Keyring's own button signs them in. It dispatches `AuthenticatorAdded`, where the PHP example creates the row itself. Under the lock on the user, it refuses:
+
+- a user with a password, read from their stored row;
+- a user with any stored authenticator;
+- a user with a session record or a device, ended or not;
+- an account at the provider someone already linked.
+
+The emailed code every user has while `email_codes` is `EmailCodes::as_sign_in()` doesn't count. Nobody adds it, so signing up works the same with email sign-in on.
+
+> [!WARNING]
+> Pass only a user you just created, never one you looked up, such as one found by email. `link_new_account()` skips the password and the freeze that adding a sign-in method asks of an existing account. Your check that the address isn't taken is what protects existing accounts. The session and device check is only a backstop: Keyring prunes both in time, so a user who hasn't signed in for a while may have neither.
 
 `laravel_keyring::sign_in` signs people in from those routes, as `Keyring::attempt()` and `SignIn::as()` do. `sign_in::attempt(&auth, &session, &request, SignInWith::Sso { identity, remember })` signs in whoever linked the account, through Keyring's pipeline. `sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], remember)` signs in a new account with what creating it proved. The PHP example translates like this:
 
@@ -265,7 +275,18 @@ async fn signed_up_with_google(auth: Auth<User>, session: Session, request: Requ
 
     // Your own: a user with this address, verified, and no password.
     let user = create_user_without_password(&identity, &email).await?;
-    let link = sso::link_new_account(&user, &identity).await?;
+
+    // A refused link takes the new user with it, so nobody is left with an
+    // account they can't sign in to.
+    let link = match sso::link_new_account(&user, &identity).await {
+        Ok(link) => link,
+        Err(error) => {
+            delete_user(&user).await?;
+            laravel_keyring::user_deleted(&user).await?;
+
+            return Err(error);
+        }
+    };
 
     // The account didn't exist until this request, so this sign in counts
     // as fresh: long enough to choose a password or add a passkey.
@@ -288,7 +309,7 @@ fn to_login(request: &Request, answer: laravel::Result<Response>) -> laravel::Re
 }
 ```
 
-The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold here too. `address_taken()` and `create_user_without_password()` are yours: check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction; here, delete the user you just created if `link_new_account()` fails, so nobody is left with an account they can't sign in to.
+The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold here too. `address_taken()`, `create_user_without_password()` and `delete_user()` are yours. Check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction. Here, delete the user if `link_new_account()` fails, then call `laravel_keyring::user_deleted()`. That clears a link saved before a listener failed.
 
 Only a new account goes through `as_user()`, which asks neither the policy nor risk, so never call it for an existing one. It takes `Verified::password()` or `Verified::authenticator(id)`, one of the user's own sign-in methods. Put the routes behind Laravel for Rust's `RedirectIfAuthenticated`, as the PHP example puts them behind `guest`: `attempt()` sends a browser someone is signed in on `home`, and `as_user()` refuses one that's impersonating someone with a `403`.
 
