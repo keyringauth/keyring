@@ -31,6 +31,11 @@ use Symfony\Component\HttpFoundation\Response;
  * for the session cookie. The answer carries no session cookies, and a new
  * token whenever the session it leaves has a new ID: the first request, a
  * sign in, a rotation, a sign-out.
+ *
+ * An Authorization header that holds no token of the app's, such as a
+ * Sanctum token or a gateway's JWT, leaves the request alone: its cookies,
+ * the CSRF check and its answer are a cookie request's, unless it also asks
+ * for a token with "Keyring-Session: bearer".
  */
 class BearerTokens
 {
@@ -64,13 +69,14 @@ class BearerTokens
     public const string UNSTARTED = "Keyring's bearer session tokens are on, but the app starts sessions with a StartSession that doesn't read them, so a request that sends or asks for a token gets a cookie session and no token. Bind a subclass of Keyring\\Http\\Middleware\\StartSession, or use Keyring\\Concerns\\SkipsReplacedSessions in yours. See \"Bearer Tokens\" in Keyring's headless frontends docs.";
 
     /**
-     * Whether the request came with a token or asked for one, with the
-     * feature on.
+     * Whether the request came with one of the app's tokens or asked for
+     * one, with the feature on. Another Authorization header, one the app
+     * didn't give out, isn't a bearer request's on its own.
      */
     public function wanted(Request $request): bool
     {
         return Features::enabled(Features::bearerTokens())
-            && ($this->token($request) !== null || strtolower((string) $request->headers->get(self::ASK)) === 'bearer');
+            && (strtolower((string) $request->headers->get(self::ASK)) === 'bearer' || $this->named($request) !== null);
     }
 
     /**
@@ -87,8 +93,9 @@ class BearerTokens
      * another session: the session's, its XSRF token and "remember me",
      * every session guard's, not only Keyring's (cookies()). The
      * device cookie stays, so a client that keeps cookies keeps device
-     * trust. A token that isn't one of the app's leaves no session ID, and
-     * Laravel starts a new session, as for a browser with no cookie.
+     * trust. A request that asked for a token and sent one that isn't the
+     * app's has no session ID left, and Laravel starts a new session, as
+     * for a browser with no cookie.
      */
     public function open(Request $request, Session $session): void
     {
@@ -103,8 +110,7 @@ class BearerTokens
             $request->cookies->remove(Str::after(Str::after($name, '__Host-'), '__Secure-'));
         }
 
-        $token = $this->token($request);
-        $id = $token === null ? null : $this->sessionId($token);
+        $id = $this->named($request);
 
         if ($id !== null) {
             $request->cookies->set($session->getName(), $id);
@@ -170,6 +176,17 @@ class BearerTokens
     protected function signedFor(string $mac, #[\SensitiveParameter] string $id): bool
     {
         return array_any(KeyedHash::candidates(KeyedHash::BEARER_TOKENS, $id), fn (string $candidate) => hash_equals($candidate, $mac));
+    }
+
+    /**
+     * The session ID the request's token names, or null for a request with
+     * no token of the app's.
+     */
+    protected function named(Request $request): ?string
+    {
+        $token = $this->token($request);
+
+        return $token === null ? null : $this->sessionId($token);
     }
 
     /**

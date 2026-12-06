@@ -50,6 +50,52 @@ function bearer(?string $token = null, array $cookies = []): mixed
 }
 
 /**
+ * Have the web group check CSRF as it does outside the tests, and with
+ * origin-only checks if asked.
+ */
+function checkForgery(bool $originOnly = false): void
+{
+    app()->bind(PreventRequestForgery::class, fn ($app) => new class($app, $app['encrypter']) extends PreventRequestForgery
+    {
+        protected function runningUnitTests()
+        {
+            return false;
+        }
+    });
+
+    PreventRequestForgery::useOriginOnly($originOnly);
+}
+
+/**
+ * The session cookie of a browser that signed in as this user.
+ */
+function cookieSignIn(string $email = 'taylor@example.com'): string
+{
+    test()->flushSession();
+    test()->flushHeaders();
+
+    $cookie = browser()->withHeader('Sec-Fetch-Site', 'same-origin')
+        ->postJson('/login', ['email' => $email, 'password' => 'password'])->assertOk()
+        ->getCookie(config('session.cookie'))->getValue();
+
+    test()->flushSession();
+    test()->flushHeaders();
+
+    return $cookie;
+}
+
+// Authorization headers that hold no token of the app's: another
+// package's, a gateway's, or one made to look like the app's.
+dataset('foreign tokens', [
+    'garbage' => 'not-a-token',
+    'a Sanctum token' => '1|'.str_repeat('a', 40),
+    'a JWT' => 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl',
+    'something else the app encrypted' => fn () => encrypt(Str::random(40)),
+    'a session ID the app encrypted without the keyed hash' => fn () => Crypt::encryptString('keyring-bearer|'.Str::random(40)),
+    'a session ID with a forged hash' => fn () => Crypt::encryptString(str_repeat('0', 64).'|'.Str::random(40)),
+]);
+
+/**
  * The token a response gave the client.
  */
 function tokenFrom(TestResponse $response): string
@@ -132,16 +178,96 @@ it('prefers the token to a session cookie sent alongside', function () {
 
     bearer($token, [config('session.cookie') => $cookie])->getJson('/home')->assertOk()->assertJson(['user' => $this->user->id]);
     bearer(null, [config('session.cookie') => $cookie])->getJson('/home')->assertUnauthorized();
+
+    // Asking for a token, with one that isn't the app's: a new session of
+    // its own, never the cookie's.
+    $response = bearer('1|'.str_repeat('a', 40), [config('session.cookie') => $cookie])->getJson('/home')->assertUnauthorized();
+
+    expect(tokenFrom($response))->toBeString()
+        ->and($response->getCookie(config('session.cookie')))->toBeNull();
 });
 
+it('leaves a request whose Authorization header holds no token of the app\'s as a cookie request', function (string $token) {
+    $cookie = cookieSignIn();
+
+    $response = browser([config('session.cookie') => $cookie])->withHeader('Authorization', 'Bearer '.$token)
+        ->getJson('/home')
+        ->assertOk()
+        ->assertJson(['user' => $this->user->id])
+        ->assertHeaderMissing(BearerTokens::HEADER);
+
+    expect($response->getCookie(config('session.cookie'))?->getValue())->toBe($cookie)
+        ->and($response->getCookie('XSRF-TOKEN'))->not->toBeNull();
+})->with('foreign tokens');
+
+it('checks the CSRF token of a request whose Authorization header holds no token of the app\'s', function (string $token) {
+    $cookie = cookieSignIn();
+    checkForgery();
+
+    browser([config('session.cookie') => $cookie])->withHeader('Authorization', 'Bearer '.$token)
+        ->postJson('/notes')
+        ->assertStatus(419);
+})->with('foreign tokens');
+
+it('signs out a token whose session ended, whatever cookie comes with it', function () {
+    $token = bearerSignIn();
+    User::create(['name' => 'Other', 'email' => 'other@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+    $cookie = cookieSignIn('other@example.com');
+
+    app(Sessions::class)->signOutEverywhere($this->user);
+
+    // Not asking for a token: only the ended one, and the other's cookie.
+    $response = browser([config('session.cookie') => $cookie])->withHeader('Authorization', 'Bearer '.$token)
+        ->getJson('/user/sessions')
+        ->assertUnauthorized()
+        ->assertJsonPath('status', 'signed-out');
+
+    expect(tokenFrom($response))->not->toBe($token)
+        ->and($response->getCookie(config('session.cookie')))->toBeNull();
+
+    // The other's cookie session carries on.
+    test()->flushSession();
+    test()->flushHeaders();
+    browser([config('session.cookie') => $cookie])->getJson('/home')->assertOk()->assertJson(['user' => User::query()->where('email', 'other@example.com')->value('id')]);
+});
+
+it('lets bearer requests through origin-only CSRF checks', function () {
+    checkForgery(originOnly: true);
+
+    // Asking for a token, then signing in with it, then with the token.
+    $token = bearerSignIn();
+
+    bearer($token)->postJson('/notes')->assertOk();
+    bearer($token)->withHeader('Sec-Fetch-Site', 'cross-site')->postJson('/notes')->assertOk();
+    bearer()->postJson('/notes')->assertOk();
+});
+
+it('still refuses cookie requests under origin-only CSRF checks', function () {
+    $cookie = cookieSignIn();
+    checkForgery(originOnly: true);
+
+    browser([config('session.cookie') => $cookie])->postJson('/notes')->assertForbidden();
+    $this->flushHeaders();
+    browser([config('session.cookie') => $cookie])->withHeader('Sec-Fetch-Site', 'cross-site')->postJson('/notes')->assertForbidden();
+    $this->flushHeaders();
+    browser([config('session.cookie') => $cookie])->withHeader('Sec-Fetch-Site', 'same-origin')->postJson('/notes')->assertOk();
+});
+
+it('refuses a forged or foreign bearer token sent with a session cookie under origin-only CSRF checks', function (string $token) {
+    $cookie = cookieSignIn();
+    checkForgery(originOnly: true);
+
+    browser([config('session.cookie') => $cookie])->withHeader('Authorization', 'Bearer '.$token)
+        ->postJson('/notes')
+        ->assertForbidden();
+    $this->flushHeaders();
+    browser([config('session.cookie') => $cookie])->withHeaders(['Authorization' => 'Bearer '.$token, 'Sec-Fetch-Site' => 'cross-site'])
+        ->postJson('/notes')
+        ->assertForbidden();
+})->with('foreign tokens');
+
 it('needs no CSRF token over bearer', function () {
-    app()->bind(PreventRequestForgery::class, fn ($app) => new class($app, $app['encrypter']) extends PreventRequestForgery
-    {
-        protected function runningUnitTests()
-        {
-            return false;
-        }
-    });
+    checkForgery();
 
     $token = tokenFrom(bearer()->getJson('/login'));
 
@@ -189,6 +315,20 @@ it('refuses the cookie session driver', function () {
 
     $this->withoutExceptionHandling()->withHeader('Keyring-Session', 'bearer')->getJson('/login');
 })->throws(LogicException::class, 'server');
+
+it('refuses the cookie session driver for a token of the app\'s', function () {
+    config(['session.driver' => 'cookie']);
+
+    $this->withoutExceptionHandling()->withToken(app(BearerTokens::class)->issue(Str::random(40)))->getJson('/login');
+})->throws(LogicException::class, 'server');
+
+it('leaves a foreign token on the cookie session driver to the cookies', function (string $token) {
+    config(['session.driver' => 'cookie']);
+
+    $response = $this->withToken($token)->getJson('/login')->assertOk()->assertHeaderMissing(BearerTokens::HEADER);
+
+    expect($response->getCookie(config('session.cookie')))->not->toBeNull();
+})->with('foreign tokens');
 
 it('leaves requests alone with the feature off', function () {
     withFeatures(array_values(array_diff(Features::all(), [Features::bearerTokens()])));

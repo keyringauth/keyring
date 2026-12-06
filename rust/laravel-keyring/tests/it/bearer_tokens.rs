@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use laravel::Application;
 use laravel::cache;
 use laravel::db;
+use laravel::http::middleware::PreventRequestForgery;
 use laravel::testing::{TestRequest, TestResponse, prelude::*};
 use laravel_keyring::AuthorizesImpersonation;
 use serde_json::Value;
@@ -149,6 +150,35 @@ fn keyed(key: &[u8], purpose: &str, value: &str) -> String {
 
 /// The application's key as it was before a rotation.
 const OLD_KEY: &str = "base64:YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=";
+
+/// The app with origin-only CSRF checks, `PreventRequestForgery::new().origin_only()`.
+fn origin_only() -> Application {
+    support::configure(|config| config.features.bearer_tokens = true)
+        .with_middleware(|middleware, _| {
+            middleware.replace(PreventRequestForgery::new().origin_only());
+        })
+        .create()
+}
+
+/// `Authorization` headers that hold no token of the app's: another
+/// package's, a gateway's, or one made to look like the app's.
+fn foreign_tokens() -> laravel::Result<Vec<String>> {
+    let id = "a".repeat(40);
+
+    Ok(vec![
+        "not-a-token".to_owned(),
+        format!("1|{id}"),
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl".to_owned(),
+        laravel::crypt::encrypt_string(&id)?,
+        laravel::crypt::encrypt_string(&format!("{}|{id}", "0".repeat(64)))?,
+    ])
+}
+
+/// The request with a foreign `Authorization` header and nothing else of a
+/// bearer client's.
+fn with_foreign(request: TestRequest, token: &str) -> TestRequest {
+    request.header("authorization", format!("Bearer {token}"))
+}
 
 fn rotated() -> Application {
     support::configure(|config| config.features.bearer_tokens = true)
@@ -313,12 +343,161 @@ async fn a_token_that_isnt_the_apps_starts_a_new_session(app: Application) -> la
             keyed(current.key(), "session-handles", &id)
         ))?,
     ] {
-        let answer = with_token(app.get("/user/sessions"), Some(&token)).await;
+        // Asking for a token: a new session, with one of its own.
+        let answer = with_token(app.get("/user/sessions"), Some(&token))
+            .header("keyring-session", "bearer")
+            .await;
 
         answer.assert_status(401);
         let fresh = issued(&answer).expect("a new session, with a token of its own");
         assert_ne!(session_of(&fresh), id);
+
+        // Not asking: a cookie request with no cookie, given no token.
+        let answer = with_token(app.get("/user/sessions"), Some(&token)).await;
+
+        answer.assert_status(401);
+        assert_eq!(issued(&answer), None);
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_foreign_authorization_header_leaves_the_request_to_its_cookies(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser");
+    browser.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+    let session = laravel::config().session.cookie.clone();
+
+    for token in foreign_tokens()? {
+        let answer = browser
+            .send(with_foreign(app.get("/user/sessions"), &token))
+            .await;
+
+        answer.assert_ok();
+        assert_eq!(issued(answer), None, "{token}");
+        assert!(cookies_set(answer).contains(&session), "{token}");
+
+        // The CSRF check is a cookie request's.
+        browser
+            .send(
+                with_foreign(app.post("/logout"), &token)
+                    .header("sec-fetch-site", "cross-site")
+                    .json(json!({})),
+            )
+            .await
+            .assert_status(419);
+        assert!(browser.signed_in().await, "{token}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_foreign_token_that_asks_for_one_gets_a_new_session_not_the_cookies(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser");
+    browser.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+
+    for token in foreign_tokens()? {
+        let answer = browser
+            .send(
+                with_foreign(app.get("/user/sessions"), &token).header("keyring-session", "bearer"),
+            )
+            .await;
+
+        answer.assert_status(401);
+        assert!(issued(answer).is_some(), "{token}");
+        assert!(
+            !cookies_set(answer).contains(&laravel::config().session.cookie),
+            "{token}"
+        );
+    }
+
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_ended_token_is_signed_out_whatever_cookie_comes_with_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    user(ADMIN).await?;
+    let mut client = Client::new(&app);
+    client.sign_in(TAYLOR).await.assert_ok();
+    let ended = client.token();
+    let mut elsewhere = Browser::new(&app, "Elsewhere");
+    elsewhere.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+    elsewhere.delete("/user/sessions").await.assert_ok();
+    let mut browser = Browser::new(&app, "Browser");
+    browser.sign_in(ADMIN, PASSWORD).await.assert_ok();
+
+    // Only the ended token, and someone else's signed-in cookie.
+    let answer = browser
+        .send(with_foreign(app.get("/user/sessions"), &ended))
+        .await;
+
+    answer
+        .assert_status(401)
+        .assert_json_path("status", "signed-out");
+    assert!(issued(answer).is_some());
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = origin_only)]
+async fn origin_only_csrf_checks_let_bearer_requests_through(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut client = Client::new(&app);
+
+    // From another site: asking for a token, then with it.
+    client.sign_in(TAYLOR).await.assert_ok();
+    client.get("/user/sessions").await.assert_ok();
+    client.post("/logout", json!({})).await.assert_successful();
+
+    Ok(())
+}
+
+#[laravel::test(app = origin_only)]
+async fn origin_only_csrf_checks_still_refuse_cookie_requests(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser");
+    browser.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+
+    browser
+        .send(
+            app.post("/logout")
+                .header("sec-fetch-site", "cross-site")
+                .json(json!({})),
+        )
+        .await
+        .assert_status(403);
+
+    // Nor with a forged or foreign token alongside the cookie.
+    for token in foreign_tokens()? {
+        browser
+            .send(
+                with_foreign(app.post("/logout"), &token)
+                    .header("sec-fetch-site", "cross-site")
+                    .json(json!({})),
+            )
+            .await
+            .assert_status(403);
+    }
+
+    assert!(browser.signed_in().await);
+    browser.post("/logout", json!({})).await.assert_successful();
 
     Ok(())
 }
@@ -486,6 +665,48 @@ async fn the_cookie_session_driver_refuses_bearer_requests(
         .header("accept", "application/json")
         .await
         .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn the_cookie_session_driver_refuses_a_token_of_the_apps(
+    app: Application,
+) -> laravel::Result<()> {
+    let config = laravel::config();
+    let current = laravel::crypt::Encrypter::new(
+        config.app.key.as_deref().expect("the app's key"),
+        config.app.cipher,
+    )?;
+    let id = "a".repeat(40);
+    let token = current.encrypt_string(&format!(
+        "{}|{id}",
+        keyed(current.key(), "bearer-tokens", &id)
+    ))?;
+
+    let answer = with_token(app.get("/login"), Some(&token)).await;
+
+    answer.assert_status(500);
+    let error = answer.error().expect("the error is rendered").to_string();
+    assert!(error.contains("keeps sessions on the server"), "{error}");
+
+    Ok(())
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn the_cookie_session_driver_leaves_a_foreign_token_to_the_cookies(
+    app: Application,
+) -> laravel::Result<()> {
+    for token in foreign_tokens()? {
+        let answer = with_token(app.get("/login"), Some(&token)).await;
+
+        answer.assert_ok();
+        assert_eq!(issued(&answer), None, "{token}");
+        assert!(
+            cookies_set(&answer).contains(&laravel::config().session.cookie),
+            "{token}"
+        );
+    }
 
     Ok(())
 }
