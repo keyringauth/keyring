@@ -1655,18 +1655,34 @@ async fn claimed_just_now(
 }
 
 /// Whether the request signs the browser out: Keyring's `POST /logout`, or
-/// a request to a path `impersonation.sign_out_routes` lists, a trailing `*`
-/// matching the rest, with any method but `GET`, `HEAD` or `OPTIONS`, so a
-/// page at a listed path goes back. The PHP package matches a route's name,
-/// on the methods that route answers, which a path can't tell apart.
+/// a request that matched one of the application's routes, at a path
+/// `impersonation.sign_out_routes` lists (a trailing `*` matching the rest),
+/// with any method but `GET`, `HEAD` or `OPTIONS`, as the PHP package's
+/// `signsOut()`: a page load never signs out, nor a link from another site.
 fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
     use laravel::http::Method;
 
-    let path = request.path();
-    let own = !matches!(
+    let Some(route) = request.current_route() else {
+        return false;
+    };
+    if request.method() == Method::POST
+        && crate::urls::is_route(
+            route.uri(),
+            route.handler(),
+            &crate::urls::path_in(&config.prefix, "/logout"),
+        )
+    {
+        return true;
+    }
+    if matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
-    ) && config
+    ) {
+        return false;
+    }
+
+    let path = request.path();
+    config
         .impersonation
         .sign_out_routes
         .iter()
@@ -1674,15 +1690,6 @@ fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
         .any(|route| match route.strip_suffix('*') {
             Some(prefix) => path.starts_with(prefix),
             None => path == route,
-        });
-
-    own || request.method() == Method::POST
-        && request.current_route().is_some_and(|route| {
-            crate::urls::is_route(
-                route.uri(),
-                route.handler(),
-                &crate::urls::path_in(&config.prefix, "/logout"),
-            )
         })
 }
 

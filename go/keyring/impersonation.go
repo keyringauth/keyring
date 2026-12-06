@@ -992,7 +992,7 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	}
 	// A sign out signs the browser out, whatever ended the impersonation on
 	// its way: it never goes back.
-	signingOut := r.RouteIs(append([]string{"logout"}, k.config.Impersonation.SignOutRoutes...)...)
+	signingOut := k.signsOut(r)
 	if back != nil && signingOut {
 		back, reason = nil, endedSignedOut
 	}
@@ -1670,4 +1670,20 @@ func (k *Keyring[U]) Impersonate(r *web.Request, user *U) (*web.Response, error)
 	}
 
 	return nil, startErr
+}
+
+// signsOut is whether the request signs the browser out: Keyring's POST
+// /logout, or a route of the application's own in
+// Impersonation.SignOutRoutes, on any method but GET, HEAD or OPTIONS, so a
+// page load never signs out, nor a link from another site.
+func (k *Keyring[U]) signsOut(r *web.Request) bool {
+	if r.RouteIs("logout") {
+		return true
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+
+	return len(k.config.Impersonation.SignOutRoutes) > 0 && r.RouteIs(k.config.Impersonation.SignOutRoutes...)
 }

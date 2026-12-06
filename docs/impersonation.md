@@ -229,7 +229,7 @@ Keyring's `logout` route always signs out, even when the impersonation is over b
 
 That has to be the route, not a call in its controller: the session middleware ends an impersonation that's over before the controller runs.
 
-A name matches on the methods its route answers, so `Route::post('/account/sign-out')` signs out on `POST` alone, and a `GET` page at the same path, named differently, goes back as any other request does. A pattern like `account.*` covers every route it matches, pages included: each of them that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
+A listed route signs out on any method but `GET`, `HEAD` and `OPTIONS`, so a page load, or a link from another site, never signs out. A pattern like `account.*` covers every route it matches: each `POST`, `PUT`, `PATCH` or `DELETE` to one of them that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
 
 ## What's Refused While Impersonating
 

@@ -110,14 +110,13 @@ func impersonatingApp(t testing.TB, k *keyring.Keyring[user], options ...laravel
 
 			return web.NoContent()
 		}).Name("own.sign-out")
-		route.Match([]string{"POST", "DELETE"}, "/own/sign-out-by-method", func(r *web.Request) *web.Response {
+		route.Match([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}, "/own/sign-out-by-method", func(r *web.Request) *web.Response {
 			if err := auth.Logout(r); err != nil {
 				return web.Fail(err)
 			}
 
 			return web.NoContent()
 		}).Name("own.sign-out-by-method")
-		route.Get("/own/sign-out-by-method", noContent).Name("own.sign-out-by-method.confirm")
 		route.Post("/own/impersonate/{user}", ownImpersonation)
 		route.Post("/own/impersonate-unregistered/{user}", func(r *web.Request) *web.Response {
 			r.Session().Forget("keyring.session")

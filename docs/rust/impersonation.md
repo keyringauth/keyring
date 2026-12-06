@@ -164,7 +164,7 @@ config.section_mut::<KeyringConfig>().impersonation.sign_out_routes = vec!["/acc
 
 That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
 
-A listed path matches every method but `GET`, `HEAD` and `OPTIONS`, so a page at the same path goes back as any other request does. The PHP package matches a name on the methods its route answers instead, which a path can't tell apart. A path ending in `*` covers everything under it: each `POST`, `PUT`, `PATCH` or `DELETE` there that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
+As in the PHP package, a listed path signs out on any method but `GET`, `HEAD` and `OPTIONS`, so a page load, or a link from another site, never signs out, and only when one of your routes answers the request. A path ending in `*` covers everything under it: each `POST`, `PUT`, `PATCH` or `DELETE` to a route there that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
 
 ## What's Refused While Impersonating
 

@@ -4,7 +4,7 @@
 
 ### Impersonation
 
-- The Rust crate's `impersonation.sign_out_routes` matches a listed path on every method but `GET`, `HEAD` and `OPTIONS`. It matched any method before, so a page load under a listed path, `/account/*` say, that found the impersonation over signed the browser out rather than going back to the impersonator. Only the Rust crate changes: the PHP package's `impersonation.sign_out_routes` and the Go module's `Impersonation.SignOutRoutes` list route names, which match on the methods each route answers, and a path can't tell routes on different methods apart. The guides now say which methods each port matches, and that a broad pattern signs out every request it matches that finds the impersonation over. See [Signing Out While Impersonating](docs/rust/impersonation.md#signing-out-while-impersonating).
+- A route of your own in `impersonation.sign_out_routes` now signs out only on a request that isn't `GET`, `HEAD` or `OPTIONS`. It matched any method the route answered before, so a broad pattern like `account.*` let a page load, or a link from another site, that found the impersonation over sign the browser out rather than go back to the impersonator. Keyring's own `logout` route stays `POST` only. The Rust crate (`impersonation.sign_out_routes`, by path) and the Go module (`Impersonation.SignOutRoutes`, by name) do the same, and the Rust crate now counts a listed path only when one of the application's routes answers the request, as a name needs a route in the PHP package and the Go module. See [Signing Out While Impersonating](docs/impersonation.md#signing-out-while-impersonating) and [the upgrade guide](UPGRADE.md#sign-out-routes-on-get).
 
 ## v0.6.0 - 2026-12-06
 

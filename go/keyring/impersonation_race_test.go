@@ -1,6 +1,9 @@
 package keyring_test
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,11 +172,13 @@ func TestASignOutThatLostTheEndSignsOutTheSessionAnotherRequestWentBackTo(t *tes
 	}
 }
 
-// A listed name signs out on the methods its route answers, as the PHP
-// package's routeIs() does: another route at the same path, a GET page
-// say, goes back.
-func TestASignOutRouteSignsOutOnTheMethodsItsRouteAnswers(t *testing.T) {
-	for method, signsOut := range map[string]bool{"POST": true, "DELETE": true, "GET": false} {
+// A listed route signs out on any method but GET, HEAD and OPTIONS, as the
+// PHP package's does: a page load, or a link from another site, goes back.
+func TestASignOutRouteSignsOutOnAnyMethodButGetHeadAndOptions(t *testing.T) {
+	for method, signsOut := range map[string]bool{
+		"POST": true, "PUT": true, "PATCH": true, "DELETE": true,
+		"GET": false, "HEAD": false, "OPTIONS": false,
+	} {
 		t.Run(method, func(t *testing.T) {
 			client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 				cfg.Impersonation.SignOutRoutes = []string{"own.sign-out-by-method"}
@@ -181,21 +186,16 @@ func TestASignOutRouteSignsOutOnTheMethodsItsRouteAnswers(t *testing.T) {
 			b, _ := started(t, client, false)
 			client.Travel(61 * time.Minute)
 
-			var res *webtest.Response
-			switch method {
-			case "POST":
-				res = b.PostJSON("/own/sign-out-by-method", map[string]any{})
-			case "DELETE":
-				res = b.DeleteJSON("/own/sign-out-by-method")
-			default:
-				res = b.GetJSON("/own/sign-out-by-method")
-			}
+			req := httptest.NewRequest(method, "/own/sign-out-by-method", strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json")
+			res := b.Do(req)
 
+			want := http.StatusConflict
 			if signsOut {
-				assertSignedOut(t, res)
-			} else {
-				assertBack(t, res)
+				want = http.StatusUnauthorized
 			}
+			res.AssertStatus(want)
 			if signedIn(t, b) == signsOut {
 				t.Errorf("signed in afterwards: %v", !signsOut)
 			}
