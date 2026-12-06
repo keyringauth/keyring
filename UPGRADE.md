@@ -6,6 +6,22 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
+### A New Impersonation Refusal
+
+`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it, as does one over the Rust crate's `ImpersonationRefusal`. Nothing else changes unless you turn on `Features::bearerTokens()`, though `Features::all()` now includes it.
+
+## From 0.5 to 0.6
+
+### One Version for Every Package
+
+From 0.6.0, the PHP package, `@keyringjs/keyring`, the `laravel-keyring` crate and the `keyringauth.com/go` module share one version number and are released together. The ports jump to it, so change the version you depend on:
+
+- Rust: `laravel-keyring = { version = "0.6", features = [...] }` in `Cargo.toml`. `"0.2"` doesn't take 0.6.0.
+- JavaScript: `"@keyringjs/keyring": "^0.6.0"` in `package.json`, or `0.6.0` if you pin it exactly. `^0.2.0` doesn't take 0.6.0.
+- Go: `go get keyringauth.com/go@v0.6.0`.
+
+Composer's `^0.5` doesn't take 0.6.0 either, as with any minor release before 1.0, so require `keyring/keyring:^0.6`. See [Versions and Releases](README.md#versions-and-releases).
+
 ### A Reason in Refusals
 
 Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, or a wrong current password to change the password, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).
@@ -16,10 +32,6 @@ Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, 
 These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationException`, and the route limiters' as `Keyring\Exceptions\Throttled`, a `ThrottleRequestsException`. Each answers a request your exception handler would answer with JSON itself, through its own `render()` method, which Laravel calls before the `render()` callbacks in `bootstrap/app.php`. So a callback of yours for `ValidationException`, `ThrottleRequestsException`, `HttpException` or every `Throwable` no longer sees them for those requests. Callbacks given to `$exceptions->respond()` still see their responses, and a page visit is answered as before. To change what a sign in's refusal answers, swap [`FailedResponse` or `LockoutResponse`](docs/sign-in-flow.md#responses). For the rest, change the response in `$exceptions->respond()`, or define Keyring's limiters again with a response of your own.
 
 A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
-
-### A New Impersonation Refusal
-
-`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it, as does one over the Rust crate's `ImpersonationRefusal`. Nothing else changes unless you turn on `Features::bearerTokens()`, though `Features::all()` now includes it.
 
 ### A Greeting on the Rust Crate's Emails
 

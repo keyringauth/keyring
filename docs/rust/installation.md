@@ -14,7 +14,7 @@
 
 This page covers adding the `laravel-keyring` crate to a Laravel for Rust application. The [Quick Start](quick-start.md) has the short version, which starts from the starter kit.
 
-The crate is version 0.2.1 and early. It's on crates.io, and its API will change before 1.0.
+The crate is version 0.6.0 and early. It's on crates.io, and its API will change before 1.0.
 
 ## Requirements
 
@@ -34,7 +34,7 @@ Depend on the crate from crates.io, along with `laravel-rust` and a database dri
 ```toml
 [dependencies]
 laravel-rust = "=0.2.0"
-laravel-keyring = { version = "0.2", features = ["inertia", "postgres"] }
+laravel-keyring = { version = "0.6", features = ["inertia", "postgres"] }
 ```
 
 Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`. Leave out `"inertia"` if your pages aren't Inertia components.
