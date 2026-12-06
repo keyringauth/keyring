@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
 	"go.laravel.com/cookie"
 	"go.laravel.com/crypt"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/session"
 	"go.laravel.com/web"
@@ -172,14 +175,151 @@ func TestBearerTokenThatIsntOneStartsAFreshSession(t *testing.T) {
 		"another encrypter's":                    mustIssue(t, another, id),
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := &bearerClient{t: t, client: browser(client, "App"), token: token}
+			// Asking for a token: a new session, with one of its own.
+			b := &bearerClient{t: t, client: browser(client, "App").WithHeader("Keyring-Session", "bearer"), token: token}
 			res := b.get("/user/sessions").AssertStatus(401)
 			if b.token == token {
 				t.Error("a token that isn't one wasn't replaced")
 			}
 			assertNoSessionCookies(t, client, res)
+
+			// Not asking: a cookie request with no cookie, given no token.
+			res = browser(client, "App").WithToken(token).GetJSON("/user/sessions").AssertStatus(401)
+			if res.Header.Get("Keyring-Session-Token") != "" {
+				t.Error("a request with a token that isn't one, not asking for one, was given a token")
+			}
 		})
 	}
+}
+
+// foreignTokens are Authorization headers that hold no token of the
+// application's: another package's, a gateway's, or one made to look like
+// the application's.
+func foreignTokens(t testing.TB, client *laraveltest.Client) map[string]string {
+	t.Helper()
+
+	encrypter := encrypterOf(t, client)
+	id := session.NewID()
+
+	return map[string]string{
+		"garbage":                         "not-a-token",
+		"a Sanctum token":                 "1|" + strings.Repeat("a", 40),
+		"a JWT":                           "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+		"something else the app encrypts": encrypter.EncryptString(id),
+		"a session ID with a forged mac":  encrypter.EncryptString(strings.Repeat("0", 64) + "|" + id),
+	}
+}
+
+// withOriginOnly checks CSRF with ValidateCSRFToken{OriginOnly: true}.
+var withOriginOnly = laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+	before := options.Middleware
+	options.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
+		if before != nil {
+			before(m, cfg)
+		}
+		m.Web.Replace(middleware.ValidateCSRFToken{OriginOnly: true})
+	}
+})
+
+func TestForeignAuthorizationHeaderLeavesTheRequestToItsCookies(t *testing.T) {
+	client := newApp(t, bearing())
+	createUser(t, client, "taylor@example.test")
+	cookies := browser(client, "Browser")
+	signIn(cookies, "taylor@example.test", password).AssertOK()
+
+	for name, token := range foreignTokens(t, client) {
+		t.Run(name, func(t *testing.T) {
+			res := cookies.WithToken(token).GetJSON("/user/sessions").AssertOK()
+			if res.Header.Get("Keyring-Session-Token") != "" {
+				t.Error("a cookie request was given a token")
+			}
+			if res.Cookie(sessionCookie(client)) == nil {
+				t.Error("the answer set no session cookie")
+			}
+
+			// The CSRF check is a cookie request's.
+			cookies.WithToken(token).WithHeader("Sec-Fetch-Site", "cross-site").PostJSON("/logout", map[string]any{}).AssertStatus(419)
+			if !signedIn(t, cookies) {
+				t.Error("the cookie's session was signed out")
+			}
+		})
+	}
+}
+
+func TestForeignTokenThatAsksForOneGetsANewSessionNotTheCookies(t *testing.T) {
+	client := newApp(t, bearing())
+	createUser(t, client, "taylor@example.test")
+	cookies := browser(client, "Browser")
+	signIn(cookies, "taylor@example.test", password).AssertOK()
+
+	for name, token := range foreignTokens(t, client) {
+		t.Run(name, func(t *testing.T) {
+			res := cookies.WithToken(token).WithHeader("Keyring-Session", "bearer").GetJSON("/user/sessions").AssertStatus(401)
+			if res.Header.Get("Keyring-Session-Token") == "" {
+				t.Error("a request that asked for a token was given none")
+			}
+			assertNoSessionCookies(t, client, res)
+		})
+	}
+	if !signedIn(t, cookies) {
+		t.Error("the cookie's session was signed out")
+	}
+}
+
+func TestEndedBearerTokenIsSignedOutWhateverCookieComesWithIt(t *testing.T) {
+	client := newApp(t, bearing())
+	createUser(t, client, "taylor@example.test")
+	createUser(t, client, "other@example.test")
+	b := newBearer(t, client, "App")
+	b.signIn("taylor@example.test", false).AssertOK()
+	elsewhere := browser(client, "Elsewhere")
+	signIn(elsewhere, "taylor@example.test", password).AssertOK()
+	elsewhere.DeleteJSON("/user/sessions").AssertOK()
+	other := browser(client, "Browser")
+	signIn(other, "other@example.test", password).AssertOK()
+
+	// Only the ended token, and someone else's signed-in cookie.
+	res := other.WithToken(b.token).GetJSON("/user/sessions").AssertStatus(401).AssertJSONPath("status", "signed-out")
+	if res.Header.Get("Keyring-Session-Token") == "" {
+		t.Error("the signed-out client was given no token")
+	}
+	assertNoSessionCookies(t, client, res)
+	if !signedIn(t, other) {
+		t.Error("the cookie's session was signed out")
+	}
+}
+
+func TestOriginOnlyCSRFLetsBearerRequestsThrough(t *testing.T) {
+	client := newApp(t, bearing(), withOriginOnly)
+	createUser(t, client, "taylor@example.test")
+
+	// From another site: asking for a token, then with it.
+	b := newBearer(t, client, "App")
+	b.client = b.client.WithHeader("Sec-Fetch-Site", "cross-site")
+	b.signIn("taylor@example.test", false).AssertOK()
+	b.get("/user/sessions").AssertOK()
+	b.post("/logout", map[string]any{}).AssertSuccessful()
+}
+
+func TestOriginOnlyCSRFStillRefusesCookieRequests(t *testing.T) {
+	client := newApp(t, bearing(), withOriginOnly)
+	createUser(t, client, "taylor@example.test")
+	cookies := browser(client, "Browser")
+	signIn(cookies, "taylor@example.test", password).AssertOK()
+
+	cookies.WithHeader("Sec-Fetch-Site", "cross-site").PostJSON("/logout", map[string]any{}).AssertStatus(403)
+
+	// Nor with a forged or foreign token alongside the cookie.
+	for name, token := range foreignTokens(t, client) {
+		t.Run(name, func(t *testing.T) {
+			cookies.WithToken(token).WithHeader("Sec-Fetch-Site", "cross-site").PostJSON("/logout", map[string]any{}).AssertStatus(403)
+		})
+	}
+
+	if !signedIn(t, cookies) {
+		t.Error("the cookie's session was signed out")
+	}
+	cookies.PostJSON("/logout", map[string]any{}).AssertSuccessful()
 }
 
 // keyedHashOf is the module's keyed hash: HMAC-SHA256 in hex, keyed with

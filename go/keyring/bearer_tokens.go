@@ -34,7 +34,12 @@ import (
 // StartSession, the session lock and the replaced IDs all read. The answer
 // carries no session cookies, and a new token whenever the session it
 // leaves has a new ID. bearerCSRF, just inside StartSession, passes
-// ValidateCSRFToken, as the PHP package sets X-CSRF-TOKEN.
+// ValidateCSRFToken, with OriginOnly too, as the PHP package does.
+//
+// An Authorization header that holds no token of the application's, such
+// as a gateway's JWT, leaves the request alone: its cookies, the CSRF check
+// and its answer are a cookie request's, unless it also asks for a token
+// with "Keyring-Session: bearer".
 
 const (
 	// bearerAsk is the request header a client without a token yet sends,
@@ -54,11 +59,13 @@ var bearerToken = regexp.MustCompile(`(?i)^Bearer +(\S+)\s*$`)
 // are kept in their cookie.
 var errBearerCookieDriver = errors.New("keyring: bearer session tokens need a session driver that keeps sessions on the server: the cookie driver keeps them in the cookie a bearer client doesn't send. Set SESSION_DRIVER to database, redis or another server-side store")
 
-// bearerKey marks a request that came with a token or asked for one.
+// bearerKey marks a request that came with one of the application's
+// tokens or asked for one.
 type bearerKey struct{}
 
-// carriesBearer reports whether the request came with a bearer token or
-// asked for one, as the PHP package's BearerTokens::carries().
+// carriesBearer reports whether the request came with one of the
+// application's bearer tokens or asked for one, as the PHP package's
+// BearerTokens::carries().
 func carriesBearer(ctx context.Context) bool {
 	carries, _ := ctx.Value(bearerKey{}).(bool)
 
@@ -75,10 +82,10 @@ func bearerTokenOf(r *web.Request) string {
 	return ""
 }
 
-// wantsBearer reports whether the request came with a token or asked for
-// one.
-func wantsBearer(r *web.Request, token string) bool {
-	return token != "" || strings.EqualFold(r.Header.Get(bearerAsk), "bearer")
+// asksForBearer reports whether the request asked for a token, with
+// "Keyring-Session: bearer".
+func asksForBearer(r *web.Request) bool {
+	return strings.EqualFold(r.Header.Get(bearerAsk), "bearer")
 }
 
 // issueBearer is the token for a session ID: "<mac>|<id>", encrypted,
@@ -120,9 +127,12 @@ func sessionIDOfToken(encrypter *crypt.Encrypter, token string) string {
 // for the session cookie, and takes away the request's own cookies that
 // would put it in another session: the session's, its XSRF-TOKEN and both
 // "remember me" cookies. The device cookie stays, so a client that keeps
-// cookies keeps device trust. A token that isn't one of the application's
-// leaves no session ID, and StartSession starts a new session, as for a
-// browser with no cookie.
+// cookies keeps device trust. Only a token of the application's, or asking
+// for one, makes a bearer request: another Authorization header, a
+// gateway's or another package's, leaves the request to its cookies. A
+// request that asked and sent a token that isn't the application's has no
+// session ID left, and StartSession starts a new session, as for a browser
+// with no cookie.
 //
 // On the way out it takes the same cookies off the answer, queued ones
 // too, and gives the client a new token when the session the answer leaves
@@ -138,15 +148,23 @@ type bearerSessions struct {
 
 func (b bearerSessions) Handle(r *web.Request, next web.Next) *web.Response {
 	token := bearerTokenOf(r)
-	if !wantsBearer(r, token) {
+	asked := asksForBearer(r)
+	if token == "" && !asked {
 		return next(r)
-	}
-	if b.cookieSessions {
-		return web.Fail(errBearerCookieDriver)
 	}
 	encrypter, err := crypt.From(r)
 	if err != nil {
 		return web.Fail(err)
+	}
+	sent := ""
+	if token != "" {
+		sent = sessionIDOfToken(encrypter, token)
+	}
+	if sent == "" && !asked {
+		return next(r)
+	}
+	if b.cookieSessions {
+		return web.Fail(errBearerCookieDriver)
 	}
 
 	name := config.From(r).Session.Cookie
@@ -154,10 +172,6 @@ func (b bearerSessions) Handle(r *web.Request, next web.Next) *web.Response {
 	kept := slices.DeleteFunc(slices.Clone(r.Cookies()), func(c *http.Cookie) bool {
 		return slices.Contains(cookies, c.Name)
 	})
-	sent := ""
-	if token != "" {
-		sent = sessionIDOfToken(encrypter, token)
-	}
 	// First, as a request reads the first cookie with a name, though every
 	// other with its name is gone by now. Names are compared as net/http
 	// and the request read them: not percent-decoded.
@@ -209,16 +223,22 @@ func savedSessionID(res *web.Response, name string) string {
 }
 
 // bearerCSRF passes ValidateCSRFToken for a bearer request, as the PHP
-// package sets X-CSRF-TOKEN to the session's token once the session has
-// started: the request proved the session with its token, and a browser
-// can't add Authorization or Keyring-Session to another site's request
-// without asking first (CORS). It runs just inside StartSession, after the
-// replaced IDs, which may give the session a new token.
+// package does once the session has started: the request proved the
+// session with its token, carries none of the cookies a forged request
+// would ride on, and a browser can't add Authorization or Keyring-Session
+// to another site's request without asking first (CORS). X-CSRF-TOKEN gets
+// the session's token, for the token check, and Sec-Fetch-Site
+// "same-origin", for OriginOnly, which a client on another site or an app
+// never sends. It runs just inside StartSession, after the replaced IDs,
+// which may give the session a new token or take Sec-Fetch-Site away.
+// Requests with cookies, a foreign Authorization header's included, are
+// checked as ever.
 type bearerCSRF struct{}
 
 func (bearerCSRF) Handle(r *web.Request, next web.Next) *web.Response {
 	if carriesBearer(r) && r.HasSession() {
 		r.Header.Set("X-CSRF-TOKEN", r.Session().Token())
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
 	}
 
 	return next(r)
