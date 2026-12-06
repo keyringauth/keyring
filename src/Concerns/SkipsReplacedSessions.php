@@ -64,18 +64,13 @@ trait SkipsReplacedSessions
         }
 
         $response = parent::handle($request, $next);
-
-        if (! $response instanceof Response) {
-            return $response;
-        }
-
         $skipped = $request->attributes->get(ReplacedSessions::SKIPPED) === true;
 
-        if ($skipped || BearerTokens::carries($request)) {
+        if (($skipped || BearerTokens::carries($request)) && $response instanceof Response) {
             $this->removeCookies($response);
         }
 
-        if (BearerTokens::carries($request)) {
+        if (BearerTokens::carries($request) && $response instanceof Response) {
             $bearer->close($request, $response, $this->manager->driver(), saved: ! $skipped && $request->hasSession());
         }
 
