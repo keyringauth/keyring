@@ -8,7 +8,7 @@
     - An unverified account signed in with the code sent to its old address.
     - A verified account was refused as the sign-in finished, with an answer unlike a wrong code's, and no guess counted.
 
-  Now the code is refused as a wrong code is. The guess counts, and the sign-in carries on, so nothing says the code was right. A waiting email change is no longer cancelled for a refused sign-in. A sign-in refused because a sign-in method was stored while its code was typed now works the same way. Codes aren't forgotten when an email change is confirmed, since they're kept per sign-in, not per account. The Rust crate also refuses a code once its address no longer finds the account through `find_for_login()`. That covers a user type whose address Keyring can't read, with neither `verify_emails()` nor an email changes action. See [Signing In With an Emailed Code](docs/factors.md#signing-in-with-an-emailed-code).
+  Now the code is refused as a wrong code is. The guess counts, and the sign-in carries on, so nothing says the code was right. A waiting email change is no longer cancelled for a refused sign-in. A sign-in refused because a sign-in method was stored while its code was typed now works the same way. Codes aren't forgotten when an email change is confirmed, since they're kept per sign-in, not per account. The Rust crate also refuses a code once its address no longer finds the account through `find_for_login()`, or once the user's `mail_address()` isn't the one the code was mailed to. That covers a user type whose address Keyring can't read, with neither `verify_emails()` nor an email changes action. See [Signing In With an Emailed Code](docs/factors.md#signing-in-with-an-emailed-code).
 
 ### Sessions
 

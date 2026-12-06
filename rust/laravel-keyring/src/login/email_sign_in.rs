@@ -7,8 +7,10 @@
 //! too, with no user: the answer and what the session holds look the same,
 //! and nothing is sent.
 
+use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::config::KeyringConfig;
 
@@ -33,6 +35,14 @@ pub(crate) struct Pending {
     /// was found, so a change since ends the sign in, or as many random hex
     /// digits for an address with no account.
     pub credentials: String,
+    /// A SHA-256 of the address the code was mailed to, normalized as a
+    /// username is ([`Pending::mailed_to`]), or as many random hex digits
+    /// for an address with no account. The address typed may find the
+    /// account by something else, such as a handle, so this is what says
+    /// the mail still goes where the code went. Empty in a sign in kept
+    /// before it was, which then never signs in.
+    #[serde(default)]
+    pub mailed: String,
     /// When the last code asked for runs out, in seconds since the epoch.
     pub code_expires_at: i64,
     /// When the sign in ends, in seconds since the epoch.
@@ -60,6 +70,16 @@ impl Pending {
         serde_json::from_str::<Option<i64>>(self.user.trim())
             .ok()
             .flatten()
+    }
+
+    /// A SHA-256, in hex, of the address mail to the user goes to, normalized
+    /// as a username is. Empty for a user with none.
+    pub(crate) fn mailed_to<U: ReceivesMail>(user: &U) -> String {
+        user.mail_address().map_or_else(String::new, |address| {
+            hex::encode(Sha256::digest(
+                crate::login::normalise_username(address.email()).as_bytes(),
+            ))
+        })
     }
 
     /// Credentials no account has, for an address with no account: as long

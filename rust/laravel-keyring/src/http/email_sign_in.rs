@@ -172,6 +172,10 @@ where
             Some(user) => attempts::credentials(user),
             None => Pending::no_credentials()?,
         },
+        mailed: match &found {
+            Some(user) => Pending::mailed_to(user),
+            None => Pending::no_credentials()?,
+        },
         code_expires_at: now.saturating_add(settings.ttl_seconds()),
         expires_at: now
             .saturating_add(i64::try_from(config.pending_logins.as_secs()).unwrap_or(i64::MAX)),
@@ -652,8 +656,8 @@ where
 
 /// Whether the code just typed still signs the user in, and the user as
 /// they are since: while their password and address are the ones they had
-/// when it was sent, which [`identify`] found them with, and the address
-/// typed still finds them. An address changed
+/// when it was sent, which [`identify`] found them with, the address
+/// typed still finds them, and their mail still goes where the code went. An address changed
 /// since, by a confirmed email change say, went to someone else, so the code
 /// proves nothing about it now. Likewise for an account the users no longer
 /// find, a deleted one among them. The PHP package's
@@ -685,6 +689,7 @@ async fn claim_address<P>(
 ) -> laravel::Result<Option<P::User>>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let actions = crate::actions::of::<P::User>().await?;
@@ -725,6 +730,14 @@ where
             return Ok(None);
         };
         if found.auth_id().to_i64()? != fresh.auth_id().to_i64()? {
+            return Ok(None);
+        }
+
+        // The mail still goes where the code went. The address typed may
+        // find the account by something else, such as a handle, so the
+        // look-up above can't tell.
+        let mailed = Pending::mailed_to(&fresh);
+        if mailed.is_empty() || !bool::from(pending.mailed.as_bytes().ct_eq(mailed.as_bytes())) {
             return Ok(None);
         }
 

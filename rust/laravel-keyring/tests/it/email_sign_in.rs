@@ -640,31 +640,81 @@ async fn a_code_for_an_address_the_account_moved_from_is_refused(
     Ok(())
 }
 
-/// Signing in by email with a provider that neither verifies addresses nor
-/// changes them, so Keyring can't read a user's address itself.
-fn signing_in_without_addresses() -> Application {
+/// Signing in by email with the provider `P`, which neither verifies
+/// addresses nor changes them, so Keyring can't read a user's address
+/// itself.
+fn signing_in_with<P>(provider: fn() -> P) -> Application
+where
+    P: laravel::auth::UserProvider<User = support::User> + Send + Sync + 'static,
+{
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(support::database::refreshed())
         .with_providers(|providers| {
-            providers.add(laravel_keyring::KeyringServiceProvider::<support::Users>::new());
+            providers.add(laravel_keyring::KeyringServiceProvider::<P>::new());
         })
         .with_config(|config, _| {
             let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
             keyring.timebox = std::time::Duration::ZERO;
             keyring.email_codes = Some(EmailCodes::as_sign_in().with_link());
         })
-        .with_services(|app| {
-            app.singleton(|_| async { Ok(support::Users) });
+        .with_services(move |app| {
+            app.singleton(move |_| async move { Ok(provider()) });
         })
         .with_auth(|auth, _| {
-            auth.session::<support::Users>();
+            auth.session::<P>();
         })
         .with_migrations(support::migrations())
         .refresh_database()
         .create();
     app.freeze_second();
     app
+}
+
+fn signing_in_without_addresses() -> Application {
+    signing_in_with(|| support::Users)
+}
+
+/// Users found by a handle of their own, kept in a `handles` table, rather
+/// than by the address their mail goes to.
+struct Handles;
+
+impl laravel::auth::UserProvider for Handles {
+    type User = support::User;
+
+    async fn find(&self, id: &i64) -> laravel::Result<Option<support::User>> {
+        support::Users.find(id).await
+    }
+
+    async fn find_for_login(&self, handle: &str) -> laravel::Result<Option<support::User>> {
+        db::query!(
+            "SELECT users.id, users.email, users.password, users.remember_token
+            FROM users INNER JOIN handles ON handles.user_id = users.id
+            WHERE handles.handle = {handle}"
+        )
+        .select_one_as()
+        .await
+    }
+
+    async fn update_password(
+        &self,
+        user: &support::User,
+        password: &laravel::hash::PasswordHash,
+    ) -> laravel::Result<()> {
+        support::Users.update_password(user, password).await
+    }
+
+    async fn update_remember_token(
+        &self,
+        user: &support::User,
+        token: &str,
+    ) -> laravel::Result<()> {
+        support::Users.update_remember_token(user, token).await
+    }
+}
+
+fn signing_in_by_handle() -> Application {
+    signing_in_with(|| Handles)
 }
 
 // The application changes the address itself, where Keyring can't read
@@ -678,6 +728,39 @@ async fn a_code_is_refused_once_its_address_no_longer_finds_the_account(
     let id = user(EMAIL).await?;
     let mut browser = Browser::new(&app, "Browser 1");
     ask(&mut browser, EMAIL).await;
+    let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+
+    db::query!("UPDATE users SET email = 'theirs@example.test' WHERE id = {id}")
+        .update()
+        .await?;
+
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+    assert!(!browser.signed_in().await);
+    assert_eq!(sessions_of(id).await?, 0);
+
+    Ok(())
+}
+
+// The handle typed still finds the account after its mail address changes,
+// so it's the address the code was mailed to that refuses it.
+#[laravel::test(app = signing_in_by_handle)]
+async fn a_code_is_refused_once_the_mail_goes_elsewhere_whatever_finds_the_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = user(EMAIL).await?;
+    db::query!("CREATE TABLE handles (user_id BIGINT NOT NULL, handle VARCHAR(255) NOT NULL)")
+        .update()
+        .await?;
+    db::query!("INSERT INTO handles (user_id, handle) VALUES ({id}, 'taylor')")
+        .insert()
+        .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, "taylor").await;
     let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
 
     db::query!("UPDATE users SET email = 'theirs@example.test' WHERE id = {id}")
