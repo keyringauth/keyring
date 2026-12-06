@@ -646,11 +646,19 @@ where
 /// `None`, leaving the account unverified, when a way in was stored since
 /// the account was looked up: whoever registered the address, still signed
 /// in, could have saved a password or a passkey in between, and it would
-/// outlive the verification. Checked, verified and signed out under the
-/// lock on the user and their row ([`crate::changes::holding`]), as saving
-/// a sign-in method is, so one waits for the other, and a method saved
-/// after this finds its session ended. The PHP package's
+/// outlive the verification. Likewise for an account the users no longer
+/// find, a deleted one among them. The PHP package's
 /// `EmailCode::verifyAddress()`.
+///
+/// Checked, signed out and verified under the lock on the user and their
+/// row ([`crate::changes::holding`]), as saving a sign-in method is, so one
+/// waits for the other, and a method saved after this finds its session
+/// ended. The sessions end before the address is marked, so a failure part
+/// way, as on SQLite where there's no transaction to roll back, leaves it
+/// unverified. An email change waiting for confirmation (whoever registered
+/// the address may have asked for it) is cancelled outside the row, which
+/// confirming or undoing one takes after the change's own: before, once the
+/// account has been checked again, and after, for one asked for in between.
 async fn verify_address<P>(
     users: &P,
     user: P::User,
@@ -666,33 +674,50 @@ where
     };
     let account = Account::of(&user, config)?;
 
-    crate::changes::holding(&account, || async {
+    if let Some(before) = users.find(&user.auth_id()).await?
+        && !emails.verified(&before)
+        && !crate::verification::has_sign_in_method(&before).await?
+    {
+        crate::email_changes::cancel_holding(&account, config).await?;
+    }
+
+    let verified = crate::changes::holding(&account, || async {
         let Some(fresh) = users.find(&user.auth_id()).await? else {
             return Ok(None);
         };
 
+        // Verified meanwhile: the user signing in is as it's stored.
         if emails.verified(&fresh) {
-            return Ok(Some(fresh));
+            return Ok(Some((fresh, false)));
         }
 
         if crate::verification::has_sign_in_method(&fresh).await? {
             return Ok(None);
         }
 
-        emails.mark_verified(fresh.clone()).await?;
-        let user = users.find(&fresh.auth_id()).await?.unwrap_or(fresh);
-
-        super::sign_out_everywhere(
+        super::sessions::sign_out_everywhere_but_email_changes(
             users,
-            &user,
+            &fresh,
             &account,
-            None,
             crate::sessions::EndReason::Revoked,
             unix_now(),
         )
         .await?;
+        emails.mark_verified(fresh.clone()).await?;
+        let user = users.find(&fresh.auth_id()).await?.unwrap_or(fresh);
 
-        Ok(Some(user))
+        Ok(Some((user, true)))
     })
-    .await
+    .await?;
+
+    let Some((user, marked)) = verified else {
+        return Ok(None);
+    };
+
+    // Once the lock has gone, for one asked for in between.
+    if marked {
+        crate::email_changes::cancel_holding(&account, config).await?;
+    }
+
+    Ok(Some(user))
 }

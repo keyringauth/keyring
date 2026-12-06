@@ -1167,13 +1167,32 @@ class Sessions
      */
     public function signOutEverywhere(Authenticatable $user, #[\SensitiveParameter] ?string $except = null): int
     {
+        return $this->signOutEverywhereAnd($user, $except, cancelEmailChanges: true);
+    }
+
+    /**
+     * signOutEverywhere(), leaving an email change waiting for confirmation
+     * to the caller, for one already holding the user's row: confirming or
+     * undoing a change takes the change's row before the user's, so a
+     * cancellation from inside the user's row could deadlock with one. The
+     * caller cancels it before taking the row, or once it has let go.
+     *
+     * @internal
+     */
+    public function signOutEverywhereButEmailChanges(Authenticatable $user): int
+    {
+        return $this->signOutEverywhereAnd($user, null, cancelEmailChanges: false);
+    }
+
+    protected function signOutEverywhereAnd(Authenticatable $user, #[\SensitiveParameter] ?string $except, bool $cancelEmailChanges): int
+    {
         $keptDevice = $except === null ? null : $this->registry->find($except)?->deviceId;
 
-        return $this->holdingThenThrow($user, fn () => $this->registry->revokeAll($user, $except), function () use ($user, $keptDevice) {
+        return $this->holdingThenThrow($user, fn () => $this->registry->revokeAll($user, $except), function () use ($user, $keptDevice, $cancelEmailChanges) {
             $this->cycleRememberToken($user);
             $this->distrustDevices($user, except: $keptDevice);
 
-            if ($user instanceof Model) {
+            if ($cancelEmailChanges && $user instanceof Model) {
                 $this->emailChanges->cancel($user);
             }
         })->count();

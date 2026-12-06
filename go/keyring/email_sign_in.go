@@ -657,36 +657,66 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 // among them. It says false, leaving the account unverified, when a way in
 // was stored since the account was looked up (storedSignInMethod): whoever
 // registered the address, still signed in, could have saved a password or
-// a passkey in between, and it would outlive the verification. Checked,
-// verified and signed out under the owner's lock and the user's row
-// (changing), as saving a sign-in method is, so one waits for the other,
-// and a method saved after this finds its session ended.
+// a passkey in between, and it would outlive the verification. Likewise
+// for an account the users no longer find, a deleted one among them.
+//
+// Checked, signed out and verified under the owner's lock and the user's
+// row (changing), as saving a sign-in method is, so one waits for the
+// other, and a method saved after this finds its session ended. The
+// sessions end before the address is marked, so a failure part way, as on
+// SQLite where there's no transaction to roll back, leaves it unverified.
+// An email change waiting for confirmation (whoever registered the address
+// may have asked for it) is cancelled outside the row, which confirming or
+// undoing one takes after the change's own: before, once the account has
+// been checked again, and after, for one asked for in between.
 func (k *Keyring[U]) verifyEmailSignInAddress(r *web.Request, user *U) (bool, error) {
 	owner := accountOf(k.config, user)
+	stillAllowed := func(ctx context.Context, fresh *U) (bool, error) {
+		stored, err := k.storedSignInMethod(ctx, fresh)
+
+		return !stored, err
+	}
+
+	before, err := k.findUser(r, owner.id)
+	if err != nil {
+		return false, err
+	}
+	if before != nil && !emailVerified(before) {
+		allowed, err := stillAllowed(r, before)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			if err := cancelEmailChanges(r, k.config, owner); err != nil {
+				return false, err
+			}
+		}
+	}
+
 	allowed, marked := false, false
-	err := changing(r, owner, func(ctx context.Context) error {
+	err = changing(r, owner, func(ctx context.Context) error {
 		fresh, err := k.findUser(ctx, owner.id)
 		if err != nil || fresh == nil {
 			return err
 		}
-		// Verified meanwhile: the user signing in is as it's stored.
+		// The user signing in is as it's stored from here on.
+		*user = *fresh
+		// Verified meanwhile.
 		if emailVerified(fresh) {
-			*user = *fresh
 			allowed = true
 
 			return nil
 		}
-		if stored, err := k.storedSignInMethod(ctx, fresh); err != nil || stored {
+		if ok, err := stillAllowed(ctx, fresh); err != nil || !ok {
+			return err
+		}
+		if _, err := k.signOutEverywhereButEmailChanges(ctx, user, reasonRevoked); err != nil {
 			return err
 		}
 		if err := k.recordVerified(ctx, user); err != nil {
 			return err
 		}
-		marked = true
-		if _, err := k.signOutEverywhere(ctx, user, "", reasonRevoked); err != nil {
-			return err
-		}
-		allowed = true
+		allowed, marked = true, true
 
 		return nil
 	})
@@ -694,7 +724,12 @@ func (k *Keyring[U]) verifyEmailSignInAddress(r *web.Request, user *U) (bool, er
 		return allowed, err
 	}
 
-	// Once the locks have gone, so no listener runs while they're held.
+	// Once the locks have gone: the email changes for one asked for in
+	// between, and the event, so no listener runs while they're held.
+	if err := cancelEmailChanges(r, k.config, owner); err != nil {
+		return true, err
+	}
+
 	return true, event.Dispatch(r, Verified[U]{User: user})
 }
 

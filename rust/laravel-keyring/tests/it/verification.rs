@@ -1124,6 +1124,36 @@ async fn the_verification_checks_the_account_again_under_its_lock(
 }
 
 #[laravel::test(app = emailing_members)]
+async fn verifying_by_email_cancels_an_email_change_whoever_registered_the_address_asked_for(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = unverified_without_password().await?;
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    let expires = now.clone() + std::time::Duration::from_secs(3600);
+    db::query!(
+        "INSERT INTO keyring_pending_changes
+            (id, authenticatable_type, authenticatable_id, attribute, value, confirm_token,
+                revert_token, expires_at, created_at, updated_at)
+        VALUES ('01pending00000000000000000', {kind}, {id}, 'email', 'encrypted', 'c', 'r',
+            {expires}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    sign_in_by_email(&mut Browser::new(&app, "Browser 1"), &mail, 1).await?;
+
+    let cancelled =
+        db::query!("SELECT COUNT(*) FROM keyring_pending_changes WHERE cancelled_at IS NOT NULL")
+            .scalar::<i64>()
+            .await?;
+    assert_eq!(cancelled, Some(1));
+    assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
 async fn guesses_at_a_sign_in_whose_account_cant_use_it_any_more_run_out_as_with_no_account(
     app: Application,
 ) -> laravel::Result<()> {

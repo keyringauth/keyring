@@ -664,3 +664,31 @@ func TestAnAddressVerifiedAfterTheAccountWasLookedUpSignsInWithoutVerifyingAgain
 		t.Fatal("the browser isn't signed in")
 	}
 }
+
+func TestVerifyingByEmailCancelsAnEmailChangeWhoeverRegisteredTheAddressAskedFor(t *testing.T) {
+	client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
+	id := createUserWithoutPassword(t, client, "ada@example.test", true)
+	now := date.Now(client.Context()).UTC().Truncate(time.Second)
+	if err := db.Table("keyring_pending_changes").Insert(client.Context(), db.Values{
+		"id": "01pending00000000000000000", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"attribute": "email", "value": "encrypted", "confirm_token": "c", "revert_token": "r",
+		"expires_at": now.Add(time.Hour), "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+
+	askForCode(b, "ada@example.test").AssertOK()
+	typeCode(b, latestCode(t, fake, "ada@example.test")).AssertOK()
+
+	cancelled, err := db.Table("keyring_pending_changes").WhereNotNull("cancelled_at").Count(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled != 1 {
+		t.Fatalf("%d changes were cancelled, want 1", cancelled)
+	}
+	if verifiedAt(t, client, "ada@example.test") == nil {
+		t.Fatal("the address wasn't verified")
+	}
+}

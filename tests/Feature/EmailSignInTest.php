@@ -3,11 +3,13 @@
 declare(strict_types=1);
 
 use Illuminate\Auth\Events\Verified;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Support\Timebox;
@@ -27,12 +29,14 @@ use Keyring\Login\EmailSignIns;
 use Keyring\Login\Requirement;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
+use Keyring\Models\PendingChange;
 use Keyring\Notifications\AlreadyRegistered;
 use Keyring\Notifications\VerificationCode;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Support\EncryptedSession;
 use Keyring\Support\Throttle;
+use Keyring\Tests\Fixtures\SoftDeletingUser;
 use Keyring\Tests\Fixtures\User;
 
 beforeEach(function () {
@@ -511,6 +515,43 @@ describe('signing in with an emailed code', function () {
         $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
 
         $this->assertGuest();
+    });
+
+    it('refuses the code, and leaves the account unverified, for an account soft deleted after it was looked up', function () {
+        Schema::table('users', fn (Blueprint $table) => $table->softDeletes());
+        config(['auth.providers.users.model' => SoftDeletingUser::class]);
+        $user = SoftDeletingUser::query()->findOrFail($this->user->id);
+        $user->forceFill(['email_verified_at' => null])->saveQuietly();
+        askForCode();
+        $code = emailedSignIn($user)['code'];
+
+        Keyring::allowSignInWhen(function (SoftDeletingUser $user) {
+            DB::table('users')->where('id', $user->id)->update(['deleted_at' => now()]);
+
+            return true;
+        });
+
+        $this->postJson(route('keyring.login.email'), ['code' => $code])->assertUnprocessable()->assertJsonPath('reason', 'invalid_credentials');
+
+        $this->assertGuest();
+        expect(DB::table('users')->where('id', $user->id)->value('email_verified_at'))->toBeNull();
+    });
+
+    it('cancels an email change whoever registered the address asked for, once its owner verifies it by email', function () {
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+        $change = tap(new PendingChange([
+            'attribute' => 'email',
+            'value' => 'theirs@example.com',
+            'confirm_token' => PendingChange::hashToken('confirm'),
+            'revert_token' => PendingChange::hashToken('revert'),
+            'expires_at' => now()->addDay(),
+        ]), fn (PendingChange $change) => $change->authenticatable()->associate($this->user)->save());
+
+        askForCode();
+        $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])->assertOk();
+
+        expect($change->fresh()->isPending())->toBeFalse()
+            ->and($this->user->fresh()->hasVerifiedEmail())->toBeTrue();
     });
 
     it('counts guesses at a sign-in whose account can\'t use it any more, so it runs out as one with no account does', function () {

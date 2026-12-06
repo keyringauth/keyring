@@ -14,6 +14,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Notification;
 use InvalidArgumentException;
+use Keyring\Changes\EmailChanges;
 use Keyring\Contracts\PrimaryFactor;
 use Keyring\Enrollment\Enrollment;
 use Keyring\Enums\Category;
@@ -222,16 +223,35 @@ class EmailCode extends CodeFactor implements PrimaryFactor
      * leaving it unverified, when a way in was stored since it was looked
      * up: whoever registered the address and is still signed in could have
      * saved a password or a passkey in between, and it would outlive the
-     * verification. Checked and verified under the user's row, the lock
-     * saving a sign-in method takes, so one waits for the other, and a
-     * method saved after this finds its session ended.
+     * verification. Likewise for an account deleted, or soft deleted, since.
+     *
+     * Checked, signed out and verified under the user's row, the lock saving
+     * a sign-in method takes, so one waits for the other, and a method saved
+     * after this finds its session ended. The sessions end before the
+     * address is marked, so a failure part way leaves it unverified. An
+     * email change waiting for confirmation (whoever registered the address
+     * may have asked for it) is cancelled outside the row, which confirming
+     * or undoing one takes after the change's own: before, once the account
+     * has been checked again, and after, for one asked for in between.
      */
     protected function verifyAddress(Authenticatable&Model&MustVerifyEmail $user): bool
     {
+        $sessions = app(Sessions::class);
+        $emailChanges = app(EmailChanges::class);
+        $stillAllowed = fn (?Model $fresh): bool => $fresh instanceof Authenticatable
+            && ! (method_exists($fresh, 'trashed') && $fresh->trashed())
+            && Keyring::allowsSignIn($fresh, provesAddress: true);
+
+        $before = $user->newQueryWithoutScopes()->whereKey($user->getKey())->first();
+
+        if ($before instanceof MustVerifyEmail && ! $before->hasVerifiedEmail() && $stillAllowed($before)) {
+            $emailChanges->cancel($user);
+        }
+
         $marked = false;
 
-        $allowed = RowLock::hold($user, function (?Model $fresh) use ($user, &$marked): bool {
-            if ($fresh === null) {
+        $allowed = RowLock::hold($user, function (?Model $fresh) use ($user, $sessions, $stillAllowed, &$marked): bool {
+            if ($fresh === null || (method_exists($fresh, 'trashed') && $fresh->trashed())) {
                 return false;
             }
 
@@ -242,20 +262,20 @@ class EmailCode extends CodeFactor implements PrimaryFactor
                 return true;
             }
 
-            if (! Keyring::allowsSignIn($fresh, provesAddress: true)) {
+            if (! $stillAllowed($fresh)) {
                 return false;
             }
 
-            if ($marked = $user->markEmailAsVerified()) {
-                app(Sessions::class)->because(SessionEndReason::Revoked, fn () => app(Sessions::class)->signOutEverywhere($user));
-            }
+            $sessions->because(SessionEndReason::Revoked, fn () => $sessions->signOutEverywhereButEmailChanges($user));
 
-            return true;
+            return $marked = $user->markEmailAsVerified();
         });
 
         // Out here, once the lock's transaction is over, so a listener
         // doesn't run inside it.
         if ($marked) {
+            $emailChanges->cancel($user);
+
             event(new Verified($user));
         }
 
