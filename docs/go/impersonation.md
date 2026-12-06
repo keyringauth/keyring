@@ -221,6 +221,8 @@ cfg.Impersonation.SignOutRoutes = []string{"account.sign-out"}
 
 That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
 
+As in the PHP package, a listed route signs out on any method but `GET`, `HEAD` and `OPTIONS`, in any case, so a page load, or a link from another site, never signs out. The same goes for a route of your own named `logout`, with `Routes` off. A pattern like `account.*` covers every route it matches: each `POST`, `PUT`, `PATCH` or `DELETE` to one of them that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
+
 Your own `auth.Logout` while impersonating also ends the impersonation and the parked session, but it gives the impersonated user a new remember token, which signs out every other browser where they ticked "remember me". Use Keyring's sign out while impersonating. Your own `auth.Login` as someone else, or emptying the session, ends the impersonation and the parked session too, as `signed_out`. So does every sign in of Keyring's on that browser, `k.SignInAs` included, as the PHP package's `SignIn::as()`. Put sign-up routes of your own behind `keyring.Guest[U]{}`, as Keyring's are, so an impersonating browser is sent on rather than signed in as the new account.
 
 ## What's Refused While Impersonating

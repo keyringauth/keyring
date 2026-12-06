@@ -401,17 +401,26 @@ class Impersonation
     }
 
     /**
-     * Whether the request signs the browser out: Keyring's POST /logout, or
-     * a route of the app's own in impersonation.sign_out_routes. Anything
-     * but a list of route names, from an old published config say, lists
-     * none.
+     * Whether the request signs the browser out: the route named `logout`
+     * (Keyring's POST /logout, or the app's own with Keyring's routes off),
+     * or a route of the app's own in impersonation.sign_out_routes, on any
+     * method but GET, HEAD or OPTIONS, so a page load never signs out, nor
+     * a link from another site. Anything but a list of route names, from an
+     * old published config say, lists none.
      */
     protected function signsOut(Request $request): bool
     {
+        if (in_array($request->getMethod(), ['GET', 'HEAD', 'OPTIONS'], true)) {
+            return false;
+        }
+        if ($request->routeIs('logout')) {
+            return true;
+        }
+
         $routes = config('keyring.impersonation.sign_out_routes', []);
         $routes = is_array($routes) ? array_filter($routes, fn (mixed $route) => is_string($route) && $route !== '') : [];
 
-        return $request->routeIs('logout', ...array_values($routes));
+        return $routes !== [] && $request->routeIs(...array_values($routes));
     }
 
     /**

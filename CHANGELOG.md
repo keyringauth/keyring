@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### Impersonation
+
+- A route of your own in `impersonation.sign_out_routes` now signs out only on a request that isn't `GET`, `HEAD` or `OPTIONS`. It matched any method the route answered before, so a broad pattern like `account.*` let a page load, or a link from another site, that found the impersonation over sign the browser out rather than go back to the impersonator. Keyring's own `logout` route stays `POST` only, and a route of your own named `logout`, with Keyring's routes off, now signs out only on those methods too. The Rust crate (`impersonation.sign_out_routes`, by path) and the Go module (`Impersonation.SignOutRoutes`, by name, and `logout`) do the same. The Rust crate also checks for itself that one of the application's routes answered the request before counting a listed path, which its routing already made sure of. See [Signing Out While Impersonating](docs/impersonation.md#signing-out-while-impersonating) and [the upgrade guide](UPGRADE.md#sign-out-routes-on-get).
+
 ## v0.6.0 - 2026-12-06
 
 ### Versions

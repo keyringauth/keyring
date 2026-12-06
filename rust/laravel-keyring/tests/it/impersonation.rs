@@ -62,6 +62,7 @@ fn configured_with(
         routing.web(|route| {
             route.get("/banner", banner);
             route.post("/own/sign-out", own_sign_out);
+            route.any("/own/any-method", own_sign_out);
         });
     })
     .with_envs(envs)
@@ -762,6 +763,86 @@ async fn a_route_of_the_applications_own_in_sign_out_routes_signs_out_rather_tha
 
     browser.get("/user/sessions").await.assert_status(401);
 
+    Ok(())
+}
+
+/// Send a request with this method to a listed path once the impersonation
+/// is over, and whether it signed the browser out rather than going back.
+async fn own_sign_out_with(
+    app: &Application,
+    method: laravel::http::Method,
+) -> laravel::Result<bool> {
+    let (mut browser, _) = impersonating(app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    let status = browser
+        .send(app.request(method, "/own/any-method").json(json!({})))
+        .await
+        .status();
+    let signed_out = browser.get("/user/sessions").await.status() == 401;
+    assert_eq!(status, if signed_out { 401 } else { 409 });
+
+    Ok(signed_out)
+}
+
+// Any method but GET, HEAD and OPTIONS signs out on a listed path.
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_post(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::POST).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_put(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::PUT).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_patch(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::PATCH).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_delete(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::DELETE).await?);
+    Ok(())
+}
+
+// A page load under a listed path goes back, as one anywhere else does.
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_goes_back_on_get(app: Application) -> laravel::Result<()> {
+    assert!(!own_sign_out_with(&app, laravel::http::Method::GET).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_goes_back_on_head(app: Application) -> laravel::Result<()> {
+    assert!(!own_sign_out_with(&app, laravel::http::Method::HEAD).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_goes_back_on_options(app: Application) -> laravel::Result<()> {
+    assert!(!own_sign_out_with(&app, laravel::http::Method::OPTIONS).await?);
+    Ok(())
+}
+
+// A listed path counts only when one of the application's routes matched
+// it, as the PHP package needs a named route: a POST nothing answers under
+// `/own/*` doesn't sign out. (The web middleware doesn't run without a
+// matched route, so this holds without `signs_out()` checking too; the
+// unit test in `src/impersonation.rs` covers that check.)
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_no_route_matched_doesnt_sign_out(app: Application) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    let status = browser.post("/own/nowhere", json!({})).await.status();
+
+    assert_eq!(status, 404);
+    assert_back(browser.get("/user/sessions").await);
     Ok(())
 }
 

@@ -1,6 +1,9 @@
 package keyring_test
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,6 +169,37 @@ func TestASignOutThatLostTheEndSignsOutTheSessionAnotherRequestWentBackTo(t *tes
 	assertSignedOut(t, res)
 	if signedIn(t, b) {
 		t.Error("the session the other request went back to is still signed in")
+	}
+}
+
+// A listed route signs out on any method but GET, HEAD and OPTIONS, as the
+// PHP package's does: a page load, or a link from another site, goes back.
+func TestASignOutRouteSignsOutOnAnyMethodButGetHeadAndOptions(t *testing.T) {
+	for method, signsOut := range map[string]bool{
+		"POST": true, "PUT": true, "PATCH": true, "DELETE": true,
+		"GET": false, "HEAD": false, "OPTIONS": false,
+	} {
+		t.Run(method, func(t *testing.T) {
+			client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
+				cfg.Impersonation.SignOutRoutes = []string{"own.sign-out-by-method"}
+			}))
+			b, _ := started(t, client, false)
+			client.Travel(61 * time.Minute)
+
+			req := httptest.NewRequest(method, "/own/sign-out-by-method", strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json")
+			res := b.Do(req)
+
+			want := http.StatusConflict
+			if signsOut {
+				want = http.StatusUnauthorized
+			}
+			res.AssertStatus(want)
+			if signedIn(t, b) == signsOut {
+				t.Errorf("signed in afterwards: %v", !signsOut)
+			}
+		})
 	}
 }
 
