@@ -385,13 +385,19 @@ func TestAHeaderLocatorOnlyTrustsHeadersThatCameThroughATrustedProxy(t *testing.
 	createUser(t, client, "taylor@example.test")
 
 	// Straight from a client, with no trusted proxy in the way: the
-	// kernel drops its X-Forwarded-For, and the headers place nothing.
+	// kernel drops its X-Forwarded-For, and the headers place nothing. The
+	// device and the session both keep the address that connected.
 	stranger := browser(client, "Browser 1").WithIP("203.0.113.9").WithHeader("X-Forwarded-For", "198.51.100.7")
 	for name, value := range london {
 		stranger = stranger.WithHeader(name, value)
 	}
 	signIn(stranger, "taylor@example.test", password).AssertOK()
-	stranger.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
+	stranger.GetJSON("/user/devices").AssertOK().
+		AssertJSONPath("devices.0.location", nil).
+		AssertJSONPath("devices.0.ip", "203.0.113.9")
+	stranger.GetJSON("/user/sessions").AssertOK().
+		AssertJSONCount("sessions", 1).
+		AssertJSONPath("sessions.0.ip", "203.0.113.9")
 
 	// From the trusted proxy, they do. Later, so its device is listed
 	// first.
