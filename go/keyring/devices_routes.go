@@ -218,7 +218,9 @@ func (k *Keyring[U]) listDevices(r *web.Request) *web.Response {
 // user's devices out, as the PHP package's DeviceController::destroy().
 // Its sessions end, it stops being trusted, and the user's remember token
 // changes (revokeDevice). Signing out this browser's device signs this
-// session out too, and the answer sends it to log in. Someone else's
+// session out too, and the answer sends it to log in, as does signing out
+// the device this session signed in on before "remember me" moved it to
+// this browser, which ends it as well. Someone else's
 // device, one already signed out and one that never existed are all the
 // 404 a missing one gets, and the attempt goes on record (AccessRefused).
 func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
@@ -249,7 +251,18 @@ func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if current != nil && current.ID == device.ID {
+	// This session ended too when it signed in on the device and "remember
+	// me" moved it to this browser since.
+	ended := current != nil && current.ID == device.ID
+	if id := recordOf(r); !ended && id != "" {
+		latest, err := latestRecord(r, id)
+		if err != nil {
+			return web.Fail(err)
+		}
+		ended = latest != nil && latest.RevokedAt != nil && latest.ReplacedBy == nil
+	}
+
+	if ended {
 		// This session's record ended with the device's, so signing out
 		// ends nothing more: it empties the session for the guest that's
 		// left.

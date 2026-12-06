@@ -1163,17 +1163,17 @@ where
 
 /// Revoke, for `reason`, through a registry other than the database, with
 /// `revoke` (its `revoke_all` or `revoke_device`), and look at the owner's
-/// active sessions again until none that `open` picks is left, as
+/// active sessions again until `open` says none it means to end is left, as
 /// [`end_while_found`] does for the database. A driver revokes what one
 /// listing found, so a record another process moved to a new one between
 /// the listing and the revoke, when the owner's lock is a store that
 /// process doesn't share, would leave the new one open. What every round
 /// revoked is announced, even when a later one fails, then the failure is
 /// returned. Returns how many ended.
-async fn revoke_while_open<R, Fut>(
+async fn revoke_while_open<R, Fut, O, OpenFut>(
     other: &dyn ErasedRegistry,
     owner: &crate::registry::SessionOwner,
-    open: impl Fn(&Record) -> bool,
+    open: O,
     revoke: R,
     reason: EndReason,
     now: i64,
@@ -1181,6 +1181,8 @@ async fn revoke_while_open<R, Fut>(
 where
     R: Fn() -> Fut,
     Fut: Future<Output = Result<Vec<Record>, PartialRevocation>>,
+    O: Fn(Vec<Record>) -> OpenFut,
+    OpenFut: Future<Output = laravel::Result<bool>>,
 {
     let mut ended = Vec::new();
     let mut result = Err(still_open());
@@ -1201,12 +1203,16 @@ where
             break;
         }
 
-        match other.for_user(owner, now).await {
-            Ok(left) if !left.iter().any(&open) => {
+        let left = match other.for_user(owner, now).await {
+            Ok(left) => open(left).await,
+            Err(error) => Err(error),
+        };
+        match left {
+            Ok(false) => {
                 result = Ok(());
                 break;
             }
-            Ok(_) => {}
+            Ok(true) => {}
             Err(error) => {
                 result = Err(error);
                 break;
@@ -1395,7 +1401,9 @@ pub(crate) async fn revoke_others(
                 revoke_while_open(
                     &**other,
                     &owner,
-                    |record| Some(record.id.as_str()) != except,
+                    |left| async move {
+                        Ok(left.iter().any(|record| Some(record.id.as_str()) != except))
+                    },
                     || other.revoke_all(&owner, except, reason, now),
                     reason,
                     now,
@@ -1455,7 +1463,7 @@ pub(crate) async fn end_on_devices(
                                 .map(|record| record.id),
                         );
                         if signed_in_there {
-                            ids.extend(database.open_ids_started_on(&owner, devices).await?);
+                            ids.extend(database.open_ids_started_on(&owner, devices, now).await?);
                             ids.sort();
                             ids.dedup();
                         }
@@ -1468,21 +1476,24 @@ pub(crate) async fn end_on_devices(
                 .await
             }
             Registry::Other(other) => {
-                let moved = if signed_in_there {
-                    moved_off(&**other, &owner, devices, now).await?
-                } else {
-                    Vec::new()
-                };
+                let owner = &owner;
 
                 revoke_while_open(
                     &**other,
-                    &owner,
-                    |record| on_devices(record) || moved.contains(&record.id),
+                    owner,
+                    |left| async move {
+                        if left.iter().any(on_devices) {
+                            return Ok(true);
+                        }
+
+                        Ok(signed_in_there
+                            && !moved_off(&**other, owner, devices, &left).await?.is_empty())
+                    },
                     || async {
                         let mut revoked = Vec::new();
 
                         for device in devices {
-                            match other.revoke_device(&owner, device, reason, now).await {
+                            match other.revoke_device(owner, device, reason, now).await {
                                 Ok(records) => revoked.extend(records),
                                 Err(PartialRevocation {
                                     revoked: records,
@@ -1494,6 +1505,23 @@ pub(crate) async fn end_on_devices(
                                 }
                             }
                         }
+
+                        if !signed_in_there {
+                            return Ok(revoked);
+                        }
+
+                        // Looked for once the device's own are revoked, and
+                        // again each round: a "remember me" resume can move
+                        // a session to a new record on the device while
+                        // they're revoked, then move it off.
+                        let moved = match other.for_user(owner, now).await {
+                            Ok(left) => moved_off(&**other, owner, devices, &left).await,
+                            Err(error) => Err(error),
+                        };
+                        let moved = match moved {
+                            Ok(moved) => moved,
+                            Err(error) => return Err(PartialRevocation { revoked, error }),
+                        };
 
                         for id in &moved {
                             match revoke_moved(&**other, id, reason, now).await {
@@ -1519,27 +1547,21 @@ pub(crate) async fn end_on_devices(
 /// and each new ID it's given, nowhere near this many before it expires.
 const MOVES_FOLLOWED: usize = 1000;
 
-/// The IDs of the owner's open records, on none of these devices, whose
-/// session was on one of them in a record before. Every record a session
-/// moves to keeps the ID of the one it started on (`origin`), and every
-/// record it moved from names the next (`replaced_by`) and is kept until
-/// the session expires, so the way it came is followed from there.
+/// The IDs of these open records of the owner's whose session was on one
+/// of the devices in a record before, wherever each is now. Every record a
+/// session moves to keeps the ID of the one it started on (`origin`), and
+/// every record it moved from names the next (`replaced_by`) and is kept
+/// until the session expires, so the way it came is followed from there.
 async fn moved_off(
     other: &dyn ErasedRegistry,
     owner: &crate::registry::SessionOwner,
     devices: &[&str],
-    now: i64,
+    sessions: &[Record],
 ) -> laravel::Result<Vec<String>> {
     let mut moved = Vec::new();
 
-    for session in other.for_user(owner, now).await? {
-        let (Some(origin), false) = (
-            session.origin.as_deref(),
-            session
-                .device_id
-                .as_deref()
-                .is_some_and(|device| devices.contains(&device)),
-        ) else {
+    for session in sessions {
+        let Some(origin) = session.origin.as_deref() else {
             continue;
         };
 

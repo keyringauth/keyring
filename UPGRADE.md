@@ -24,7 +24,7 @@ The counts for emailed sign-in codes asked for and guessed from the account's ow
 
 ### Replaced Session Records Stay Findable
 
-Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too, or a moved session isn't ended with its device.
+Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too, with its `replacedBy` and `deviceId`, or a moved session isn't ended with its device. In PHP, [`KeyringConformance`](docs/testing.md#the-conformance-suite) checks this.
 
 ### Linking a New Account in Rust and Go
 

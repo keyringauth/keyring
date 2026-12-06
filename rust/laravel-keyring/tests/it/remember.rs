@@ -736,3 +736,126 @@ async fn on_the_cache_at_the_limit_reporting_the_device_a_session_was_taken_from
 ) -> laravel::Result<()> {
     the_device_a_session_was_taken_from_goes(&app, true, true).await
 }
+
+/// The device the browser's session is on, from its sessions list.
+async fn current_device(browser: &mut Browser<'_>) -> serde_json::Value {
+    let listed = browser.get("/user/sessions").await.json();
+
+    listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["current"] == true)
+        .unwrap()["device"]
+        .clone()
+}
+
+/// A copy of the cookies of a browser that ticked "remember me" comes back
+/// twice from a browser that keeps nothing, so its session moves to a
+/// device of its own, then to another. Then the owner revokes the device it
+/// passed through, neither the one it signed in on nor the one it's on now,
+/// and the copy is signed out with it.
+async fn a_device_a_session_moved_through_goes(app: &Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(app, "Browser 1");
+    remember_me(&mut browser).await;
+    let original = db::query!("SELECT id FROM keyring_devices")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let mut own = Browser::new(app, "Browser 2");
+    own.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut copy = Browser::new(app, "Browser 3");
+    for name in [GUARDS_COOKIE, KEYRINGS_COOKIE] {
+        copy.hold(name, browser.cookie(name).unwrap());
+    }
+    assert!(copy.signed_in().await);
+    let passed = current_device(&mut copy).await;
+    lose_the_session(&mut copy);
+    copy.drop_cookie("known_device");
+    assert!(copy.signed_in().await);
+    let now = current_device(&mut copy).await;
+
+    let passed = passed.as_str().expect("a device of its own").to_owned();
+    assert!(now.is_string());
+    assert_ne!(now, passed.as_str());
+    assert_ne!(now, original.as_str());
+    assert_ne!(passed, original);
+
+    own.delete(&format!("/user/devices/{passed}"))
+        .await
+        .assert_ok();
+
+    assert!(!copy.signed_in().await);
+    assert!(own.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_a_device_a_session_moved_through_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    a_device_a_session_moved_through_goes(&app).await
+}
+
+#[laravel::test(app = moved_under_the_limit_on_the_cache)]
+async fn on_the_cache_revoking_a_device_a_session_moved_through_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    a_device_a_session_moved_through_goes(&app).await
+}
+
+/// A copy of the cookies carried on in a browser of its own signs out the
+/// device the session was taken from, and with it this browser, which is
+/// answered as signing out its own device is.
+async fn the_device_this_session_was_taken_from_goes_from_it(
+    app: &Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(app, "Browser 1");
+    remember_me(&mut browser).await;
+    let original = db::query!("SELECT id FROM keyring_devices")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let mut own = Browser::new(app, "Browser 2");
+    own.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut copy = Browser::new(app, "Browser 3");
+    for name in [GUARDS_COOKIE, KEYRINGS_COOKIE] {
+        copy.hold(name, browser.cookie(name).unwrap());
+    }
+    assert!(copy.signed_in().await);
+    copy.get("/confirm").await.assert_ok();
+    copy.post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok();
+
+    let answer = copy.delete(&format!("/user/devices/{original}")).await;
+    answer.assert_ok();
+    let body = answer.json();
+    assert_eq!(body["status"], "device-revoked");
+    assert_eq!(body["page"], "login");
+    assert!(body["redirect"].as_str().unwrap().ends_with("/login"));
+
+    assert!(!copy.signed_in().await);
+    assert!(own.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_the_device_this_session_was_taken_from_signs_this_browser_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_this_session_was_taken_from_goes_from_it(&app).await
+}
+
+#[laravel::test(app = moved_under_the_limit_on_the_cache)]
+async fn on_the_cache_revoking_the_device_this_session_was_taken_from_signs_this_browser_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_this_session_was_taken_from_goes_from_it(&app).await
+}

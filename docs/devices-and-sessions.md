@@ -242,7 +242,7 @@ With devices on, `GET /user/devices` returns the user's devices that haven't bee
 }
 ```
 
-`DELETE /user/devices/{device}` revokes one device. Its sessions end, including any that signed in on it and has since [moved to another browser](#remember-me) on "remember me", it stops being trusted, and the user's "remember me" token changes. The answer is the [`device-revoked`](sign-in-flow.md#status-responses) status. If that device is the current one, this session is signed out too, and the answer redirects to the login page. JSON clients get the redirect as `redirect`.
+`DELETE /user/devices/{device}` revokes one device. Its sessions end, including any that signed in on it and has since [moved to another browser](#remember-me) on "remember me", it stops being trusted, and the user's "remember me" token changes. The answer is the [`device-revoked`](sign-in-flow.md#status-responses) status. If that device is the current one, or the one this session signed in on before "remember me" moved it to this browser, this session has ended too: it's signed out, and the answer redirects to the login page. JSON clients get the redirect as `redirect`.
 
 [`DELETE /user/sessions`](#listing-and-ending-sessions) is always registered, so you can always offer "sign out everywhere else". With devices on, `DELETE /user/devices` does the same under another name. Each signs out every session except the current one, changes the "remember me" token, stops trusting every other device, cancels a pending email change, and gives the current session a new ID. The new ID signs out anyone holding a copy of its cookie. The answer is `sessions-revoked`.
 

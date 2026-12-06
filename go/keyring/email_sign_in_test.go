@@ -2,6 +2,8 @@ package keyring_test
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"net/url"
 	"strconv"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/cache"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
@@ -472,6 +475,18 @@ func TestAStrangerAskingForCodesCantUseUpTheKnownBrowsersWhateverAddressTheyType
 			}
 			if codes := codesTo(fake, "taylor@example.test"); len(codes) != want {
 				t.Fatalf("%d codes were sent, want %d", len(codes), want)
+			}
+
+			// The PHP package's and the Rust crate's keys, so the ports
+			// share counts in one cache.
+			for counted, want := range map[string]int64{
+				"email-code|sign-in-known|taylor@example.test": 1,
+				"email-code|sign-in|" + typed:                  4,
+			} {
+				sum := sha1.Sum([]byte(counted))
+				if sent, _, err := cache.Get[int64](client.Context(), "keyring-send:"+hex.EncodeToString(sum[:])); err != nil || sent != want {
+					t.Errorf("%s counts %d (%v), want %d", counted, sent, err, want)
+				}
 			}
 		})
 	}

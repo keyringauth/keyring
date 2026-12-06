@@ -159,6 +159,15 @@ func OnMovingRecordForTest(cleanup func(func()), f func(ctx context.Context)) {
 	cleanup(func() { movingRecord = previous })
 }
 
+// OnResumingRecordForTest runs f each time "remember me" moving a session
+// to a new record has marked the old one moved, before storing the new
+// one, until the test ends.
+func OnResumingRecordForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := resumingRecord
+	resumingRecord = f
+	cleanup(func() { resumingRecord = previous })
+}
+
 // OnContestingForTest runs f each time moving a record finds it moved on
 // without it, before ending where it went, until the test ends.
 func OnContestingForTest(cleanup func(func()), f func(ctx context.Context)) {

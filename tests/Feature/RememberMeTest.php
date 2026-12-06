@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Arr;
@@ -12,6 +14,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Notification;
@@ -1460,6 +1463,106 @@ describe('a "remember me" cookie brought back by a browser the account has not u
     ])->with([
         'revoked' => false,
         'reported' => true,
+    ]);
+
+    it('is signed out when a device it moved through since is revoked, :dataset', function (string $driver) {
+        config(['keyring.sessions.driver' => $driver]);
+
+        $cookies = Arr::except(rememberedSignIn(), 'known_device');
+        $original = Device::query()->sole();
+        $this->travel(1)->minutes();
+        rememberedSignIn(CHROME);
+        $ownSession = session(Sessions::KEY);
+
+        // The copy comes back twice from browsers that keep nothing, so its
+        // session moves to a device of its own, then to another.
+        $devices = [];
+
+        foreach (range(1, 2) as $copy) {
+            $this->travel(1)->minutes();
+            $response = comeBack($cookies, CHROME)->assertOk();
+            $cookies = [...$cookies, ...Arr::except(keptCookies($response), 'known_device')];
+            $devices[] = app(SessionRegistry::class)->find(session(Sessions::KEY))->deviceId;
+        }
+
+        $resumed = session(Sessions::KEY);
+        $copySession = session()->all();
+
+        expect($devices)->each->not->toBeNull()
+            ->and(array_unique([$original->id, ...$devices]))->toHaveCount(3);
+
+        // The device it passed through, neither the one it signed in on nor
+        // the one it's on now.
+        app(DeviceManager::class)->revoke(Device::query()->findOrFail($devices[0]));
+
+        expect(app(SessionRegistry::class)->find($resumed)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($ownSession)->revokedAt)->toBeNull();
+
+        carryOn($copySession, $cookies, CHROME)->assertRedirect('/login');
+        $this->assertGuest();
+    })->with('session registries');
+
+    it('is signed out when it moves to a new record on the device as the device is revoked', function () {
+        // A "remember me" resume moves the session to a new record on the
+        // device just as the registry has listed the device's records, and
+        // moves that record to the browser it came from next, so it's still
+        // on the device when the sessions are looked at again.
+        $moved = new ArrayObject;
+        app(SessionRegistryManager::class)->extend('moving', fn () => new class(DB::connection(), $moved) extends DatabaseSessionRegistry
+        {
+            /** @param  ArrayObject<int, string>  $moved */
+            public function __construct(ConnectionInterface $connection, private readonly ArrayObject $moved)
+            {
+                parent::__construct($connection);
+            }
+
+            public function revokeDevice(Authenticatable $user, string $deviceId): Collection
+            {
+                $listed = $this->forUser($user)->filter(fn (RegisteredSession $session) => $session->deviceId === $deviceId)->values();
+
+                if ($this->moved->count() === 0 && ($first = $listed->first()) !== null) {
+                    $this->moved[] = $id = Str::random(40);
+                    $this->replace($first->id, $first->with(['id' => $id, 'origin' => $first->origin()]));
+                }
+
+                return $listed->map(fn (RegisteredSession $session) => $this->revoke($session->id))->filter()->values();
+            }
+        });
+        config(['keyring.sessions.driver' => 'moving']);
+
+        rememberedSignIn();
+        $device = Device::query()->sole();
+
+        app(DeviceManager::class)->revoke($device);
+
+        expect($moved)->toHaveCount(1)
+            ->and(app(SessionRegistry::class)->find($moved[0]))->deviceId->toBe($device->id)
+            ->revokedAt->not->toBeNull()
+            ->and(app(SessionRegistry::class)->forUser($this->user))->toBeEmpty();
+    });
+
+    it('signs this browser out when the device its session was taken from is revoked from it', function (bool $json) {
+        $cookies = Arr::except(rememberedSignIn(), 'known_device');
+        $original = Device::query()->sole();
+        $this->travel(1)->minutes();
+
+        // A copy of the cookies carried on in a browser of its own, which
+        // then signs out the device the session was taken from.
+        $response = comeBack($cookies, CHROME)->assertOk();
+        $cookies = [...$cookies, ...keptCookies($response)];
+        $resumed = session(Sessions::KEY);
+
+        $this->withAssurance(Assurance::AAL1);
+        $request = browser($cookies, CHROME);
+        $response = $json
+            ? $request->deleteJson(route('keyring.devices.destroy', $original->id))->assertOk()->assertJsonPath('status', 'device-revoked')->assertJsonPath('redirect', route('login'))
+            : $request->delete(route('keyring.devices.destroy', $original->id))->assertRedirect(route('login'));
+
+        $this->assertGuest();
+        expect(app(SessionRegistry::class)->find($resumed)->revokedAt)->not->toBeNull();
+    })->with([
+        'a page' => false,
+        'JSON' => true,
     ]);
 
     it('still gets a device of its own, and is announced, while there\'s room', function () {

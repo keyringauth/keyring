@@ -496,6 +496,57 @@ class ConformanceTest extends TestCase
         $this->fail('A registry that doesn\'t return what it revoked went unnoticed.');
     }
 
+    #[DataProvider('registriesThatLoseReplacedRecords')]
+    public function test_the_suite_fails_when_the_registry_loses_a_replaced_record(string $broken, string $message): void
+    {
+        app(SessionRegistryManager::class)->extend('losing', fn () => new class(DB::connection(), $broken) extends DatabaseSessionRegistry
+        {
+            public function __construct(ConnectionInterface $connection, private readonly string $broken)
+            {
+                parent::__construct($connection);
+            }
+
+            public function find(string $id): ?RegisteredSession
+            {
+                $found = parent::find($id);
+
+                if ($found?->replacedBy === null) {
+                    return $found;
+                }
+
+                return match ($this->broken) {
+                    'forgotten' => null,
+                    'without where it went' => $found->with(['replacedBy' => null]),
+                    'without its device' => $found->with(['deviceId' => null]),
+                    default => $found,
+                };
+            }
+        });
+        config(['keyring.sessions.driver' => 'losing']);
+
+        try {
+            $this->test_keyring_registry_keeps_a_replaced_record_findable();
+        } catch (AssertionFailedError $failure) {
+            $this->assertStringContainsString($message, $failure->getMessage());
+
+            return;
+        }
+
+        $this->fail('A registry that loses a replaced record went unnoticed.');
+    }
+
+    /**
+     * @return array<string, list<string>>
+     */
+    public static function registriesThatLoseReplacedRecords(): array
+    {
+        return [
+            'forgotten' => ['forgotten', 'find() should return a replaced record until it expires'],
+            'without where it went' => ['without where it went', 'with replacedBy naming the record it moved to'],
+            'without its device' => ['without its device', 'with the device it was on (deviceId)'],
+        ];
+    }
+
     /**
      * @return array<string, list<string>>
      */

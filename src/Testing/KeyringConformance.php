@@ -354,6 +354,35 @@ trait KeyringConformance
     }
 
     /**
+     * Revoking or reporting a device follows a session from the record it
+     * started on along each record's replacedBy, to end one "remember me"
+     * moved to another browser since (Sessions::revokeDevice()). So a
+     * replaced record has to stay findable, with where it went and the
+     * device it was on, until the session expires.
+     */
+    public function test_keyring_registry_keeps_a_replaced_record_findable(): void
+    {
+        $user = $this->keyringUser();
+        $registry = app(SessionRegistry::class);
+        $now = now()->getTimestamp();
+
+        $first = new RegisteredSession(Str::random(40), (string) $user->getAuthIdentifier(), RegisteredSession::typeOf($user), (string) config('keyring.guard'), 'conformance-'.Str::random(10), Assurance::AAL1, null, null, $now, $now, $now + 3600);
+        $registry->save($first);
+
+        // What "remember me" does in a browser without the device's cookie:
+        // move the session to a new record, on another device.
+        $moved = $first->with(['id' => Str::random(40), 'origin' => $first->origin(), 'deviceId' => null]);
+        $registry->replace($first->id, $moved);
+
+        $found = $registry->find($first->id);
+        $hint = 'Revoking or reporting a device follows a session from the record it started on, along each record\'s replacedBy, so a moved session ends with the device it signed in on.';
+
+        $this->assertNotNull($found, $hint.' Your SessionRegistry\'s find() should return a replaced record until it expires.');
+        $this->assertSame($moved->id, $found->replacedBy, $hint.' Your SessionRegistry\'s find() should return a replaced record with replacedBy naming the record it moved to.');
+        $this->assertSame($first->deviceId, $found->deviceId, $hint.' Your SessionRegistry\'s find() should return a replaced record with the device it was on (deviceId).');
+    }
+
+    /**
      * What a registry revokes is what it reports, so anything built on it
      * (events for each session that ends, say) misses none. A custom
      * SessionRegistry driver, or anything wrapping one, has to say which

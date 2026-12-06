@@ -497,6 +497,8 @@ func resumeRecord(ctx context.Context, owner account, id string, ip, userAgent *
 					return false, err
 				}
 
+				resumingRecord(ctx)
+
 				_, err = db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id,
 						assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
 						impersonator_id, impersonator_type, impersonator_session)
@@ -520,6 +522,10 @@ func resumeRecord(ctx context.Context, owner account, id string, ip, userAgent *
 
 	return moved, nil
 }
+
+// resumingRecord runs in resumeRecord once the old record names the new
+// one, before the new one is stored, for a test to act meanwhile.
+var resumingRecord = func(context.Context) {}
 
 // rememberRegistered gives a session the application's own auth.Login
 // signed in with "remember me" (recorded at the end of its request,

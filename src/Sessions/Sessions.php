@@ -1268,9 +1268,14 @@ class Sessions
                 return $revoked;
             }
 
+            // Listed after the device's own were revoked, with every one
+            // looked at, wherever it is now: a "remember me" resume that
+            // moved a session to a new record on this device as those were
+            // revoked moves the record off it next, so its device says
+            // nothing of where the session started.
             return $revoked->concat(
                 $this->registry->forUser($user)
-                    ->filter(fn (RegisteredSession $session) => $session->deviceId !== $deviceId && $this->wasOnDevice($user, $session, $deviceId))
+                    ->filter(fn (RegisteredSession $session) => $session->deviceId === $deviceId || $this->wasOnDevice($user, $session, $deviceId))
                     ->flatMap(fn (RegisteredSession $session) => $this->revokeMoved($session->id)),
             );
         })->count();

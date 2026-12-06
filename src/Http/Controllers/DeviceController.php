@@ -35,7 +35,9 @@ class DeviceController
     }
 
     /**
-     * Sign one device out. Signing out this one ends this session too.
+     * Sign one device out. Signing out this one ends this session too, and
+     * so does signing out the one this session signed in on before
+     * "remember me" moved it to this browser (Sessions::revokeDevice()).
      */
     public function destroy(Request $request, SignIn $signIn, string $device): StatusResponse
     {
@@ -45,7 +47,7 @@ class DeviceController
 
         $this->devices->revoke($device);
 
-        if ($current) {
+        if ($current || $this->sessions->latest($this->sessions->current($request))?->revokedAt !== null) {
             $this->sessions->because(SessionEndReason::DeviceRevoked, fn () => $signIn->out($request));
 
             return $this->status('device-revoked', redirect: route('login'));
