@@ -496,6 +496,16 @@ class ConformanceTest extends TestCase
         $this->fail('A registry that doesn\'t return what it revoked went unnoticed.');
     }
 
+    public function test_the_suite_fails_with_its_hint_when_a_replaced_record_cannot_be_kept_for_want_of_a_migration(): void
+    {
+        Schema::table('keyring_sessions', fn (Blueprint $table) => $table->dropColumn('origin'));
+
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('publish and run Keyring\'s migrations. Moving a session failed:');
+
+        $this->test_keyring_registry_keeps_a_replaced_record_findable();
+    }
+
     #[DataProvider('registriesThatLoseReplacedRecords')]
     public function test_the_suite_fails_when_the_registry_loses_a_replaced_record(string $broken, string $message): void
     {

@@ -812,6 +812,7 @@ async fn on_the_cache_revoking_a_device_a_session_moved_through_signs_it_out(
 /// answered as signing out its own device is.
 async fn the_device_this_session_was_taken_from_goes_from_it(
     app: &Application,
+    html: bool,
 ) -> laravel::Result<()> {
     user(EMAIL).await?;
     let mut browser = Browser::new(app, "Browser 1");
@@ -833,12 +834,21 @@ async fn the_device_this_session_was_taken_from_goes_from_it(
         .await
         .assert_ok();
 
-    let answer = copy.delete(&format!("/user/devices/{original}")).await;
-    answer.assert_ok();
-    let body = answer.json();
-    assert_eq!(body["status"], "device-revoked");
-    assert_eq!(body["page"], "login");
-    assert!(body["redirect"].as_str().unwrap().ends_with("/login"));
+    let path = format!("/user/devices/{original}");
+    if html {
+        let request = app.delete(&path).header("accept", "text/html");
+        copy.send_for_page(request)
+            .await
+            .assert_redirect_to(laravel::url::to("/login"))
+            .assert_session_has("status", "device-revoked");
+    } else {
+        let answer = copy.delete(&path).await;
+        answer.assert_ok();
+        let body = answer.json();
+        assert_eq!(body["status"], "device-revoked");
+        assert_eq!(body["page"], "login");
+        assert!(body["redirect"].as_str().unwrap().ends_with("/login"));
+    }
 
     assert!(!copy.signed_in().await);
     assert!(own.signed_in().await);
@@ -850,12 +860,93 @@ async fn the_device_this_session_was_taken_from_goes_from_it(
 async fn revoking_the_device_this_session_was_taken_from_signs_this_browser_out(
     app: Application,
 ) -> laravel::Result<()> {
-    the_device_this_session_was_taken_from_goes_from_it(&app).await
+    the_device_this_session_was_taken_from_goes_from_it(&app, false).await
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_the_device_this_session_was_taken_from_sends_a_browser_to_log_in(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_this_session_was_taken_from_goes_from_it(&app, true).await
 }
 
 #[laravel::test(app = moved_under_the_limit_on_the_cache)]
 async fn on_the_cache_revoking_the_device_this_session_was_taken_from_signs_this_browser_out(
     app: Application,
 ) -> laravel::Result<()> {
-    the_device_this_session_was_taken_from_goes_from_it(&app).await
+    the_device_this_session_was_taken_from_goes_from_it(&app, false).await
+}
+
+/// More sessions that signed in on a device and moved off it than one
+/// statement names, so the database looks for them a chunk at a time.
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_a_device_ends_more_moved_sessions_than_one_statement_names(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let (record, device) =
+        db::query!("SELECT id, device_id FROM keyring_sessions ORDER BY authenticated_at, id")
+            .select()
+            .await?
+            .first()
+            .map(|row| {
+                (
+                    row.try_get::<String>("id").unwrap(),
+                    row.try_get::<String>("device_id").unwrap(),
+                )
+            })
+            .unwrap();
+    let mut own = Browser::new(&app, "Browser 2");
+    own.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    const MOVED: usize = 260;
+    for i in 0..MOVED {
+        let (started, now) = (format!("started-{i:03}"), format!("moved-{i:03}"));
+        db::query!(
+            "INSERT INTO keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+                ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
+                replaced_by, replaced_at)
+            SELECT {started}, NULL, user_id, user_type, guard, device_id, assurance, ip, user_agent,
+                authenticated_at, last_activity_at, expires_at, remembered, {now}, last_activity_at
+            FROM keyring_sessions WHERE id = {record}"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+                ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered)
+            SELECT {now}, {started}, user_id, user_type, guard, NULL, 0, ip, user_agent,
+                authenticated_at, last_activity_at, expires_at, remembered
+            FROM keyring_sessions WHERE id = {record}"
+        )
+        .insert()
+        .await?;
+    }
+
+    own.delete(&format!("/user/devices/{device}"))
+        .await
+        .assert_ok();
+
+    let open = db::query!(
+        "SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL AND replaced_by IS NULL"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(open, Some(1), "only the owner's other browser is left");
+    for i in [0, 249, 250, MOVED - 1] {
+        let id = format!("moved-{i:03}");
+        let reason = db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
+            .scalar::<String>()
+            .await?;
+        assert_eq!(
+            reason.as_deref(),
+            Some("device_revoked"),
+            "moved session {i}"
+        );
+    }
+    assert!(own.signed_in().await);
+
+    Ok(())
 }

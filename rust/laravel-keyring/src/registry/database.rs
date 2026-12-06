@@ -414,7 +414,6 @@ impl DatabaseSessionRegistry {
                 .await?,
             );
         }
-        ids.sort();
 
         Ok(ids)
     }

@@ -44,8 +44,8 @@ where
 /// `DELETE /user/devices/{device}`: sign one of the user's devices out. Its
 /// sessions end, it stops being trusted, and the user's remember token
 /// changes. Signing out this browser's device signs this session out too,
-/// and the answer sends it to log in, as does signing out the device this
-/// session signed in on before "remember me" moved it to this browser,
+/// and the answer sends it to log in, as does signing out a device this
+/// session was on before "remember me" moved it to this browser,
 /// which ends it as well. Someone else's device, one already
 /// signed out, and one that never existed are all the `404` a missing one
 /// gets.
@@ -80,12 +80,20 @@ where
 
     devices::revoke(&*users, Some(&*user), &account, &device, false).await?;
 
-    // This session ended too when it signed in on the device and "remember
-    // me" moved it to this browser since.
+    // This session ended too when it was on the device before "remember me"
+    // moved it to this browser. Not while impersonating, though the route
+    // refuses that: signing out would empty the session holding the
+    // impersonator's parked one, where the session middleware sends them
+    // back instead (as `sign_out_if_ended`).
     let ended = match session.get::<String>(sessions::KEY) {
-        Some(id) if current.as_deref() != Some(device.id.as_str()) => sessions::latest(&id)
-            .await?
-            .is_some_and(|record| record.revoked_at.is_some() && record.replaced_by.is_none()),
+        Some(id)
+            if current.as_deref() != Some(device.id.as_str())
+                && !crate::impersonation::active(&session) =>
+        {
+            sessions::latest(&id)
+                .await?
+                .is_some_and(|record| record.revoked_at.is_some() && record.replaced_by.is_none())
+        }
         _ => false,
     };
 

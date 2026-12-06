@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -800,6 +801,52 @@ func TestRevokingADeviceASessionMovedThroughSignsItOut(t *testing.T) {
 	}
 	if signedIn(t, copied) {
 		t.Error("the browser holding the copy is still signed in")
+	}
+	if !signedIn(t, own) {
+		t.Error("the owner's other browser was signed out")
+	}
+}
+
+func TestRevokingADeviceEndsMoreMovedSessionsThanOneStatementNames(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	id := createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	own := signedInBrowser(t, client, "Browser 2")
+	device := deviceOn(t, client, "Browser 1")
+	signedInThere := recordOn(t, client, "Browser 1")
+
+	// More sessions that signed in on the device and moved off it than
+	// one statement names, so they're looked for a chunk at a time.
+	ctx := client.Context()
+	const moved = 260
+	for i := range moved {
+		started, now := fmt.Sprintf("started-%03d", i), fmt.Sprintf("moved-%03d", i)
+		if _, err := db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+				ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered, replaced_by, replaced_at)
+			select ?, null, user_id, user_type, guard, device_id, assurance, ip, user_agent, authenticated_at,
+				last_activity_at, expires_at, true, ?, last_activity_at from keyring_sessions where id = ?`, started, now, signedInThere); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+				ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered)
+			select ?, ?, user_id, user_type, guard, null, 0, ip, user_agent, authenticated_at,
+				last_activity_at, expires_at, true from keyring_sessions where id = ?`, now, started, signedInThere); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	token := "the old token"
+	if err := keyring.RevokeDeviceForTest(ctx, &user{ID: id, RememberToken: &token}, id, device, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if open := carriedOn(t, client); len(open) != 1 || open[0] != recordOn(t, client, "Browser 2") {
+		t.Errorf("%d records are open, want the owner's other browser's alone", len(open))
+	}
+	for _, i := range []int{0, 249, 250, moved - 1} {
+		if reason := endReasonOf(t, client, fmt.Sprintf("moved-%03d", i)); reason != "device_revoked" {
+			t.Errorf("moved session %d ended for %q, want device_revoked", i, reason)
+		}
 	}
 	if !signedIn(t, own) {
 		t.Error("the owner's other browser was signed out")

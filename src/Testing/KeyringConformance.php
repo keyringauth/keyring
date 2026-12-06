@@ -372,10 +372,15 @@ trait KeyringConformance
         // What "remember me" does in a browser without the device's cookie:
         // move the session to a new record, on another device.
         $moved = $first->with(['id' => Str::random(40), 'origin' => $first->origin(), 'deviceId' => null]);
-        $registry->replace($first->id, $moved);
+        $hint = 'Revoking or reporting a device follows a session from the record it started on, along each record\'s replacedBy, so a moved session ends with the device it signed in on.';
+
+        try {
+            $registry->replace($first->id, $moved);
+        } catch (Throwable $e) {
+            $this->fail($hint.' On the database driver, publish and run Keyring\'s migrations. Moving a session failed: '.$e->getMessage());
+        }
 
         $found = $registry->find($first->id);
-        $hint = 'Revoking or reporting a device follows a session from the record it started on, along each record\'s replacedBy, so a moved session ends with the device it signed in on.';
 
         $this->assertNotNull($found, $hint.' Your SessionRegistry\'s find() should return a replaced record until it expires.');
         $this->assertSame($moved->id, $found->replacedBy, $hint.' Your SessionRegistry\'s find() should return a replaced record with replacedBy naming the record it moved to.');
