@@ -652,7 +652,8 @@ where
 
 /// Whether the code just typed still signs the user in, and the user as
 /// they are since: while their password and address are the ones they had
-/// when it was sent, which [`identify`] found them with. An address changed
+/// when it was sent, which [`identify`] found them with, and the address
+/// typed still finds them. An address changed
 /// since, by a confirmed email change say, went to someone else, so the code
 /// proves nothing about it now. Likewise for an account the users no longer
 /// find, a deleted one among them. The PHP package's
@@ -713,6 +714,17 @@ where
         };
 
         if !sent_to(&fresh) {
+            return Ok(None);
+        }
+
+        // The address still finds this account. Where Keyring can't read
+        // the address (no email verification and no email changes action),
+        // the credentials only cover the password, so this is what notices
+        // an address the application changed itself.
+        let Some(found) = users.find_for_login(&pending.address).await? else {
+            return Ok(None);
+        };
+        if found.auth_id().to_i64()? != fresh.auth_id().to_i64()? {
             return Ok(None);
         }
 

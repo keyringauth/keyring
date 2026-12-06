@@ -639,3 +639,58 @@ async fn a_code_for_an_address_the_account_moved_from_is_refused(
 
     Ok(())
 }
+
+/// Signing in by email with a provider that neither verifies addresses nor
+/// changes them, so Keyring can't read a user's address itself.
+fn signing_in_without_addresses() -> Application {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(support::database::refreshed())
+        .with_providers(|providers| {
+            providers.add(laravel_keyring::KeyringServiceProvider::<support::Users>::new());
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.email_codes = Some(EmailCodes::as_sign_in().with_link());
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(support::Users) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<support::Users>();
+        })
+        .with_migrations(support::migrations())
+        .refresh_database()
+        .create();
+    app.freeze_second();
+    app
+}
+
+// The application changes the address itself, where Keyring can't read
+// it: the code went to the old address, which no longer finds the
+// account, so it signs nobody in.
+#[laravel::test(app = signing_in_without_addresses)]
+async fn a_code_is_refused_once_its_address_no_longer_finds_the_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    ask(&mut browser, EMAIL).await;
+    let code = codes_to(&mail, EMAIL, 1).await.pop().expect("a code");
+
+    db::query!("UPDATE users SET email = 'theirs@example.test' WHERE id = {id}")
+        .update()
+        .await?;
+
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+    assert!(!browser.signed_in().await);
+    assert_eq!(sessions_of(id).await?, 0);
+
+    Ok(())
+}
