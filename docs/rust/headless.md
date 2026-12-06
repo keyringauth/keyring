@@ -133,7 +133,7 @@ A token is the session ID, signed with a keyed hash and encrypted with `APP_KEY`
 
 ### Getting and Sending a Token
 
-Send `Keyring-Session: bearer` on the first request, and the answer carries a token in `Keyring-Session-Token`. Send it back on every request after as `Authorization: Bearer <token>`:
+Send `Keyring-Session: bearer` on every request, and the first answer carries a token in `Keyring-Session-Token`. Send it back on every request after as `Authorization: Bearer <token>`, beside `Keyring-Session: bearer`:
 
 ```ts
 let token: string | null = null
@@ -141,10 +141,9 @@ let token: string | null = null
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers)
     headers.set('Accept', 'application/json')
+    headers.set('Keyring-Session', 'bearer')
     if (token) {
         headers.set('Authorization', `Bearer ${token}`)
-    } else {
-        headers.set('Keyring-Session', 'bearer')
     }
 
     const response = await fetch(`https://api.example.com${path}`, { ...init, headers })
@@ -153,6 +152,8 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
     return response
 }
 ```
+
+Keep sending `Keyring-Session: bearer` with the token. A token that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`, then gets a new guest session and token, where without the header the request would be a cookie request with no cookie, refused until the client starts over.
 
 Whenever the session moves to a new ID, the answer carries a new token, with `Cache-Control: no-store, private`: signing in, step-up, a new password, signing out other sessions, and signing out, which leaves a new guest session. Always keep the newest one. An answer that leaves the session's ID as it was sends none. A token that isn't one of the application's, sent with `Keyring-Session: bearer`, starts a new session, with a token of its own, rather than failing. A token of the application's whose session has ended is still read as one, whatever cookies come with it: the request is signed out, as a cookie for that session would be, and gets a guest session's token.
 
@@ -178,7 +179,7 @@ Laravel for Rust allows any request header by default. If you list them in `cors
 ### What Changes Over a Token
 
 - **Cookies.** The request's session, `XSRF-TOKEN` and "remember me" cookies are ignored, and the answer sets none of them. When a request carries both cookies and a token, the token wins. The device cookie is still read and set, so a client that keeps cookies keeps device trust.
-- **CSRF.** A bearer request needs no CSRF token: it proved the session with its token, carries no cookie for another site's page to ride on, and a browser can't add the header to another site's request without a CORS preflight. It passes `PreventRequestForgery`, `PreventRequestForgery::new().origin_only()` included. Requests with cookies are checked as ever.
+- **CSRF.** A bearer request needs no CSRF token: it proved the session with its token, carries no cookie for another site's page to ride on, and a browser can't add the header to another site's request without a CORS preflight. It passes `PreventRequestForgery`, `PreventRequestForgery::new().origin_only()` included. To pass it, `BearerCsrf` sets the bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, so your own middleware and handlers after it see those values. Requests with cookies are checked as ever.
 - **"Remember me"** is accepted, and the session is recorded as remembered, but no cookie is sent: once the server's session is gone, nothing brings it back.
 - **Impersonation** can't be started over a token, and is refused with the reason `bearer`. See [Impersonation](impersonation.md#who-may-impersonate-whom).
 - **Other bearer tokens.** Only a token `APP_KEY`, or a previous key, decrypts and signed is read as Keyring's. Any other `Authorization: Bearer` header on a `web` route, such as an API gateway's JWT, is left alone: the request keeps its cookie session, the CSRF check is a cookie request's, and its answer carries no token. A request that also sends `Keyring-Session: bearer` is asking for a token, so it gets a new guest session and its cookies are ignored.

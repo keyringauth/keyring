@@ -171,15 +171,18 @@ Only a token your application's key decrypts and signed, under the current key o
 
 ### Asking for a Token
 
-The client's first request sends `Keyring-Session: bearer`. The answer carries the token in the `Keyring-Session-Token` header. Send it back on every request after that:
+The client sends `Keyring-Session: bearer` on every request. The first answer carries the token in the `Keyring-Session-Token` header. Send it back on every request after that, beside `Keyring-Session`:
 
 ```http
+Keyring-Session: bearer
 Authorization: Bearer <token>
 ```
 
+Keep sending `Keyring-Session: bearer` with the token. A token that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`, then gets a new guest session and token, where without the header the request would be a cookie request with no cookie, refused until the client starts over.
+
 Keep the newest token you're given. A new one comes back whenever the session gets a new ID: on signing in, stepping up, signing out, changing the password and every other change that moves the session. A request that doesn't change it gets no header. A token that isn't one of your app's, sent with `Keyring-Session: bearer`, starts a fresh guest session and is answered with a new token. A token of your app's whose session has ended is still read as one, whatever cookies come with it: the request is signed out, as a cookie for that session would be, and gets a guest session's token.
 
-Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token, and passes `ValidateCSRFToken`, with `OriginOnly: true` too, as it carries no cookie for another site's page to ride on. Cookie requests are checked as ever. The device cookie still works for a client that keeps cookies.
+Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token, and passes `ValidateCSRFToken`, with `OriginOnly: true` too, as it carries no cookie for another site's page to ride on. To pass it, Keyring sets the bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, so your own middleware and handlers after `StartSession` see those values. Cookie requests are checked as ever. The device cookie still works for a client that keeps cookies.
 
 > [!NOTE]
 > "Remember me" is accepted, but sets no cookie, so nothing brings a bearer session back once it ends. Impersonating someone over a bearer token is refused with the `bearer` reason. See [Impersonation](impersonation.md#bearer-tokens).
