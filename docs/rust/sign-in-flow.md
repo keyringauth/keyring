@@ -153,12 +153,9 @@ Asking is limited three ways:
 
 The address and account counts each have two buckets: browsers that have signed in to that address's account, and everyone else.
 
-Asking again:
+Asking again for the same address carries on the same email sign-in. Its wrong guesses still count, and the new code replaces the last. If it's out of guesses, asking starts a fresh email sign-in instead, so the new code can be used.
 
-- For the same address, the sign-in keeps its wrong guesses, and the new code replaces the last.
-- If it's out of guesses, asking starts a new sign-in, so the new code can be used.
-
-Asking starts a new sign-in, so it forgets a pending login in this browser. Starting any other sign-in forgets a pending email sign-in.
+Asking for a code forgets any other pending login in this browser. Starting any other sign-in forgets a pending email sign-in.
 
 ### Typing the Code
 
@@ -177,7 +174,7 @@ What happens next:
 
 A code for an address with no account gets the wrong code answer. So does a code with no code on record, because it expired or the cache lost it. Each still counts as a guess.
 
-The address, and the account it found, also have a cap across sign-ins and browsers. It's as many guesses as the codes they may be sent in `limits.codes_per` could take (`limits.codes` times `max_guesses`). It uses the same two buckets as sending, so guessing elsewhere can't lock the owner out. Over the cap, the answer is the same as for too many wrong codes.
+The address, and the account it found, also have a cap across sign-ins and browsers. By default that's at most 15 guesses every 10 minutes: three codes, five guesses each (`limits.codes` times `max_guesses`, every `limits.codes_per`). It uses the same two buckets as sending, so guessing elsewhere can't lock the owner out. Over the cap, the answer is the same as for too many wrong codes.
 
 A right code verifies an address that wasn't verified yet, since the code proved the inbox. It then signs out every session of the account (`revoked`). That's because whoever registered the address may still be signed in.
 
@@ -185,11 +182,11 @@ The [sign-in link](factors.md#signing-in-from-the-email) works for an email sign
 
 ### Who May Sign In by Email
 
-The same users as [may sign in](#who-may-sign-in) at all, with one difference. The code proves the inbox, so `registration.verified_before_sign_in` doesn't keep an unverified account out. Such an account is a [sign-up made without a password](#registering-without-a-password), and the code verifies its address.
+Email sign-in is open to the same users as [may sign in](#who-may-sign-in) at all, with one difference. The code proves the inbox, so `registration.verified_before_sign_in` doesn't keep an unverified account out. Such an account is a [sign-up made without a password](#registering-without-a-password), and the code verifies its address.
 
 An unverified account with any other sign-in method stored never signs in by email. That holds whatever registration hides. The other sign-in methods are:
 
-- a password, including one `allow_passwords_when()` lets it have or not,
+- a password, whether or not `allow_passwords_when()` allows it,
 - a linked identity provider,
 - a passkey,
 - any other authenticator.
@@ -377,6 +374,8 @@ If your `create()` fails with anything other than `InvalidInput`, Keyring report
 
 A new user can't sign in until their address is verified. Until then, a right password is refused as a wrong one.
 
+Verifying takes the emailed link and a sign-in from the same browser. The steps are the same in every port. [Without Revealing Who Has an Account](../sign-in-flow.md#without-revealing-who-has-an-account) walks through them, with the `sign-in-to-verify` answer and how long the link lasts.
+
 That gate is its own setting, `registration.verified_before_sign_in`, on by default. So it can match a PHP app sharing your users, whether or not registration is on here.
 
 Email verification must be on, with `verify_emails()` on the provider. Without it, registration that hides who has an account stops the application booting.
@@ -445,7 +444,7 @@ let user = Sessions::<Users>::sign_out(&auth, &session, &request, false).await?;
 
 Pass `true` as the last argument to leave the remember token alone. Only do that where you answer straight away (see [Services for Your Own Code](differences.md#services-for-your-own-code)).
 
-Your own `auth.logout()` ends the session's record too, once the handler returns. That works on routes in the `web` group.
+Your own `auth.logout()` ends the session's record too, once the handler returns, but only on routes in the `web` group.
 
 ## The Verification Pipeline
 
@@ -616,13 +615,13 @@ errors.render(|error: &InvalidInput, request, status| {
 });
 ```
 
-A browser's refusal on fields is given a `422`, whatever status a JSON client gets. That includes a lockout's `429`. So Laravel for Rust redirects it back with the errors and the input.
+A browser's refusal on fields is given a `422`, so Laravel for Rust redirects it back with the errors and the input. A JSON client gets its own status, such as a lockout's `429`.
 
 ### Status Responses
 
 Every action that isn't a sign-in or confirmation answers with `KeyringResponse::Status`. The slugs, messages and data are the same in every port (see [Status Responses](../sign-in-flow.md#status-responses)).
 
-Other requests are redirected, with the slug flashed as `status`. The data is flashed encrypted, under `keyring.result`.
+A JSON request gets the slug, its message and the data. Other requests are redirected, with the slug flashed as `status`. The data is flashed encrypted, under `keyring.result`.
 
 - `http::result(&session, None)` reads the data.
 - `http::result(&session, Some("recoveryCodes"))` reads one key.
@@ -681,7 +680,7 @@ The paths are the same in every port. Laravel for Rust's routes have no names.
 |---|---|---|
 | `GET` | `/login` | The login page. |
 | `POST` | `/login` | Sign in with a password. |
-| `GET` | `/login/passkey/options`, `/login/{factor}/options` | Options for a sign in without a username. |
+| `GET` | `/login/passkey/options`, `/login/{factor}/options` | Options for a sign-in without a username. |
 | `POST` | `/login/passkey`, `/login/{factor}` | Sign in with another primary factor. |
 | `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-an-emailed-code). |
 | `POST` | `/login/email-code` | Signs in with the emailed code. Only with `as_sign_in()`. |
@@ -692,14 +691,14 @@ The paths are the same in every port. Laravel for Rust's routes have no names.
 | `POST` | `/login/challenge/{factor}` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | Sends a code. |
 | `GET` | `/login/challenge/email-code/link` | The page an emailed code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. Only with `with_link()`. |
-| `POST` | `/login/challenge/email-code/link` | That page's button: verifies the code, in the browser that started the sign in. Only with `with_link()`. |
+| `POST` | `/login/challenge/email-code/link` | That page's button: verifies the code, in the browser that started the sign-in. Only with `with_link()`. |
 | `GET` | `/register` | The registration page. |
 | `POST` | `/register` | Creates an account. |
 | `POST` | `/logout` | Signs out. |
 
 The registration routes exist only when `features.registration` is on. They're under the `keyring` limiter (`limits.guest_forms`, six a minute per address).
 
-The routes that spend session state take the session lock, so parallel requests wait their turn. The lock is held for up to 10 seconds, and waited for up to 10, as in Laravel. A request that waits the full 10 seconds gets a `500`, not a `423`.
+The routes that spend session state take the session lock, so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 10 seconds for it, as in Laravel. A request that waits the full 10 seconds gets a `500`, not a `423`.
 
 > [!NOTE]
 > Your default cache store must support locks.

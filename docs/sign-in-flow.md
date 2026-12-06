@@ -69,12 +69,9 @@ Keyring::normalizeUsernamesUsing(fn (string $username) => trim($username));
 
 Case sensitivity depends on your database. MySQL's default collations ignore case. PostgreSQL and SQLite don't.
 
-The finder only finds the user:
+The finder only finds the user. Keyring still checks the password, and a `null` result gets the same answer as a wrong password.
 
-- Keyring still checks the password.
-- A `null` result gets the same answer as a wrong password.
-- Failed attempts count against the user the finder returns, however the username was typed.
-- Keyring calls the finder twice per attempt, so keep it a simple lookup.
+Failed attempts count against the user the finder returns, however the username was typed. Keyring calls the finder twice per attempt, so keep it a simple lookup.
 
 ### Who May Sign In
 
@@ -97,8 +94,9 @@ The callback runs on every signed-in request. So answer from the user it receive
 When the callback refuses a session, Keyring:
 
 - signs that session out, with a `session_ended` entry (reason `not_allowed`),
-- ends the account's other sessions, cookies, trusted devices and pending email change, with a `sessions_revoked` entry,
-- answers as if the account didn't exist.
+- ends the account's other sessions, cookies, trusted devices and pending email change, with a `sessions_revoked` entry.
+
+A sign-in for the account gets the same answer as one for an account that doesn't exist.
 
 Password resets still work. So do the links that confirm or undo an email change.
 
@@ -159,7 +157,7 @@ Asking is limited three ways:
 - **By account.** Several ways of typing an address may find the same account, so the account is counted too. Past three, it's sent nothing, with the usual answer.
 - **By IP address.** The `keyring` limiter allows six requests a minute from one IP address, whichever addresses they name. Keyring's other guest forms share it, such as registration and password resets. A request past it gets a `429` with `reason: "throttled"`, whether or not there's an account.
 
-Guesses are capped the same way. An address, and the account it finds, get at most as many guesses as their three codes could take (15, with five a code). After that, a guess is answered as out of guesses.
+Guesses are capped the same way. An address, and the account it finds, get at most 15 guesses every 10 minutes: three codes, five guesses each. After that, a guess is answered as out of guesses.
 
 ### Typing the Code
 
@@ -173,7 +171,7 @@ The code goes through the [pipeline](#the-verification-pipeline) as a password d
 
 Some requests are sent back to the login page instead:
 
-- After five wrong guesses, of either kind, with `keyring::keyring.too_many_codes`. Asking for a code again then starts a new sign-in.
+- After five wrong guesses, with `keyring::keyring.too_many_codes`. Guesses count the same whether or not the address has an account. Asking for a code again then starts a new sign-in.
 - Without a request for a code first, or once it's [timed out](#introduction), with `keyring::keyring.expired`.
 
 JSON requests get these as a `422` with `page`, `redirect` and `reason`, like a [sign-in that ran out](#responses).
@@ -415,7 +413,7 @@ Without `EmailCode::asSignIn()`, a new account would have no way in. So `POST /r
 
 An email sign-in only verifies an account that has no other sign-in method stored. That means no password, linked identity provider, passkey or other authenticator. This holds whatever `registration.reveal_taken` says.
 
-An account registered with any of those still verifies with its link, or a reset. That's because whoever registered the address chose that method. Verifying signs out the account's other sessions, such as one left with whoever registered the address.
+An account registered with any of those still verifies with its link, or a reset. Whoever registered the address set up that method, so it may not belong to the address's owner. Verifying signs out the account's other sessions, such as one left with whoever registered the address.
 
 ### Saying When an Address Is Taken
 
@@ -511,7 +509,7 @@ Keyring::pipeline(fn (Steps $steps) => $steps
 
 `CompleteAttempt` checks four things before signing anyone in:
 
-- the request was throttled,
+- the throttle check ran,
 - it was verified,
 - it was checked for a risk lock,
 - the requirement is met.
@@ -603,7 +601,7 @@ Refusals of a sign-in, a step, a code or an enrollment say why in `reason`. See 
 
 To keep `reason` in a `FailedResponse` or `LockoutResponse` of your own, throw `Keyring\Exceptions\Refused::because()`. Pass it a `Keyring\Enums\RefusalReason`, the errors by field, and the status. `Refused` answers a JSON request itself, ahead of your exception handler's `render()` callbacks, as any exception with its own `render()` method does.
 
-`FailedResponse` also answers a right proof for an account refused as it signs in. That's one your app [keeps out](#who-may-sign-in), or one a change ended meanwhile. `$context->keptOut` is `true` then.
+`FailedResponse` also answers a right proof for an account refused as it signs in. That's one your app [keeps out](#who-may-sign-in), or one ended meanwhile by a change to the account, such as a password reset. `$context->keptOut` is `true` then.
 
 > [!WARNING]
 > Answer a kept-out account as you answer a wrong proof. Anything different tells whoever sent it that the proof was right.
@@ -705,7 +703,7 @@ The `login` page's props:
 | `canResetPassword` | Whether the forgot password routes exist and the `Password` factor is registered. |
 | `canRegister` | Whether the registration routes exist. |
 | `canSignInWithPassword` | Whether the `Password` factor is registered. |
-| `emailSignIn` | With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): `length`, `sent` (whether this browser asked for a code) and `expiresAt` (when it stops working). Otherwise `null`. |
+| `emailSignIn` | With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): `length`, `sent` (whether this browser asked for a code) and `expiresAt` (when that code stops working, or `null` until one is asked for). Otherwise `null`. |
 | `status` | A translated message. |
 | `providers` | Once `SingleSignOn` is registered: each provider, with `name`, `label` and `url`. |
 | `lastLoginMethod` | With `Features::lastLoginMethod()` on: how the browser last signed in, or `null`. See [Last Login Method](last-login-method.md). |
@@ -755,7 +753,7 @@ The login and registration routes are for guests only, apart from the sign-in li
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | `keyring.login.send` | Sends a code. |
 | `GET` | `/login/challenge/email-code/link` | `keyring.login.link` | The page an email code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. `404` until `withLink()` is on. |
-| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign in. |
+| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign-in. |
 | `GET` | `/register` | `register` | The registration page. |
 | `POST` | `/register` | `register.store` | Creates an account. |
 | `POST` | `/logout` | `logout` | Signs out. |
@@ -795,5 +793,5 @@ Every event lives in `Keyring\Events`:
 Laravel's `Login`, `Logout` and `Registered` events still fire, because the guard signs users in and out. Keyring also dispatches these Laravel events:
 
 - `Illuminate\Auth\Events\Failed` alongside `FactorFailed`. Its credentials hold only the username, never a password or code.
-- `Lockout` alongside `Lockout`.
+- Laravel's `Lockout` alongside Keyring's `Lockout`.
 - `PasswordReset` for a reset.

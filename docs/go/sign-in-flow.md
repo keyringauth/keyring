@@ -152,11 +152,11 @@ Asking again:
 
 The codes follow the [email code rules](factors.md#email-codes):
 
-- `EmailCodes.Length` digits,
-- they expire after `ExpireAfter`,
-- `MaxGuesses` wrong guesses,
-- each is single use,
-- a new code replaces the last.
+- Each code has `EmailCodes.Length` digits.
+- Each code expires after `ExpireAfter`.
+- Each code takes `MaxGuesses` wrong guesses, then stops working.
+- Each code works once.
+- A new code replaces the last.
 
 Asking is limited three ways:
 
@@ -270,7 +270,7 @@ Without a pending login, a JSON request gets a `422` naming the `login` page.
 
 ### Page Props
 
-The page gets these props: `purpose`, `factor`, `authenticator`, `challenge`, `alternatives`, `canTrustDevice` and `expiresAt` (RFC 3339). An **authenticator** is one user's copy of a factor, such as their work security key.
+The page gets these props: `purpose`, `factor`, `authenticator`, `challenge`, `alternatives`, `canTrustDevice` and `expiresAt` (RFC 3339). An **authenticator** is one user's copy of a factor, such as their authenticator app or a passkey.
 
 `challenge` depends on the factor:
 
@@ -461,6 +461,8 @@ The `already_registered` email goes to the address the account has. It's only se
 
 A new user can't sign in until their address is verified. Until then, a right password is refused as a wrong one. This gate is on whenever registration is on and hides who has an account.
 
+Verifying takes the emailed link and a sign-in from the same browser. The steps are the same in every port. [Without Revealing Who Has an Account](../sign-in-flow.md#without-revealing-who-has-an-account) walks through them, with the `sign-in-to-verify` answer and how long the link lasts.
+
 A Go app sharing users with a PHP app that registers should turn registration on too. Then both hold unverified users back.
 
 Email verification must be on. Without it, registration that hides who has an account stops `Register`.
@@ -481,7 +483,7 @@ In this mode:
 > [!WARNING]
 > This tells anyone who asks whether an address has an account, through the error and through being signed in. It doesn't meet ASVS 6.3.8.
 
-To keep new users signed out, for example until an admin approves them, keep them out with your [`AllowSignInWhen`](#who-may-sign-in). They aren't signed in, and get the `registered` status, naming the login page.
+To keep new users signed out, for example until an admin approves them, refuse them in your [`AllowSignInWhen`](#who-may-sign-in). A new user it refuses isn't signed in. They get the `registered` status, naming the login page.
 
 `Registered[U]` is dispatched for a new user either way. It's Keyring's own event, since Laravel for Go has none.
 
@@ -516,7 +518,7 @@ The response sends `Clear-Site-Data: "cache", "storage"`. It leaves cookies alon
 > [!NOTE]
 > Signing out uses Laravel for Go's `auth.Logout`, which gives the user a new remember token. So their other remembered browsers are signed out too. See [Signing In and Out](differences.md#signing-in-and-out).
 
-To sign out from your own code, call `auth.Logout(r)` on a route inside `AuthenticateSession`. Any route in the `web` group is. Once the handler returns, Keyring notices the session's record leaving, and ends it.
+To sign out from your own code, call `auth.Logout(r)` on a route in the `web` group, which runs `AuthenticateSession`. Once the handler returns, Keyring notices the session's record leaving, and ends it.
 
 ## The Verification Pipeline
 
@@ -530,7 +532,7 @@ Every verification, at login or step-up, runs through these steps, in this order
 6. `DetermineRequirement`
 7. `CompleteAttempt`
 
-The steps are the same in every port. [The Verification Pipeline](../sign-in-flow.md#the-verification-pipeline) says what each does. Their names are constants: `keyring.StepResolveDevice`, `keyring.StepAssessRisk` and the rest.
+The steps are the same in every port, apart from one difference in `ResolveDevice` (see [Writing a Step](#writing-a-step)). [The Verification Pipeline](../sign-in-flow.md#the-verification-pipeline) says what each does. Their names are constants: `keyring.StepResolveDevice`, `keyring.StepAssessRisk` and the rest.
 
 `EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` are fixed places in Keyring's code, wrapped around the others. You can see and change the four steps between them. Steps of your own go between them too.
 
@@ -630,13 +632,14 @@ A step that runs its own risk check sets `c.Attempt.Risk` and `c.Attempt.StepUp`
 
 A step that replaces `ResolveDevice` notes the device with `c.Attempt.ResolveDevice(device)`. Find the device with `k.FindDevice(r, c.User)`.
 
-`ResolveDevice` doesn't note "don't ask again on this device". That stays with the form that sent `trust`, so replacing the step doesn't lose it.
+> [!NOTE]
+> In Go, `ResolveDevice` doesn't note "don't ask again on this device". That stays with the form that sent `trust`, so replacing the step doesn't lose it. See [Policies and the Pipeline](differences.md#policies-and-the-pipeline).
 
 The contract app's [`policies` package](../../go/contract-app/policies/policies.go) has a step of its own, `RefuseBlocked`, placed after `ResolveDevice`.
 
 ## Responses
 
-Each outcome gets the same answer as in every port. [Responses](../sign-in-flow.md#responses) describes each one:
+Each outcome gets the same answer in every port. [Responses](../sign-in-flow.md#responses) describes each one:
 
 - `authenticated` and `registered`,
 - the challenge's `202`,
@@ -650,12 +653,12 @@ Each outcome gets the same answer as in every port. [Responses](../sign-in-flow.
 
 The responses can't be replaced. A refused sign-in or step-up is a Laravel for Go validation error, `*web.InputError`. For JSON, it's wrapped to answer with a [`reason`](../headless.md#why-a-request-was-refused), and with a `429` for a lockout.
 
-To render it your own way, use Laravel for Go's error handling, `Errors.Render`. It comes first, so it leaves the reason out unless it adds it. `keyring.RefusalReasonOf(err)` gives the reason:
+To render it your own way, use Laravel for Go's error handling, `Errors.Render`. It runs ahead of Keyring's own handling, so a renderer of your own leaves `reason` out unless it adds it. `keyring.RefusalReasonOf(err)` gives the reason:
 
 - a `keyring.RefusalReason`, such as `keyring.ReasonThrottled`,
 - or `""` for ordinary validation.
 
-A browser's refusal on fields is given a `422`, whatever status a JSON client gets. So Laravel for Go redirects it back with the errors and the input. See [Pages and Responses](differences.md#pages-and-responses).
+A browser's refusal on fields is given a `422`, so Laravel for Go redirects it back with the errors and the input. A JSON client gets its own status. See [Pages and Responses](differences.md#pages-and-responses).
 
 ### Status Responses
 
@@ -697,7 +700,7 @@ The `login` page's props:
 | `canRegister` | Whether the registration routes are there. |
 | `canSignInWithPassword` | Whether `Factors.Password` is on, so the form takes a password. |
 | `emailSignIn` | `null` unless emailed codes sign in. Otherwise `{ "length", "sent", "expiresAt" }`: how many digits a code has, whether this browser asked for one (for any address), and when that code stops working, as an ISO 8601 date, or `null`. |
-| `status` | A flashed status's message, such as a sign out's, or `null`. |
+| `status` | A flashed status's message, such as a sign-out's, or `null`. |
 | `providers` | The identity providers to offer, while single sign-on is on. |
 
 Each page is the Inertia component `auth/{name}`, such as `auth/login`, unless you name another. It's rendered with Laravel for Go's `inertia.Render`. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
@@ -735,8 +738,8 @@ The paths and names are the same in every port. The routes go in the web group, 
 | `POST` | `/login` | `login.store` | Sign in with a password. A `404` while `Factors.Password` is off. |
 | `POST` | `/login/email-code/send` | `keyring.login.email.send` | Asks for a code to sign in with. Only there while emailed codes sign in. |
 | `POST` | `/login/email-code` | `keyring.login.email` | Signs in with that code. Only there while emailed codes sign in. |
-| `GET` | `/login/passkey/options` | `keyring.login.options` | Options for a sign in without a username. |
-| `GET` | `/login/{factor}/options` | | Options for a sign in with a [primary factor of your own](factors.md#primary-factors) that gives some (`DiscoversUsers`). |
+| `GET` | `/login/passkey/options` | `keyring.login.options` | Options for a sign-in without a username. |
+| `GET` | `/login/{factor}/options` | | Options for a sign-in with a [primary factor of your own](factors.md#primary-factors) that gives some (`DiscoversUsers`). |
 | `POST` | `/login/{factor}` | `keyring.login.factor` | Sign in with a passkey, or a primary factor of your own. |
 | `GET` | `/auth/{provider}/redirect` | `keyring.sso.redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | `keyring.sso.callback` | Where the provider sends the user back. |
@@ -745,7 +748,7 @@ The paths and names are the same in every port. The routes go in the web group, 
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | `keyring.login.send` | Sends a code. |
 | `GET` | `/login/challenge/email-code/link` | `keyring.login.link` | The page an emailed code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. Only there while `EmailCodes.Link` is on. |
-| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign in, or that asked for an emailed code to sign in with. Only there while `EmailCodes.Link` is on. |
+| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign-in, or that asked for an emailed code to sign in with. Only there while `EmailCodes.Link` is on. |
 | `GET` | `/register` | `register` | The registration page. |
 | `POST` | `/register` | `register.store` | Creates an account. |
 | `POST` | `/logout` | `logout` | Signs out. |
@@ -754,12 +757,12 @@ The paths and names are the same in every port. The routes go in the web group, 
 
 The registration routes exist only when `Features.Registration` is on. `POST /register` is limited to `Limits.GuestForms` (six a minute per address).
 
-The routes that spend session state take the session lock (`keyring.BlockSession`), so parallel requests wait their turn. The lock is held for up to 10 seconds, and waited for up to 10. A request that waits the full 10 seconds gets a `500`, not a `423`.
+The routes that spend session state take the session lock (`keyring.BlockSession`), so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 10 seconds for it. A request that waits the full 10 seconds gets a `500`, not a `423`.
 
 > [!NOTE]
 > Your default cache store must support locks.
 
-A signed-in browser at a guest page is redirected. Guest pages are `/login`, `/register`, the challenge page and the rest, but not the sign-in link's page, which answers any browser. It goes to:
+Guest pages are `/login`, `/register`, the challenge page and the rest. The sign-in link's page isn't one, as it answers any browser. A signed-in browser at a guest page is redirected to:
 
 1. the route named `dashboard`,
 2. else the one named `home`,
