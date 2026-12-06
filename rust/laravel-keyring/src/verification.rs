@@ -165,6 +165,70 @@ where
     actions.allows_sign_in(user).await
 }
 
+/// Whether this user may sign in with an emailed code
+/// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)), as
+/// the PHP package's `Keyring::allowsSignIn($user, provesAddress: true)`:
+/// the application's [`allow_sign_in_when()`](crate::KeyringServiceProvider::allow_sign_in_when)
+/// lets them, and the code proves the inbox, so an unverified address is
+/// let in, which the code then verifies, but never on an account with any
+/// stored sign-in method: a password, one the application lets it have or
+/// not, whatever registration hides, or any confirmed authenticator (a
+/// linked identity provider, a passkey, an authenticator app), stored
+/// emailed codes aside, as nothing signs in with them while the codes sign
+/// in on their own. Whoever registered the address set that method up, and
+/// the owner signing in by email would leave it working.
+pub(crate) async fn allows_sign_in_by_email<U>(
+    user: &U,
+    _session: Option<&Session>,
+) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let actions = actions::of::<U>().await?;
+    let unverified = actions
+        .emails()
+        .is_some_and(|emails| !emails.verified(user));
+
+    if unverified && has_sign_in_method(user).await? {
+        return Ok(false);
+    }
+
+    actions.allows_sign_in(user).await
+}
+
+/// Whether the user has a password stored, or a confirmed authenticator of
+/// any factor but the emailed code.
+pub(crate) async fn has_sign_in_method<U>(user: &U) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if user
+        .auth_password()
+        .is_some_and(|hash| !hash.as_str().is_empty())
+    {
+        return Ok(true);
+    }
+
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let account = crate::account::Account::of(user, &config)?;
+    let (kind, id) = (&account.kind, account.id);
+    let email_code = crate::login::Factor::EmailCode;
+    let email_code = email_code.key();
+
+    let stored = laravel::db::query!(
+        "SELECT 1 FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+            AND confirmed_at IS NOT NULL AND factor <> {email_code}
+        LIMIT 1"
+    )
+    .scalar::<i64>()
+    .await?;
+
+    Ok(stored.is_some())
+}
+
 /// Whether registering signs this user in, as the PHP package's
 /// `Keyring::signsInAfterRegistering()`, for a registration flow of the
 /// application's own that should follow the same rule: never where

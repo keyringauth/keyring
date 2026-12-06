@@ -225,9 +225,11 @@ pub(crate) fn save(session: &Session, attempt: &Attempt) -> laravel::Result<()> 
     Ok(())
 }
 
-/// Forget the pending login.
+/// Forget the pending login, as starting a sign in does, and a pending
+/// email sign-in with it.
 pub(crate) fn forget(session: &Session) {
     forget_for(session, Purpose::Login);
+    super::email_sign_in::forget(session);
 }
 
 pub(crate) fn forget_for(session: &Session, purpose: Purpose) {

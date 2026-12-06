@@ -41,9 +41,9 @@ var SecurityLogTypes = []string{
 	"account_locked", "signed_out", "authenticator_added", "authenticator_removed", "recovery_codes_generated",
 	"recovery_code_used", "new_device", "device_revoked", "device_reported", "sessions_revoked", "session_ended",
 	"session_resumed", "remember_me_reused", "session_contested", "email_change_requested", "email_changed", "email_change_reverted",
-	"password_changed", "password_reset", "password_outcome_unknown", "protection_bypassed", "clone_suspected", "risk_step_up",
+	"password_changed", "password_reset", "password_removed", "password_outcome_unknown", "protection_bypassed", "clone_suspected", "risk_step_up",
 	"risk_reauthenticate", "risk_notified", "risk_password_change", "risk_denied", "risk_locked",
-	"risk_revoked_sessions", "access_refused", "enrollment_refused", "authenticator_removal_refused",
+	"risk_revoked_sessions", "access_refused", "enrollment_refused", "authenticator_removal_refused", "password_removal_refused",
 	"link_refused", "verification_refused", "refusals_limited", "impersonation_started", "impersonation_ended",
 	"impersonation_refused",
 }
@@ -85,12 +85,12 @@ func (s Severity) known() bool {
 func SeverityOf(entryType string) Severity {
 	switch entryType {
 	case "new_device", "authenticator_added", "authenticator_removed", "recovery_code_used", "email_changed",
-		"password_changed", "password_reset", "password_outcome_unknown", "risk_step_up", "risk_reauthenticate", "risk_notified",
+		"password_changed", "password_reset", "password_removed", "password_outcome_unknown", "risk_step_up", "risk_reauthenticate", "risk_notified",
 		"risk_password_change", "impersonation_started":
 		return SeverityNotice
 	case "factor_failed", "second_factor_failed", "locked_out", "rate_limited", "account_locked", "device_reported",
 		"remember_me_reused", "session_contested", "email_change_reverted", "protection_bypassed", "access_refused",
-		"enrollment_refused", "authenticator_removal_refused", "link_refused", "refusals_limited",
+		"enrollment_refused", "authenticator_removal_refused", "password_removal_refused", "link_refused", "refusals_limited",
 		"risk_denied", "risk_locked", "risk_revoked_sessions", "impersonation_refused":
 		return SeverityWarning
 	case "clone_suspected", "verification_refused":

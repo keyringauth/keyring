@@ -418,3 +418,17 @@ func TestWhateverAUserNamedAKeyIsEscapedInTheHTML(t *testing.T) {
 		t.Errorf("the text is %q", email.Text)
 	}
 }
+
+func TestARemovedPasswordSaysHowTheUserSignsInNowAndAsksForNoPassword(t *testing.T) {
+	notice := keyring.SecurityNotice{Type: "password_removed", When: "Thu, Dec 3, 2026 7:41 PM", At: time.Now()}
+
+	if got := notice.Intro(); got != "The password for your account was just removed. You now sign in another way, such as with a passkey." {
+		t.Errorf("the intro is %q", got)
+	}
+	if got := notice.IfNotYou(); got != "If this wasn't you, someone else may be signed in to your account. Sign out of your account everywhere and remove any sign-in method you don't recognise straight away." {
+		t.Errorf("the last word is %q", got)
+	}
+	if text := notice.Build().Text; strings.Contains(text, "change your password") {
+		t.Errorf("the email asks for a password: %q", text)
+	}
+}

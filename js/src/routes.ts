@@ -15,6 +15,8 @@ export const routes = {
   },
   loginOptions: (factor: string) => `${prefix}/login/${segment(factor)}/options`,
   loginWith: (factor: string) => `${prefix}/login/${segment(factor)}`,
+  emailSignInSend: () => `${prefix}/login/email-code/send`,
+  emailSignIn: () => `${prefix}/login/email-code`,
   challenge: (purpose: Purpose, factor?: string) => `${routes.challengeBase(purpose)}${factor ? `/${segment(factor)}` : ''}`,
   verify: (purpose: Purpose, factor: string) => `${routes.challengeBase(purpose)}/${segment(factor)}`,
   send: (purpose: Purpose, factor: string) => `${routes.challengeBase(purpose)}/${segment(factor)}/send`,

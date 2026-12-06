@@ -126,12 +126,16 @@ func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 		route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
 	}
 
-	// Changing the password signs the others out and gives this session a
-	// new ID, so it shares the limiter and takes the session lock too.
-	if k.config.Features.UpdatePasswords {
+	// Changing or removing the password signs the others out and gives
+	// this session a new ID, so they share the limiter and take the
+	// session lock too. Neither is there without passwords.
+	if k.config.Features.UpdatePasswords && k.config.Factors.Password {
 		route.Put("/user/password", k.changePassword).
 			Middleware(limitSessionChanges[U]{}, BlockSession{}).
 			Name("user-password.update")
+		route.Delete("/user/password", k.removePassword).
+			Middleware(limitSessionChanges[U]{}, BlockSession{}).
+			Name("user-password.destroy")
 	}
 
 	// Asking for a new address, which mails both addresses, so it draws on
@@ -242,6 +246,22 @@ func (k *Keyring[U]) signOutOthers(r *web.Request, user *U) (int, error) {
 // package's signOutEverywhere() cancels it: whoever asked for it may be
 // who's being signed out.
 func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except string, reason endReason) (int, error) {
+	return k.signOutEverywhereAnd(ctx, user, except, reason, true)
+}
+
+// signOutEverywhereButEmailChanges is signOutEverywhere leaving an email
+// change waiting for confirmation to the caller, for one already holding
+// the user's row: confirming or undoing a change takes the change's row
+// before the user's, as the PHP package's do, so cancelling from inside
+// the user's row could deadlock with one on a database both serve. The
+// caller cancels it before taking the row, or once it has let go.
+func (k *Keyring[U]) signOutEverywhereButEmailChanges(ctx context.Context, user *U, reason endReason) (int, error) {
+	return k.signOutEverywhereAnd(ctx, user, "", reason, false)
+}
+
+// signOutEverywhereAnd is signOutEverywhere, cancelling email changes
+// waiting for confirmation only with cancelChanges.
+func (k *Keyring[U]) signOutEverywhereAnd(ctx context.Context, user *U, except string, reason endReason, cancelChanges bool) (int, error) {
 	owner := accountOf(k.config, user)
 
 	// The device this browser is on keeps its trust. Looked for first, as
@@ -260,7 +280,10 @@ func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except stri
 	count, revoked := revokeOthers(ctx, owner, except, reason, unixNow(ctx))
 	cycled := k.cycleRememberToken(ctx, user)
 	distrusted := k.distrustDevices(ctx, owner, kept)
-	cancelled := cancelEmailChanges(ctx, k.config, owner)
+	var cancelled error
+	if cancelChanges {
+		cancelled = cancelEmailChanges(ctx, k.config, owner)
+	}
 
 	if revoked != nil {
 		// Only the first is returned, so the others are reported, as

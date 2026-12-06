@@ -23,8 +23,11 @@ use Illuminate\Support\Timebox;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\ReservedAddresses;
 use Keyring\Contracts\CreatesNewUsers;
+use Keyring\Exceptions\EmailSignInRequired;
 use Keyring\Exceptions\EmailVerificationRequired;
 use Keyring\Exceptions\MissingNotification;
+use Keyring\Factors\EmailCode;
+use Keyring\Factors\Password;
 use Keyring\KeyringManager;
 use Keyring\Support\Duration;
 use Keyring\Support\Input;
@@ -73,10 +76,21 @@ class Registration
 
         throw_if($verifies && ! Route::has('verification.verify'), EmailVerificationRequired::forRegistration((string) $model));
 
+        // Without passwords, a new account's way in is a code sent to its
+        // address. Without that, it would have none.
+        throw_unless($this->keyring->hasFactor(Password::KEY) || $this->signsInByEmail(), EmailSignInRequired::forRegistration());
+
         if ($this->keyring->hidesRegisteredAddresses()) {
             throw_unless($verifies, EmailVerificationRequired::forHiddenRegistration((string) $model));
             throw_unless($this->keyring->hasNotification('already_registered'), MissingNotification::for('already_registered'));
         }
+    }
+
+    protected function signsInByEmail(): bool
+    {
+        $factor = $this->keyring->hasFactor(EmailCode::KEY) ? $this->keyring->factor(EmailCode::KEY) : null;
+
+        return $factor instanceof EmailCode && $factor->signsIn();
     }
 
     /**
@@ -123,8 +137,11 @@ class Registration
                 return;
             }
 
-            // As much work as creating the account: the hash of its password.
-            Hash::make(Str::random(32));
+            // As much work as creating the account: the hash of its password,
+            // when there is one.
+            if ($this->keyring->hasFactor(Password::KEY)) {
+                Hash::make(Str::random(32));
+            }
 
             $pending = $this->pending($email);
 
@@ -274,7 +291,7 @@ class Registration
 
         Notification::route('mail', $email)->notify($this->keyring->requiredNotification('already_registered', [
             'loginUrl' => Url::route('login'),
-            'resetUrl' => Route::has('password.request') ? Url::route('password.request') : null,
+            'resetUrl' => $this->keyring->resetsPasswords() ? Url::route('password.request') : null,
         ]));
     }
 

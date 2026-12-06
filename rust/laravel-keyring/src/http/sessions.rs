@@ -421,6 +421,42 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
+    sign_out_everywhere_and(users, user, account, except, reason, now, true).await
+}
+
+/// [`sign_out_everywhere`], leaving an email change waiting for
+/// confirmation to the caller, for one already holding the user's row:
+/// confirming or undoing a change takes the change's row before the
+/// user's, as the PHP package's do, so cancelling from inside the user's
+/// row could deadlock with one on a database both serve. The caller
+/// cancels it before taking the row, or once it has let go.
+pub(crate) async fn sign_out_everywhere_but_email_changes<P>(
+    users: &P,
+    user: &P::User,
+    account: &Account,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<u64>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    sign_out_everywhere_and(users, user, account, None, reason, now, false).await
+}
+
+async fn sign_out_everywhere_and<P>(
+    users: &P,
+    user: &P::User,
+    account: &Account,
+    except: Option<&str>,
+    reason: EndReason,
+    now: i64,
+    cancel_email_changes: bool,
+) -> laravel::Result<u64>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
     // The device this browser is on keeps its trust. Looked for first, as
     // the PHP package does: without it, nothing else is done.
     let kept = match except {
@@ -447,7 +483,11 @@ where
 
     // An email change waiting for confirmation is cancelled too, though its
     // "this wasn't me" link keeps working.
-    let cancelled = crate::email_changes::cancel_holding(account, &super::config()).await;
+    let cancelled = if cancel_email_changes {
+        crate::email_changes::cancel_holding(account, &super::config()).await
+    } else {
+        Ok(())
+    };
 
     let revoked = revoked?;
     cycled.and(distrusted).and(cancelled)?;

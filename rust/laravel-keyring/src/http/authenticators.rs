@@ -56,17 +56,22 @@ fn status(request: &Request, status: &str, data: Value) -> laravel::Result<Respo
 /// A freeze, as the PHP package's `SignInChangesFrozen` answers a JSON
 /// client: a `422` on `authenticator` saying how long is left, with why,
 /// until when, and which factors could make the change now.
-fn frozen(request: &Request, freeze: &Freeze, skip: &[String]) -> laravel::Result<Response> {
+pub(super) fn frozen(
+    request: &Request,
+    field: &str,
+    freeze: &Freeze,
+    skip: &[String],
+) -> laravel::Result<Response> {
     let message = freeze.message();
 
     // A browser goes back with the error, as any refused form does.
     if !super::wants_json(request) {
-        return Err(InvalidInput::new().with("authenticator", message).into());
+        return Err(InvalidInput::new().with(field, message).into());
     }
 
     Ok(Response::new(Json(json!({
         "message": message,
-        "errors": { "authenticator": [message] },
+        "errors": { field: [message] },
         "frozen": {
             "reason": freeze.reason,
             "until": iso8601(freeze.until),
@@ -94,7 +99,7 @@ where
             let all = changes::load(user, config).await?;
             let skip = skips::factors(session, &all, config).await?;
 
-            frozen(request, &freeze, &skip)
+            frozen(request, "authenticator", &freeze, &skip)
         }
         Refused::Error(error) | Refused::AfterSaved(_, error) => Err(error),
     }
@@ -701,7 +706,7 @@ where
     let others = sign_out_others(&input);
     let owned_before = others && changes::owned(&user, &id, &config).await?.is_some();
 
-    match changes::remove(&user, &id, password, proved, &request, &config).await {
+    match changes::remove(&*users, &user, &id, password, proved, &request, &config).await {
         Ok(_) => {
             after_change(&*users, &user, &session, &request, &config, None, others).await?;
 

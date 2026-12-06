@@ -9,14 +9,17 @@ use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
 use Keyring\Features;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SecurityEvent;
+use Keyring\Notifications\VerificationCode;
 use Keyring\Sessions\BearerTokens;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\KeyedHash;
@@ -347,4 +350,26 @@ it('gives no token for a precognitive request', function () {
 
     $token = tokenFrom(bearer()->getJson('/login'));
     bearer($token)->withHeader('Precognition', 'true')->postJson('/precognitive')->assertNoContent()->assertHeaderMissing(BearerTokens::HEADER);
+});
+
+it('signs in with an emailed code over bearer, giving a new token that is signed in', function () {
+    Notification::fake();
+    Keyring::factors([EmailCode::asSignIn()]);
+    $this->user->forceFill(['password' => null])->saveQuietly();
+
+    $guest = tokenFrom(bearer()->getJson('/login'));
+    bearer($guest)->postJson(route('keyring.login.email.send'), ['email' => 'taylor@example.com'])->assertOk();
+
+    $code = null;
+    Notification::assertSentTo($this->user, VerificationCode::class, function (VerificationCode $notification) use (&$code) {
+        $code = $notification->code;
+
+        return true;
+    });
+
+    $signedIn = tokenFrom(bearer($guest)->postJson(route('keyring.login.email'), ['code' => $code])->assertOk()->assertJsonPath('status', 'authenticated'));
+
+    expect($signedIn)->not->toBe($guest);
+    bearer($signedIn)->getJson('/home')->assertOk()->assertJsonPath('user', $this->user->id);
+    bearer($guest)->getJson('/home')->assertUnauthorized();
 });

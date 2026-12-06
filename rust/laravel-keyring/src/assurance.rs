@@ -196,6 +196,8 @@ struct Verification {
     provider_amr: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_acr: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    signs_in: bool,
 }
 
 impl Verification {
@@ -215,6 +217,7 @@ impl Verification {
             authenticated_at: proof.authenticated_at,
             provider_amr: proof.provider_amr.clone(),
             provider_acr: proof.provider_acr.clone(),
+            signs_in: proof.signs_in,
         }
     }
 
@@ -238,6 +241,7 @@ impl Verification {
             // What it proved when it was proved, as the PHP package reads
             // a verification back, whatever the factor says now.
             recorded: Some(Categories::named(&self.categories)),
+            signs_in: self.signs_in,
             ..Proof::new(factor)
         }
     }

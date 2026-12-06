@@ -450,7 +450,15 @@ class AuthenticatorChanges
             && $this->leavesNoSecondFactor($this->keyring->for($user), $owned)
             && $this->ensurePasswordStandsAlone($user, $password);
 
-        [$authenticator, $removed, $frozen] = RowLock::hold($user, function () use ($user, $id, $ignoreFreeze, $passwordChecked) {
+        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $passwordChecked) {
+            if (! $stored instanceof Authenticatable) {
+                throw new AuthenticationException;
+            }
+
+            // The user as stored, under the lock: a password set or removed
+            // since the request loaded them is the one that counts.
+            $user->setRawAttributes($stored->getAttributes(), sync: true);
+
             $authenticator = $this->owned($user, $id);
 
             if ($authenticator === null) {
@@ -506,6 +514,61 @@ class AuthenticatorChanges
         AuthenticatorRemoved::dispatch($user, $authenticator);
 
         return $authenticator;
+    }
+
+    /**
+     * Whether the user's password may go, asked under the user's lock by
+     * PasswordChanges::remove(), with the rules a removal goes by: refused
+     * while the account is frozen when the account counts on the password
+     * (an established one), and when what's left couldn't sign in and meet
+     * the policy ("last_factor"). Returns whether losing it is destructive,
+     * so the freeze starts over once it's gone.
+     *
+     * @internal
+     *
+     * @throws SignInChangesFrozen
+     * @throws ValidationException
+     */
+    public function ensurePasswordMayGo(Authenticatable&Model $user): bool
+    {
+        $keyring = $this->keyring->for($user);
+        $password = $keyring->of(Password::KEY)->first();
+
+        // Asked only of someone who has one: the caller checked.
+        if ($password === null) {
+            return false; // @codeCoverageIgnore
+        }
+
+        $destructive = $this->countedOn($keyring, $password);
+
+        if ($destructive && ($freeze = $this->frozen($user)) !== null) {
+            throw new SignInChangesFrozen($freeze, 'password');
+        }
+
+        $left = $keyring->withoutPassword();
+        $policy = $this->keyring->policy($user, Attempt::start(Purpose::Login, $user));
+
+        if (! $left->canSignIn() || (! $policy->onlyIfEnrolled && ! $left->canMeet($policy))) {
+            throw ValidationException::withMessages(['password' => __('keyring::keyring.last_factor')]);
+        }
+
+        return $destructive;
+    }
+
+    /**
+     * What losing the password does to the rest of the account, under the
+     * user's lock: the devices it trusted stop being trusted, and the freeze
+     * starts over when the account counted on it.
+     *
+     * @internal
+     */
+    public function passwordRemoved(Authenticatable&Model $user, bool $destructive): void
+    {
+        $this->sessions->distrustDevices($user);
+
+        if ($destructive) {
+            $this->recordChange($user);
+        }
     }
 
     /**
@@ -707,7 +770,7 @@ class AuthenticatorChanges
      */
     protected function hasPassword(Authenticatable&Model $user): bool
     {
-        return $this->keyring->hasFactor(Password::KEY) && filled($user->getAuthPassword());
+        return $this->keyring->hasPassword($user);
     }
 
     protected function passwordToRemove(): ValidationException

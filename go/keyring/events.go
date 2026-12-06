@@ -305,6 +305,28 @@ type PasswordChanged[U any] struct {
 	User *U
 }
 
+// PasswordRemoved is dispatched once a user's password was removed, by
+// the user (DELETE /user/password) or by the application
+// ([Keyring.ForceRemovePassword]), as the PHP package's event, and only
+// once everything that follows it has worked: email changes cancelled,
+// reset links forgotten, the hold on it lifted and sessions signed out.
+// The security log has it as password_removed, and the user is told by
+// email.
+type PasswordRemoved[U any] struct {
+	User *U
+}
+
+// PasswordRemovalRefused is dispatched when a user's password was kept,
+// as the PHP package's event: Reason is last_factor (what's left couldn't
+// sign in, or meet the policy) or frozen (the account's sign-in methods
+// changed too recently). The security log has it as
+// password_removal_refused, under the password factor, capped as a
+// refusal.
+type PasswordRemovalRefused[U any] struct {
+	User   *U
+	Reason string
+}
+
 // PasswordOutcomeUnknown is dispatched when a password reset's or change's
 // action was stopped early, at its deadline or by the client going away, so
 // it may still save the new password: Keyring has taken away what a saved

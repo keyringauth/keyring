@@ -469,7 +469,7 @@ Each of Keyring's four limiters answers with `TooManyAttempts`: a `429` that dis
 
 | Limiter | Covers | Default |
 |---|---|---|
-| `keyring` | Registration, password resets, enrollment, email changes, verification emails, and the buttons on pages opened from emailed links | 6 a minute per user, or per IP address for guests |
+| `keyring` | Registration, password resets, asking for an emailed sign-in code, enrollment, email changes, verification emails, and the buttons on pages opened from emailed links | 6 a minute per user, or per IP address for guests |
 | `keyring-session-changes` | `PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices` | 6 a minute per session, and 30 a minute for all of the user's sessions together |
 | `keyring-login-options` | `GET /login/{factor}/options` and the identity provider redirects | 60 a minute per IP address |
 | `keyring-pages` | The pages opened from emailed links | 60 a minute per IP address |

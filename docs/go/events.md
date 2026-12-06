@@ -83,7 +83,7 @@ When each fires is the PHP package's, as its [table](../events.md#sessions-and-d
 
 ### Why a Registered Session Ended
 
-`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `Reason` is a string, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended). A record that moved to a new one isn't announced, since its session carried on there.
+`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `Reason` is a string, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `password_changed`, `password_reset`, `password_removed`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended). A record that moved to a new one isn't announced, since its session carried on there.
 
 Two differences: your own `auth.Logout` always gives `logged_out`, as there's no `Sessions::because()`, and `account_deleted` isn't given yet. Keyring notes in `keyring_sessions` which announcements went out, for the sweep: with [the sweep](devices-and-sessions.md#sweeping-ended-sessions) on, the event is at least once.
 
@@ -102,6 +102,7 @@ Two differences: your own `auth.Logout` always gives `logged_out`, as there's no
 | `EmailChangeReverted[U]` | `User`, `Change` |
 | `PasswordChanged[U]` | `User` |
 | `PasswordReset[U]` | `User` |
+| `PasswordRemoved[U]` | `User` |
 | `PasswordOutcomeUnknown[U]` | `User`, `Via` |
 | `PasswordChangeRequired[U]` | `User`, `Reason` |
 | `ProtectionBypassed[U]` | `Actor`, `Reason` |
@@ -124,6 +125,7 @@ Two differences: your own `auth.Logout` always gives `logged_out`, as there's no
 | `RateLimited[U]` | The `keyring-login-options`, `keyring-session-changes`, `keyring` or `keyring-pages` limiter refused a request. `Limiter`, `Route` and `RetryAfter` say which, where and for how long. |
 | `EnrollmentRefused[U]` | A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or `password`. |
 | `AuthenticatorRemovalRefused[U]` | A sign-in method was kept: `last_factor` or `frozen`. |
+| `PasswordRemovalRefused[U]` | The password was kept: `last_factor` or `frozen`. See [Removing the Password](protected-changes.md#removing-the-password). |
 | `LinkRefused[U]` | An emailed link was refused. `Link` is the link's route name, or `password_reset`, `email_change_confirm`, `email_change_revert` or `sign_in_link`, and `Reason` why, such as `signature`, `expired` or `token`. |
 | `VerificationRefused[U]` | A verification was refused at the end, because a mandatory step hadn't run. `Skipped` names the steps whose checks weren't made. |
 

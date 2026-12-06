@@ -5,6 +5,10 @@
     - [Finding the User](#finding-the-user)
     - [Who May Sign In](#who-may-sign-in)
 - [Signing In With a Passkey](#signing-in-with-a-passkey)
+- [Signing In by Email](#signing-in-by-email)
+    - [Asking for a Code](#asking-for-a-code)
+    - [Typing the Code](#typing-the-code)
+    - [Who May Sign In by Email](#who-may-sign-in-by-email)
 - [Starting a Sign In Yourself](#starting-a-sign-in-yourself)
 - [The Challenge Page](#the-challenge-page)
     - [Page Props](#page-props)
@@ -16,6 +20,7 @@
 - [Registration](#registration)
     - [Without Revealing Who Has an Account](#without-revealing-who-has-an-account)
     - [Saying When an Address Is Taken](#saying-when-an-address-is-taken)
+    - [Registering Without a Password](#registering-without-a-password)
 - [Signing Out](#signing-out)
 - [The Verification Pipeline](#the-verification-pipeline)
     - [Customising the Steps](#customising-the-steps)
@@ -73,6 +78,33 @@ Sessions::<Users>::sign_out_everywhere(&user, None).await?;
 ## Signing In With a Passkey
 
 A passkey signs in without a username, in two requests, as in the PHP package. `GET /login/passkey/options` returns WebAuthn options under `options`, with no `allowCredentials`, and keeps the challenge in the session for `webauthn.login_options_for`. Then `POST /login/passkey` takes the browser's response as `credential`, and optionally `remember`. The options are limited to `limits.login_options` (60) a minute from one address. The browser package's `usePasskeyLogin` handles both (see [Frontend](frontend.md#signing-in-with-a-passkey)). Security keys can't start a sign in, so their routes return `404`.
+
+## Signing In by Email
+
+With [`EmailCodes::as_sign_in()`](factors.md#signing-in-with-email-alone), a user signs in with a code emailed to their address, in two requests, as in the PHP package. Both routes are guest routes that take the session lock, and answer `404` until email sign-in is on.
+
+### Asking for a Code
+
+`POST /login/email-code/send` takes the address under the username field, `email` by default (required, a string of at most 255 characters). It answers `200` `{ "status": "code-sent", "message" }` for every address, in at least `timebox`, and a page visit goes back with the status flashed.
+
+Keyring normalises the address as it does a username and finds the account with your provider's `find_for_login()`. Only an account that [may sign in by email](#who-may-sign-in-by-email) is sent a code, after the answer, in the `verification_code` email, with its sign-in link when you added `with_link()`. Every address gets a pending email sign-in in the session all the same, so nothing in the answer or the session tells them apart.
+
+Each address is sent `limits.codes` (three) in `limits.codes_per` (ten minutes), counted by the address typed, in two buckets: browsers that have signed in to that address's account, and everyone else. The next ask is a `429` on `email`, with `reason: "throttled"`. Asking is also under the `keyring` limiter (`limits.guest_forms`, six a minute) from one IP address, whichever addresses it names, a budget shared with the other guest forms such as registration and password resets, so a request past it is a `429` with `reason: "throttled"`, the same with an account or without. The account the address finds is counted too, in the same buckets, as several ways of typing it may find one account: over that, nothing is sent, quietly, as for an address with no account. The pending sign in keeps the same shape and lengths with an account or without, so a session the browser holds itself, as the `cookie` driver keeps it, doesn't say which. Asking again for the same address keeps the sign in's wrong guesses, and the new code replaces the last, unless it's out of guesses: then asking starts a new sign in, so the new code can be used. Asking starts a new sign in, so a pending login in this browser is forgotten, and starting any other sign in forgets a pending email sign-in.
+
+### Typing the Code
+
+`POST /login/email-code` takes the `code` (required, at most 32 characters), and `remember` and `trust` as other sign ins do. A missing or malformed one is a `422` on `code` before anything else, and isn't counted as a guess. It's checked as any first factor is, through the [verification pipeline](#the-verification-pipeline), under `limits.per_ip` for the client's address rather than the account's sign-in limits, which would let guesses from anywhere lock the owner out of signing in:
+
+- With no pending email sign-in in this browser, or one that expired, it's the `422` a timed-out sign in gets: the error on `email`, `page: "login"`, its `redirect`, and `reason: "expired"`.
+- After `max_guesses` wrong codes, it's the same with `reason: "too_many_codes"`, and the sign in is forgotten. The address, and the account it found, also have a cap across sign ins and browsers: as many guesses as the codes they may be sent in `limits.codes_per` could take (`limits.codes` times `max_guesses`), in the same two buckets as sending, so guessing elsewhere can't lock the owner out. Over it, it's the same answer.
+- A wrong code is a `422` on `code` with `reason: "invalid_credentials"`, as a wrong password is. So is any code for an address with no account, or with no code on record (it expired, or the cache lost it), which counts a guess all the same.
+- A right one signs the user in, or sends them on to the [challenge](#the-challenge-page) when the policy asks for more, answering as a password sign in does. It verifies an address that wasn't verified yet, since the code proved the inbox, and then signs out every session of the account (`revoked`), as whoever registered the address may still be signed in.
+
+The [sign-in link](factors.md#signing-in-from-the-email) works for an email sign-in too: in the browser that asked, its button posts to `POST /login/challenge/email-code/link`, which answers as `POST /login/email-code` would.
+
+### Who May Sign In by Email
+
+The same users as [may sign in](#who-may-sign-in) at all, with one difference. The code proves the inbox, so `registration.verified_before_sign_in` doesn't keep an unverified account out: it's a [sign-up made without a password](#registering-without-a-password), and the code verifies its address. An unverified account with any other sign-in method stored never signs in by email, whatever registration hides: a password, one `allow_passwords_when()` lets it have or not, a linked identity provider, a passkey or any other authenticator. Whoever registered the address chose it, and letting its owner in by email would leave it working. It's verified by the link and that sign-in method, or a reset, as before.
 
 ## Starting a Sign In Yourself
 
@@ -186,6 +218,12 @@ To keep new users signed out, for example until an admin approves them, give the
 KeyringServiceProvider::<Users>::new()
     .sign_in_after_registering(|user: &User, _request: &laravel::http::Request| !user.needs_approval);
 ```
+
+### Registering Without a Password
+
+With `factors.password` off and `features.registration` on, registration takes no password. Your `CreatesNewUsers` action validates what you ask for, such as a name and an address, and creates the user with none. Keyring's own check that a password can be hashed passes when there isn't one. Everything else is as above: with `reveal_taken` off, every address gets `registration-received`, a new account gets the verification email, and a taken one gets `already_registered`, with no reset link. With it on, a new user is signed in straight away with nothing proved.
+
+The new account signs in [by email](#signing-in-by-email). Its first email sign-in verifies its address and is fresh, so the user can add a passkey straight away. That needs `email_codes` set to `EmailCodes::as_sign_in()`: without it, `POST /register` fails with a server error before saving anything, as the PHP package throws `EmailSignInRequired`, since a new account would have no way in.
 
 ## Signing Out
 
@@ -321,7 +359,7 @@ Every action that isn't a sign in or confirmation answers with `KeyringResponse:
 
 ## Pages
 
-Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and, with [`with_link()`](factors.md#signing-in-from-the-email), `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages).
+Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and, with [`with_link()`](factors.md#signing-in-from-the-email), `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages). The `login` page's include `canSignInWithPassword`, whether the password factor is on, and `emailSignIn`: `null` unless [email sign-in](#signing-in-by-email) is on, and otherwise `{ "length", "sent", "expiresAt" }`, where `sent` is whether this browser has asked for a code, whatever the address, and `expiresAt` when the last one runs out.
 
 With the crate's `inertia` feature, and for a request that ran Laravel for Rust's Inertia middleware, each page renders the Inertia component `auth/{name}`, such as `auth/login`. Otherwise Keyring renders the view `auth.{name}`, given the props as its data, and a view that doesn't exist is a `MissingPage` error naming what it would get. An Inertia component that doesn't exist isn't checked for.
 
@@ -350,6 +388,8 @@ The paths are the PHP package's. Laravel for Rust's routes have no names.
 | `POST` | `/login` | Sign in with a password. |
 | `GET` | `/login/passkey/options`, `/login/{factor}/options` | Options for a sign in without a username. |
 | `POST` | `/login/passkey`, `/login/{factor}` | Sign in with another primary factor. |
+| `POST` | `/login/email-code/send` | Asks for a code to sign in by email. Only with [`as_sign_in()`](factors.md#signing-in-with-email-alone). |
+| `POST` | `/login/email-code` | Signs in with the emailed code. Only with `as_sign_in()`. |
 | `GET` | `/auth/{provider}/redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back. |
 | `GET` | `/confirm/sso/redirect` | Sends a signed-in user to the provider for a [step-up](sso.md#step-up). |

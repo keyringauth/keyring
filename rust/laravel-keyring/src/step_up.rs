@@ -46,7 +46,7 @@ where
     let authenticators = authenticators::load(
         config,
         user.auth_id().to_i64()?,
-        user.auth_password().is_some(),
+        crate::passwords::has_password(user),
     )
     .await?;
     let requirement = crate::policy::fresh(user, request, &authenticators, config).await?;
@@ -111,7 +111,7 @@ where
     let authenticators = authenticators::load(
         config,
         user.auth_id().to_i64()?,
-        user.auth_password().is_some(),
+        crate::passwords::has_password(user),
     )
     .await?;
 
@@ -151,7 +151,7 @@ where
     let authenticators = authenticators::load(
         config,
         user.auth_id().to_i64()?,
-        user.auth_password().is_some(),
+        crate::passwords::has_password(user),
     )
     .await?;
     let requirement =
@@ -222,7 +222,7 @@ where
     let authenticators = authenticators::load(
         config,
         user.auth_id().to_i64()?,
-        user.auth_password().is_some(),
+        crate::passwords::has_password(user),
     )
     .await?;
     let requirement =

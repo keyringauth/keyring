@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Keyring\Http\Controllers;
 
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Keyring\Changes\PasswordChanges;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Contracts\Responses\StatusResponse;
@@ -39,17 +42,22 @@ class PasswordController
     {
         $user = $this->keyring->user();
 
+        // Someone the app doesn't let have a password can't set one.
+        abort_unless($this->keyring->allowsPassword($user), 404);
+
+        $hasPassword = $this->keyring->hasPassword($user);
+
         // Keyring's own fields; the rest of the request is the action's.
         // Users who only sign in with passkeys have no password to type.
         Input::validate($request, [
             'sign_out_others' => ['sometimes', 'boolean'],
-            'current_password' => Rule::when(filled($user->getAuthPassword()), ['required', 'string']),
+            'current_password' => Rule::when($hasPassword, ['required', 'string']),
         ]);
 
         // A wrong one is a wrong proof, as a wrong password to add a
         // sign-in method is, so its JSON says why.
-        if (filled($user->getAuthPassword()) && Validator::make(Input::all($request), ['current_password' => new CurrentPassword($user)])->fails()) {
-            throw Refused::because(RefusalReason::InvalidProof, ['current_password' => __('validation.current_password')]);
+        if ($hasPassword) {
+            $this->ensureCurrentPassword($request, $user);
         }
 
         // Asked before the change, which lifts the hold.
@@ -61,7 +69,7 @@ class PasswordController
             currentSession: $sessions->current($request)?->id,
             signOutOthers: $request->boolean('sign_out_others', true),
             // Only one that was checked: an account with no password has none.
-            current: filled($user->getAuthPassword()) && is_string($current = $request->input('current_password')) ? $current : null,
+            current: $hasPassword && is_string($current = $request->input('current_password')) ? $current : null,
             request: $request,
             // So a password a hold was placed over is refused before the
             // action saves it.
@@ -79,5 +87,47 @@ class PasswordController
         $continue = $detours->pull($request, Detours::PASSWORD_CHANGE);
 
         return $this->status('password-updated', redirect: $held ? $continue : null);
+    }
+
+    /**
+     * Remove the password, for someone who signs in another way: a passkey,
+     * an identity provider or an emailed code. It takes the password typed
+     * again, as a change does, and only goes while what's left can still
+     * sign in and meet the policy, and the account's sign-in methods aren't
+     * frozen. Every other session is signed out unless the user asks to
+     * keep them, and this one carries on with a new ID.
+     */
+    public function destroy(Request $request, PasswordChanges $passwords, Sessions $sessions): StatusResponse
+    {
+        $user = $this->keyring->user();
+
+        abort_unless($this->keyring->hasPassword($user), 404);
+
+        Input::validate($request, [
+            'sign_out_others' => ['sometimes', 'boolean'],
+            'current_password' => ['required', 'string'],
+        ]);
+
+        $this->ensureCurrentPassword($request, $user);
+
+        $passwords->remove(
+            $user,
+            currentSession: $sessions->current($request)?->id,
+            signOutOthers: $request->boolean('sign_out_others', true),
+            request: $request,
+            then: fn () => $sessions->rotate($request),
+        );
+
+        return $this->status('password-removed');
+    }
+
+    /**
+     * @throws ValidationException
+     */
+    protected function ensureCurrentPassword(Request $request, Authenticatable&Model $user): void
+    {
+        if (Validator::make(Input::all($request), ['current_password' => new CurrentPassword($user)])->fails()) {
+            throw Refused::because(RefusalReason::InvalidProof, ['current_password' => __('validation.current_password')]);
+        }
     }
 }

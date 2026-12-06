@@ -257,7 +257,17 @@ pub(crate) fn reachable(
         .map(|authenticator| provable_now(authenticator, config))
         .collect();
 
-    if requirement.is_met_by(&provable) {
+    // What signs in without being a factor (an emailed code that signs in)
+    // doesn't count toward meeting all of it, as `limited_to` never plans
+    // for it either. Counted here, `steps(2)` would ask a user with only a
+    // password for the code and the password, while `steps(3)` took either.
+    let factors: Vec<Proof> = provable
+        .iter()
+        .filter(|proof| !proof.signs_in)
+        .cloned()
+        .collect();
+
+    if requirement.is_met_by(&factors) {
         requirement
     } else {
         requirement.limited_to(&provable)

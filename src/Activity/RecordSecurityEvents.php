@@ -52,12 +52,14 @@ class RecordSecurityEvents
             Events\EmailChangeReverted::class => 'emailChangeReverted',
             Events\PasswordChanged::class => 'passwordChanged',
             Events\PasswordReset::class => 'passwordReset',
+            Events\PasswordRemoved::class => 'passwordRemoved',
             Events\ProtectionBypassed::class => 'protectionBypassed',
             Events\CloneSuspected::class => 'cloneSuspected',
             Events\RiskAssessed::class => 'riskAssessed',
             Events\AccessRefused::class => 'accessRefused',
             Events\EnrollmentRefused::class => 'enrollmentRefused',
             Events\AuthenticatorRemovalRefused::class => 'authenticatorRemovalRefused',
+            Events\PasswordRemovalRefused::class => 'passwordRemovalRefused',
             Events\LinkRefused::class => 'linkRefused',
             Events\VerificationRefused::class => 'verificationRefused',
             Events\ImpersonationEnded::class => 'impersonationEnded',
@@ -244,6 +246,11 @@ class RecordSecurityEvents
         $this->log->record('password_reset', $event->user, meta: ['sign_in_locks_cleared' => true]);
     }
 
+    public function passwordRemoved(Events\PasswordRemoved $event): void
+    {
+        $this->log->record('password_removed', $event->user);
+    }
+
     /**
      * A bypass is never left unlogged: if the entry can't be written this
      * throws, before the protected attributes are touched.
@@ -282,6 +289,11 @@ class RecordSecurityEvents
     public function authenticatorRemovalRefused(Events\AuthenticatorRemovalRefused $event): void
     {
         $this->log->recordRefusal('authenticator_removal_refused', $event->user, $event->authenticator->factor, meta: ['name' => $event->authenticator->name, 'reason' => $event->reason]);
+    }
+
+    public function passwordRemovalRefused(Events\PasswordRemovalRefused $event): void
+    {
+        $this->log->recordRefusal('password_removal_refused', $event->user, 'password', meta: ['reason' => $event->reason]);
     }
 
     /**

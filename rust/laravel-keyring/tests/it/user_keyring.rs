@@ -8,7 +8,8 @@ use std::time::Duration;
 use laravel::Application;
 use laravel::auth::UserProvider;
 use laravel::db;
-use laravel_keyring::{Category, Requirement, UserKeyring};
+use laravel_keyring::config::EmailCodes;
+use laravel_keyring::{Category, Requirement, UserKeyring, Verification};
 
 use self::support::{MORPH_CLASS, Users, recovery_codes, totp, user};
 
@@ -113,6 +114,82 @@ async fn a_factor_the_application_doesnt_have_is_unregistered(
     .await?;
 
     assert_eq!(keyring_of(id).await?.unregistered(), ["carrier-pigeon"]);
+
+    Ok(())
+}
+
+/// Emailed codes that sign in on their own (`EmailCodes::as_sign_in()`).
+fn signing_in_by_email() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_sign_in());
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// A verification of `factor`, in `category`, proved at 1000.
+fn proved(factor: &str, category: &'static str) -> Verification {
+    Verification {
+        factor: factor.to_owned(),
+        authenticator: None,
+        user_verified: false,
+        at: 1_000,
+        categories: vec![category],
+        authenticated_at: None,
+        provider_amr: Vec::new(),
+        provider_acr: None,
+        phishing_resistant: false,
+        device_bound: false,
+        attested: false,
+        signs_in: factor == "email-code",
+    }
+}
+
+// The emailed code that signs in stands in for the one factor a user with a
+// password alone has: never a step on top of it, whether the policy asks
+// two steps or three.
+#[laravel::test(app = signing_in_by_email)]
+async fn an_email_sign_in_is_one_way_in_beside_a_password_for_any_number_of_steps(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let keyring = keyring_of(id).await?;
+    let password = proved("password", "knowledge");
+    let code = proved("email-code", "address");
+
+    for steps in [2, 3] {
+        let reachable = keyring.reachable(Requirement::steps(steps).if_enrolled());
+
+        assert!(
+            reachable.is_met_by(std::slice::from_ref(&password)),
+            "{steps}"
+        );
+        assert!(reachable.is_met_by(std::slice::from_ref(&code)), "{steps}");
+    }
+
+    Ok(())
+}
+
+// Three steps the user has a password, an authenticator app and the code
+// for: the code isn't counted on, so the two factors are what's asked.
+#[laravel::test(app = signing_in_by_email)]
+async fn an_email_sign_in_isnt_a_step_on_top_of_a_password_and_an_app(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    totp(id, MORPH_CLASS).await?;
+    app.travel(Duration::from_secs(8 * 24 * 60 * 60));
+    let keyring = keyring_of(id).await?;
+    let password = proved("password", "knowledge");
+    let app_code = proved("totp", "possession");
+    let code = proved("email-code", "address");
+
+    let reachable = keyring.reachable(Requirement::steps(3).if_enrolled());
+
+    assert!(reachable.is_met_by(&[password.clone(), app_code.clone()]));
+    assert!(!reachable.is_met_by(&[code, app_code]));
+    assert!(!reachable.is_met_by(&[password]));
 
     Ok(())
 }

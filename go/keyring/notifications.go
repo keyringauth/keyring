@@ -27,7 +27,7 @@ import (
 // The security emails: a notice to the user for each event worth telling
 // them about, as the PHP package's SendSecurityNotifications sends them.
 // That's a sign in from a new device, a new password (changed or reset), a
-// sign-in method added or removed, new recovery codes, a sign in the risk
+// password removed, a sign-in method added or removed, new recovery codes, a sign in the risk
 // signals stepped up and asked to tell the user about, an address changed
 // (to the new address and the old one) and an address change undone (to
 // the user, and to the address it was changed to). The PHP package's
@@ -43,7 +43,7 @@ import (
 // password_outcome_unknown, which only the ports send: the PHP package has
 // no deadline to stop a password action at.
 var notificationTypes = []string{
-	"new_device", "password_changed", "password_outcome_unknown", "authenticator_added", "authenticator_removed",
+	"new_device", "password_changed", "password_removed", "password_outcome_unknown", "authenticator_added", "authenticator_removed",
 	"second_factor_failed", "recovery_code_used", "recovery_codes_generated", "suspicious_activity",
 	"clone_suspected", "account_locked", "email_changed", "email_change_reverted",
 	"verification_code", "confirm_email_change", "email_change_notice", "email_address_in_use",
@@ -113,6 +113,11 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		subject:  "Your password was changed",
 		intro:    "The password for your account was just changed.",
 		ifNotYou: noticeIfNotYou,
+	},
+	"password_removed": {
+		subject:  "Your password was removed",
+		intro:    "The password for your account was just removed. You now sign in another way, such as with a passkey.",
+		ifNotYou: "If this wasn't you, someone else may be signed in to your account. Sign out of your account everywhere and remove any sign-in method you don't recognise straight away.",
 	},
 	"password_outcome_unknown": {
 		subject:  "Your password may have been changed",
@@ -798,6 +803,14 @@ func (k *Keyring[U]) noticedUnrecordedDevice(ctx context.Context, e UnrecordedDe
 // PHP package's notice on PasswordChanged.
 func (k *Keyring[U]) noticedPasswordChange(ctx context.Context, e PasswordChanged[U]) error {
 	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed"})
+
+	return nil
+}
+
+// noticedPasswordRemoval tells the user their password was removed, as
+// the PHP package's notice on PasswordRemoved.
+func (k *Keyring[U]) noticedPasswordRemoval(ctx context.Context, e PasswordRemoved[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_removed"})
 
 	return nil
 }

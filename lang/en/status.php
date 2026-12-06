@@ -29,6 +29,7 @@ return [
     'not-impersonating' => 'You\'re not signed in as someone else.',
     'password-reset' => 'Your password has been reset. Please sign in.',
     'password-updated' => 'Your password has been changed.',
+    'password-removed' => 'Your password has been removed.',
     'registered' => 'Your account has been created. You can sign in once it\'s ready.',
     'registration-received' => 'Thanks for registering. We\'ve emailed that address with what to do next.',
     'reset-link-sent' => 'If that address has an account, we\'ve emailed a link to reset the password.',

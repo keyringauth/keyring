@@ -24,8 +24,9 @@ use Keyring\Support\RowLock;
 
 /**
  * The user's password, kept in the users table so password resets and
- * Laravel's own auth helpers keep working. Users without a password simply
- * don't have this authenticator.
+ * Laravel's own auth helpers keep working. Users without a password, and
+ * those Keyring::allowPasswordsWhen() refuses one, simply don't have this
+ * authenticator.
  */
 class Password extends Factor implements PrimaryFactor
 {
@@ -58,7 +59,7 @@ class Password extends Factor implements PrimaryFactor
 
     public function authenticators(Authenticatable&Model $user, Collection $stored): Collection
     {
-        return filled($user->getAuthPassword())
+        return Keyring::hasPassword($user)
             ? new Collection([Authenticator::virtual($this, $user, __('Password'))])
             : new Collection;
     }
@@ -77,7 +78,7 @@ class Password extends Factor implements PrimaryFactor
     {
         $user = Keyring::findUser($request);
 
-        if ($user === null || blank($user->getAuthPassword())) {
+        if ($user === null || ! Keyring::hasPassword($user)) {
             $this->stall();
 
             return null;

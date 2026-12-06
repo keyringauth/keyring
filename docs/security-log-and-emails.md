@@ -100,7 +100,7 @@ Set `security_log.context_key` to your key. Your log lines and any queued job fr
 Refused users can ask again as often as they like, so Keyring limits how often refusals are written:
 
 - **A lock is logged when it starts.** `locked_out` is written once per factor and IP address, until the lock's wait is over. `rate_limited` is written once per route, until that limiter has room again. Every refused request still dispatches its event, [`Lockout`](events.md#signing-in-and-confirming) or [`RateLimited`](events.md#refusals), so your listeners see each one.
-- **Refusals are counted.** `locked_out`, `rate_limited`, `access_refused`, `enrollment_refused`, `authenticator_removal_refused`, `link_refused`, `verification_refused`, `impersonation_refused`, and `factor_failed` for an unknown name are each written at most `security_log.refusals` times per `refusals_per`. The default is 20 an hour. The count is per account, or per IP address when no account is named.
+- **Refusals are counted.** `locked_out`, `rate_limited`, `access_refused`, `enrollment_refused`, `authenticator_removal_refused`, `password_removal_refused`, `link_refused`, `verification_refused`, `impersonation_refused`, and `factor_failed` for an unknown name are each written at most `security_log.refusals` times per `refusals_per`. The default is 20 an hour. The count is per account, or per IP address when no account is named.
 - **The log says where it stopped.** The first entry left out is replaced by one `refusals_limited` entry.
 
 A failed factor for a real account isn't limited this way. The account's own [rate limits](security.md#rate-limiting) bound it instead.
@@ -239,6 +239,7 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `email_change_reverted` | warning | An email change was undone. | |
 | `password_changed` | notice | The password was changed. | |
 | `password_reset` | notice | A reset completed. It cleared the account's [sign-in lockouts](security.md#rate-limiting). | `sign_in_locks_cleared` |
+| `password_removed` | notice | The password was [removed](protected-changes.md#removing-the-password), by the user or by your app. | |
 | `protection_bypassed` | warning | [`Keyring::withoutProtection`](protected-changes.md#bypassing-protection) was used, by the signed-in user. | `reason` |
 | `clone_suspected` | critical | A passkey or security key's counter went backwards. | `name` |
 | `risk_step_up`, `risk_reauthenticate`, `risk_notified`, `risk_password_change` | notice | A risk action did something. `risk_password_change` holds the user until [they choose a new password](protected-changes.md#requiring-a-password-change). | `checkpoint`, `score`, `reasons` |
@@ -246,6 +247,7 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `access_refused` | warning | A user asked for an authenticator, device or session that isn't theirs or doesn't exist. Also written when they open another account's verification link. | `resource` (`authenticator`, `device`, `session` or `email_verification`), `id` (cut to 64 characters; a session's [handle](devices-and-sessions.md#listing-and-ending-sessions), never its registry ID) |
 | `enrollment_refused` | warning | A sign-in method wasn't added. | `reason`: `invalid`, `not_allowed` (the account [may not add one yet](authenticators.md#who-may-enroll)), `frozen` (see [frozen sign-in methods](authenticators.md#frozen-sign-in-methods)), or `password` (the [password](authenticators.md#the-password-for-a-first-second-factor) was wrong) |
 | `authenticator_removal_refused` | warning | A sign-in method was kept, because removing it would break the user's sign-in policy or the methods are [frozen](authenticators.md#frozen-sign-in-methods). | `name`, `reason` (`last_factor` or `frozen`) |
+| `password_removal_refused` | warning | The password was kept, for the same reasons. | `reason` (`last_factor` or `frozen`) |
 | `link_refused` | warning | An emailed link was refused. | `link` and `reason`, [below](#refused-links) |
 | `verification_refused` | critical | A sign in or step-up was refused at the end, because a [mandatory step](sign-in-flow.md#mandatory-steps) hadn't run. | `skipped`, the steps |
 | `refusals_limited` | warning | Entries of a refused kind stopped being written for a while. See [Refusals That Repeat](#refusals-that-repeat). | `type`, the entry type left out |
@@ -330,6 +332,7 @@ The security notices, each sent to the user. Each notice receives the named cons
 |---|---|---|
 | `new_device` | A sign in from a new device. | `url`, the ["this wasn't me" link](devices-and-sessions.md#the-this-wasnt-me-link). None for a ["remember me"](devices-and-sessions.md#remember-me) browser on an account at `devices.limit`. |
 | `password_changed` | The password was changed or reset. | |
+| `password_removed` | The password was [removed](protected-changes.md#removing-the-password). | |
 | `authenticator_added` | A sign-in method was added. | `name`, and `url` when [`authenticators_url`](configuration.md#account-changes-and-enrollment) is set |
 | `authenticator_removed` | A sign-in method was removed. | `name` |
 | `second_factor_failed` | The password, or an identity provider sign in, was right, but the next factor failed. | `name`, the first step's method, when it wasn't the password |
@@ -493,7 +496,7 @@ Five emails are part of a flow, not notices, and the flow can't work without the
 
 | Type | Sent To | Passes |
 |---|---|---|
-| `verification_code` | The user, with an [email code](factors.md#email-codes). | `code`, `minutes`, `enrolling` (true when it confirms a new email code sign-in method), and `url`, the [sign-in link](factors.md#signing-in-from-the-email), when the factor sends one |
+| `verification_code` | The user, with an [email code](factors.md#email-codes). | `code`, `minutes`, `enrolling` (true when it confirms a new email code sign-in method), `url`, the [sign-in link](factors.md#signing-in-from-the-email), when the factor sends one, and `signingIn`, `true` for a code that [signs in on its own](factors.md#signing-in-with-an-emailed-code), which anyone can ask for with the address, so it shouldn't tell the user to change their password, and `withoutPassword`, `true` for a user with no password to change, who is told to sign out of their other sessions instead |
 | `confirm_email_change` | The new address. | `url`, `expiresAt` |
 | `email_change_notice` | The current address. | `email` (the new address, mostly hidden), `revertUrl`, and `confirmUrl` when this address must confirm too |
 | `email_address_in_use` | An address someone tried to change to, when it already has an account. | |

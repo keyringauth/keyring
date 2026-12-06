@@ -146,7 +146,9 @@ func (k *Keyring[U]) proofLifetime() int64 {
 // anything gets the 422 on proof, not a 404.
 func (k *Keyring[U]) registersFactor(factor string) bool {
 	switch factor {
-	case "password", "totp", "recovery":
+	case "password":
+		return k.config.Factors.Password
+	case "totp", "recovery":
 		return true
 	case "passkey":
 		return k.config.Factors.Passkeys

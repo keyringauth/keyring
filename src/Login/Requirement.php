@@ -236,6 +236,8 @@ final readonly class Requirement
      * factors as they can, never one while they have a second. Short of two
      * factors, a step that isn't one (an emailed code) is asked for beside
      * the one they have: the app chose to offer it, and it's all there is.
+     * An emailed code that signs in stands in for a password, never for a
+     * factor of another kind the user has.
      * An attested key is only asked for when the user can also give the
      * second factor that counts beside it.
      *
@@ -246,7 +248,11 @@ final readonly class Requirement
     #[\NoDiscard]
     public function limitedTo(array $provable): static
     {
-        $provable = $this->recent($provable);
+        // What signs in without being a factor (an emailed code that signs
+        // in) is never planned for: it stands in for the one factor the
+        // user signs in with, and asks nothing more of anyone.
+        $signsIn = array_any($this->recent($provable), fn (Verification $verification) => $verification->signsIn);
+        $provable = array_values(array_filter($this->recent($provable), fn (Verification $verification) => ! $verification->signsIn));
         $limited = clone ($this, [
             'requiresPhishingResistance' => $this->requiresPhishingResistance && array_any($provable, fn (Verification $verification) => $verification->phishingResistant),
             'requiresDeviceBound' => $this->requiresDeviceBound && array_any($provable, fn (Verification $verification) => $verification->phishingResistant && $verification->deviceBound),
@@ -257,10 +263,21 @@ final readonly class Requirement
         $factors = max(1, min(max($this->factors, 2), count($this->authenticating($categories))));
         $steps = min(max($this->steps, $this->factors, 2), count($categories));
 
+        $kept = array_values(array_filter($this->categories, fn (Category $category) => in_array($category, $categories, true)));
+
+        // It stands in only for a password, which the inbox could reset. A
+        // user whose one factor is something else (an authenticator app)
+        // gives that factor beside it.
+        $authenticating = $this->authenticating($categories);
+
+        if ($signsIn && $factors === 1 && $authenticating !== [] && ! in_array(Category::Knowledge, $authenticating, true)) {
+            $kept = array_values(array_unique([...$kept, ...$authenticating], SORT_REGULAR));
+        }
+
         return clone ($limited, [
             'factors' => $factors,
             'steps' => $steps > $factors ? $steps : 0,
-            'categories' => array_values(array_filter($this->categories, fn (Category $category) => in_array($category, $categories, true))),
+            'categories' => $kept,
         ]);
     }
 
@@ -272,7 +289,7 @@ final readonly class Requirement
         $verifications = $this->counted($verifications);
         $verified = $this->categoriesIn($verifications);
 
-        return count($this->authenticating($verified)) >= $this->factors
+        return $this->factorsIn($verifications, $verified) >= $this->factors
             && count($verified) >= $this->steps
             && array_all($this->categories, fn (Category $category) => in_array($category, $verified, true))
             && (! $this->requiresPhishingResistance || $this->hasPhishingResistant($verifications))
@@ -289,6 +306,12 @@ final readonly class Requirement
     {
         if ($this->counted([$next]) === []) {
             return false;
+        }
+
+        // A sign-in that isn't a factor helps only where it would be the
+        // one factor asked for.
+        if ($next->signsIn && ! $this->isMetBy($verifications) && $this->isMetBy([...$verifications, $next])) {
+            return true;
         }
 
         $verifications = $this->counted($verifications);
@@ -463,6 +486,24 @@ final readonly class Requirement
     private function isAttestedKey(Verification $verification): bool
     {
         return $verification->phishingResistant && $verification->deviceBound && $verification->attested;
+    }
+
+    /**
+     * How many factors the verifications prove: their authenticating
+     * categories, or, when they prove none and one factor is all that's
+     * asked, one for a proof that signs in without being a factor
+     * (Verification::$signsIn). NIST doesn't take an emailed code as an
+     * authenticator, so beside a factor it adds nothing, and alone it's
+     * AAL1, standing in for the password the inbox could reset.
+     *
+     * @param  list<Verification>  $verifications
+     * @param  list<Category>  $verified
+     */
+    private function factorsIn(array $verifications, array $verified): int
+    {
+        $factors = count($this->authenticating($verified));
+
+        return $factors === 0 && $this->factors === 1 && array_any($verifications, fn (Verification $verification) => $verification->signsIn) ? 1 : $factors;
     }
 
     /**

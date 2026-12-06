@@ -336,7 +336,10 @@ where
 
                             used.is_some()
                         }
-                        Factor::Password => match user.auth_password() {
+                        Factor::Password => match user
+                            .auth_password()
+                            .filter(|_| crate::passwords::has_password(user))
+                        {
                             Some(hash) => {
                                 let proof = crate::passwords::rules::for_verifying(
                                     proof,

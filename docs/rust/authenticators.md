@@ -123,14 +123,14 @@ Confirming an enrollment and removing an authenticator both take `sign_out_other
 
 ## Accounts Without a Password
 
-As in the [PHP docs](../authenticators.md#accounts-without-a-password), a user doesn't need a password. One whose `auth_password()` returns `None` signs in with a passkey or through [single sign-on](sso.md), and manages their sign-in methods through the same routes. Return `None` for an empty column too: `Some` with an empty hash counts as a password nobody can type.
+As in the [PHP docs](../authenticators.md#accounts-without-a-password), a user doesn't need a password. One whose `auth_password()` returns `None`, or an empty hash, has none, and neither does one your [`allow_passwords_when()`](configuration.md#passwords) says no to. They sign in with a passkey, through [single sign-on](sso.md) or with an [emailed code](factors.md#signing-in-with-email-alone), and manage their sign-in methods through the same routes.
 
-- **Creating one.** [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password and signs it in, fresh enough to add a passkey straight away. [Registration](sign-in-flow.md#registration) is built around a password, as in the PHP package, and there's no sign-up with a passkey alone.
-- **Signing in and confirming.** A passkey reaches [AAL2](policies.md#assurance-levels) alone. A provider sign-in is one proof, like a password. A [fresh verification](step-up.md#fresh-verification) takes a passkey, or a link at a provider whose sign-ins can be fresh, never a recovery code alone. A user whose only way in is a link that's never fresh gets `enroll-first` (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
+- **Creating one.** [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password and signs it in, fresh enough to add a passkey straight away. With `factors.password` off and [email sign-in](factors.md#signing-in-with-email-alone) on, [registration](sign-in-flow.md#registering-without-a-password) takes no password, and the new account signs in with an emailed code, which verifies its address and is fresh enough to add a passkey straight away.
+- **Signing in and confirming.** A passkey reaches [AAL2](policies.md#assurance-levels) alone. A provider sign-in is one proof, like a password. An emailed code signs in at AAL1 alone and is never a factor, so a second factor after it is the only one that counts. A [fresh verification](step-up.md#fresh-verification) takes a passkey, or a link at a provider whose sign-ins can be fresh, never a recovery code alone. A user whose only way in is a link that's never fresh gets `enroll-first` (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
 - **Adding and removing.** A first second factor needs the fresh verification alone, and removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `if_enrolled` needs, is still refused with `last_factor`. Under [`if_enrolled`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
 - **Adding a password later.** `PUT /user/password` sets a first password with the fresh verification alone, without `current_password`. It isn't established for 7 days and freezes the account until then, as in the PHP package. See [Changing the Password](protected-changes.md#changing-the-password).
-- **Removing a password.** A user can't. The password isn't an authenticator, so `DELETE /user/authenticators/{factor}` with `password` is a `404`, and there's no other route for it yet.
-- **Getting back in.** With `features.reset_passwords` on, a [reset](protected-changes.md#resetting-the-password) gives the user a password, unlinks every identity provider and keeps second factors.
+- **Removing a password.** [`DELETE /user/password`](protected-changes.md#removing-the-password) removes it, with the password typed again, unless the account is frozen or what's left couldn't sign in or meet the policy. [`force_remove_password()`](protected-changes.md#from-your-own-code) takes it away from your own code. The password isn't an authenticator, so `DELETE /user/authenticators/{factor}` with `password` is a `404`.
+- **Getting back in.** With `features.reset_passwords` on, a [reset](protected-changes.md#resetting-the-password) gives the user a password, unlinks every identity provider and keeps second factors. With email sign-in on, the inbox is a way in anyway.
 - **Holds.** `require_password_change()` returns `false` and does nothing for them, and `BreachedPassword` never holds them.
 
 A copy of a session that has just signed in can add a sign-in method or set a password on such an account, since there's no password to ask for. See [Other Limits](security.md#other-limits).
@@ -141,7 +141,9 @@ To stop anyone signing in with a password, turn the factor off:
 config.section_mut::<laravel_keyring::KeyringConfig>().factors.password = false;
 ```
 
-`POST /login` then answers `404`, and adding or removing a sign-in method never asks for a password. Registration, `features.reset_passwords` and `features.update_passwords` still deal in passwords while they're on, and a reset would set a password nobody can sign in with and unlink every identity provider. Apps without passwords, and letting a user turn theirs off, are tracked in [issue #194](https://github.com/keyringauth/keyring/issues/194).
+Nobody's password counts then, whatever the users table holds. `POST /login`, `PUT` and `DELETE /user/password` and the reset routes answer `404`, whatever `features.reset_passwords` and `features.update_passwords` say, and adding or removing a sign-in method never asks for a password. The login page's `canResetPassword` and `canSignInWithPassword` are `false`. Registration takes no password, so it needs [email sign-in](factors.md#signing-in-with-email-alone) for new accounts to get in: without it, `POST /register` fails before saving anything.
+
+To turn passwords off for some users only, say no to them in [`allow_passwords_when()`](configuration.md#passwords).
 
 ## From JavaScript
 
@@ -197,4 +199,4 @@ The status responses are the PHP package's: `enrollment-started` with `factor` a
 
 ## Events
 
-These are in `laravel_keyring::events`, as in the PHP package: `AuthenticatorAdded`, `AuthenticatorRemoved`, `RecoveryCodesGenerated`, `RecoveryCodeUsed`, `EnrollmentRefused` (`invalid`, `not_allowed`, `frozen` or `password`), `AuthenticatorRemovalRefused` (`last_factor` or `frozen`) and `AccessRefused`. They carry the authenticator as plain values (its ID, factor and name) rather than a model. See [Events](events.md).
+These are in `laravel_keyring::events`, as in the PHP package: `AuthenticatorAdded`, `AuthenticatorRemoved`, `RecoveryCodesGenerated`, `RecoveryCodeUsed`, `EnrollmentRefused` (`invalid`, `not_allowed`, `frozen` or `password`), `AuthenticatorRemovalRefused` (`last_factor` or `frozen`) and `AccessRefused`. Removing the password has its own, `PasswordRemoved` and `PasswordRemovalRefused` (see [Removing the Password](protected-changes.md#removing-the-password)). They carry the authenticator as plain values (its ID, factor and name) rather than a model. See [Events](events.md).

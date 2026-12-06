@@ -69,7 +69,7 @@ class AttemptStore
     {
         $this->session->put(static::key($attempt->purpose), [
             ...$attempt->toArray(),
-            'credentials' => $this->credentials($attempt->user()),
+            'credentials' => static::credentialsOf($attempt->user()),
         ]);
     }
 
@@ -85,7 +85,7 @@ class AttemptStore
                 && $attempt->guard === config('keyring.guard')
                 && ($purpose === Purpose::Login || $this->isSignedIn($attempt))
                 && is_string($credentials)
-                && hash_equals($credentials, $this->credentials($attempt->user()))
+                && hash_equals($credentials, static::credentialsOf($attempt->user()))
                 && $attempt->keepsItsAuthenticators()
                 && Keyring::allowsSignIn($attempt->user());
         } catch (AttemptExpired) {
@@ -110,7 +110,7 @@ class AttemptStore
      * on every save, so the rehash that can follow a successful password
      * check doesn't count as a change.
      */
-    protected function credentials(Authenticatable&Model $user): string
+    public static function credentialsOf(Authenticatable&Model $user): string
     {
         return hash('sha256', $user->getAuthPassword().'|'.Keyring::normalizeUsername((string) $user->getAttribute(Keyring::email())));
     }

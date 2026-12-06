@@ -16,8 +16,12 @@ use Keyring\Enums\RefusalReason;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Events\PasswordChanged;
+use Keyring\Events\PasswordRemovalRefused;
+use Keyring\Events\PasswordRemoved;
 use Keyring\Events\PasswordReset;
 use Keyring\Exceptions\Refused;
+use Keyring\Exceptions\SignInChangesFrozen;
+use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
 use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
@@ -252,6 +256,151 @@ class PasswordChanges
     }
 
     /**
+     * The signed-in user removed their password, having typed it again. Under
+     * the user's row lock, and only over the password $user was loaded with,
+     * the one that was checked: a reset or change that finished since is
+     * refused, as change() refuses it. Refused too while the account's
+     * sign-in methods are frozen and it counts on the password, or when
+     * what's left couldn't sign in and meet the policy (last_factor, on
+     * "password"), as removing an authenticator is
+     * (AuthenticatorChanges::ensurePasswordMayGo()). Given the request, it's
+     * refused once the request's session has been signed out.
+     *
+     * Once it's gone, whoever knew it doesn't keep what they did with it, as
+     * after a change: pending email changes are cancelled, reset links
+     * forgotten, a hold lifted, the devices it trusted no longer trusted,
+     * and the other sessions signed out unless $signOutOthers says not.
+     * $then runs after the sign-out, as in change(). PasswordRemoved is
+     * dispatched, which logs it and emails the user. A user with no
+     * password Keyring counts (none stored, or one allowPasswordsWhen()
+     * refuses) is refused as a wrong current password is, and nothing
+     * changes.
+     *
+     * @param  (Closure(): void)|null  $then
+     *
+     * @throws ValidationException
+     * @throws SignInChangesFrozen
+     * @throws AuthenticationException
+     */
+    public function remove(Authenticatable&Model $user, ?string $currentSession, bool $signOutOthers = true, ?Request $request = null, ?Closure $then = null): void
+    {
+        $checked = (string) $user->getAuthPassword();
+
+        $take = function (Authenticatable&Model $stored) use ($user, $checked): void {
+            // Changed meanwhile, or never one Keyring counts (none at all,
+            // or one allowPasswordsWhen() refuses): nothing typed was it.
+            if (! hash_equals($checked, (string) $stored->getAuthPassword()) || ! $this->keyring()->hasPassword($stored)) {
+                throw Refused::because(RefusalReason::InvalidProof, ['current_password' => __('validation.current_password')]);
+            }
+
+            try {
+                $destructive = app(AuthenticatorChanges::class)->ensurePasswordMayGo($user);
+            } catch (SignInChangesFrozen $e) {
+                throw new PasswordRemovalRefusal($e, 'frozen');
+            } catch (ValidationException $e) {
+                throw new PasswordRemovalRefusal($e, 'last_factor');
+            }
+
+            $this->erase($user, $destructive);
+        };
+
+        try {
+            $request === null
+                ? RowLock::hold($user, fn (?Model $stored) => $stored instanceof Authenticatable ? $take($stored) : throw new AuthenticationException)
+                : $this->sessions->whileSignedIn($request, $user, $take);
+        } catch (PasswordRemovalRefusal $refusal) {
+            // Out here, once the lock's transaction is over: a log entry
+            // written inside it would be rolled back with it.
+            PasswordRemovalRefused::dispatch($user, $refusal->reason);
+
+            throw $refusal->refusal;
+        }
+
+        $this->afterRemoval($user, $checked, $signOutOthers ? $currentSession : false, $then);
+    }
+
+    /**
+     * Remove the user's password whatever the policy, the freeze and
+     * last_factor would say, for your own code: a support tool, or moving a
+     * user or a group to signing in without one. Everything else goes as
+     * when the user removes it, and every session of the user is signed
+     * out, not only those that signed in with the password: Keyring doesn't
+     * keep which proofs a session signed in with, and a password taken away
+     * because it can't be trusted shouldn't leave a session it got anyone.
+     * Returns whether there was one to remove.
+     *
+     * The password stays gone until it's set again, with a reset or
+     * PUT /user/password. To keep a user from setting one, refuse them with
+     * Keyring::allowPasswordsWhen().
+     */
+    public function forceRemove(Authenticatable&Model $user): bool
+    {
+        $removed = RowLock::hold($user, function (?Model $stored) use ($user): string|false {
+            if (! $stored instanceof Authenticatable || blank($stored->getAuthPassword())) {
+                return false;
+            }
+
+            // The user as stored, so what's taken is what's there now.
+            $user->setRawAttributes($stored->getAttributes(), sync: true);
+            $before = (string) $user->getAuthPassword();
+
+            // A password the account didn't count on (none while the app
+            // doesn't let them have one) starts no freeze.
+            $keyring = $this->keyring()->for($user);
+            $password = $keyring->of(Password::KEY)->first();
+
+            $this->erase($user, $password !== null && $keyring->isEstablished($password));
+
+            return $before;
+        });
+
+        if ($removed === false) {
+            return false;
+        }
+
+        $this->afterRemoval($user, $removed, null, null);
+
+        return true;
+    }
+
+    /**
+     * Save the password empty, under the user's lock, with the date of a
+     * first one forgotten, and what that does to the account's other
+     * sign-in methods (AuthenticatorChanges::passwordRemoved()).
+     */
+    protected function erase(Authenticatable&Model $user, bool $destructive): void
+    {
+        $this->protection->changing(fn () => $user->forceFill([$user->getAuthPasswordName() => null])->save(), only: [$user->getAuthPasswordName()]);
+
+        $this->datePassword($user, null);
+
+        app(AuthenticatorChanges::class)->passwordRemoved($user, $destructive);
+    }
+
+    /**
+     * What follows a removal once the lock is let go, each tried even when
+     * one before it fails, the first failure thrown: email changes
+     * cancelled, reset links forgotten, a hold over $before lifted (it's
+     * kept, so that password is refused if it's set again), sessions signed
+     * out (every one but $keep's, none when it's false), then $then, and
+     * PasswordRemoved only when everything before it worked.
+     *
+     * @param  (Closure(): void)|null  $then
+     */
+    protected function afterRemoval(Authenticatable&Model $user, #[\SensitiveParameter] string $before, string|false|null $keep, ?Closure $then): void
+    {
+        $this->eachThenThrow(
+            fn () => $this->emailChanges->cancel($user),
+            fn () => $this->resetTokens->forget($user),
+            fn () => $this->holds->lift($user, $before),
+            fn () => $keep === false ? null : $this->sessions->because(SessionEndReason::PasswordRemoved, fn () => $this->sessions->signOutEverywhere($user, except: $keep)),
+            fn () => $then?->__invoke(),
+        );
+
+        PasswordRemoved::dispatch($user);
+    }
+
+    /**
      * What a reset takes away once the password is saved. The links go
      * before the sessions, so a sign in with one of them that's under way
      * either lands before the sign-out, which ends it, or finds the link
@@ -410,6 +559,11 @@ class PasswordChanges
         );
 
         return $changed;
+    }
+
+    protected function keyring(): KeyringManager
+    {
+        return app(KeyringManager::class);
     }
 
     /**

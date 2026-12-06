@@ -4,20 +4,35 @@ declare(strict_types=1);
 
 namespace Keyring\Factors;
 
+use Illuminate\Auth\Events\Verified;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Notification;
 use InvalidArgumentException;
+use Keyring\Changes\EmailChanges;
+use Keyring\Contracts\PrimaryFactor;
+use Keyring\Enrollment\Enrollment;
 use Keyring\Enums\Category;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\SessionEndReason;
 use Keyring\Facades\Keyring;
 use Keyring\Login\Attempt;
+use Keyring\Login\EmailSignIns;
+use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
+use Keyring\Sessions\Sessions;
 use Keyring\Support\Duration;
+use Keyring\Support\Input;
 use Keyring\Support\MailText;
+use Keyring\Support\RowLock;
 use Keyring\Support\Url;
+
+use function Illuminate\Support\defer;
 
 /**
  * A code emailed to the user's current address. Opt-in only: whoever controls
@@ -35,8 +50,16 @@ use Keyring\Support\Url;
  * in the browser holding it, and anywhere else neither finishes it nor shows
  * the code, so a mail scanner opening it changes and learns nothing, and
  * nobody can approve someone else's sign in from their inbox. It proves no more than the code.
+ *
+ * EmailCode::asSignIn() makes it a way to sign in instead: anyone with an
+ * address asks for a code there and types it, with no password. NIST still
+ * doesn't take email as an authenticator, so it's still never a factor:
+ * alone it's AAL1, standing in for the password the inbox could reset, and
+ * beside a second factor only that factor counts (Verification::$signsIn).
+ * A policy can still ask for a second factor after it. Every user has one,
+ * without adding it, and it isn't a step beside the password any more.
  */
-class EmailCode extends CodeFactor
+class EmailCode extends CodeFactor implements PrimaryFactor
 {
     public const string KEY = 'email-code';
 
@@ -45,6 +68,9 @@ class EmailCode extends CodeFactor
 
     /** Whether a sign-in email also carries a link that finishes the sign in. */
     protected bool $link = false;
+
+    /** Whether a code sent to the address signs in (asSignIn()), rather than being a step after the password. */
+    protected bool $signIn = false;
 
     final public function __construct(bool $acceptRisk = false, ?int $length = null, ?string $expireAfter = null, ?int $maxGuesses = null)
     {
@@ -74,6 +100,260 @@ class EmailCode extends CodeFactor
     public static function asExtraStep(?int $length = null, ?string $expireAfter = null, ?int $maxGuesses = null): static
     {
         return new static(true, $length, $expireAfter, $maxGuesses);
+    }
+
+    /**
+     * Accept a code emailed to the account's address as a way to sign in,
+     * knowing NIST doesn't take email as an authenticator: AAL1 alone, and
+     * never a factor beside another. Every user can, at
+     * POST /login/email-code/send and POST /login/email-code, and confirm a
+     * step-up with one. The same limits as asExtraStep().
+     */
+    public static function asSignIn(?int $length = null, ?string $expireAfter = null, ?int $maxGuesses = null): static
+    {
+        return clone (new static(true, $length, $expireAfter, $maxGuesses), ['signIn' => true]);
+    }
+
+    /**
+     * Whether a code sent to the address signs in (asSignIn()).
+     */
+    public function signsIn(): bool
+    {
+        return $this->signIn;
+    }
+
+    public function startsLogin(): bool
+    {
+        return $this->signIn;
+    }
+
+    public function answersChallenges(): bool
+    {
+        return true;
+    }
+
+    /**
+     * Nothing to type: the sign in this browser asked a code for
+     * (EmailSignIns) says who it's for.
+     */
+    public function identificationRules(): array
+    {
+        return [];
+    }
+
+    /**
+     * Whoever this browser asked a code for, if the address has an account
+     * that may still sign in this way. Nobody, the same way, for one
+     * without, so how the code's answer goes is all that's left to tell.
+     */
+    public function identify(Request $request): ?Authenticator
+    {
+        $signIns = app(EmailSignIns::class);
+        $pending = $this->signIn ? $signIns->current() : null;
+        $user = $pending === null ? null : $signIns->user($pending);
+
+        // A guess at a code nobody was sent counts as a wrong one would, so
+        // running out of guesses looks the same with an account or without.
+        if ($pending !== null && $user === null) {
+            $this->guessedFor($pending['id']);
+        }
+
+        if ($pending === null || $user === null) {
+            return null;
+        }
+
+        $request->attributes->set(EmailSignIns::ATTRIBUTE, $pending['id']);
+
+        return $this->signInAuthenticator($user);
+    }
+
+    /**
+     * Every user's, while codes sign in: one the session's attempts can
+     * find, with no ID, like the password's. A row stored for an extra step
+     * before is left aside.
+     */
+    public function authenticators(Authenticatable&Model $user, Collection $stored): Collection
+    {
+        return $this->signIn ? new Collection([$this->signInAuthenticator($user)]) : parent::authenticators($user, $stored);
+    }
+
+    public function verify(Attempt $attempt, Authenticator $authenticator, Request $request): ?Verification
+    {
+        $pending = $request->attributes->get(EmailSignIns::ATTRIBUTE);
+
+        if (! $this->signIn || ! is_string($pending) || $attempt->verifications !== []) {
+            return parent::verify($attempt, $authenticator, $request);
+        }
+
+        // The first proof of a sign in: the code sent for what this browser
+        // asked, counted against it alone.
+        $owner = $this->attemptCodesById($pending);
+
+        $sent = $this->codes()->current($owner);
+
+        // With no code on record (it expired, or the store lost it), a
+        // guess still counts, as it does for an address with no account.
+        if ($sent === null) {
+            $this->guessedFor($pending);
+
+            return null;
+        }
+
+        ['valid' => $valid] = $this->check($owner, $sent, (string) Input::get($request, 'code'), Duration::seconds(config('keyring.pending_logins.keep_for')));
+
+        if (! $valid) {
+            return null;
+        }
+
+        app(EmailSignIns::class)->forget();
+
+        // The code went to the address, so it's proven, as a reset proves it.
+        $user = $authenticator->user();
+
+        if ($user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail() && ! $this->verifyAddress($user)) {
+            return null;
+        }
+
+        return $this->verified($authenticator);
+    }
+
+    /**
+     * Mark an unverified account's address verified by the code just typed,
+     * and end whoever registered it's sessions now it's the owner's. False,
+     * leaving it unverified, when a way in was stored since it was looked
+     * up: whoever registered the address and is still signed in could have
+     * saved a password or a passkey in between, and it would outlive the
+     * verification. Likewise for an account deleted, or soft deleted, since.
+     *
+     * Checked, signed out and verified under the user's row, the lock saving
+     * a sign-in method takes, so one waits for the other, and a method saved
+     * after this finds its session ended. The sessions end before the
+     * address is marked, so a failure part way leaves it unverified. An
+     * email change waiting for confirmation (whoever registered the address
+     * may have asked for it) is cancelled outside the row, which confirming
+     * or undoing one takes after the change's own: before, once the account
+     * has been checked again, and after, for one asked for in between.
+     */
+    protected function verifyAddress(Authenticatable&Model&MustVerifyEmail $user): bool
+    {
+        $sessions = app(Sessions::class);
+        $emailChanges = app(EmailChanges::class);
+        $stillAllowed = fn (?Model $fresh): bool => $fresh instanceof Authenticatable
+            && (! method_exists($fresh, 'trashed') || ! $fresh->trashed())
+            && Keyring::allowsSignIn($fresh, provesAddress: true);
+
+        $before = $user->newQueryWithoutScopes()->whereKey($user->getKey())->first();
+
+        if ($before instanceof MustVerifyEmail && ! $before->hasVerifiedEmail() && $stillAllowed($before)) {
+            $emailChanges->cancel($user);
+        }
+
+        $marked = false;
+
+        $allowed = RowLock::hold($user, function (?Model $fresh) use ($user, $sessions, $stillAllowed, &$marked): bool {
+            if ($fresh === null || (method_exists($fresh, 'trashed') && $fresh->trashed())) {
+                return false;
+            }
+
+            // Verified meanwhile: the user signing in is as it's stored.
+            if ($fresh->hasVerifiedEmail()) {
+                $user->setRawAttributes($fresh->getAttributes(), sync: true);
+
+                return true;
+            }
+
+            if (! $stillAllowed($fresh)) {
+                return false;
+            }
+
+            $sessions->because(SessionEndReason::Revoked, fn () => $sessions->signOutEverywhereButEmailChanges($user));
+
+            return $marked = $user->markEmailAsVerified();
+        });
+
+        // Out here, once the lock's transaction is over, so a listener
+        // doesn't run inside it.
+        if ($marked) {
+            $emailChanges->cancel($user);
+
+            event(new Verified($user));
+        }
+
+        return $allowed;
+    }
+
+    /**
+     * Nothing to add while codes sign in: every user has one already.
+     */
+    public function beginEnrollment(Authenticatable&Model $user, Request $request): Enrollment
+    {
+        abort_if($this->signIn, 404);
+
+        return parent::beginEnrollment($user, $request);
+    }
+
+    public function confirmEnrollment(Authenticatable&Model $user, Enrollment $enrollment, Request $request): ?Authenticator
+    {
+        abort_if($this->signIn, 404);
+
+        return parent::confirmEnrollment($user, $enrollment, $request);
+    }
+
+    /**
+     * Count a wrong guess at a sign in this browser asked a code for, for an
+     * address with no account, as one with an account counts it.
+     */
+    public function guessedFor(string $pending): int
+    {
+        return $this->codes()->guessed($this->attemptCodesById($pending), Duration::seconds(config('keyring.pending_logins.keep_for')));
+    }
+
+    /**
+     * The wrong guesses at the code for a sign in this browser asked for.
+     */
+    public function guessesFor(string $pending): int
+    {
+        return $this->codes()->guesses($this->attemptCodesById($pending));
+    }
+
+    public function ttl(): int
+    {
+        return $this->ttl;
+    }
+
+    public function maxGuesses(): int
+    {
+        return $this->maxGuesses;
+    }
+
+    public function length(): int
+    {
+        return $this->length;
+    }
+
+    /**
+     * Make and send a code for a sign in this browser asked for, after the
+     * response, and return when it stops working. Nothing is made for an
+     * address without an account, but the time it would have stopped is
+     * returned all the same.
+     */
+    public function sendForSignIn(string $pending, int $attemptExpiresAt, (Authenticatable&Model)|null $user): int
+    {
+        $expiresAt = now()->addSeconds($this->ttl)->getTimestamp();
+
+        if ($user === null) {
+            return $expiresAt;
+        }
+
+        $code = $this->generate();
+
+        $this->codes()->replace($this->attemptCodesById($pending), [...$this->issue($code, ''), 'expires_at' => $expiresAt]);
+
+        $url = $this->link ? $this->sealedLink($pending, $code, $attemptExpiresAt) : null;
+
+        defer(fn () => $this->notify($user, $code, url: $url, signingIn: true));
+
+        return $expiresAt;
     }
 
     /**
@@ -136,7 +416,9 @@ class EmailCode extends CodeFactor
     }
 
     /**
-     * Proof that the inbox can be read, not of something the user has.
+     * Proof that the inbox can be read, not of something the user has, and
+     * never a factor, whether it's a step after the password or signs in
+     * (when its verification signs in, Verification::$signsIn).
      */
     public function categories(Authenticator $authenticator): array
     {
@@ -177,7 +459,7 @@ class EmailCode extends CodeFactor
         $this->notify($user, $code, enrolling: ! $authenticator->exists);
     }
 
-    protected function notify(Authenticatable&Model $user, #[\SensitiveParameter] string $code, bool $enrolling = false, #[\SensitiveParameter] ?string $url = null): void
+    protected function notify(Authenticatable&Model $user, #[\SensitiveParameter] string $code, bool $enrolling = false, #[\SensitiveParameter] ?string $url = null, bool $signingIn = false): void
     {
         Notification::send($user, Keyring::requiredNotification('verification_code', [
             'code' => $code,
@@ -186,6 +468,10 @@ class EmailCode extends CodeFactor
             // Only when there's one, so a notification of the app's own
             // with a $url of its own meaning isn't handed null.
             ...($url === null ? [] : ['url' => $url]),
+            ...($signingIn ? ['signingIn' => true] : []),
+            // Only for one with no password, so an app's own notification
+            // without the argument isn't handed it for everyone.
+            ...(Keyring::hasPassword($user) ? [] : ['withoutPassword' => true]),
         ]));
     }
 
@@ -196,9 +482,22 @@ class EmailCode extends CodeFactor
      */
     protected function linkFor(Attempt $attempt, #[\SensitiveParameter] string $code): string
     {
+        return $this->sealedLink($attempt->id, $code, $attempt->expiresAt);
+    }
+
+    protected function sealedLink(string $attempt, #[\SensitiveParameter] string $code, int $expiresAt): string
+    {
         return Url::route('keyring.login.link', [
-            'token' => Crypt::encryptString(json_encode([self::LINK, $attempt->id, $code, $attempt->expiresAt], JSON_THROW_ON_ERROR)),
+            'token' => Crypt::encryptString(json_encode([self::LINK, $attempt, $code, $expiresAt], JSON_THROW_ON_ERROR)),
         ]);
+    }
+
+    /**
+     * The address's code, as every user has it while codes sign in.
+     */
+    protected function signInAuthenticator(Authenticatable&Model $user): Authenticator
+    {
+        return Authenticator::virtual($this, $user, $this->defaultName($user));
     }
 
     protected function defaultName(Authenticatable&Model $user): string

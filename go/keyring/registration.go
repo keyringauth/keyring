@@ -88,7 +88,17 @@ func (k *Keyring[U]) showRegister(r *web.Request) *web.Response {
 }
 
 // storeRegistration answers POST /register.
+// errEmailSignInRequired refuses registering while a new account would have
+// no way in: no password factor, and emailed codes that don't sign in.
+var errEmailSignInRequired = errors.New("keyring: registration is on and Factors.Password is off, so a new account would have no way to sign in: turn email sign-in on with Factors.EmailCodes = keyring.EmailCodesAsSignIn(), or turn Features.Registration off")
+
 func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
+	// As the PHP package's EmailSignInRequired, before anything is saved:
+	// a new account would have no password and no other way in.
+	if !k.config.Factors.Password && !k.config.emailSignsIn() {
+		return web.Fail(errEmailSignInRequired)
+	}
+
 	// The form, with its passwords as they will be hashed and checked from
 	// now on, so the action's rules measure that.
 	normalizePasswords(r)
@@ -135,7 +145,7 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 
 	// They just chose their password, which counts as knowing it.
 	var proved []verification
-	if passwordOf(user) != "" {
+	if k.hasPassword(r, user) {
 		proved = append(proved, passwordProof(r))
 	}
 	forgetPendingLogin(r)
@@ -192,11 +202,15 @@ func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 		return nil
 	}
 
-	// As much work as creating the account: the hash of its password.
-	if _, err := hash.Make(r, str.Random(32)); err != nil {
-		r.Report(err)
+	// As much work as creating the account: the hash of its password. Not
+	// without passwords, where nothing makes one, and the timebox evens
+	// out the rest.
+	if k.config.Factors.Password {
+		if _, err := hash.Make(r, str.Random(32)); err != nil {
+			r.Report(err)
 
-		return nil
+			return nil
+		}
 	}
 
 	holder, err := k.holderRecovering(r, email)

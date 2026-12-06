@@ -47,9 +47,9 @@ class SecurityLog
         'account_locked', 'signed_out', 'authenticator_added', 'authenticator_removed', 'recovery_codes_generated',
         'recovery_code_used', 'new_device', 'device_revoked', 'device_reported', 'sessions_revoked', 'session_ended',
         'session_resumed', 'remember_me_reused', 'session_contested', 'email_change_requested', 'email_changed', 'email_change_reverted',
-        'password_changed', 'password_reset', 'protection_bypassed', 'clone_suspected', 'risk_step_up',
+        'password_changed', 'password_reset', 'password_removed', 'protection_bypassed', 'clone_suspected', 'risk_step_up',
         'risk_reauthenticate', 'risk_notified', 'risk_password_change', 'risk_denied', 'risk_locked',
-        'risk_revoked_sessions', 'access_refused', 'enrollment_refused', 'authenticator_removal_refused',
+        'risk_revoked_sessions', 'access_refused', 'enrollment_refused', 'authenticator_removal_refused', 'password_removal_refused',
         'link_refused', 'verification_refused', 'refusals_limited', 'impersonation_started', 'impersonation_ended',
         'impersonation_refused',
     ];

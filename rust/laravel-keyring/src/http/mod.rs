@@ -9,6 +9,7 @@ mod challenge;
 mod detours;
 mod devices;
 mod email;
+mod email_sign_in;
 mod enrolled;
 mod forms;
 mod fresh;
@@ -145,6 +146,8 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/login"),
     (Method::GET, "/login/passkey/options"),
     (Method::POST, "/login/passkey"),
+    (Method::POST, "/login/email-code/send"),
+    (Method::POST, "/login/email-code"),
     (Method::GET, "/login/{factor}/options"),
     (Method::POST, "/login/{factor}"),
     (Method::GET, "/login/challenge/{factor?}"),
@@ -161,6 +164,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::PATCH, "/user/authenticators/{factor}"),
     (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
+    (Method::DELETE, "/user/password"),
     (Method::POST, "/email-changes/{change}/confirm"),
     (Method::GET, "/auth/{provider}/redirect"),
     (Method::GET, "/auth/{provider}/callback"),
@@ -237,6 +241,10 @@ where
     let features = config.features.clone();
     let sso = crate::sso::enabled(config);
     let sign_in_links = crate::config::EmailCodes::sends_links(config);
+    let email_sign_in = crate::config::EmailCodes::signs_in(config);
+    // Without the password factor nothing saves a password: a reset would
+    // set one nobody can sign in with, and unlink every identity provider.
+    let passwords = config.registers(&Factor::Password);
     // Under `prefix` and on `domain`, which every URL Keyring makes for
     // one of these follows.
     let group = route.prefix(&crate::urls::path_in(&config.prefix, "/"));
@@ -255,7 +263,7 @@ where
             route.get("/register", register::create::<P::User>);
             route.post("/register", register::store::<P>);
         }
-        if features.reset_passwords {
+        if features.reset_passwords && passwords {
             route.get("/forgot-password", passwords::create::<P::User>);
             route.post("/forgot-password", passwords::store::<P>);
             route.get(headers::RESET_PAGE, passwords::edit::<P::User>);
@@ -272,6 +280,12 @@ where
         route
             .post("/login/passkey", passkey::store::<P>)
             .middleware(answers);
+        // Signing in with an emailed code, before `/login/{factor}`, while
+        // the codes sign in (`EmailCodes::as_sign_in()`).
+        if email_sign_in {
+            route.post("/login/email-code/send", email_sign_in::send::<P>);
+            route.post("/login/email-code", email_sign_in::store::<P>);
+        }
         route.get("/login/{factor}/options", primary::options::<P::User>);
         route.post("/login/{factor}", primary::store::<P>);
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
@@ -340,8 +354,9 @@ where
                     );
                 }
 
-                if features.update_passwords {
+                if features.update_passwords && passwords {
                     route.put("/user/password", passwords::change::<P>);
+                    route.delete("/user/password", passwords::destroy::<P>);
                 }
 
                 // Asking to change the address, the PHP package's
@@ -650,8 +665,11 @@ async fn create<U: Authenticatable>(
     // The identity providers to offer buttons for, once single sign-on is
     // on.
     let mut props = json!({
-        "canResetPassword": config.features.reset_passwords,
+        "canResetPassword": config.features.reset_passwords
+            && config.registers(&Factor::Password),
         "canRegister": config.features.registration,
+        "canSignInWithPassword": config.registers(&Factor::Password),
+        "emailSignIn": email_sign_in::props(&session, &config),
         "status": status_message_of(&session),
         "providers": crate::sso::buttons(&config),
     });
@@ -702,6 +720,10 @@ where
     if !config.registers(&Factor::Password) {
         return Err(laravel::abort(404));
     }
+
+    // Another way of signing in started: an email sign-in this browser was
+    // waiting on is over, as the PHP package's `attempt()` forgets it.
+    login::email_sign_in::forget(session);
 
     // A password a test passes needs nothing posted, as its rules are
     // skipped (see `testing::fake`).
@@ -1078,6 +1100,8 @@ mod tests {
                 "/login",
                 "/login/passkey/options",
                 "/login/passkey",
+                "/login/email-code/send",
+                "/login/email-code",
                 "/login/{factor}/options",
                 "/login/{factor}",
                 "/login/challenge/{factor?}",
@@ -1093,6 +1117,7 @@ mod tests {
                 "/user/authenticators/{factor}/confirm",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}",
+                "/user/password",
                 "/user/password",
                 "/email-changes/{change}/confirm",
                 "/auth/{provider}/redirect",

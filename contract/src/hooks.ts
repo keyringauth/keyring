@@ -23,12 +23,15 @@ export interface User {
   /** The user's ID, as a route like `/impersonate/{user}` takes it. */
   id: number
   email: string
+  /** Null from a contract app in passwordless mode, whose users have none. */
   password: string
 }
 
 /**
- * A new user with a verified address, who signs in with a password. Each
- * test makes its own, so nothing needs resetting between them.
+ * A new user with a verified address, who signs in with a password, or in
+ * passwordless mode (`KEYRING_CONTRACT_MODE=passwordless`) one with no
+ * password. Each test makes its own, so nothing needs resetting between
+ * them.
  */
 export function createUser(attributes: { email?: string, password?: string, name?: string } = {}): Promise<User> {
   return hook<User>('/users', attributes)

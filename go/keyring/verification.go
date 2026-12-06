@@ -18,6 +18,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/mail"
 	"go.laravel.com/urls"
@@ -160,19 +161,65 @@ func (k *Keyring[U]) AllowsSignIn(r *web.Request, user *U) bool {
 	return k.allowsSignIn(r, user)
 }
 
-// allowsSignIn is AllowsSignIn.
+// allowsSignIn is AllowsSignIn. Without proving the address it asks
+// nothing of the database, so it can't fail.
 func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
-	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) && (r == nil || !r.HasSession() || !k.followedLinkFor(r, user)) {
-		return false
+	allowed, _ := k.allowsSignInBy(r, user, false)
+
+	return allowed
+}
+
+// allowsSignInBy is AllowsSignIn for a sign in that does or doesn't prove
+// the address (provesAddress), as the PHP package's allowsSignIn($user,
+// provesAddress:): where registration hides who has an account, an
+// unverified account signs in from the browser that followed its link, or
+// with an emailed code that signs in, which proves the address and
+// verifies it. An unverified account with any way in stored, a password
+// (one the application lets it have or not) or any confirmed authenticator
+// (an identity provider linked, a passkey, an app, or the application's
+// own), never signs in by email, whatever registration does: whoever
+// registered the address set that way in, and the owner signing in by
+// email would leave it working. The emailed code's own rows count for
+// nothing, as they do while codes sign in.
+func (k *Keyring[U]) allowsSignInBy(r *web.Request, user *U, provesAddress bool) (bool, error) {
+	unverified := !k.addressVerified(user)
+	if provesAddress && unverified {
+		ctx := context.Background()
+		if r != nil {
+			ctx = r
+		}
+		if stored, err := k.storedSignInMethod(ctx, user); err != nil || stored {
+			return false, err
+		}
+	}
+	if k.config.hidesRegisteredAddresses() && unverified && !provesAddress && (r == nil || !r.HasSession() || !k.followedLinkFor(r, user)) {
+		return false, nil
 	}
 	if k.signInGate == nil {
-		return true
+		return true, nil
 	}
 	if r == nil {
-		return k.signInGate(context.Background(), user)
+		return k.signInGate(context.Background(), user), nil
 	}
 
-	return k.signInGate(r, user)
+	return k.signInGate(r, user), nil
+}
+
+// storedSignInMethod reports whether the user has a way in stored besides
+// the emailed code, as the PHP package's hasSignInMethodStored(): a
+// password, or any confirmed authenticator but an emailed code's own.
+func (k *Keyring[U]) storedSignInMethod(ctx context.Context, user *U) (bool, error) {
+	if passwordOf(user) != "" {
+		return true, nil
+	}
+	owner := accountOf(k.config, user)
+
+	return db.Table("keyring_authenticators").
+		Where("authenticatable_type", "=", owner.kind).
+		Where("authenticatable_id", "=", owner.id).
+		WhereNotNull("confirmed_at").
+		Where("factor", "!=", "email-code").
+		Exists(ctx)
 }
 
 // followedLinkFor reports whether this browser followed the link sent to

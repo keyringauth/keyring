@@ -20,6 +20,14 @@ func OnSweepingRecordForTest(cleanup func(func()), f func(ctx context.Context) e
 	cleanup(func() { sweepingRecord = previous })
 }
 
+// OnStartingTimeboxForTest runs f as each timebox starts, until the test
+// ends.
+func OnStartingTimeboxForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := startingTimebox
+	startingTimebox = f
+	cleanup(func() { startingTimebox = previous })
+}
+
 // WithoutMLDSAForTest has Keyring find ML-DSA unavailable, as in a build
 // against the FIPS 140-3 Go Cryptographic Module v1.0.0, until the test
 // ends.
@@ -378,6 +386,14 @@ func OnUpdatingForTest(cleanup func(func()), f func(ctx context.Context)) {
 	cleanup(func() { updatingAuthenticator = previous })
 }
 
+// OnRemovingForTest runs f in each removal of a sign-in method once the
+// lock is held, until the test ends.
+func OnRemovingForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := removingAuthenticator
+	removingAuthenticator = f
+	cleanup(func() { removingAuthenticator = previous })
+}
+
 // MoveRecordQuietlyForTest moves the user's record id as a risk step-up on
 // a signed-in request does, to the address and browser given, and returns
 // the record the session is on now ("" to stay).
@@ -466,6 +482,21 @@ func SaveDetourForTest[U any](r *web.Request, user *U, url string) {
 // many ended.
 func RevokeOthersForTest[U any](ctx context.Context, user *U, except string) (int, error) {
 	return revokeOthers(ctx, accountOf(From[U](ctx).config, user), except, reasonRevoked, unixNow(ctx))
+}
+
+// GuessingSignInForTest counts a guess at a code to sign in with for the
+// address, and the user when there's one, as POST /login/email-code counts
+// it, and reports whether either has had too many.
+func GuessingSignInForTest[U any](r *web.Request, address string, user *U) (bool, error) {
+	k := From[U](r)
+	settings, _ := k.config.codeSettingsOf("email-code")
+	pending := emailSignIn{Address: address, User: emailSignInUser(nil), Credentials: randomCredentials()}
+	if user != nil {
+		id := idOf(user)
+		pending.User, pending.Credentials = emailSignInUser(&id), credentialsOf(user)
+	}
+
+	return k.guessingAt(r, &pending, settings)
 }
 
 // IssueBearerForTest is the bearer token for a session ID.

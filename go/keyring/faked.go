@@ -81,10 +81,15 @@ func (k *Keyring[U]) proofOf(ctx context.Context, id string, at int64) (map[stri
 	return proof, json.Unmarshal(encoded, &proof)
 }
 
+// startingTimebox runs as a timebox starts, for a test to see what a
+// request does before it.
+var startingTimebox = func(context.Context) {}
+
 // startTimebox starts the timebox for a request that checks a sign in:
 // Timebox long, or one that never waits where a test asked for refusals to
 // answer at once. Timebox itself stays as it is, for a check of it.
 func (k *Keyring[U]) startTimebox(ctx context.Context) timebox {
+	startingTimebox(ctx)
 	if faked.Instant(ctx, k) {
 		return timebox{started: time.Now()}
 	}

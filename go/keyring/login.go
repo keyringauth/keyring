@@ -29,9 +29,18 @@ const alertsKey = "keyring.alerts"
 
 // showLogin answers GET /login with the login page.
 func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
+	emailSignIn, err := k.emailSignInProps(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	props := map[string]any{
 		"canResetPassword": urls.Has(r, "password.request"),
 		"canRegister":      urls.Has(r, "register"),
+		// Whether the form takes a password, and, while emailed codes sign
+		// in, how long a code is and whether this browser asked for one.
+		"canSignInWithPassword": k.config.Factors.Password,
+		"emailSignIn":           emailSignIn,
 		// A status flashed before, such as a sign out's, as its message.
 		"status": statusMessageOf(r),
 		// The identity providers to offer buttons for, once single sign-on
@@ -52,7 +61,12 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 // login answers POST /login: a sign in with a password, through the rate
 // limits, the password and the policy, as the PHP package's pipeline runs
 // it. Signed in, on to the challenge for a second factor, or refused.
+// A 404 while Factors.Password is off.
 func (k *Keyring[U]) login(r *web.Request) *web.Response {
+	if !k.config.Factors.Password {
+		return web.Abort(http.StatusNotFound)
+	}
+
 	return answerOf(k.signInWithPassword(r))
 }
 
@@ -70,7 +84,7 @@ func answerOf(res *web.Response, err error) *web.Response {
 func (k *Keyring[U]) signInWithPassword(r *web.Request) (*web.Response, error) {
 	// As the PHP package's Keyring::attempt() forgets a sign in that was
 	// half done in this browser first.
-	forgetPendingLogin(r)
+	startingSignIn(r)
 
 	username, password, asked, invalid := k.credentials(r)
 	if invalid != nil {
@@ -242,7 +256,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 	// password is refused as a wrong one, and costs as much. The limits
 	// above are the account's either way.
 	var identified *U
-	if found != nil && passwordOf(found) != "" && k.allowsSignIn(r, found) {
+	if found != nil && k.hasPassword(r, found) && k.allowsSignIn(r, found) {
 		identified = found
 	}
 
@@ -253,7 +267,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 	check := func() (bool, error) {
 		hashed := ""
 		if identified != nil {
-			hashed = passwordOf(identified)
+			hashed = k.passwordOf(r, identified)
 		}
 
 		// CheckLogin takes as long for a name nobody has as for a wrong

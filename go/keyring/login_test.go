@@ -27,10 +27,12 @@ func TestTheLoginPageAnswersJSONWithItsNameAndProps(t *testing.T) {
 		AssertExactJSON(map[string]any{
 			"page": "login",
 			"props": map[string]any{
-				"canResetPassword": false,
-				"canRegister":      false,
-				"status":           nil,
-				"providers":        []any{},
+				"canResetPassword":      false,
+				"canRegister":           false,
+				"canSignInWithPassword": true,
+				"emailSignIn":           nil,
+				"status":                nil,
+				"providers":             []any{},
 			},
 		})
 }

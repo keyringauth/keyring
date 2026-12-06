@@ -946,6 +946,8 @@ pub enum EndReason {
     /// says which is the owner's: neither carries on.
     Contested,
     PasswordChanged,
+    /// The password was removed, by the user or the application.
+    PasswordRemoved,
     PasswordReset,
     /// An email change applied, and signed out the account's other sessions.
     EmailChanged,
@@ -981,6 +983,7 @@ impl EndReason {
             Self::Reused => "reused",
             Self::Contested => "contested",
             Self::PasswordChanged => "password_changed",
+            Self::PasswordRemoved => "password_removed",
             Self::PasswordReset => "password_reset",
             Self::EmailChanged => "email_changed",
             Self::EmailChangeUndone => "email_change_undone",

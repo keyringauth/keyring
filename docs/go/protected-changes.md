@@ -11,6 +11,8 @@
     - [The Old Address Is Reserved](#the-old-address-is-reserved)
     - [Checking and Cancelling](#checking-and-cancelling)
 - [Changing the Password](#changing-the-password)
+- [Removing the Password](#removing-the-password)
+    - [Removing a Password From Your Own Code](#removing-a-password-from-your-own-code)
 - [Requiring a Password Change](#requiring-a-password-change)
     - [Carrying On Afterwards](#carrying-on-afterwards)
 - [Password Rules](#password-rules)
@@ -207,6 +209,36 @@ On PostgreSQL and MySQL, a change whose action fails rolls back with the user's 
 
 A first password, chosen by a user who had none, isn't established for `EstablishedAfter`, as in the PHP package.
 
+`PUT /user/password` is a `404` while `Factors.Password` is off, and for a user [`AllowPasswordsWhen`](authenticators.md#passwords-for-some-users) refuses one.
+
+## Removing the Password
+
+A user who signs in another way, with a passkey, an identity provider or an [emailed code](factors.md#signing-in-with-an-emailed-code), can remove their password with `DELETE /user/password` `{ "current_password", "sign_out_others" }`, as in the PHP package. It's there with `Features.UpdatePasswords`, behind the same middleware as `PUT /user/password`: `ChangesMiddleware`, the session lock and the `keyring-session-changes` limit, and refused while impersonating.
+
+It's a `404` for a user with no password, or one `AllowPasswordsWhen` refuses one. `current_password` is required, and a wrong one is the `422` `invalid_proof` a change gets. Then, under the user's row lock:
+
+- An [established](authenticators.md#established-authenticators) password can't go while the account is [frozen](authenticators.md#frozen-sign-in-methods). The `422` is the frozen authenticator's, on `password`, with `frozen` and an empty `skip`: nothing proves a change past the freeze for the password.
+- What's left has to start a sign in, and meet a policy that isn't only for those who have what it asks. Otherwise it's the `422` `last_factor` on `password`. While [emailed codes sign in](factors.md#signing-in-with-an-emailed-code), every user can still sign in, so only the policy can refuse it.
+
+Either refusal dispatches `PasswordRemovalRefused`, with `Reason` `frozen` or `last_factor`, logged as `password_removal_refused`.
+
+Otherwise the column is saved empty through your users' `UpdatePassword`, the date of a first password is forgotten, the user's devices stop being trusted, and the freeze starts over when the password was established. Then, as after a change, an email change is cancelled, the reset links are forgotten and a hold is lifted. Every other session ends (`password_removed`), and this one moves to a new ID and record. `PasswordRemoved` is dispatched, logged as `password_removed`, and the user is emailed "Your password was removed". It answers `password-removed`.
+
+> [!WARNING]
+> Removing the password signs out every other session, whatever `sign_out_others` says, as a change does, since Laravel for Go's guard keeps a fingerprint of the password hash in every session. See [Differences From PHP](differences.md#passwords).
+
+The user can set a new one afterwards with `PUT /user/password`, as a first password.
+
+### Removing a Password From Your Own Code
+
+To remove a user's password whatever the policy, the freeze and `last_factor` say, such as from a support tool or when moving a group to signing in without one, call `ForceRemovePassword`:
+
+```go
+removed, err := keyring.From[models.User](ctx).ForceRemovePassword(ctx, user)
+```
+
+It reports whether there was a password to remove. Everything else goes as when the user removes it, and every session of the user is signed out, not only those that signed in with the password: Keyring doesn't record which proofs a session signed in with, and a password taken away because it can't be trusted shouldn't leave a session it got anyone, as after a reset. To keep a user from setting a new one, refuse them with [`AllowPasswordsWhen`](authenticators.md#passwords-for-some-users).
+
 ## Requiring a Password Change
 
 Keyring never expires passwords. When there's evidence that a password is known to someone else, it can hold the user until they choose another, as in the PHP package. It places the hold itself when the [`BreachedPassword`](risk.md#requiring-a-new-password) signal finds a breached password. For anything else, place it from your own code:
@@ -221,7 +253,7 @@ k.PasswordChangeReason(r, user)
 k.CancelPasswordChange(r, user) // the evidence was wrong
 ```
 
-`RequirePasswordChange` reports `false` and does nothing for a user without a password. The reason is `""` for none. Then set `PasswordChangeURL`, such as `/settings/password`. While a user is held, `RequirePasswordChange[U]`, at the end of the `web` group, answers their every JSON request with the `403` `{ "status": "change-password", "message", "redirect" }`, and sends a page visit to `PasswordChangeURL`, but for changing the password (`user-password.update`), the confirm routes (`keyring.confirm.*`), signing out (`logout`), email verification (`verification.*`), the `PasswordChangeURL` page and the routes `PasswordChangeExcept` names, by route name with `*` as a wildcard. An application route with one of those names is let through too. The rest of the rules are the [PHP package's](../protected-changes.md#requiring-a-password-change), and holds are kept in `keyring_password_holds`, so either side's holds apply on the other.
+`RequirePasswordChange` reports `false` and does nothing for a user without a password, or one who may not have one (`Factors.Password` off, or `AllowPasswordsWhen`). The reason is `""` for none. Then set `PasswordChangeURL`, such as `/settings/password`. While a user is held, `RequirePasswordChange[U]`, at the end of the `web` group, answers their every JSON request with the `403` `{ "status": "change-password", "message", "redirect" }`, and sends a page visit to `PasswordChangeURL`, but for changing the password (`user-password.update`), the confirm routes (`keyring.confirm.*`), signing out (`logout`), email verification (`verification.*`), the `PasswordChangeURL` page and the routes `PasswordChangeExcept` names, by route name with `*` as a wildcard. An application route with one of those names is let through too. The rest of the rules are the [PHP package's](../protected-changes.md#requiring-a-password-change), and holds are kept in `keyring_password_holds`, so either side's holds apply on the other.
 
 "No hold" is kept in the session for a minute, as in the PHP package, so other sessions find a new hold within a minute. Given the request as its context, `RequirePasswordChange` makes that session find it at once. Keyring dispatches `PasswordChangeRequired` when a hold is placed, and doesn't email the user.
 
@@ -280,6 +312,8 @@ func (ResetUserPassword) Reset(ctx context.Context, user *models.User, input map
 }
 ```
 
+The reset routes are a `404` while `Factors.Password` is off, whatever `Features.ResetPasswords` says: a reset would save a password nobody signs in with, and unlink every identity provider, which may be the user's only way in. For a user `AllowPasswordsWhen` refuses a password, `POST /forgot-password` answers as always but sends nothing, and a reset with a valid token is refused as a bad one.
+
 Everything around it is the PHP package's: a bad token gets the same `422` on `email` as an address with no account, in at least `Timebox`, with `LinkRefused`. A right one uses the link up, unlinks identity providers, signs every session out (`password_reset`), cancels an email change, clears the account's sign-in limits, lifts a risk lock, lifts a hold (or puts one back in force over the same password), verifies the address where registration hides who has an account, and answers `password-reset` naming the `login` page. Nobody is signed in.
 
 A reset runs under the owner's lock, so of two resets with one link only one goes through, and it's refused once the account's address has changed since it was looked up. Your action has the same deadline as a change's. One still running then, or whose client goes away, fails the reset with a `500`, and since its outcome is unknown, the link is used up, identity providers are unlinked and every session is signed out as after a reset that saved. The hold stays. The account is marked as after a change, and once the password turns out to have changed, identity providers linked since are unlinked too. `Passwords.ResetLinkFor` (an hour) and `Passwords.ResetThrottle` stand in for Laravel's broker settings in `config/auth.php`. Laravel for Go has no `PasswordReset` event of its own; Keyring dispatches its own `PasswordReset[U]`.
@@ -300,6 +334,7 @@ The link is signed relative to the site, as Laravel's `temporarySignedRoute(...,
 | `GET` | `/email-changes/{change}/confirm/{token}`, `/email-changes/{change}/revert/{token}` | The emailed links' page. |
 | `POST` | `/email-changes/{change}/confirm`, `/email-changes/{change}/revert` | Confirms or undoes. |
 | `PUT` | `/user/password` | Changes the password. |
+| `DELETE` | `/user/password` | Removes the password. |
 | `GET`, `POST` | `/forgot-password` | The page, and asking for a link. |
 | `GET` | `/reset-password/{token}` | The reset page. |
 | `POST` | `/reset-password` | Resets the password. |
@@ -307,8 +342,8 @@ The link is signed relative to the site, as Laravel's `temporarySignedRoute(...,
 | `GET`, `POST` | `/email/verify/{id}/{hash}` | The verification link's page, and its button. |
 | `POST` | `/email/verification-notification` | Sends another link. |
 
-Each is there while its feature is on.
+Each is there while its feature is on. The password routes, `PUT` and `DELETE /user/password` and the resets, are a `404` while `Factors.Password` is off.
 
 ## Events
 
-These are Keyring's own, each generic over the user type, as in the PHP package: `EmailChangeRequested`, `EmailChanged` and `EmailChangeReverted` (with a `keyring.EmailChange`, the PHP package's `PendingChange` without its tokens), `PasswordChanged`, `PasswordReset`, `PasswordChangeRequired`, `ProtectionBypassed`, `Registered`, `Verified` and `LinkRefused`. Laravel for Go dispatches no auth events of its own. See [Events](events.md).
+These are Keyring's own, each generic over the user type, as in the PHP package: `EmailChangeRequested`, `EmailChanged` and `EmailChangeReverted` (with a `keyring.EmailChange`, the PHP package's `PendingChange` without its tokens), `PasswordChanged`, `PasswordReset`, `PasswordRemoved`, `PasswordRemovalRefused`, `PasswordChangeRequired`, `ProtectionBypassed`, `Registered`, `Verified` and `LinkRefused`. Laravel for Go dispatches no auth events of its own. See [Events](events.md).

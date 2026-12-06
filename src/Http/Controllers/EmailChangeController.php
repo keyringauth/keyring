@@ -7,7 +7,6 @@ namespace Keyring\Http\Controllers;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\EmailChanges;
 use Keyring\Contracts\Responses\StatusResponse;
@@ -122,7 +121,7 @@ class EmailChangeController
 
         // Send them to reset their password, when the app has that flow.
         return $this->changes->revert($change, Input::text($request, 'token'))
-            ? $this->status('email-change-reverted', redirect: route(Route::has('password.request') ? 'password.request' : 'login'))
+            ? $this->status('email-change-reverted', redirect: route($this->keyring->resetsPasswords() ? 'password.request' : 'login'))
             : $this->status('email-change-invalid', redirect: route('login'));
     }
 }

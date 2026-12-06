@@ -99,6 +99,7 @@ pub struct KeyringServiceProvider<P: UserProvider> {
     primaries: Vec<PrimaryFactor<P::User>>,
     seconds: Vec<SecondFactor<P::User>>,
     policy: Option<std::sync::Arc<PolicyClosure<P::User>>>,
+    passwords_when: Option<std::sync::Arc<PasswordsWhen<P::User>>>,
     steps: crate::pipeline::Steps,
     normalizer: Option<std::sync::Arc<Normalize>>,
     link_root: Option<std::sync::Arc<Root>>,
@@ -107,6 +108,9 @@ pub struct KeyringServiceProvider<P: UserProvider> {
 }
 
 type PolicyClosure<U> = dyn Fn(&U, &crate::policy::Attempt) -> crate::Requirement + Send + Sync;
+/// Which users may have a password, as `allow_passwords_when()` takes it.
+type PasswordsWhen<U> = dyn Fn(&U) -> bool + Send + Sync;
+
 type Normalize = dyn Fn(&str) -> String + Send + Sync;
 type Root = dyn Fn() -> String + Send + Sync;
 
@@ -118,6 +122,7 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
             primaries: Vec::new(),
             seconds: Vec::new(),
             policy: None,
+            passwords_when: None,
             steps: crate::pipeline::Steps::defaults(),
             normalizer: None,
             link_root: None,
@@ -319,6 +324,24 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         self
     }
 
+    /// Which users may have a password, as the PHP package's
+    /// `Keyring::allowPasswordsWhen()`: a closure given the user. For one it
+    /// says no to, a password still in the users table counts nowhere, as
+    /// though `factors.password` were off for them: signing in with it fails
+    /// as a wrong one does, `PUT` and `DELETE /user/password` answer `404`, a
+    /// reset sends nothing and its link is refused, and nothing holds them
+    /// until they change it. Saying yes again brings back a hash left in
+    /// place. [`allows_password()`](crate::allows_password) asks it from your
+    /// own code.
+    #[must_use]
+    pub fn allow_passwords_when(
+        mut self,
+        allowed: impl Fn(&P::User) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.passwords_when = Some(std::sync::Arc::new(allowed));
+        self
+    }
+
     /// Whether registering signs the new user in, as the PHP package's
     /// `Keyring::signInAfterRegistering()`: `false`, or a closure given the
     /// user and the request (a [`SignsInAfterRegistering`]), sends them to
@@ -410,6 +433,12 @@ where
         if let Some(policy) = &self.policy {
             config.set(crate::policy::Policy(std::sync::Arc::clone(policy)));
         }
+        // Which users may have a password, read wherever one counts.
+        if let Some(allowed) = &self.passwords_when {
+            config.set(crate::passwords::PasswordsWhen(std::sync::Arc::clone(
+                allowed,
+            )));
+        }
         // The application's own way of normalising usernames, and of rooting
         // emailed links, read wherever Keyring does either.
         if let Some(normalizer) = &self.normalizer {
@@ -430,6 +459,9 @@ where
         // them, and how their risk step carries out what it decides.
         config.set(crate::pipeline::Pipeline(self.steps.clone()));
         config.set(crate::risk::Enforcer::<P::User>::of::<P>());
+        // How the app's own code takes a password away, which saves through
+        // the provider.
+        config.set(crate::passwords::ForceRemove::<P::User>::of::<P>());
     }
 
     // A setting that can't work stops the application at startup, as the PHP

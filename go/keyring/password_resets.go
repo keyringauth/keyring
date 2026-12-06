@@ -77,6 +77,11 @@ func (k *Keyring[U]) mailResetLink(ctx context.Context, email string) error {
 	if err != nil || user == nil {
 		return err
 	}
+	// Someone who may not have a password is sent nothing: a reset would
+	// unlink their identity providers, which may be their only way in.
+	if !k.AllowsPassword(ctx, user) {
+		return nil
+	}
 	// A reset or change stopped early may have saved since.
 	if _, err := k.settleUnsettled(ctx, user); err != nil {
 		laravel.Report(ctx, err)
@@ -195,7 +200,9 @@ func (k *Keyring[U]) resetByAddress(ctx context.Context, email, token string, in
 // package's PasswordChanges::reset() inside Laravel's broker: the user
 // proved they own the address, and the application's action sets the new
 // password. It returns the user as saved, or nil when the token is
-// refused.
+// refused, as it is for a user who may not have a password
+// ([Keyring.AllowPasswordsWhen]): the reset would unlink their identity
+// providers.
 //
 // The token is checked, the action run and the link used up under the
 // lock on the user's sessions and their row (holdingUserRow), as a change
@@ -267,7 +274,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				return err
 			}
 			address = emailOf(stored)
-			if address != named {
+			if address != named || !k.AllowsPassword(ctx, stored) {
 				return nil
 			}
 

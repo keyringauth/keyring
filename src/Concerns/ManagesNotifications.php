@@ -22,7 +22,7 @@ trait ManagesNotifications
      * emails a flow needs.
      */
     public const array NOTIFICATIONS = [
-        'new_device', 'password_changed', 'authenticator_added', 'authenticator_removed',
+        'new_device', 'password_changed', 'password_removed', 'authenticator_added', 'authenticator_removed',
         'second_factor_failed', 'recovery_code_used', 'recovery_codes_generated', 'suspicious_activity',
         'clone_suspected', 'account_locked', 'email_changed', 'email_change_reverted',
         'verification_code', 'confirm_email_change', 'email_change_notice', 'email_address_in_use',
@@ -37,6 +37,7 @@ trait ManagesNotifications
     protected const array DEFAULT_NOTIFICATIONS = [
         'new_device' => Notifications\NewDevice::class,
         'password_changed' => Notifications\PasswordChanged::class,
+        'password_removed' => Notifications\PasswordRemoved::class,
         'authenticator_added' => Notifications\AuthenticatorAdded::class,
         'authenticator_removed' => Notifications\AuthenticatorRemoved::class,
         'second_factor_failed' => Notifications\SecondFactorFailed::class,

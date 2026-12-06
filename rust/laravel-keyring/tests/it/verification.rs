@@ -126,23 +126,57 @@ fn members_resetting_late() -> Application {
 }
 
 fn members_with(verified_before_sign_in: bool, resetting_late: bool) -> Application {
+    members_configured(resetting_late, move |keyring| {
+        keyring.registration.verified_before_sign_in = verified_before_sign_in;
+    })
+}
+
+/// Members who sign in with emailed codes (`EmailCodes::as_sign_in()`),
+/// unverified ones among them.
+fn emailing_members() -> Application {
+    members_configured(false, |keyring| {
+        keyring.registration.verified_before_sign_in = false;
+        keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+    })
+}
+
+fn members_configured(
+    resetting_late: bool,
+    more: impl FnOnce(&mut KeyringConfig) + 'static,
+) -> Application {
+    members_provided(
+        move |provider| {
+            if resetting_late {
+                provider.reset_user_passwords_using(ResetsLate)
+            } else {
+                provider
+            }
+        },
+        resetting_late,
+        more,
+    )
+}
+
+/// The members' application, with Keyring's provider as `provide` leaves it.
+fn members_provided(
+    provide: impl FnOnce(KeyringServiceProvider<Members>) -> KeyringServiceProvider<Members> + 'static,
+    resetting_late: bool,
+    more: impl FnOnce(&mut KeyringConfig) + 'static,
+) -> Application {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
-            let provider = KeyringServiceProvider::<Members>::new().verify_emails();
-            providers.add(if resetting_late {
-                provider.reset_user_passwords_using(ResetsLate)
-            } else {
-                provider
-            });
+            providers.add(provide(
+                KeyringServiceProvider::<Members>::new().verify_emails(),
+            ));
         })
         .with_config(move |config, _| {
             let keyring = config.section_mut::<KeyringConfig>();
             keyring.timebox = std::time::Duration::ZERO;
             keyring.features.email_verification = true;
             keyring.features.reset_passwords = resetting_late;
-            keyring.registration.verified_before_sign_in = verified_before_sign_in;
+            more(keyring);
         })
         .with_services(|app| {
             app.singleton(|_| async { Ok(Members) });
@@ -788,6 +822,381 @@ async fn the_button_refused_while_impersonating_keeps_its_403_for_inertia(
     answer.assert_forbidden();
     assert!(answer.headers().get("x-inertia-location").is_none());
     assert!(!verified().await?);
+
+    Ok(())
+}
+
+/// An unverified member with no password.
+async fn unverified_without_password() -> laravel::Result<i64> {
+    support::user_without_password(EMAIL).await
+}
+
+async fn sign_in_by_email(
+    browser: &mut Browser<'_>,
+    mail: &laravel::mail::MailFake,
+    count: usize,
+) -> laravel::Result<()> {
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    let code = crate::email_sign_in::codes_to(mail, EMAIL, count)
+        .await
+        .pop()
+        .expect("a code");
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn an_unverified_member_with_a_password_is_never_sent_a_sign_in_code(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    user(EMAIL).await?;
+
+    Browser::new(&app, "Browser 1")
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+
+    assert!(
+        crate::email_sign_in::codes_to(&mail, EMAIL, 1)
+            .await
+            .is_empty()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn an_email_sign_in_verifies_an_unverified_member_without_a_password(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    unverified_without_password().await?;
+
+    sign_in_by_email(&mut Browser::new(&app, "Browser 1"), &mail, 1).await?;
+
+    assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn verifying_by_email_signs_out_whoever_was_signed_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    unverified_without_password().await?;
+    let mut earlier = Browser::new(&app, "Browser 1");
+    sign_in_by_email(&mut earlier, &mail, 1).await?;
+    db::query!("UPDATE users SET email_verified_at = NULL")
+        .update()
+        .await?;
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    sign_in_by_email(&mut browser, &mail, 2).await?;
+
+    assert!(!earlier.signed_in().await);
+    assert!(browser.signed_in().await);
+    let reasons =
+        db::query!("SELECT end_reason FROM keyring_sessions WHERE revoked_at IS NOT NULL")
+            .select()
+            .await?
+            .iter()
+            .map(|row| row.try_get::<String>("end_reason"))
+            .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(reasons, ["revoked"]);
+
+    Ok(())
+}
+
+/// The ways in an account can have stored besides a password: a linked
+/// identity provider, a passkey and an authenticator app.
+const WAYS_IN: [&str; 3] = ["sso", "passkey", "totp"];
+
+/// Store a confirmed authenticator of `factor` for the member.
+async fn store_way_in(id: i64, factor: &str) -> laravel::Result<()> {
+    match factor {
+        "sso" => {
+            support::idp::link(id, &format!("subject-{id}")).await?;
+        }
+        "passkey" => {
+            support::passkey::VirtualPasskey::new().add_to(id).await?;
+        }
+        "totp" => {
+            support::totp(id, support::MORPH_CLASS).await?;
+        }
+        "email-code" => {
+            let (row, kind, now) = (
+                laravel::str::ulid().to_string().to_lowercase(),
+                support::MORPH_CLASS,
+                laravel::now(),
+            );
+            db::query!(
+                "INSERT INTO keyring_authenticators
+                    (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at,
+                        created_at, updated_at)
+                VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+            )
+            .insert()
+            .await?;
+        }
+        _ => unreachable!("no such way in"),
+    }
+
+    Ok(())
+}
+
+async fn verified_member(email: &str) -> laravel::Result<bool> {
+    Ok(Members
+        .find_for_login(email)
+        .await?
+        .expect("the member")
+        .has_verified_email())
+}
+
+// Whoever registered the address set that way in up, and would keep it once
+// the address's owner signed in by email.
+#[laravel::test(app = emailing_members)]
+async fn an_unverified_member_with_any_other_way_in_is_never_sent_a_sign_in_code(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+
+    for factor in WAYS_IN {
+        let email = format!("{factor}@example.test");
+        let id = support::user_without_password(&email).await?;
+        store_way_in(id, factor).await?;
+
+        Browser::new(&app, factor)
+            .post("/login/email-code/send", json!({ "email": email }))
+            .await
+            .assert_ok()
+            .assert_json_path("status", "code-sent");
+
+        assert!(
+            crate::email_sign_in::codes_to(&mail, &email, 1)
+                .await
+                .is_empty(),
+            "{factor}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn a_way_in_stored_after_the_code_was_sent_keeps_an_unverified_member_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+
+    for factor in WAYS_IN {
+        let email = format!("{factor}@example.test");
+        let id = support::user_without_password(&email).await?;
+        let mut browser = Browser::new(&app, factor);
+        browser
+            .post("/login/email-code/send", json!({ "email": email }))
+            .await
+            .assert_ok();
+        let code = crate::email_sign_in::codes_to(&mail, &email, 1)
+            .await
+            .pop()
+            .expect("a code");
+        store_way_in(id, factor).await?;
+
+        browser
+            .post("/login/email-code", json!({ "code": code }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+
+        assert!(!browser.signed_in().await, "{factor}");
+        assert!(!verified_member(&email).await?, "{factor}");
+    }
+
+    Ok(())
+}
+
+/// Set to have the sign-in gate store a passkey for whoever it's asked
+/// about next, as though whoever registered the address saved one from
+/// their own session just after the account passed the check.
+static RACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set to have the sign-in gate verify the address of whoever it's asked
+/// about next, as though they followed the verification link meanwhile.
+static VERIFYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A gate that lets everyone in, storing a passkey while [`RACING`], and
+/// verifying the address while [`VERIFYING`].
+struct StoresAPasskey;
+
+impl laravel_keyring::AuthorizesSignIn<Member> for StoresAPasskey {
+    async fn allows(&self, member: &Member) -> laravel::Result<bool> {
+        if RACING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            store_way_in(member.id, "passkey").await?;
+        }
+        if VERIFYING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let (id, now) = (member.id, laravel::now());
+            db::query!("UPDATE users SET email_verified_at = {now} WHERE id = {id}")
+                .update()
+                .await?;
+        }
+
+        Ok(true)
+    }
+}
+
+fn emailing_members_racing() -> Application {
+    members_provided(
+        |provider| provider.allow_sign_in_when(StoresAPasskey),
+        false,
+        |keyring| {
+            keyring.registration.verified_before_sign_in = false;
+            keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+        },
+    )
+}
+
+/// A new browser that asked for a code for `email`, and the code.
+async fn asked_for_code<'a>(
+    app: &'a Application,
+    mail: &laravel::mail::MailFake,
+    email: &str,
+) -> (Browser<'a>, String) {
+    let mut browser = Browser::new(app, email);
+    browser
+        .post("/login/email-code/send", json!({ "email": email }))
+        .await
+        .assert_ok();
+    let code = crate::email_sign_in::codes_to(mail, email, 1)
+        .await
+        .pop()
+        .expect("a code");
+
+    (browser, code)
+}
+
+// Between the check as the code is typed and the verification: the
+// verification checks the account again under the lock that storing a way
+// in takes. One test, as the gate's flags are the process's.
+#[laravel::test(app = emailing_members_racing)]
+async fn the_verification_checks_the_account_again_under_its_lock(
+    app: Application,
+) -> laravel::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mail = laravel::mail::fake();
+
+    // A passkey stored meanwhile: refused, and left unverified.
+    let email = "stored@example.test";
+    support::user_without_password(email).await?;
+    let (mut browser, code) = asked_for_code(&app, &mail, email).await;
+    RACING.store(true, SeqCst);
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "invalid_credentials");
+    assert!(!RACING.load(SeqCst));
+    assert!(!browser.signed_in().await);
+    assert!(!verified_member(email).await?);
+
+    // Verified meanwhile: signed in as it's stored.
+    let email = "verified@example.test";
+    support::user_without_password(email).await?;
+    let (mut browser, code) = asked_for_code(&app, &mail, email).await;
+    VERIFYING.store(true, SeqCst);
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_ok();
+    assert!(!VERIFYING.load(SeqCst));
+    assert!(browser.signed_in().await);
+    assert!(verified_member(email).await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn verifying_by_email_cancels_an_email_change_whoever_registered_the_address_asked_for(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = unverified_without_password().await?;
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    let expires = now.clone() + std::time::Duration::from_secs(3600);
+    db::query!(
+        "INSERT INTO keyring_pending_changes
+            (id, authenticatable_type, authenticatable_id, attribute, value, confirm_token,
+                revert_token, expires_at, created_at, updated_at)
+        VALUES ('01pending00000000000000000', {kind}, {id}, 'email', 'encrypted', 'c', 'r',
+            {expires}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    sign_in_by_email(&mut Browser::new(&app, "Browser 1"), &mail, 1).await?;
+
+    let cancelled =
+        db::query!("SELECT COUNT(*) FROM keyring_pending_changes WHERE cancelled_at IS NOT NULL")
+            .scalar::<i64>()
+            .await?;
+    assert_eq!(cancelled, Some(1));
+    assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailing_members)]
+async fn guesses_at_a_sign_in_whose_account_cant_use_it_any_more_run_out_as_with_no_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let _mail = laravel::mail::fake();
+    let id = unverified_without_password().await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    store_way_in(id, "passkey").await?;
+
+    for _ in 0..5 {
+        browser
+            .post("/login/email-code", json!({ "code": "12345678" }))
+            .await
+            .assert_unprocessable()
+            .assert_json_path("reason", "invalid_credentials");
+    }
+    browser
+        .post("/login/email-code", json!({ "code": "12345678" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "too_many_codes");
+
+    Ok(())
+}
+
+// Left from when emailed codes were a step: nothing signs in with it while
+// the codes sign in on their own.
+#[laravel::test(app = emailing_members)]
+async fn an_unverified_member_whose_only_row_is_an_emailed_code_signs_in_by_email(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let id = unverified_without_password().await?;
+    store_way_in(id, "email-code").await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    sign_in_by_email(&mut browser, &mail, 1).await?;
+
+    assert!(browser.signed_in().await);
+    assert!(verified().await?);
 
     Ok(())
 }

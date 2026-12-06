@@ -446,6 +446,57 @@ class Throttle
     }
 
     /**
+     * Count a code about to be sent to sign in with (EmailCode::asSignIn()),
+     * against the address it was asked for, as typed, whether or not it has
+     * an account, so the limit can't tell which. Browsers that signed in to
+     * the account before share a bucket of their own, as for a sign in's
+     * codes, so someone asking for codes elsewhere can't use up the owner's.
+     * Over the limit, a 429 on the username field.
+     *
+     * The account the address finds is counted too, in the same buckets,
+     * as several ways of typing it may find one account. Over that, it
+     * answers true, quietly: send nothing, as for an address with no
+     * account, since a 429 there would say the account exists.
+     *
+     * @throws ValidationException
+     */
+    public function sendingSignIn(string $factor, string $address, (Authenticatable&Model)|null $user, Request $request): bool
+    {
+        $account = $user === null ? null : $this->accountOf($user);
+        $bucket = $account !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account)) ? '|known' : '';
+        $key = 'keyring-send:'.sha1($factor.'|sign-in|'.$address.$bucket);
+        $per = Duration::seconds(config('keyring.limits.codes_per'));
+
+        if ($this->limiter->hit($key, $per) > (int) config('keyring.limits.codes')) {
+            throw static::exception($this->keyring->username(), $this->limiter->availableIn($key));
+        }
+
+        return $account !== null && $this->limiter->hit('keyring-send:'.sha1($factor.'|sign-in-account|'.$account.$bucket), $per) > (int) config('keyring.limits.codes');
+    }
+
+    /**
+     * Count a guess at a code to sign in with (EmailCode::asSignIn()), and
+     * say whether the address it was asked for, or the account that
+     * address finds, has had too many: as many as the codes it may be sent
+     * in "limits.codes_per" could take ($perCode each). Counted whether or
+     * not there's an account, and answered the same way, as running out of
+     * guesses, so it says nothing about which. Without it, each of several
+     * ways of typing an address that find one account would bring its own
+     * codes' guesses. Browsers that signed in to the account before count
+     * apart, as for sending, so guessing elsewhere can't lock the owner out.
+     */
+    public function guessingSignIn(string $factor, string $address, (Authenticatable&Model)|null $user, int $perCode, Request $request): bool
+    {
+        $per = Duration::seconds(config('keyring.limits.codes_per'));
+        $cap = (int) config('keyring.limits.codes') * $perCode;
+        $account = $user === null ? null : $this->accountOf($user);
+        $bucket = $account !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account)) ? '|known' : '';
+        $keys = ['keyring-guess:'.sha1($factor.'|sign-in|'.$address.$bucket), ...($account === null ? [] : ['keyring-guess:'.sha1($factor.'|sign-in-account|'.$account.$bucket)])];
+
+        return array_reduce($keys, fn (bool $over, string $key) => $this->limiter->hit($key, $per) > $cap || $over, false);
+    }
+
+    /**
      * Whether the browser can show it finished a sign in to the user since
      * their browsers were last forgotten: a known device, or with devices
      * off, the proof a sign in gave it.

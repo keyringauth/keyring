@@ -83,15 +83,41 @@ export interface IdentityProvider {
 }
 
 /**
+ * Signing in with a code emailed to the address (`EmailCode::asSignIn()`):
+ * how long codes are, and whether this browser has asked for one, with when
+ * it stops working.
+ */
+export interface EmailSignIn {
+  length: number
+  sent: boolean
+  expiresAt: string | null
+}
+
+/**
  * Props Keyring sends to the login page. `providers` is empty until the
- * SingleSignOn factor is registered.
+ * SingleSignOn factor is registered, and `emailSignIn` is null unless
+ * emailed codes sign in.
  */
 export interface LoginProps {
   canResetPassword: boolean
   canRegister: boolean
+  canSignInWithPassword: boolean
+  emailSignIn: EmailSignIn | null
   status: string | null
   providers: IdentityProvider[]
   lastLoginMethod?: string | null
+}
+
+/**
+ * Props of the page an emailed code's sign-in link opens. `code` and `url`
+ * are only there in the browser that asked for the code (`sameBrowser`),
+ * and `expiresAt` is null once the link can't sign in.
+ */
+export interface SignInLinkProps {
+  code: string | null
+  sameBrowser: boolean
+  url: string | null
+  expiresAt: string | null
 }
 
 /**

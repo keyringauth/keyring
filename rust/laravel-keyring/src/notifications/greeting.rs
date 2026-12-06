@@ -401,6 +401,8 @@ mod tests {
                     code: "12345678".into(),
                     minutes: 10,
                     enrolling: false,
+                    signing_in: false,
+                    without_password: false,
                     contact: None,
                     url: None,
                     greeting: greeting.clone(),

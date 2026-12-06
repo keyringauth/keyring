@@ -13,6 +13,7 @@ use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Auth\CanResetPassword;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Foundation\Application;
@@ -44,6 +45,7 @@ use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Http\Middleware\RequireEnrollment;
 use Keyring\Http\Middleware\RequireFreshVerification;
 use Keyring\Http\Middleware\RequirePasswordChange;
+use Keyring\Http\Middleware\RequirePasswords;
 use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\Http\Middleware\ThrottleForms;
 use Keyring\Http\Middleware\ValidateSignature;
@@ -189,6 +191,11 @@ class KeyringServiceProvider extends ServiceProvider
         $router->aliasMiddleware('keyring.signed', ValidateSignature::class);
         $router->aliasMiddleware('keyring.throttle', ThrottleForms::class);
         $router->aliasMiddleware('keyring.not-impersonating', RefuseWhileImpersonating::class);
+
+        // An app without passwords answers the password routes with a 404
+        // before anything asks who's signed in or how recently, as the
+        // other ports do: a guest gets the 404, not a 401.
+        $this->app->make(HttpKernel::class)->addToMiddlewarePriorityBefore(AuthenticatesRequests::class, RequirePasswords::class);
 
         if (config('keyring.sessions.middleware')) {
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);

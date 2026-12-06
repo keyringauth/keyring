@@ -62,6 +62,13 @@ type verification struct {
 	// Keyring's own. They count toward nothing.
 	ProviderAMR []string `json:"provider_amr,omitempty"`
 	ProviderACR *string  `json:"provider_acr,omitempty"`
+	// SignsIn marks a proof that signs in without being a factor: an
+	// emailed code while emailed codes sign in (EmailCodesAsSignIn). Its
+	// category is address, so it counts toward no factor, and a
+	// requirement for one factor of any kind takes it as that one
+	// (isMetBy): it stands in for the password the inbox could reset, and
+	// for nothing more. As the PHP package's Verification::$signsIn.
+	SignsIn bool `json:"signs_in,omitempty"`
 }
 
 // unknownProvedAt is the AuthenticatedAt of a verification whose factor
@@ -127,7 +134,7 @@ func (r requirement) isMetBy(verifications []verification) bool {
 	verifications = r.counted(verifications)
 	verified := categoriesIn(verifications)
 
-	return len(authenticating(verified)) >= r.Factors &&
+	return r.factorsIn(verifications, verified) >= r.Factors &&
 		len(verified) >= r.Steps &&
 		!slices.ContainsFunc(r.Categories, func(category string) bool { return !slices.Contains(verified, category) }) &&
 		(!r.PhishingResistant || r.hasPhishingResistant(verifications)) &&
@@ -136,9 +143,15 @@ func (r requirement) isMetBy(verifications []verification) bool {
 
 // limitedTo is the requirement brought down to what the provable
 // verifications could meet, as the PHP package's limitedTo(): no more
-// factors or steps than they cover, and only the categories they have.
+// factors or steps than they cover, and only the categories they have. An
+// emailed code that signs in stands in for a password, never for a factor
+// of another kind the user has.
 func (r requirement) limitedTo(provable []verification) requirement {
-	provable = r.recent(provable)
+	// What signs in without being a factor is never planned for: it stands
+	// in for the one factor the user signs in with, and asks nothing more
+	// of anyone.
+	signsIn := slices.ContainsFunc(r.recent(provable), func(v verification) bool { return v.SignsIn })
+	provable = slices.DeleteFunc(slices.Clone(r.recent(provable)), func(v verification) bool { return v.SignsIn })
 	limited := r
 	limited.PhishingResistant = r.PhishingResistant && slices.ContainsFunc(provable, func(v verification) bool { return v.PhishingResistant })
 	limited.DeviceBound = r.DeviceBound && slices.ContainsFunc(provable, func(v verification) bool { return v.PhishingResistant && v.DeviceBound })
@@ -159,6 +172,17 @@ func (r requirement) limitedTo(provable []verification) requirement {
 	for _, category := range r.Categories {
 		if slices.Contains(categories, category) {
 			limited.Categories = append(limited.Categories, category)
+		}
+	}
+
+	// It stands in only for a password, which the inbox could reset. A user
+	// whose one factor is something else (an authenticator app) gives that
+	// factor beside it.
+	if signsIn && factors == 1 && !slices.Contains(categories, knowledge) {
+		for _, category := range authenticating(categories) {
+			if !slices.Contains(limited.Categories, category) {
+				limited.Categories = append(limited.Categories, category)
+			}
 		}
 	}
 
@@ -198,6 +222,21 @@ func (r requirement) hasPhishingResistant(verifications []verification) bool {
 
 func (r requirement) hasDeviceBoundKey(verifications []verification) bool {
 	return slices.ContainsFunc(verifications, func(v verification) bool { return v.PhishingResistant && v.DeviceBound || r.standsIn(v) })
+}
+
+// factorsIn is how many factors the verifications prove, as the PHP
+// package's Requirement::factorsIn(): their authenticating categories, or,
+// when they prove none and one factor is all that's asked, one for a proof
+// that signs in without being a factor (verification.SignsIn). NIST doesn't
+// take an emailed code as an authenticator, so beside a factor it adds
+// nothing, and alone it's AAL1.
+func (r requirement) factorsIn(verifications []verification, verified []string) int {
+	factors := len(authenticating(verified))
+	if factors == 0 && r.Factors == 1 && slices.ContainsFunc(verifications, func(v verification) bool { return v.SignsIn }) {
+		return 1
+	}
+
+	return factors
 }
 
 // categoriesIn is the kinds of proof the verifications cover, each once.
@@ -278,6 +317,9 @@ type authenticator struct {
 	// hint is how an emailed code's sign-in method shows the address it
 	// goes to (Keyring.hinted), or "".
 	hint string
+	// signsIn is whether its proof signs in without being a factor: the
+	// emailed code every user has while emailed codes sign in.
+	signsIn bool
 	// freshness is how much a link to an identity provider counts toward a
 	// fresh verification: its provider's, read as it's loaded, or "" when
 	// that provider isn't configured or can't be built, as the PHP
@@ -391,9 +433,21 @@ func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, con
 		}
 		stored = append(stored, authenticator{ID: "password", Factor: "password", Name: "Password", CreatedAt: setAt, virtual: true})
 	}
+	// Every user's while emailed codes sign in, with no row of its own, as
+	// the PHP package's EmailCode::asSignIn() gives each user a virtual
+	// one: it goes to the address the account has.
+	signsIn := cfg.emailSignsIn()
+	if signsIn && confirmed {
+		stored = append(stored, emailSignInAuthenticator())
+	}
 	for _, row := range rows {
 		if row.Type != owner.kind {
 			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
+		}
+		// Rows added while emailed codes were a step count for nothing
+		// while they sign in: every user has the one above.
+		if signsIn && row.Factor == "email-code" {
+			continue
 		}
 		if (row.ConfirmedAt != nil) == confirmed {
 			stored = append(stored, row.read(ctx, cfg))
@@ -401,6 +455,14 @@ func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, con
 	}
 
 	return stored, nil
+}
+
+// emailSignInAuthenticator is the emailed code every user signs in with
+// while emailed codes sign in ([EmailCodesAsSignIn]): proof of the
+// address, never a factor, which a requirement for one factor of any kind
+// takes as that one (verification.SignsIn).
+func emailSignInAuthenticator() authenticator {
+	return authenticator{ID: "email-code", Factor: "email-code", Name: "Email", virtual: true, proves: []string{address}, sendsCodes: true, signsIn: true}
 }
 
 // read is the row as an authenticator, with what's read from its secret
@@ -444,7 +506,7 @@ func unregistered(authenticators []authenticator) []string {
 
 // wouldProve is what verifying the authenticator would prove, now.
 func (a authenticator) wouldProve(now int64) verification {
-	v := verification{Factor: a.Factor, Categories: a.categories(), At: now}
+	v := verification{Factor: a.Factor, Categories: a.categories(), At: now, SignsIn: a.signsIn}
 	if a.Factor == "passkey" {
 		// Bound to the origin by the browser, so phishing resistant, and
 		// unable to leave its device when it said it may not sync.
@@ -595,7 +657,12 @@ func reachable(ctx context.Context, cfg Config, required requirement, authentica
 		}
 	}
 
-	if required.isMetBy(provable) {
+	// Whether the user can meet it in full goes by their factors alone: an
+	// emailed code that signs in would count as a step there, and asking
+	// for it beside them. It's still left to limitedTo, which takes it in
+	// place of the one factor it stands in for.
+	withoutSignIn := slices.DeleteFunc(slices.Clone(provable), func(v verification) bool { return v.SignsIn })
+	if required.isMetBy(withoutSignIn) {
 		return required
 	}
 
@@ -705,6 +772,12 @@ func (r requirement) atLeast(other requirement) requirement {
 func (r requirement) wouldProgress(verifications []verification, next verification) bool {
 	if len(r.counted([]verification{next})) == 0 {
 		return false
+	}
+
+	// A sign in that isn't a factor helps only where it would be the one
+	// factor asked for.
+	if next.SignsIn && !r.isMetBy(verifications) && r.isMetBy(append(slices.Clone(verifications), next)) {
+		return true
 	}
 
 	verifications = r.counted(verifications)

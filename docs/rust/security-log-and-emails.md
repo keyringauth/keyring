@@ -123,7 +123,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes. That includes `password_removed` (notice) when a password is removed, and `password_removal_refused` (warning), with the `reason` in `meta`, when removing it is refused.
 
 ## "Was This You?" Alerts
 
@@ -168,7 +168,7 @@ Laravel for Rust builds an email as it queues it, where Laravel builds it in the
 
 ### Email Types
 
-The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
+The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `PasswordRemoved` ("Your password was removed", sent with `password_removed` in the log, from `DELETE /user/password` and `force_remove_password()`), `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
 
 The `SecurityNotice` has `kind`, `at` (when it happened), `when` (the same moment as text, in UTC), `timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `device`, `ip`, `name`, `remaining`, `reasons`, `url`, `contact`, `greeting` and `location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)), and `subject()`, `intro()`, `action()`, `if_not_you()`, `when_shown()`, `place()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
 
@@ -270,7 +270,7 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 | `confirm_email_change()` | `ConfirmEmailChange` | `url`, `expires_at`, `greeting` |
 | `email_change_notice()` | `EmailChangeNotice` | `email` (the new address, mostly hidden), `revert_url`, `confirm_url` when this address must confirm too, `contact`, and `greeting` |
 | `email_address_in_use()` | `EmailAddressInUse` | `greeting` |
-| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `contact`, `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one, and `greeting` |
+| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `signing_in` (an [email sign-in](factors.md#signing-in-with-email-alone)'s code), `without_password` (any other code, for a user with no password), `contact`, `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one, and `greeting` |
 
 `greeting` is the line from [Greeting the Reader by Name](#greeting-the-reader-by-name), such as "Hello Taylor,", or `None`.
 

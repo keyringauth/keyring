@@ -41,9 +41,14 @@ func Options() laravel.Options {
 		mailer.Path = database + ".mail"
 	}
 
-	// Keyring, with the account actions the PHP package's stubs have.
+	// Keyring, with the account actions the PHP package's stubs have, and
+	// in passwordless mode a registration that takes no password.
+	var creator keyring.CreatesNewUsers[models.User] = actions.CreateNewUser{}
+	if services.Passwordless() {
+		creator = actions.CreateUserWithoutPassword{}
+	}
 	k := keyring.New[models.User](Keyring).
-		CreateUsersWith(actions.CreateNewUser{}).
+		CreateUsersWith(creator).
 		ResetPasswordsWith(actions.ResetUserPassword{}).
 		UpdatePasswordsWith(actions.UpdateUserPassword{}).
 		ValidateEmailChangesWith(actions.ValidateEmailChange{}).
@@ -151,7 +156,13 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Sessions.ContinueAsGuest = []string{"contract.welcome", "contract.docs.*"}
 	// Emailed codes as a step at sign in, as the PHP app's
 	// EmailCode::asExtraStep(): eight digits, ten minutes, five guesses.
+	// In passwordless mode there's no password, and they sign users in
+	// instead, as the PHP app's EmailCode::asSignIn().
 	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
+	if services.Passwordless() {
+		cfg.Factors.Password = false
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+	}
 	// The app's own name for its own user agent, KeyringContractApp, and
 	// Keyring's reading of every other, as the PHP app has it.
 	// Locations from Cloudflare's headers, which only the risk tests send,

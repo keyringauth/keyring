@@ -11,6 +11,8 @@
     - [The Old Address Is Reserved](#the-old-address-is-reserved)
     - [Checking and Cancelling](#checking-and-cancelling)
 - [Changing the Password](#changing-the-password)
+- [Removing the Password](#removing-the-password)
+    - [From Your Own Code](#from-your-own-code)
 - [Requiring a Password Change](#requiring-a-password-change)
     - [Carrying On Afterwards](#carrying-on-afterwards)
 - [Password Rules](#password-rules)
@@ -219,6 +221,39 @@ An action still running at the deadline is stopped, and the change fails with a 
 
 A first password, chosen by a user who had none, isn't established for `authenticator_changes.established_after`, as in the PHP package.
 
+With `factors.password` off, or for a user your [`allow_passwords_when()`](configuration.md#passwords) says no to, `PUT /user/password` answers `404`.
+
+## Removing the Password
+
+`DELETE /user/password` `{ "current_password", "sign_out_others" }` removes the user's password, as the PHP package's route of the same name. It's registered with `PUT /user/password`, with `features.update_passwords`, behind the same fresh check, session lock and `keyring-session-changes` limiter. A user with no password gets a `404`. `sign_out_others` is `true` unless it says otherwise.
+
+Keyring checks `current_password` as a change does: a wrong one is a `422` on `current_password` with `reason: "invalid_proof"`. Then, under the lock on the user, while this session is still signed in and the password is still the one checked:
+
+- **Frozen.** An established password can't go while the account is [frozen](authenticators.md#frozen-sign-in-methods): the `422` a frozen removal gets, with the error on `password` and `frozen.skip` empty, as no key can skip it.
+- **Last factor.** What's left has to sign in and meet the policy, as when an [authenticator is removed](authenticators.md#removing-authenticators). Otherwise it's a `422` on `password` with the `last_factor` message. With [email sign-in](factors.md#signing-in-with-email-alone) on, every user can still sign in, so only the policy can refuse it.
+- **Removed.** The hash is saved empty through your user provider's `update_password()`, the date a first password was set is forgotten, and losing an established password starts the freeze over.
+
+After that, as after a change, it forgets the reset links, cancels an email change, lifts a hold, stops trusting the user's devices, ends every other session (`password_removed`), and moves this one to a new ID and record. It leaves the account's sign-in limits be. It answers `password-removed`, writes `password_removed` to the security log, and emails the user that their password was removed. A refusal dispatches `PasswordRemovalRefused`, logged as `password_removal_refused` with the reason, `frozen` or `last_factor`.
+
+> [!WARNING]
+> As with a change, removing the password signs out every other session, whatever `sign_out_others` says: the hash changed, so Laravel for Rust's guard signs out every session made before it.
+
+The user can set a new one later with `PUT /user/password`, as a first password, with the fresh verification alone.
+
+### From Your Own Code
+
+`force_remove_password()` takes a user's password away whatever their policy, the freeze and what else they have, as the PHP package's `PasswordChanges::forceRemove()`. It's for your own code once it has decided, such as an admin tool:
+
+```rust
+if laravel_keyring::force_remove_password(&user).await? {
+    // It had one, and it's gone.
+}
+```
+
+It returns `false` and does nothing for a user without one. Otherwise it saves the hash empty under the lock on the user, forgets the date a first password was set, starts the freeze over when the password was established, then forgets the reset links, cancels an email change, lifts a hold, stops trusting the user's devices and ends every one of the user's sessions (`password_removed`), and dispatches `PasswordRemoved`, which logs it and emails the user.
+
+It ends every session, not only those the password signed in: Keyring doesn't record which proofs a session signed in with, and an app forcing a password off usually does it because the password can't be trusted, so whoever knew it shouldn't keep a session it got them, as after a reset. To keep a password from being set again, say no to it in `allow_passwords_when()`.
+
 ## Requiring a Password Change
 
 Keyring never expires passwords. When there's evidence that a password is known to someone else, it can hold the user until they choose another, as in the PHP package. It places the hold itself when the [`BreachedPassword`](risk.md#requiring-a-new-password) signal finds a breached password. For anything else, place it from your own code:
@@ -231,7 +266,7 @@ laravel_keyring::password_change_reason(&user).await?;
 laravel_keyring::cancel_password_change(&user).await?; // the evidence was wrong
 ```
 
-`require_password_change()` returns `false` and does nothing for a user without a password. Then set `password_change_url`, such as `/settings/password`. While a user is held, `RequirePasswordChange`, at the end of the `web` group, answers their every request with the `403` `{ "status": "change-password", "message", "redirect" }`, and sends a page visit to `password_change_url`, but for changing the password, the confirm routes, an identity provider's callback for a confirm, signing out, email verification, the `password_change_url` page and `password_change_except`, which lists paths rather than route names. `password_change_url` also gets past [`RequireEnrollment`](policies.md#requiring-a-second-factor) while they're held, so a user without a second factor isn't sent back and forth between it and the enrollment page. Once the hold ends, the page asks for a second factor again. Serve only the change-password page at that path. Paths in `password_change_except` don't get past `RequireEnrollment`. The rest of the rules are the [PHP package's](../protected-changes.md#requiring-a-password-change), and holds are kept in `keyring_password_holds`, so either side's holds apply on the other.
+`require_password_change()` returns `false` and does nothing for a user without a password, which includes everyone while `factors.password` is off and a user `allow_passwords_when()` says no to. Then set `password_change_url`, such as `/settings/password`. While a user is held, `RequirePasswordChange`, at the end of the `web` group, answers their every request with the `403` `{ "status": "change-password", "message", "redirect" }`, and sends a page visit to `password_change_url`, but for changing or removing the password, the confirm routes, an identity provider's callback for a confirm, signing out, email verification, the `password_change_url` page and `password_change_except`, which lists paths rather than route names. `password_change_url` also gets past [`RequireEnrollment`](policies.md#requiring-a-second-factor) while they're held, so a user without a second factor isn't sent back and forth between it and the enrollment page. Once the hold ends, the page asks for a second factor again. Serve only the change-password page at that path. Paths in `password_change_except` don't get past `RequireEnrollment`. The rest of the rules are the [PHP package's](../protected-changes.md#requiring-a-password-change), and holds are kept in `keyring_password_holds`, so either side's holds apply on the other.
 
 "No hold" is kept in the session for a minute, as in the PHP package, so other sessions find a new hold within a minute. Keyring dispatches `PasswordChangeRequired` when a hold is placed, and doesn't email the user.
 
@@ -295,6 +330,8 @@ Everything around it is the PHP package's: a bad token gets the same `422` on `e
 
 Your action runs under the lock on the user, with the same deadline as a change's. One still running then is stopped, and the reset fails with a `500`. Since a write it had begun can still land, the link is used up, identity providers are unlinked and every session is signed out as after a reset that saved. The hold stays. The account is marked as after a change, and once the password turns out to have changed, identity providers linked since are unlinked too.
 
+With `factors.password` off, the reset routes answer `404`, whatever `features.reset_passwords` says: a reset would save a password nobody can sign in with, and unlink every identity provider, which may be the user's only way in. For a user `allow_passwords_when()` says no to, `POST /forgot-password` answers as always and sends nothing, and their link is refused as a bad token.
+
 `passwords.expire` (one hour) and `passwords.throttle` (one minute) stand in for Laravel's broker settings in `config/auth.php`. The `password_reset_tokens` table is yours to create, as a new Laravel app's migrations do: `email` (primary), `token` and `created_at`. There's no Laravel `PasswordReset` event; Keyring dispatches its own.
 
 ## Email Verification
@@ -313,6 +350,7 @@ The link is signed relative to the site, as Laravel's `temporarySignedRoute(...,
 | `GET` | `/email-changes/{change}/confirm/{token}`, `/email-changes/{change}/revert/{token}` | The emailed links' page. |
 | `POST` | `/email-changes/{change}/confirm`, `/email-changes/{change}/revert` | Confirms or undoes. |
 | `PUT` | `/user/password` | Changes the password. |
+| `DELETE` | `/user/password` | Removes the password. |
 | `GET`, `POST` | `/forgot-password` | The page, and asking for a link. |
 | `GET` | `/reset-password/{token}` | The reset page. |
 | `POST` | `/reset-password` | Resets the password. |
@@ -320,8 +358,8 @@ The link is signed relative to the site, as Laravel's `temporarySignedRoute(...,
 | `GET`, `POST` | `/email/verify/{id}/{hash}` | The verification link's page, and its button. |
 | `POST` | `/email/verification-notification` | Sends another link. |
 
-Each is there while its feature is on.
+Each is there while its feature is on. The password routes and the reset routes also need `factors.password`.
 
 ## Events
 
-These are in `laravel_keyring::events`, as in the PHP package: `EmailChangeRequested`, `EmailChanged` and `EmailChangeReverted` (with an `EmailChange`, the PHP package's `PendingChange` without its tokens), `PasswordChanged`, `PasswordReset`, `PasswordChangeRequired`, `ProtectionBypassed` and `LinkRefused`. Laravel's `PasswordReset` and `Verified` aren't dispatched. See [Events](events.md).
+These are in `laravel_keyring::events`, as in the PHP package: `EmailChangeRequested`, `EmailChanged` and `EmailChangeReverted` (with an `EmailChange`, the PHP package's `PendingChange` without its tokens), `PasswordChanged`, `PasswordRemoved`, `PasswordRemovalRefused`, `PasswordReset`, `PasswordChangeRequired`, `ProtectionBypassed` and `LinkRefused`. Laravel's `PasswordReset` and `Verified` aren't dispatched. See [Events](events.md).

@@ -11,6 +11,10 @@
 //!   answers.
 //! - `KEYRING_CONTRACT_IDP`: the issuer of the fake identity provider the
 //!   suite serves, configured as the provider named `contract`.
+//! - `KEYRING_CONTRACT_PASSWORDLESS=1`: passwordless mode, for the suite's
+//!   tests/passwordless: no password factor, emailed codes that sign in
+//!   (`EmailCodes::as_sign_in()`), registration without a password, and users
+//!   from the users hook without one.
 
 mod actions;
 mod clock;
@@ -33,7 +37,9 @@ use laravel_keyring::http::RequireEnrollment;
 use laravel_keyring::sso::SsoProvider;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
-use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
+use crate::actions::{
+    ChangeEmail, CreateNewUser, CreateUserWithoutPassword, ResetUserPassword, UpdateUserPassword,
+};
 use crate::clock::{APP, MoveClock};
 use crate::users::{User, Users};
 use laravel::config::mail::MailerConfig;
@@ -65,6 +71,12 @@ async fn settings_security() -> laravel::http::Json<serde_json::Value> {
 }
 
 laravel::db::migrations!(fn migrations = "database/migrations");
+
+/// Whether the app runs in passwordless mode (`KEYRING_CONTRACT_PASSWORDLESS`),
+/// as the PHP contract app's `ContractServiceProvider::passwordless()`.
+pub(crate) fn passwordless() -> bool {
+    std::env::var("KEYRING_CONTRACT_PASSWORDLESS").as_deref() == Ok("1")
+}
 
 fn main() -> ExitCode {
     let mut env = vec![
@@ -98,10 +110,16 @@ fn main() -> ExitCode {
     let app = Application::configure()
         .with_envs(env)
         .with_providers(|providers| {
-            // Every feature, with the actions the PHP app's stubs are.
+            // Every feature, with the actions the PHP app's stubs are, and
+            // in passwordless mode, registration without a password.
+            let keyring = KeyringServiceProvider::<Users>::new();
+            let keyring = if passwordless() {
+                keyring.create_users_using(CreateUserWithoutPassword)
+            } else {
+                keyring.create_users_using(CreateNewUser)
+            };
             providers.add(
-                KeyringServiceProvider::<Users>::new()
-                    .create_users_using(CreateNewUser)
+                keyring
                     .reset_user_passwords_using(ResetUserPassword)
                     .update_user_passwords_using(UpdateUserPassword)
                     .change_emails_using(ChangeEmail)
@@ -172,8 +190,15 @@ fn main() -> ExitCode {
             keyring.enrollment_url = Some("/settings/security".to_owned());
             // Emailed codes as a step at sign in, with the sign-in link, as
             // the PHP app registers `EmailCode::asExtraStep()->withLink()`.
+            // In passwordless mode, there's no password factor and the codes
+            // sign in (`EmailCodes::as_sign_in()`), as the PHP app has it.
             keyring.email_codes =
                 Some(laravel_keyring::config::EmailCodes::as_extra_step().with_link());
+            if passwordless() {
+                keyring.factors.password = false;
+                keyring.email_codes =
+                    Some(laravel_keyring::config::EmailCodes::as_sign_in().with_link());
+            }
             // Locations from Cloudflare's headers, which only the risk tests
             // send, as the PHP app's locator.
             keyring.devices.locator = Some(std::sync::Arc::new(

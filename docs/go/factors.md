@@ -8,6 +8,7 @@
     - [Email Codes](#email-codes)
         - [Signing In From the Email](#signing-in-from-the-email)
         - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
+        - [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
     - [Recovery Codes](#recovery-codes)
     - [Passkeys and Security Keys](#passkeys-and-security-keys)
     - [Single Sign-On](#single-sign-on)
@@ -44,7 +45,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 | Setting | Factor | Default |
 |---|---|---|
-| None | `password` | Always on |
+| `Factors.Password` | `password` | On |
 | `Factors.TotpWindow`, `TotpIssuer`, `TotpAlgorithm` | `totp` | Always on |
 | `Factors.RecoveryCodes` | `recovery`, the size of a set | Always on, eight codes |
 | `Factors.Passkeys` | `passkey` | On |
@@ -53,7 +54,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 Set the fields one at a time: assigning the whole `Factors` struct leaves `RecoveryCodes` at zero, which `Register` refuses.
 
-With nothing set, Keyring for Go has the password, authenticator apps, recovery codes and passkeys. The PHP package's `Keyring::factors()` with nothing listed has the password alone, and there's no turning authenticator apps or recovery codes off here. See [Single Sign-On](sso.md) for its providers.
+With nothing set, Keyring for Go has the password, authenticator apps, recovery codes and passkeys. Turning `Factors.Password` off makes an [app without passwords](authenticators.md#apps-without-passwords). The PHP package's `Keyring::factors()` with nothing listed has the password alone, and there's no turning authenticator apps or recovery codes off here. See [Single Sign-On](sso.md) for its providers.
 
 A code factor of your own goes to `AddCodeFactor`, as `Keyring::extend()` adds one:
 
@@ -106,7 +107,7 @@ Secrets are read more loosely than Google2FA reads them (any case, spaces and pa
 
 ### Email Codes
 
-This factor emails an eight-digit code to the user's current address. It's opt in, as in the PHP package: NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), and whoever controls the inbox can reset the password. There's no plain email code factor to turn on, only the extra step:
+This factor emails an eight-digit code to the user's current address. It's opt in, as in the PHP package: NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), and whoever controls the inbox can reset the password. It's on one of two ways: as a step after the password, below, or as a way to sign in, in place of the password (see [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)). There's no plain email code factor. The extra step:
 
 ```go
 codes := keyring.EmailCodesAsExtraStep()
@@ -172,6 +173,31 @@ An emailed code is a step at sign in, not a second factor, exactly as in the PHP
 - It gets no recovery codes.
 
 If routes need AAL2, or your app tells users they have two-factor authentication, offer an authenticator app or passkeys alongside email codes.
+
+#### Signing In With an Emailed Code
+
+To let users sign in with a code emailed to them, use `EmailCodesAsSignIn()`, as the PHP package's `EmailCode::asSignIn()`. It takes the place of `EmailCodesAsExtraStep()`, with the same defaults and limits, and `WithLink()` works on it:
+
+```go
+cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+```
+
+It sets `EmailCodes.SignIn`. Every user then has an emailed code, going to the address their account has. Nobody adds or removes it: `POST /user/authenticators/email-code` is a `404`, it isn't among `SignInMethods`' authenticators or enrollable factors, and rows added while emailed codes were a step count for nothing. The user types their address, asks for a code and types it (see [Signing In With an Emailed Code](sign-in-flow.md#signing-in-with-an-emailed-code)). The confirm page offers it too, for a [fresh verification](step-up.md#fresh-verification).
+
+It's still `keyring.Address`, never a factor. A requirement for one factor of any kind, such as AAL1, takes a code that signs in as that one factor: it stands in for the password, since whoever reads the inbox could reset that and pass the same checks. Beside a factor it adds nothing. So:
+
+- Signing in with a code alone is AAL1, and Keyring calls it that. A policy can still ask for a second factor after it, such as `keyring.AAL2.Requirement().IfEnrolled()`, the default, for a user with an authenticator app.
+- Beside a second factor, only that factor counts. A code and an authenticator app are still AAL1. A code and a passkey that verified the user are AAL2, through the passkey alone. For two factors, offer passkeys, or a password and an authenticator app.
+- It's never a second factor, never backed up by recovery codes, and always [established](authenticators.md#established-authenticators). A policy limited to what a user can prove never plans on it.
+- Every user can sign in with it, so removing a password or a passkey never fails `last_factor` for want of a way in. The policy still applies.
+- There's no cap on failures in a row, and `Limits.LockAfter` doesn't hold it, so guessing can't lock the owner out of their only way in. The limits on sending bound the guesses instead: `MaxGuesses` (five) a code, and at most 15 every ten minutes at an address and at the account it finds (`Limits.Codes` codes of `MaxGuesses` each, every `Limits.CodesPer`), with as many again kept for browsers that signed in to the account before, besides `Limits.PerIP` for each IP address. That's about 2,200 guesses a day at one account from everywhere else. Keep the default eight digits (`EmailCodes.Length`): each guess is then one in 100,000,000, about a 1 in 46,000 chance a day, where six digits would be 1 in 460.
+
+NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), which is why it's never a factor. The case for it as a way in at AAL1 is that the inbox can already reset the password. With [password resets](protected-changes.md#resetting-the-password) off, it's a new way in, which an app turning it on accepts.
+
+A code lets in an account whose address isn't verified only when the account has no other sign-in method stored: that's a [sign-up without a password](sign-in-flow.md#registering-without-a-password), and the code verifies the address. An unverified account with any password stored, one `AllowPasswordsWhen` lets it have or not, or a linked identity provider, a passkey or any other authenticator, is never sent a code or signed in by email, whatever registration does, since whoever registered it chose that way in, and it would keep working. When a code verifies an address, every session of the account ends (`revoked`), so whoever registered it doesn't stay signed in. The check runs again as the address is marked verified, under the owner's lock and the user's row that adding a sign-in method takes, so one saved while the code is being typed refuses the code, as a wrong one, and leaves the account unverified. A sign-in whose account can't use it any more counts its guesses as one for an address with no account does.
+
+> [!WARNING]
+> That rule only holds with `Features.EmailVerification` on. With it off, an address someone else registered with a password of their choosing signs in by email, and their password keeps working beside it. Turn on email verification with `EmailCodesAsSignIn()`.
 
 ### Recovery Codes
 
@@ -352,9 +378,9 @@ Not available: there are no Eloquent models, so there's no `useAuthenticatorMode
 
 | Key | Setting | Categories | Starts a Sign In | Users Add It | Priority |
 |---|---|---|---|---|---|
-| `password` | None | knowledge | yes | no | 40 |
+| `password` | `Factors.Password` | knowledge | yes | no | 40 |
 | `totp` | `Factors.Totp*` | possession | no | yes | 60 |
-| `email-code` | `Factors.EmailCodes`, with `.WithLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
+| `email-code` | `Factors.EmailCodes`, with `.WithLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor; with `EmailCodesAsSignIn()`, one factor alone, AAL1) | only with `EmailCodesAsSignIn()` | yes, one, unless it signs in: then every user has one | 30 |
 | `recovery` | `Factors.RecoveryCodes` | possession | no | yes, one set | 0 |
 | `passkey` | `Factors.Passkeys` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `sso` | `Factors.SingleSignOn` | knowledge | yes, from the provider's callback | yes, one per linked account | 30 |

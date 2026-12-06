@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mailtest"
 	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -505,7 +506,7 @@ func TestTheLoginPageGetsAProviderThatIsStillConfigured(t *testing.T) {
 func TestThePropIsLeftOutWithTheFeatureOff(t *testing.T) {
 	client := lastMethodApp(t, quick())
 
-	if props := loginProps(t, client, map[string]string{"last_login_method": "passkey"}); props["lastLoginMethod"] != nil || len(props) != 4 {
+	if props := loginProps(t, client, map[string]string{"last_login_method": "passkey"}); props["lastLoginMethod"] != nil || len(props) != 6 {
 		t.Errorf("the props are %v", props)
 	}
 	if _, ok := loginProps(t, client, nil)["lastLoginMethod"]; ok {
@@ -546,5 +547,37 @@ func TestUnencryptedCookiesNameTheCookieOnlyWithTheFeatureOn(t *testing.T) {
 		if got := strings.Join(c.k.UnencryptedCookies(), " "); got != c.want {
 			t.Errorf("UnencryptedCookies() is %q, want %q", got, c.want)
 		}
+	}
+}
+
+func TestAnEmailSignInIsRememberedAsEmailCode(t *testing.T) {
+	client := lastMethodApp(t, lastMethod(func(cfg *keyring.Config) { cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn() }))
+	fake := mailtest.New(client)
+	createUser(t, client, taylorEmail)
+	b := browser(client, "Browser 1")
+	askForCode(b, taylorEmail).AssertOK()
+
+	res := typeCode(b, latestCode(t, fake, taylorEmail)).AssertOK()
+
+	if got := methodIn(t, res, "last_login_method"); got != "email-code" {
+		t.Fatalf("the cookie is %q, want email-code", got)
+	}
+	if got := loginProps(t, client, map[string]string{"last_login_method": "email-code"})["lastLoginMethod"]; got != "email-code" {
+		t.Errorf("the prop is %v", got)
+	}
+}
+
+func TestTheLoginPageGetsNullForThePasswordOrAnEmailedCodeWhileItDoesntSignIn(t *testing.T) {
+	client := lastMethodApp(t, lastMethod())
+	if got := loginProps(t, client, map[string]string{"last_login_method": "email-code"})["lastLoginMethod"]; got != nil {
+		t.Errorf("email-code gave %v while emailed codes don't sign in", got)
+	}
+
+	client = lastMethodApp(t, lastMethod(func(cfg *keyring.Config) {
+		cfg.Factors.Password = false
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
+	}))
+	if got := loginProps(t, client, map[string]string{"last_login_method": "password"})["lastLoginMethod"]; got != nil {
+		t.Errorf("password gave %v without the password factor", got)
 	}
 }

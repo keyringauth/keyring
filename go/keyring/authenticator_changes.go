@@ -238,10 +238,13 @@ func hasRecoveryCodes(authenticators []authenticator) bool {
 
 // canSignIn reports whether one of them can start a sign in on its own, as
 // the PHP package's UserKeyring::canSignIn(): the password, a passkey, a
-// link to an identity provider or a row of a primary factor of the
-// application's own.
+// link to an identity provider, a row of a primary factor of the
+// application's own, or the emailed code every user has while emailed
+// codes sign in.
 func canSignIn(authenticators []authenticator) bool {
-	return slices.ContainsFunc(authenticators, func(a authenticator) bool { return startsSignIn(a.Factor) })
+	return slices.ContainsFunc(authenticators, func(a authenticator) bool {
+		return startsSignIn(a.Factor) || a.virtual && a.Factor == "email-code"
+	})
 }
 
 // ofFactor is the authenticators of one factor.
@@ -324,7 +327,7 @@ func find(authenticators []authenticator, id string) (authenticator, bool) {
 // managedAuthenticators are the user's authenticators of the factors the
 // application has.
 func (k *Keyring[U]) managedAuthenticators(ctx context.Context, user *U) ([]authenticator, error) {
-	all, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), passwordOf(user) != "")
+	all, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
 
 	return k.hinted(user, managedOf(all)), err
 }
@@ -871,7 +874,17 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 	var gone authenticator
 	var refusal error
 	err := changing(r, owner, func(ctx context.Context) error {
-		all, err := k.managedAuthenticators(ctx, user)
+		removingAuthenticator(ctx)
+		// The user as they are now, under the lock: a password set or
+		// removed since the request loaded them is the one that counts.
+		locked, err := k.findUser(ctx, owner.id)
+		if err != nil {
+			return err
+		}
+		if locked == nil {
+			return auth.ErrUnauthenticated
+		}
+		all, err := k.managedAuthenticators(ctx, locked)
 		if err != nil {
 			return err
 		}
@@ -910,8 +923,9 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 
 		// As the PHP package asks it, about a sign in Keyring knows
 		// nothing of: what's left has to start a sign in, and meet a
-		// policy that isn't only for those who have what it asks.
-		asked := k.ask(ctx, user, unknownAttempt())
+		// policy that isn't only for those who have what it asks. The
+		// policy is asked about the user as the lock found them.
+		asked := k.ask(ctx, locked, unknownAttempt())
 		if !canSignIn(left) || !asked.IfEnrolled && !asked.isMetBy(proofsOf(ctx, left)) {
 			outcome = keptLast
 
@@ -921,7 +935,7 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		// Without a password checked above, removing what's now the last
 		// second factor asks for one. Decided here, where no other change
 		// can come between.
-		if !passwordChecked && leavesNoSecondFactor(ctx, all, found) && passwordOf(user) != "" {
+		if !passwordChecked && leavesNoSecondFactor(ctx, all, found) && k.hasPassword(ctx, locked) {
 			return invalidOn("password", passwordToRemoveMessage)
 		}
 
@@ -953,6 +967,11 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 
 	return event.Dispatch(r, AuthenticatorRemoved[U]{User: user, ID: gone.ID, Factor: gone.Factor, Name: gone.Name})
 }
+
+// removingAuthenticator runs in removeAuthenticator once the owner's lock
+// and the user's row are held, before anything is looked at, for a test to
+// change something meanwhile.
+var removingAuthenticator = func(context.Context) {}
 
 // take deletes what a removal loses, with the failures in a row counted
 // against it, stops trusting the user's devices, and starts the freeze over
@@ -1009,7 +1028,7 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 
 	var gone []authenticator
 	err := changing(ctx, owner, func(ctx context.Context) error {
-		all, err := loadAuthenticators(ctx, k.config, owner, passwordOf(user) != "")
+		all, err := loadAuthenticators(ctx, k.config, owner, k.hasPassword(ctx, user))
 		if err != nil {
 			return err
 		}
@@ -1122,7 +1141,7 @@ func (k *Keyring[U]) forceRemoveEach(ctx context.Context, user *U, chosen func(a
 // (Passwords.MinWithoutMFA). It reports false for a user with no password
 // to sign in with.
 func (k *Keyring[U]) passwordStandsAlone(r *web.Request, user *U, password string) (bool, error) {
-	if passwordOf(user) == "" {
+	if !k.hasPassword(r, user) {
 		return false, nil
 	}
 

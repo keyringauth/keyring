@@ -11,6 +11,9 @@
     - [The Old Address Is Reserved](#the-old-address-is-reserved)
     - [Checking and Cancelling](#checking-and-cancelling)
 - [Changing the Password](#changing-the-password)
+- [Removing the Password](#removing-the-password)
+    - [From Your Own Code](#from-your-own-code)
+    - [Who May Have a Password](#who-may-have-a-password)
 - [Requiring a Password Change](#requiring-a-password-change)
     - [Carrying On Afterwards](#carrying-on-afterwards)
 - [Password Rules](#password-rules)
@@ -196,6 +199,61 @@ Afterwards, Keyring regenerates the session ID and moves the session to a new [r
 > [!WARNING]
 > Your action's validation and hashing run inside that transaction, while the row is locked. If your code calls `PasswordChanges::change()`, don't wrap it in a transaction. Pass `then:` for work that must run after the change, and `new:` with the password the user chose, so a password a [hold](#requiring-a-password-change) was placed over is refused.
 
+## Removing the Password
+
+A user who signs in another way, with a passkey, an identity provider or an [emailed code](factors.md#signing-in-with-an-emailed-code), can remove their password with `DELETE /user/password`. It needs a [fresh verification](step-up.md#fresh-verification), and the password typed again:
+
+| Field | |
+|---|---|
+| `current_password` | Required, and checked as for a change. A wrong one is a `422` on it with the [`reason`](headless.md#why-a-request-was-refused) `invalid_proof`. |
+| `sign_out_others` | Optional boolean, `true` by default. |
+
+Keyring removes it under the same rules as [removing a sign-in method](authenticators.md#removing-authenticators):
+
+- What's left has to sign in and meet the policy. Otherwise it's a `422` with `keyring::keyring.last_factor` on `password`, and a `password_removal_refused` [log entry](security-log-and-emails.md#the-security-log).
+- While the account's sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods), an established password can't go. That's the frozen `422` on `password`, with `frozen`. A first password set from a session less than 7 days ago can, as a new sign-in method can.
+- A user with no password, or one your app [doesn't let have one](#who-may-have-a-password), gets a `404`.
+
+Once it's gone, as after a change, Keyring cancels any pending email change, ends outstanding reset links, lifts a [hold](#requiring-a-password-change) and stops trusting devices. An established password starts the freeze over. With `sign_out_others`, every other session is signed out, with the reason `password_removed`. This session gets a new ID. Keyring dispatches `Keyring\Events\PasswordRemoved`, which writes `password_removed` to the security log and sends the `password_removed` [email](security-log-and-emails.md#email-types). The response is the `password-removed` [status response](sign-in-flow.md#status-responses).
+
+The users table keeps the row with an empty password, so make the column nullable. A user can set a new one later with `PUT /user/password`, as a [first password](#changing-the-password).
+
+### From Your Own Code
+
+To take a user's password away yourself, such as from a support tool, or when moving a group to passkeys, use `forceRemove()`:
+
+```php
+use Keyring\Changes\PasswordChanges;
+
+app(PasswordChanges::class)->forceRemove($user);
+```
+
+It removes the password whatever the policy, the freeze and `last_factor` say, so check the user can still sign in first. It returns `false` when there was none. Everything else happens as when the user removes it, except that every session of the user is signed out, not only the others. Keyring doesn't record which proof each session signed in with, and a password you take away because it can't be trusted shouldn't leave anyone a session it got them.
+
+The password stays gone until it's set again, through `PUT /user/password` or a reset. To keep it from coming back, also say who may have one.
+
+To remove it under the same rules as `DELETE /user/password` instead, once your own code has checked the current password, use `remove()`:
+
+```php
+app(PasswordChanges::class)->remove($user, currentSession: null);
+```
+
+It only takes the password `$user` was loaded with, so one changed since is refused as a wrong `current_password`, as is a user with no password Keyring counts. What's left has to sign in and meet the policy, or it throws a `ValidationException` on `password`, and while the sign-in methods are frozen it throws `SignInChangesFrozen`. Everything else happens as when the user removes it. `currentSession` is the ID of the Keyring session to keep signed in, or `null` to sign out every one, and `signOutOthers: false` signs out none. Given the `request`, it's refused once that request's session has been signed out.
+
+### Who May Have a Password
+
+To turn passwords off for some users, such as one group, tell Keyring who may have one:
+
+```php
+use App\Models\User;
+
+Keyring::allowPasswordsWhen(fn (User $user) => ! $user->is_staff);
+```
+
+For a user it refuses, Keyring acts as if they had no password, whatever the users table holds. Signing in with it fails as a wrong password does. `PUT` and `DELETE /user/password` answer `404`. A reset sends them nothing, with the usual answer, and refuses a link they already have, so it can't unlink their identity providers. `Keyring::requirePasswordChange()` returns `false` for them. Make sure they have another way in, such as a passkey or [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code).
+
+Turning it back on is saying yes again: a password still in the users table works again. Pair it with `forceRemove()` to delete the ones you turn off. `Keyring::allowsPassword($user)` asks the same question, and `Keyring::hasPassword($user)` whether they have one to sign in with. Without the `Password` factor, nobody may.
+
 ## Requiring a Password Change
 
 Keyring never expires passwords. When there's evidence that a password is known to someone else, it can hold the user until they choose another, as NIST SP 800-63B-4 asks (Sec. 3.1.1.2). It places the hold itself when the [`BreachedPassword`](risk.md#requiring-a-new-password) signal finds a breached password. For anything else, place it from your own code or a [risk response](risk.md#requiring-a-new-password):
@@ -219,10 +277,10 @@ Keyring::cancelPasswordChange($user);     // the evidence was wrong
 While a user is held:
 
 - They can still sign in, but on signed-in requests in the `web` group they're sent to `password_change_url` with the `change-password` status. JSON requests get a `403` with that status and the URL as `redirect`. Without `password_change_url`, every page is a plain `403`, so set it before you turn holds on.
-- Only the change-password page, `PUT /user/password`, the [confirm page](step-up.md#the-confirm-flow) and the identity provider sign-in it offers, signing out, and email verification get through. Anything else is held, linking an identity provider included, unless you name its route in `password_change_except`.
+- Only the change-password page, `PUT` and `DELETE /user/password`, the [confirm page](step-up.md#the-confirm-flow) and the identity provider sign-in it offers, signing out, and email verification get through. Anything else is held, linking an identity provider included, unless you name its route in `password_change_except`.
 - Unnamed routes are always held. Name only routes that are safe while the password is compromised, such as read-only endpoints a [headless frontend](headless.md) calls.
 - `password_change_url` gets past [`keyring.enrolled`](policies.md#requiring-a-second-factor) while they're held, so a user without a second factor isn't sent back and forth between it and the enrollment page. Once the hold ends, the page asks for a second factor again. Serve only the change-password page at that path. Routes in `password_change_except` don't get past `keyring.enrolled`.
-- The hold ends when the password changes through `PUT /user/password` or a [password reset](#resetting-the-password). The new password must differ from the current one. `PUT /user/password` refuses the current password for everyone.
+- The hold ends when the password changes through `PUT /user/password` or a [password reset](#resetting-the-password), or is [removed](#removing-the-password). The new password must differ from the current one. `PUT /user/password` refuses the current password for everyone.
 - A reset to the same password goes through like any other, but leaves the hold in place, so the form doesn't reveal that the guess was right.
 - The hold remembers the password it was placed over. Changing back to that password through `PUT /user/password` is refused with the `password_held` message, for a year after the hold is lifted (`PasswordHold::KEEP_LIFTED_FOR`, 365 days). A password reset to it goes through, puts the hold back in force, and dispatches `PasswordChangeRequired` again.
 - `Keyring::cancelPasswordChange()` deletes the hold at once.
@@ -369,6 +427,7 @@ With [registration that doesn't reveal who has an account](sign-in-flow.md#witho
 | `GET` | `/email-changes/{change}/revert/{token}` | `keyring.email.revert` | limited by `keyring-pages` |
 | `POST` | `/email-changes/{change}/revert` | `keyring.email.revert.store` | limited |
 | `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, `keyring-session-changes` limiter, session lock |
+| `DELETE` | `/user/password` | `user-password.destroy` | `auth`, `changes_middleware`, `keyring-session-changes` limiter, session lock |
 | `GET` | `/forgot-password` | `password.request` | guest |
 | `POST` | `/forgot-password` | `password.email` | guest, limited |
 | `GET` | `/reset-password/{token}` | `password.reset` | guest |
@@ -378,9 +437,9 @@ With [registration that doesn't reveal who has an account](sign-in-flow.md#witho
 | `POST` | `/email/verify/{id}/{hash}` | `verification.verify.store` | `auth`, signature in the body, limited |
 | `POST` | `/email/verification-notification` | `verification.send` | `auth`, limited |
 
-"Limited" means the `keyring` rate limiter, 6 a minute. The GET routes for emailed links use `keyring-pages`, 60 a minute per IP address, so opening a link doesn't use up the tries its button gets. The email routes need `Features::emailChanges()`, the password route `Features::updatePasswords()`, the reset routes `Features::resetPasswords()`, and the verification routes `Features::emailVerification()`.
+"Limited" means the `keyring` rate limiter, 6 a minute. The GET routes for emailed links use `keyring-pages`, 60 a minute per IP address, so opening a link doesn't use up the tries its button gets. The email routes need `Features::emailChanges()`, the password routes `Features::updatePasswords()`, the reset routes `Features::resetPasswords()`, and the verification routes `Features::emailVerification()`. The password and reset routes answer `404` while the app has no `Password` factor.
 
-Five of these refuse anyone [impersonating](impersonation.md#whats-refused-while-impersonating) the user: `POST` and `DELETE /user/email`, `PUT /user/password`, and the verification store and send routes. `GET /user/email`, `GET /email/verify`, and the `POST`s for emailed links aren't refused.
+Six of these refuse anyone [impersonating](impersonation.md#whats-refused-while-impersonating) the user: `POST` and `DELETE /user/email`, `PUT` and `DELETE /user/password`, and the verification store and send routes. `GET /user/email`, `GET /email/verify`, and the `POST`s for emailed links aren't refused.
 
 ## Events
 
@@ -393,6 +452,8 @@ These are in `Keyring\Events`:
 | `EmailChangeReverted` | `user`, `change` |
 | `PasswordChanged` | `user` |
 | `PasswordReset` | `user` |
+| `PasswordRemoved` | `user` |
+| `PasswordRemovalRefused` | `user`, `reason` (`last_factor` or `frozen`) |
 | `PasswordChangeRequired` | `user`, `reason` |
 | `ProtectionBypassed` | `reason` |
 | `LinkRefused` | `link`, `reason`, `user`. Dispatched for an email change link with a wrong or ended token, a reset with a token that wasn't the one sent, or a signed link that didn't check out. |

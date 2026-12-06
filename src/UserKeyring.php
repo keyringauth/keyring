@@ -257,7 +257,12 @@ class UserKeyring
             ->all());
         $provable = array_values($counted->all()->map($keyring->provableNow(...))->all());
 
-        return $requirement->isMetBy($provable) ? $requirement : $requirement->limitedTo($provable);
+        // An emailed code that signs in isn't a step: it stands in for the
+        // password, so it never makes the whole of a requirement reachable,
+        // which would ask for it beside the password. limitedTo() plans it.
+        $steps = array_values(array_filter($provable, fn (Verification $verification) => ! $verification->signsIn));
+
+        return $requirement->isMetBy($steps) ? $requirement : $requirement->limitedTo($provable);
     }
 
     /**
@@ -399,6 +404,20 @@ class UserKeyring
 
         $keyring = clone $this;
         $keyring->authenticators = $this->all()->reject(fn (Authenticator $other) => in_array($other->id, $ids, true))->values();
+
+        return $keyring;
+    }
+
+    /**
+     * The keyring as it would be without the password. without() goes by
+     * ID, and the password has none, nor does an email sign-in's code.
+     *
+     * @internal
+     */
+    public function withoutPassword(): static
+    {
+        $keyring = clone $this;
+        $keyring->authenticators = $this->all()->reject(fn (Authenticator $other) => $other->factor === Password::KEY)->values();
 
         return $keyring;
     }

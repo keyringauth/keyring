@@ -284,7 +284,7 @@ func spendChallenge(ctx context.Context, options string, expiresAt int64) (strin
 // that asks for more goes on to the challenge, as after a password.
 func (k *Keyring[U]) signInWithPasskey(r *web.Request) (*web.Response, error) {
 	// A sign in that was half done in this browser is over.
-	forgetPendingLogin(r)
+	startingSignIn(r)
 
 	input, err := r.Bind[map[string]any]()
 	if err != nil {
@@ -395,7 +395,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, passwordOf(user) != "")
+		authenticators, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}

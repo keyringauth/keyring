@@ -312,7 +312,7 @@ func (k *Keyring[U]) beginConfirm(r *web.Request, user *U, required requirement,
 // authenticatorsOf is the user's confirmed authenticators, the password
 // first when they have one.
 func (k *Keyring[U]) authenticatorsOf(r *web.Request, user *U) ([]authenticator, error) {
-	all, err := loadAuthenticators(r, k.config, accountOf(k.config, user), passwordOf(user) != "")
+	all, err := loadAuthenticators(r, k.config, accountOf(k.config, user), k.hasPassword(r, user))
 
 	return k.hinted(user, all), err
 }

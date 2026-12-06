@@ -6,6 +6,23 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
+### Passwordless Sign-In
+
+Nothing changes unless you use it, but a few things are new to code that matches on Keyring's values:
+
+- The login page has two more props, `canSignInWithPassword` and `emailSignIn`. A test that matches its props exactly, such as one with `assertExactJson()`, needs them.
+- `SessionEndReason` has a new case, `PasswordRemoved`. A `match` on it without a `default` arm needs one for it.
+- `EmailCode` now implements `PrimaryFactor`, for `asSignIn()`. A factor of your own that extends it gets its `startsLogin()`, which is `false` for `asExtraStep()`, so nothing changes for it.
+- The security log has two more types, `password_removed` and `password_removal_refused`, and the emails one more, `password_removed`.
+
+### Passwordless Sign-In in the Rust Crate
+
+Some public structs have new fields, so a struct literal of yours needs them: `signs_in: false` on `events::Verification` and `Proof`, `password_removed` on `Notifications`, `sign_in: false` on `EmailCodes` (or build it from `..EmailCodes::as_extra_step()`), and `signing_in: false, without_password: false` on `VerificationCode`. `NoticeKind` has a new variant, `PasswordRemoved`, so a `match` on it without a `_` arm needs one for it. A removed password is saved as an empty hash through your provider's `update_password`, and an empty `auth_password()` now counts as no password, so make sure your provider stores and returns it as it's given.
+
+### Passwordless Sign-In in the Go Module
+
+`Factors.Password` turns password sign-in on, and the default config sets it. If you assign the whole `Factors` struct, set it too, or nobody can sign in with a password.
+
 ### A New Impersonation Refusal
 
 `Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it. The Rust crate's `ImpersonationRefusal` gains `Bearer` too, but it's `#[non_exhaustive]`, so a `match` over it already has a wildcard arm and needs nothing. `Features::all()` now includes `Features::bearerTokens()`.
@@ -78,7 +95,6 @@ Keyring ships its translations in English only. If your app sends email in anoth
 - `near_in` (`near :place, :country`), in your copy of `keyring.php` for that language, published with `php artisan vendor:publish --tag=keyring-lang` to `lang/vendor/keyring/{locale}/keyring.php`.
 
 An English app needs neither: a line a published copy leaves out comes from Keyring's.
-
 
 The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An app in `en` or `en_US` sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. Other English locales get their region's own, such as `Thu, 3 Dec 2026 19:41` in `en_GB` and `Dec 3, 2026 19:41`, with no weekday, in `en_IN`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
 

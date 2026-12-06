@@ -38,6 +38,7 @@ Keyring sets the cookie when a sign in completes, with the method that started i
 |---|---|
 | A password | `password` |
 | A passkey | `passkey`, or the key of your own [WebAuthn profile](passkeys.md) |
+| A code emailed to sign in ([`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code)) | `email-code` |
 | An [identity provider](sso.md) | `sso:` and the provider's name, such as `sso:google` |
 | A [factor of your own](factors.md) that starts a sign in | its key |
 

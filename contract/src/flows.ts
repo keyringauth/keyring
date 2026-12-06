@@ -1,6 +1,6 @@
 import { expect } from 'bun:test'
 import type { Answer, Browser } from './browser'
-import type { User } from './hooks'
+import { latestCodeTo, type User } from './hooks'
 import { totp } from './totp'
 
 /**
@@ -75,4 +75,26 @@ export async function confirm(browser: Browser, proofs: { password?: string, tot
   }
 
   throw new Error('Confirming took more steps than any requirement has factors.')
+}
+
+/**
+ * Whether the suite runs against a contract app in passwordless mode
+ * (`KEYRING_CONTRACT_MODE=passwordless`), with no password factor and
+ * email sign-in on. The files in `tests/passwordless` run only there, and
+ * every other file only in the normal mode.
+ */
+export const passwordless = process.env.KEYRING_CONTRACT_MODE === 'passwordless'
+
+/**
+ * Sign in with a code emailed to the address (`EmailCode::asSignIn()`):
+ * ask for one, then type the newest one sent there. `count` is how many
+ * codes the address will have been sent by then.
+ */
+export async function signInByEmail(browser: Browser, email: string, count = 1): Promise<Answer> {
+  const sent = await browser.post('/login/email-code/send', { email })
+
+  expect(sent.status).toBe(200)
+  expect(sent.body).toEqual({ status: 'code-sent', message: expect.any(String) })
+
+  return await browser.post('/login/email-code', { code: await latestCodeTo(email, count) })
 }

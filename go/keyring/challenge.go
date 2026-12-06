@@ -41,7 +41,7 @@ import (
 type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, input map[string]any) (*verification, error)
 
 // challengeVerifiers are the factors a challenge can check an answer for,
-// by key: the password, passkeys (while Factors.Passkeys is on), the
+// by key: the password (while Factors.Password is on), passkeys (while Factors.Passkeys is on), the
 // authenticator app and recovery codes, the same at sign in and on the
 // confirm page, as the PHP package's factors don't look at the purpose,
 // and every code factor the application has. Which of them a page takes is the attempt's to say
@@ -49,7 +49,10 @@ type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, curre
 // confirm of one factor never offers it, and an answer for a factor not
 // offered is refused as a wrong one.
 func challengeVerifiers[U any](cfg Config) map[string]challengeVerifier[U] {
-	verifiers := map[string]challengeVerifier[U]{"password": verifyPassword[U], "totp": verifyTotp[U], "recovery": verifyRecovery[U]}
+	verifiers := map[string]challengeVerifier[U]{"totp": verifyTotp[U], "recovery": verifyRecovery[U]}
+	if cfg.Factors.Password {
+		verifiers["password"] = verifyPassword[U]
+	}
 	if cfg.Factors.Passkeys {
 		verifiers["passkey"] = verifyPasskey[U]
 	}
@@ -577,8 +580,8 @@ func startsSignIn(factor string) bool {
 // past what bcrypt reads never passes on its start. The hash isn't
 // upgraded here, as it isn't at sign in: auth.Session signs a fingerprint
 // of it into every session.
-func verifyPassword[U any](_ *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
-	hashed := passwordOf(user)
+func verifyPassword[U any](k *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
+	hashed := k.passwordOf(r, user)
 	if hashed == "" || !hash.From(r).CheckLogin(forVerifying(stringField(input, "password"), hashed), hashed) {
 		return nil, nil
 	}

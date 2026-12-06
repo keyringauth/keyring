@@ -41,7 +41,9 @@ class DetermineRequirement
             $requirement = $this->keyring->requirementFor($attempt->user(), $attempt);
 
             // Risk asked for more: a second factor when the user has one,
-            // or the step they have in its place (an emailed code).
+            // or else an emailed code where the app sends codes as a step.
+            // A code that signs in is never asked for here: it's already
+            // how the user signed in, or it isn't offered at all.
             if ($attempt->stepUp) {
                 $requirement = $requirement->atLeast($attempt->keyring()->reachable(Requirement::aal2()));
             }

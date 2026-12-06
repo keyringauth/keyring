@@ -114,6 +114,7 @@ Laravel stops calling listeners at the first that throws or returns `false`, so 
 | `account_deleted` | The user was deleted, soft deleted or for good. |
 | `password_changed` | The password was changed, and other sessions were signed out. |
 | `password_reset` | The password was reset from a reset link. |
+| `password_removed` | The password was removed, by the user or with `PasswordChanges::forceRemove()`. |
 | `email_changed` | The email address changed, and other sessions were signed out (`email_changes.sign_out_others`). |
 | `email_change_undone` | The old address undid an email change. |
 | `risk` | A [risk response](risk.md#actions) ended the session, or every session of the account. |
@@ -150,6 +151,8 @@ Confirming the `recovery` factor dispatches `RecoveryCodesGenerated` instead of 
 | `EmailChangeReverted` | The old address undid a change. Every session was signed out. | `user`, `change` |
 | `PasswordChanged` | The user changed their password. | `user` |
 | `PasswordReset` | The password was reset from a reset link. Every session was signed out. | `user` |
+| `PasswordRemoved` | The password was [removed](protected-changes.md#removing-the-password), by the user or with `PasswordChanges::forceRemove()`. | `user` |
+| `PasswordRemovalRefused` | The password was kept, because removing it would break the policy (`last_factor`) or sign-in methods are frozen (`frozen`). | `user`, `reason` |
 | `PasswordChangeRequired` | A user was [held until they choose a new password](protected-changes.md#requiring-a-password-change). | `user`, `reason` (nullable) |
 | `ProtectionBypassed` | Protected attributes were changed with [`Keyring::withoutProtection`](protected-changes.md#bypassing-protection). | `reason` (nullable) |
 

@@ -18,6 +18,7 @@ use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Login\Attempt;
 use Keyring\Login\AttemptStore;
+use Keyring\Login\EmailSignIns;
 use Keyring\Login\Requirement;
 use Keyring\Login\StepUp;
 use Keyring\Login\Verification;
@@ -174,6 +175,13 @@ class ChallengeController
     {
         $purpose = $this->purpose($request);
         $attempt = $this->attempts->current($purpose);
+
+        // A sign-in link's button, in a browser that asked for a code to
+        // sign in with (EmailCode::asSignIn()) rather than one partway
+        // through a sign in: the code, as typing it there would be.
+        if ($attempt === null && $request->routeIs('keyring.login.link.store') && app(EmailSignIns::class)->current() !== null) {
+            return app(EmailSignInController::class)->store($request);
+        }
 
         if ($attempt === null) {
             return $this->expired($request, $purpose);

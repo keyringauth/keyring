@@ -13,6 +13,7 @@ pub(crate) mod attempts;
 pub(crate) mod authenticators;
 pub(crate) mod cbor;
 pub(crate) mod challenge;
+pub(crate) mod email_sign_in;
 pub(crate) mod factor;
 pub(crate) mod key_factors;
 pub(crate) mod keyring;
@@ -371,7 +372,10 @@ where
         Some(user) => crate::verification::allows_sign_in(user, Some(session)).await?,
         None => false,
     };
-    let identified = found.filter(|user| allowed && user.auth_password().is_some());
+    // A user the application keeps from having a password
+    // (`allow_passwords_when`) is nobody too: the hash is still checked
+    // below, so it fails as a wrong one does, in the same time.
+    let identified = found.filter(|user| allowed && crate::passwords::has_password(user));
     let attempt = identified
         .as_ref()
         .map(|_| events::Attempt::of(Purpose::Login, &[]));
@@ -402,7 +406,7 @@ where
                 None => auth
                     .validate(&credentials.username, &credentials.password)
                     .await?
-                    .filter(|_| allowed),
+                    .filter(|user| allowed && crate::passwords::has_password(user)),
             };
 
             if identified.is_some() {
@@ -442,7 +446,7 @@ where
             let authenticators = authenticators::load(
                 config,
                 user.auth_id().to_i64()?,
-                user.auth_password().is_some(),
+                crate::passwords::has_password(&user),
             )
             .await?;
 

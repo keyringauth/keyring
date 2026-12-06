@@ -88,11 +88,14 @@ pub struct KeyringConfig {
     /// `webauthn.security_keys` and `sso`), and the application's own
     /// factors by giving them to the provider.
     pub factors: Factors,
-    /// Emailed codes, the PHP package's `EmailCode::asExtraStep()`: off
-    /// (`None`) until the application turns them on, as the PHP package's
-    /// is only registered when asked for. Whoever controls the inbox can
-    /// reset the password too, so an emailed code is a step at sign in and
-    /// never a second factor: it counts toward no assurance level.
+    /// Emailed codes, the PHP package's `EmailCode::asExtraStep()` or
+    /// `EmailCode::asSignIn()`: off (`None`) until the application turns
+    /// them on, as the PHP package's is only registered when asked for.
+    /// Whoever controls the inbox can reset the password too, so an emailed
+    /// code is never a factor: as a step at sign in it counts toward no
+    /// assurance level, and as a sign in of its own
+    /// ([`EmailCodes::as_sign_in`]) it's AAL1 alone and adds nothing beside
+    /// a factor.
     pub email_codes: Option<EmailCodes>,
     /// The application's own code factors, as the provider was given them
     /// with [`code_factor`](crate::KeyringServiceProvider::code_factor):
@@ -781,6 +784,7 @@ pub struct SecurityLog {
 pub struct Notifications {
     pub new_device: bool,
     pub password_changed: bool,
+    pub password_removed: bool,
     /// A reset's or change's action was stopped early, so the password may
     /// have changed: the ports' own notice, as the PHP package has no
     /// deadline.
@@ -826,6 +830,7 @@ impl Notifications {
         match kind {
             NoticeKind::NewDevice => self.new_device,
             NoticeKind::PasswordChanged => self.password_changed,
+            NoticeKind::PasswordRemoved => self.password_removed,
             NoticeKind::PasswordOutcomeUnknown => self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => self.authenticator_removed,
@@ -846,6 +851,7 @@ impl Notifications {
         match kind {
             NoticeKind::NewDevice => &mut self.new_device,
             NoticeKind::PasswordChanged => &mut self.password_changed,
+            NoticeKind::PasswordRemoved => &mut self.password_removed,
             NoticeKind::PasswordOutcomeUnknown => &mut self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => &mut self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => &mut self.authenticator_removed,
@@ -921,6 +927,7 @@ impl std::fmt::Debug for Notifications {
         f.debug_struct("Notifications")
             .field("new_device", &self.new_device)
             .field("password_changed", &self.password_changed)
+            .field("password_removed", &self.password_removed)
             .field("password_outcome_unknown", &self.password_outcome_unknown)
             .field("authenticator_added", &self.authenticator_added)
             .field("authenticator_removed", &self.authenticator_removed)
@@ -1327,9 +1334,12 @@ impl KeyringConfig {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Factors {
-    /// The password, the PHP package's `Password`. Off, `POST /login`
-    /// answers `404` and nobody's password signs them in or answers a
-    /// challenge, though the users table keeps it.
+    /// The password, the PHP package's `Password`. Off, `POST /login`,
+    /// `PUT` and `DELETE /user/password` and the reset routes answer `404`,
+    /// the login page offers no reset, nobody's password signs them in or
+    /// answers a challenge, though the users table keeps it, and nobody is
+    /// held until they change it. Registration then takes no password, and
+    /// needs [`EmailCodes::as_sign_in`] for new users to sign in with.
     pub password: bool,
     /// Authenticator apps, the PHP package's `Totp`. `None` leaves them out.
     pub totp: Option<Totp>,
@@ -1453,6 +1463,10 @@ pub struct EmailCodes {
     /// Whether a sign in's email also carries a "Sign in" button beside the
     /// code, as the PHP package's `withLink()`. Off unless it's set.
     pub link: bool,
+    /// Whether the codes sign users in on their own, in place of a
+    /// password, as the PHP package's `EmailCode::asSignIn()`, rather than
+    /// being a step beside one. See [`EmailCodes::as_sign_in`].
+    pub sign_in: bool,
 }
 
 impl EmailCodes {
@@ -1465,6 +1479,22 @@ impl EmailCodes {
             max_guesses: 5,
             mail_using: None,
             link: false,
+            sign_in: false,
+        }
+    }
+
+    /// Emailed codes that sign users in on their own, as the PHP package's
+    /// `EmailCode::asSignIn()`: `POST /login/email-code/send` mails a code
+    /// to the address typed, and `POST /login/email-code` signs in with it.
+    /// Every user has the factor, without adding it. NIST doesn't take email
+    /// as an authenticator, so it's never a factor: alone it's AAL1,
+    /// standing in for the password the inbox could reset, and beside a
+    /// factor only that factor counts. The same limits as
+    /// [`as_extra_step`](Self::as_extra_step).
+    pub fn as_sign_in() -> Self {
+        Self {
+            sign_in: true,
+            ..Self::as_extra_step()
         }
     }
 
@@ -1482,6 +1512,25 @@ impl EmailCodes {
     /// Whether the sign-in email carries the link, so its routes are there.
     pub(crate) fn sends_links(config: &KeyringConfig) -> bool {
         config.email_codes.as_ref().is_some_and(|email| email.link)
+    }
+
+    /// Whether the codes sign users in on their own
+    /// ([`as_sign_in`](Self::as_sign_in)), so the email sign-in routes are
+    /// there.
+    pub(crate) fn signs_in(config: &KeyringConfig) -> bool {
+        config
+            .email_codes
+            .as_ref()
+            .is_some_and(|email| email.sign_in)
+    }
+
+    /// The same, from the application's config, or `false` outside an
+    /// application, as a proof's categories are asked anywhere.
+    pub(crate) fn signs_in_now() -> bool {
+        laravel::context::Context::current().is_some()
+            && laravel::config()
+                .get::<KeyringConfig>()
+                .is_some_and(Self::signs_in)
     }
 }
 
@@ -1574,8 +1623,9 @@ pub struct Limits {
     /// `None` for no limit.
     pub forms: Option<u32>,
     /// The same from one IP address while signed out (registering, asking
-    /// for a reset link, resetting the password): the other half of the
-    /// `keyring` limiter, six a minute. `None` for no limit.
+    /// for a reset link or an emailed sign-in code, resetting the
+    /// password): the other half of the `keyring` limiter, six a minute.
+    /// `None` for no limit.
     pub guest_forms: Option<u32>,
     /// Opening an emailed link's page (the email verification link's, an
     /// email change's, a device report's and an emailed code's sign-in
@@ -1925,6 +1975,7 @@ impl KeyringConfig {
             notifications: Notifications {
                 new_device: true,
                 password_changed: true,
+                password_removed: true,
                 password_outcome_unknown: true,
                 authenticator_added: true,
                 authenticator_removed: true,

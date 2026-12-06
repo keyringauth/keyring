@@ -167,6 +167,11 @@ func (k *Keyring[U]) enrollable(factor string) bool {
 		return k.config.Factors.Passkeys
 	case "sso":
 		return k.config.Factors.SingleSignOn
+	case "email-code":
+		// Every user has one while emailed codes sign in.
+		if k.config.emailSignsIn() {
+			return false
+		}
 	}
 	_, sends := k.config.codeSettingsOf(factor)
 

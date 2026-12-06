@@ -83,9 +83,9 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 
 | Feature | Needs |
 |---|---|
-| `Registration` | `CreateUsersWith()`, a `CreatesNewUsers`. And `EmailVerification` unless `Registration.RevealTaken` is on. |
-| `ResetPasswords` | `ResetPasswordsWith()`, a `ResetsUserPasswords`. |
-| `UpdatePasswords` | `UpdatePasswordsWith()`, an `UpdatesUserPasswords`. |
+| `Registration` | `CreateUsersWith()`, a `CreatesNewUsers`. And `EmailVerification` unless `Registration.RevealTaken` is on. With `Factors.Password` off, emailed codes that sign in too (`EmailCodesAsSignIn()`): without them `POST /register` answers `500` before saving anything, as the PHP package throws `EmailSignInRequired` and the Rust crate answers, since a new account would have no way in. |
+| `ResetPasswords` | `ResetPasswordsWith()`, a `ResetsUserPasswords`. Its routes are a `404` while `Factors.Password` is off, and it needs nothing then. |
+| `UpdatePasswords` | `UpdatePasswordsWith()`, an `UpdatesUserPasswords`. Its routes, `PUT` and `DELETE /user/password`, are a `404` while `Factors.Password` is off, and it needs nothing then. |
 | `EmailVerification` | A user type with an `EmailVerifiedAt` field or `EmailVerified bool`, found by an `auth.EmailVerifier` (`auth.ModelUsers` is one). |
 | `EmailChanges` | `ValidateEmailChangesWith()`, a `ValidatesEmailChanges`. |
 | `ManageAuthenticators` | With `Registration` on, `EmailVerification` too, or `AllowEnrollmentWhen()`. |
@@ -198,10 +198,12 @@ See [Single Sign-On](sso.md).
 | `Factors.TotpIssuer` | `APP_NAME` | The name an authenticator app shows beside a new account's codes. |
 | `Factors.TotpAlgorithm` | `totp.SHA1` | The digest a new authenticator app makes its codes with. |
 | `Factors.RecoveryCodes` | 8 | How many codes a new set has. |
-| `Factors.EmailCodes` | `nil` | Emailed codes, as `keyring.EmailCodesAsExtraStep()`. See [Email Codes](factors.md#email-codes). |
-| `Factors.EmailCodes.Link` | `false` | A "Sign in" button beside the code in the sign-in email, as `keyring.EmailCodesAsExtraStep().WithLink()`. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
+| `Factors.Password` | `true` | Whether users sign in with a password. Off, nobody's password counts, and its routes are a `404`. See [Apps Without Passwords](authenticators.md#apps-without-passwords). |
+| `Factors.EmailCodes` | `nil` | Emailed codes, as a step after the password, `keyring.EmailCodesAsExtraStep()`, or as a way to sign in, `keyring.EmailCodesAsSignIn()`. See [Email Codes](factors.md#email-codes) and [Signing In With an Emailed Code](factors.md#signing-in-with-an-emailed-code). |
+| `Factors.EmailCodes.Link` | `false` | A "Sign in" button beside the code in the sign-in email, as `.WithLink()` on either. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
+| `Factors.EmailCodes.SignIn` | `false` | Whether the codes sign users in, as `keyring.EmailCodesAsSignIn()` sets it. |
 
-`AllowEnrollmentWhen()` on the `*Keyring` decides who may add a sign-in method. See [Managing Authenticators](authenticators.md).
+`AllowEnrollmentWhen()` on the `*Keyring` decides who may add a sign-in method. See [Managing Authenticators](authenticators.md). `AllowPasswordsWhen()` decides who has a password, while `Factors.Password` is on. See [Passwords for Some Users](authenticators.md#passwords-for-some-users).
 
 ## Devices
 
@@ -361,7 +363,8 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `RequirePasswordChange()`, `RequiresPasswordChange()`, `PasswordChangeReason()` and `CancelPasswordChange()`. |
 | `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
-| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()` and `AllowImpersonationWhen()`. |
+| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()`, `allowPasswordsWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()`, `AllowImpersonationWhen()` and `AllowPasswordsWhen()`. |
+| `Keyring::allowsPassword()` | `AllowsPassword()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `Impersonate()` and `StopImpersonating()`. |
 | `Keyring::rememberLastLoginMethodWhen()`, `lastLoginMethod()`, `forgetLastLoginMethod()` | `RememberLastLoginMethodWhen()`, `LastLoginMethod()` and `ForgetLastLoginMethod()`. |
 | `Keyring::linkRootUsing()` | `LinkRoot` in the config. |

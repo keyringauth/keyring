@@ -346,18 +346,18 @@ It's off unless the request asks for it, so you can offer it as a checkbox. A va
 
 ## Accounts Without a Password
 
-A user doesn't need a password. One whose `password` column is empty signs in with a passkey or through [single sign-on](sso.md), and manages their sign-in methods through the same routes as everyone else. Keyring has no sign-up without a password yet, so these accounts come from a sign-up of your own. Apps with no passwords at all, and letting a user turn theirs off, are tracked in [issue #194](https://github.com/keyringauth/keyring/issues/194).
+A user doesn't need a password. One whose `password` column is empty signs in with a passkey, through [single sign-on](sso.md), or with an [emailed code](factors.md#signing-in-with-an-emailed-code), and manages their sign-in methods through the same routes as everyone else. So does one your app [doesn't let have a password](protected-changes.md#who-may-have-a-password). Make the column nullable.
 
 ### Creating One
 
 [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password, links it to the provider, and signs the new user in. That sign-in counts as a fresh verification, so send them to your settings page to add a passkey straight away. A link at a provider whose sign-ins are never fresh, such as Google or GitHub by default, can't confirm a change later, so an account with only that link can't add anything once the sign-up has gone stale (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
 
-Keyring's own [registration](sign-in-flow.md#registration) is built around a password. The published `CreateNewUser` action asks for one, and while registration hides who has an account, a new user verifies their address by signing in with it. There's no sign-up with a passkey alone.
+In an [app without passwords](#apps-without-passwords), `POST /register` creates one too, and the new user signs in with an emailed code, which verifies their address. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password). Where the app has passwords, Keyring's registration asks for one, as the published `CreateNewUser` action does.
 
 ### What They Can Do
 
-- **Sign in.** A passkey verifies the user, so it reaches [AAL2](policies.md#assurance-levels) alone. A security key is only ever a second factor, so it can't sign in on its own. A provider sign-in is one proof, like a password, so it's AAL1 until the user proves a second factor.
-- **Confirm a change.** A [fresh verification](step-up.md#fresh-verification) or step-up takes a passkey, or a link at a provider whose sign-ins can be fresh. A recovery code never stands in alone.
+- **Sign in.** A passkey verifies the user, so it reaches [AAL2](policies.md#assurance-levels) alone. A security key is only ever a second factor, so it can't sign in on its own. A provider sign-in is one proof, like a password, so it's AAL1 until the user proves a second factor. An emailed code is AAL1 too, but isn't a factor: with one second factor after it the session is still AAL1, so these users need a passkey for AAL2.
+- **Confirm a change.** A [fresh verification](step-up.md#fresh-verification) or step-up takes a passkey, an emailed code with `EmailCode::asSignIn()`, or a link at a provider whose sign-ins can be fresh. A recovery code never stands in alone.
 - **Add sign-in methods.** There's no password to type, so a [first second factor](#the-password-for-a-first-second-factor) needs the fresh verification alone. Recovery codes come with the first passkey or authenticator app, as for anyone.
 - **Remove sign-in methods.** Removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `ifEnrolled()` needs, is still refused with `last_factor`.
 - **Meet a policy.** Under [`ifEnrolled()`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
@@ -373,30 +373,45 @@ Keyring's own [registration](sign-in-flow.md#registration) is built around a pas
 
 ### Removing a Password
 
-A user can't remove their password. It isn't an authenticator, so `DELETE /user/authenticators/{authenticator}` can't take it, and Keyring has no other route for it yet ([issue #194](https://github.com/keyringauth/keyring/issues/194)).
+A user with another way to sign in can remove their password with `DELETE /user/password`, typing it once more, as long as what's left can still sign in and meet the policy. Your app can remove anyone's with `PasswordChanges::forceRemove()`. See [Removing the Password](protected-changes.md#removing-the-password).
 
 ### Getting Back In
 
-With `Features::resetPasswords()` on, a user who loses their passkey can [reset the password](protected-changes.md#resetting-the-password) by email, which gives them one. The reset unlinks every identity provider and keeps second factors, so they sign in with the new password and, if the policy asks, a recovery code, then remove the lost passkey and link their providers again.
+With `Features::resetPasswords()` on, a user who loses their passkey can [reset the password](protected-changes.md#resetting-the-password) by email, which gives them one. The reset unlinks every identity provider and keeps second factors, so they sign in with the new password and, if the policy asks, a recovery code, then remove the lost passkey and link their providers again. With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code), they can sign in with an emailed code instead, which unlinks nothing.
+
+In an app without passwords, or for a user your app doesn't let have one, there's no reset. Their way back in is an emailed code, a recovery code beside a second factor, or your support team. `Keyring::resetsPasswords()` says whether resets are on at all, with the feature and the `Password` factor, as the login page's `canResetPassword` prop does.
 
 ### Apps Without Passwords
 
-To stop anyone signing in with a password, leave `Password` out of the factors:
+To stop anyone signing in with a password, leave `Password` out of the factors, and register [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code) so everyone has a way in:
 
 ```php
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\WebAuthn;
 
 Keyring::factors([
     WebAuthn::passkeys(),
+    EmailCode::asSignIn()->withLink(),
     SingleSignOn::class,
     RecoveryCodes::class,
 ]);
 ```
 
-`POST /login` then answers `404`, and adding or removing a sign-in method never asks for a password. Registration, password resets and password changes still deal in passwords while their features are on. A reset would set a password nobody can sign in with, and unlink every identity provider. Full support for an app without passwords is tracked in [issue #194](https://github.com/keyringauth/keyring/issues/194).
+Then:
+
+- `POST /login` answers `404`, and nobody's password counts, even one still in the users table.
+- The reset routes, `PUT /user/password` and `DELETE /user/password` answer `404`, whatever the features say. A reset would save a password nobody can sign in with, and unlink every identity provider, which may be someone's only way in.
+- The login page gets `canSignInWithPassword: false` and `canResetPassword: false`.
+- `POST /register` creates accounts with no password, which sign in with an emailed code. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
+- Adding or removing a sign-in method never asks for a password.
+
+> [!WARNING]
+> A factor refused [at the cap](security.md#at-the-cap), or [until a reset](security.md#locking-until-a-reset), stays refused until a password reset, and without passwords there's none. Give your support team a way to call `Keyring::unlock()`.
+
+To turn passwords off for some users only, such as one group, see [Who May Have a Password](protected-changes.md#who-may-have-a-password).
 
 ## From JavaScript
 

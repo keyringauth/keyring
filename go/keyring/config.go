@@ -338,6 +338,15 @@ type Factors struct {
 	// (see [Keyring.GenerateRecoveryCodes]). Register refuses fewer than
 	// one.
 	RecoveryCodes int
+	// Password is whether users sign in with a password, the PHP package's
+	// Password factor in Keyring::factors(). On. Off, nobody's password
+	// counts anywhere, even where the users table still has a hash: POST
+	// /login, the password resets and PUT and DELETE /user/password are a
+	// 404 whatever Features says, registration takes no password, and the
+	// login page's canSignInWithPassword is false. Users sign in another
+	// way: passkeys, single sign-on, a code emailed to them
+	// ([EmailCodesAsSignIn]) or a primary factor of the application's own.
+	Password bool
 	// Passkeys is whether the application has passkeys, the PHP package's
 	// WebAuthn::passkeys(), set up in [Config.WebAuthn]: signing in with
 	// one alone (GET /login/passkey/options and POST /login/passkey), and
@@ -346,14 +355,17 @@ type Factors struct {
 	// and a passkey answers nothing, and a user who has one can't sign in
 	// until it's back, since skipping it would let them in on less.
 	Passkeys bool
-	// EmailCodes turns emailed codes on, a step at sign in after the
-	// password that proves the address and is never a second factor, with
-	// [EmailCodesAsExtraStep]: users add one under
-	// /user/authenticators/email-code, ask for a code at the challenge
-	// and confirm pages, and type it there. Nil, as the PHP package has
-	// none unless it's registered, leaves them off, and a user who has one
-	// can't sign in until they're back, since skipping it would let them
-	// in on less.
+	// EmailCodes turns emailed codes on, one of two ways. With
+	// [EmailCodesAsExtraStep] they're a step at sign in after the password
+	// that proves the address and is never a second factor: users add one
+	// under /user/authenticators/email-code, ask for a code at the
+	// challenge and confirm pages, and type it there. With
+	// [EmailCodesAsSignIn] every user signs in with a code sent to their
+	// address (POST /login/email-code/send and POST /login/email-code),
+	// which stands in for the password. Nil, as the PHP package has none
+	// unless it's registered, leaves them off, and a user who added one as
+	// a step can't sign in until they're back, since skipping it would let
+	// them in on less.
 	EmailCodes *EmailCodes
 	// SingleSignOn is signing in with an identity provider from
 	// [Config.SSO], linking an account there and confirming a step-up
@@ -928,6 +940,7 @@ func configFromEnv(env *config.Env) Config {
 			TotpWindow:    1,
 			TotpAlgorithm: totp.SHA1,
 			RecoveryCodes: 8,
+			Password:      true,
 			Passkeys:      true,
 		},
 		WebAuthn: WebAuthn{
@@ -1047,6 +1060,12 @@ func connectionName(env *config.Env) string {
 // users then sign in once they've verified their address.
 func (c Config) hidesRegisteredAddresses() bool {
 	return c.Features.Registration && !c.Registration.RevealTaken
+}
+
+// emailSignsIn reports whether emailed codes sign users in
+// ([EmailCodesAsSignIn]), rather than being a step after the password.
+func (c Config) emailSignsIn() bool {
+	return c.Factors.EmailCodes != nil && c.Factors.EmailCodes.SignIn
 }
 
 // check refuses settings that can't work, so a mistake stops the

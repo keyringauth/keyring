@@ -18,7 +18,81 @@ fn proved(factor: &str) -> Verification {
         phishing_resistant: matches!(factor, "passkey" | "security-key"),
         device_bound: false,
         attested: false,
+        signs_in: false,
     }
+}
+
+/// An emailed code that signed in (`EmailCodes::as_sign_in()`): an address
+/// proved, and no factor.
+fn signed_in_by_email() -> Verification {
+    Verification {
+        categories: vec!["address"],
+        signs_in: true,
+        ..proved("email-code")
+    }
+}
+
+#[test]
+fn an_email_sign_in_alone_is_the_one_factor_aal1_asks() {
+    assert!(Requirement::aal1().is_met_by(&[signed_in_by_email()]));
+    assert!(!Requirement::aal2().is_met_by(&[signed_in_by_email()]));
+}
+
+#[test]
+fn beside_a_factor_an_email_sign_in_adds_nothing() {
+    let totp = Verification {
+        categories: vec!["possession"],
+        ..proved("totp")
+    };
+
+    assert!(!Requirement::aal2().is_met_by(&[signed_in_by_email(), totp.clone()]));
+    assert!(Requirement::aal1().is_met_by(&[signed_in_by_email(), totp]));
+}
+
+#[test]
+fn an_email_sign_in_progresses_only_where_it_would_be_the_one_factor() {
+    assert!(Requirement::aal1().would_progress(&[], &signed_in_by_email()));
+    assert!(!Requirement::aal1().would_progress(&[proved("password")], &signed_in_by_email()));
+}
+
+#[test]
+fn an_email_sign_in_never_stands_in_for_a_factor_the_user_has_besides_a_password() {
+    let totp = Verification {
+        categories: vec!["possession"],
+        ..proved("totp")
+    };
+    let password = Verification {
+        categories: vec!["knowledge"],
+        ..proved("password")
+    };
+
+    for policy in [
+        Requirement::factors(2).if_enrolled(),
+        Requirement::steps(2).if_enrolled(),
+        Requirement::aal2().if_enrolled(),
+    ] {
+        let limited = policy.limited_to(&[signed_in_by_email(), totp.clone()]);
+
+        assert!(!limited.is_met_by(&[signed_in_by_email()]), "{policy:?}");
+        assert!(
+            limited.is_met_by(&[signed_in_by_email(), totp.clone()]),
+            "{policy:?}"
+        );
+    }
+
+    // In place of a password, which the inbox could reset, it still signs in alone.
+    assert!(
+        Requirement::factors(2)
+            .if_enrolled()
+            .limited_to(&[signed_in_by_email(), password])
+            .is_met_by(&[signed_in_by_email()])
+    );
+    assert!(
+        Requirement::factors(2)
+            .if_enrolled()
+            .limited_to(&[signed_in_by_email()])
+            .is_met_by(&[signed_in_by_email()])
+    );
 }
 
 /// A passkey that verified the user: something they have and are.
@@ -34,6 +108,24 @@ fn device_bound_key() -> Verification {
         device_bound: true,
         ..passkey_verified()
     }
+}
+
+#[test]
+fn an_email_sign_in_with_a_user_verified_passkey_is_aal2_and_with_an_app_aal1() {
+    let totp = Verification {
+        categories: vec!["possession"],
+        ..proved("totp")
+    };
+
+    assert_eq!(Assurance::of(&[signed_in_by_email()]), Assurance::Aal1);
+    assert_eq!(
+        Assurance::of(&[signed_in_by_email(), totp]),
+        Assurance::Aal1
+    );
+    assert_eq!(
+        Assurance::of(&[signed_in_by_email(), passkey_verified()]),
+        Assurance::Aal2
+    );
 }
 
 #[test]

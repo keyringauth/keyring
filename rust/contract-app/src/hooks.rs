@@ -91,7 +91,7 @@ struct NewUser {
 const DEFAULT_PASSWORD: &str = "correct horse battery staple";
 
 /// `POST /_keyring-test/users`: a user with a verified address, who can
-/// sign in with a password.
+/// sign in with a password, or in passwordless mode one with no password.
 async fn create_user(request: Request) -> laravel::Result<Response> {
     let input: NewUser = request.parse()?;
 
@@ -107,9 +107,12 @@ async fn create_user(request: Request) -> laravel::Result<Response> {
             laravel::str::random(12).to_lowercase()
         ),
     };
-    let password = input
-        .password
-        .unwrap_or_else(|| DEFAULT_PASSWORD.to_owned());
+    // In passwordless mode, nobody has one.
+    let password = (!crate::passwordless()).then(|| {
+        input
+            .password
+            .unwrap_or_else(|| DEFAULT_PASSWORD.to_owned())
+    });
     let name = input.name.unwrap_or_else(|| "Contract User".to_owned());
 
     let taken = db::query!("SELECT id FROM users WHERE email = {email}")
@@ -119,8 +122,10 @@ async fn create_user(request: Request) -> laravel::Result<Response> {
         return Ok(conflict());
     }
 
-    let hash = laravel::hash::make(&password).await?;
-    let hash = hash.as_str();
+    let hash = match &password {
+        Some(password) => Some(laravel::hash::make(password).await?.into_string()),
+        None => None,
+    };
     let now = stored_now();
 
     let inserted = db::query!(

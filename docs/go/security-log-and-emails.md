@@ -111,7 +111,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes. `keyring.SecurityLogTypes` lists them. Any other type is your application's own.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes. `keyring.SecurityLogTypes` lists them, `password_removed` and `password_removal_refused` (under the `password` factor, with `reason` `last_factor` or `frozen` in `meta`, capped as a refusal) among them. Any other type is your application's own.
 
 ## "Was This You?" Alerts
 
@@ -151,7 +151,7 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 
 ### Email Types
 
-The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends one of its own, `password_outcome_unknown` ("Your password may have been changed"), when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
+The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `password_removed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends one of its own, `password_outcome_unknown` ("Your password may have been changed"), when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
 
 `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
 
@@ -254,7 +254,7 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 
 Each also has `Greeting`, the line from [Greeting the Reader by Name](#greeting-the-reader-by-name), such as "Hello Taylor,", or `""`.
 
-The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling`, `Contact`, `URL`, the [sign-in link](factors.md#signing-in-from-the-email) when emailed codes send one, else empty, and `Greeting`.
+The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling`, `Contact`, `URL`, the [sign-in link](factors.md#signing-in-from-the-email) when emailed codes send one, else empty, `Greeting`, and `SigningIn`, `true` for a code that signs in on its own ([`EmailCodesAsSignIn()`](factors.md#signing-in-with-an-emailed-code)), which anyone can ask for with the address, so it shouldn't tell the user to change their password, and `WithoutPassword`, `true` for a user with no password to change, who is told to sign out of their other sessions instead.
 
 Keyring's `VerificationCode` puts the code in its body as one run of digits beside the word "code" (`Your verification code is 48291374`), and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same. One that uses `URL` should show it as a button beside the code, and say it only signs in from the browser where the sign in started.
 

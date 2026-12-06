@@ -74,6 +74,59 @@ impl CreatesNewUsers<User> for CreateNewUser {
     }
 }
 
+/// Registration in passwordless mode, as the PHP contract app's
+/// `CreateUserWithoutPassword`: a name and an address, and no password.
+pub struct CreateUserWithoutPassword;
+
+impl CreatesNewUsers<User> for CreateUserWithoutPassword {
+    async fn validate(&self, mut input: Input) -> laravel::Result<Input> {
+        if let Some(Value::String(email)) = input.get("email") {
+            let email = email.trim().to_lowercase();
+            input.insert("email".into(), Value::String(email));
+        }
+
+        let mut errors = InvalidInput::new();
+        let name = text(&input, "name", &mut errors, 255);
+        let email = text(&input, "email", &mut errors, 255);
+
+        if let Some(email) = &email
+            && !email
+                .split_once('@')
+                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+        {
+            errors.add("email", "The email field must be a valid email address.");
+        }
+
+        if !errors.is_empty() {
+            return Err(errors.into());
+        }
+
+        let mut validated = Input::new();
+        validated.insert("name".into(), Value::from(name));
+        validated.insert("email".into(), Value::from(email));
+
+        Ok(validated)
+    }
+
+    async fn create(&self, input: Input) -> laravel::Result<User> {
+        let name = input["name"].as_str().unwrap_or_default();
+        let email = input["email"].as_str().unwrap_or_default();
+        let now = stored_now();
+
+        db::query!(
+            "INSERT INTO users (name, email, created_at, updated_at)
+            VALUES ({name}, {email}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+
+        Users
+            .find_for_login(email)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("the new user wasn't saved"))
+    }
+}
+
 pub struct ResetUserPassword;
 
 impl ResetsUserPasswords<User> for ResetUserPassword {

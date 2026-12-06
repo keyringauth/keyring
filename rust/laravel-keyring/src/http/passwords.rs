@@ -87,6 +87,11 @@ where
     let Some(user) = users.find_for_login(email).await? else {
         return Ok(());
     };
+    // A reset would set a password the application keeps them from having,
+    // and unlink every identity provider, which may be their only way in.
+    if !passwords::allows_password(&user) {
+        return Ok(());
+    }
     // A reset or change stopped early may have saved since.
     crate::passwords::unsettled::settle_user(&user).await;
     let Some(address) = passwords::address_of(&user).await? else {
@@ -202,6 +207,12 @@ where
             return Ok(None);
         };
 
+        // Refused as a bad token for a user the application keeps from
+        // having a password: the reset must never run for them.
+        if !passwords::allows_password(&user) {
+            return Ok(None);
+        }
+
         Ok(
             match passwords::reset(&*users, &user, &token, input, &password).await? {
                 Reset::Done(saved) => Some(saved),
@@ -258,6 +269,11 @@ where
     let config = config();
     let account = crate::account::Account::of(&*user, &config)?;
 
+    // Nothing to set for a user the application keeps from having one.
+    if !passwords::allows_password(&*user) {
+        return Err(laravel::abort(404));
+    }
+
     super::sessions::limit_session_changes(
         &config,
         &account.key(),
@@ -271,24 +287,14 @@ where
     let mut input: Input = request.parse()?;
     passwords::rules::normalize_input(&mut input);
     let mut errors = InvalidInput::new();
-
-    let sign_out_others = match input.get("sign_out_others") {
-        None => true,
-        Some(value) => match boolean(value) {
-            Some(value) => value,
-            None => {
-                errors.add(
-                    "sign_out_others",
-                    "The sign out others field must be true or false.",
-                );
-                true
-            }
-        },
-    };
+    let sign_out_others = sign_out_others(&input, &mut errors);
 
     // Users who only sign in with passkeys have no password to type.
     let mut wrong_current = false;
-    let current = match user.auth_password() {
+    let current = match user
+        .auth_password()
+        .filter(|_| passwords::has_password(&*user))
+    {
         Some(hash) => match input.get("current_password") {
             None | Some(Value::Null) => {
                 errors.add(
@@ -390,6 +396,86 @@ where
         "password-updated",
         if held { carry_on } else { None },
     )
+}
+
+/// `DELETE /user/password`: remove the password, once Keyring has checked
+/// it, as the PHP package's `PasswordController::destroy()`. A `404` for a
+/// user who has none.
+pub(super) async fn destroy<P>(
+    user: Authenticated<P::User>,
+    auth: Auth<P::User>,
+    users: Inject<P>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let account = crate::account::Account::of(&*user, &config)?;
+    let Some(hash) = user
+        .auth_password()
+        .filter(|_| passwords::has_password(&*user))
+    else {
+        return Err(laravel::abort(404));
+    };
+
+    super::sessions::limit_session_changes(
+        &config,
+        &account.key(),
+        &*user,
+        &session,
+        "user-password.destroy",
+        unix_now(),
+    )
+    .await?;
+
+    let input: Input = request.parse()?;
+    let mut errors = InvalidInput::new();
+    let sign_out_others = sign_out_others(&input, &mut errors);
+    let current = super::required_string(&input, "current_password", &mut errors);
+
+    let Some(current) = current.filter(|_| errors.is_empty()) else {
+        return Err(errors.into());
+    };
+
+    let checked = passwords::rules::for_verifying(&current, Some(hash.as_str()));
+
+    // As a wrong one to change it is.
+    if !laravel::hash::check(checked, hash.as_str()).await {
+        return Err(crate::changes::invalid_because(
+            RefusalReason::InvalidProof,
+            "current_password",
+            passwords::WRONG_CURRENT,
+        ));
+    }
+
+    match passwords::remove(&auth, &*users, &user, &session, &request, sign_out_others).await {
+        Ok(()) => status(&request, "password-removed", None),
+        Err(crate::changes::Refused::Frozen(freeze)) => {
+            super::authenticators::frozen(&request, "password", &freeze, &[])
+        }
+        Err(
+            crate::changes::Refused::Error(error) | crate::changes::Refused::AfterSaved(_, error),
+        ) => Err(error),
+    }
+}
+
+/// `sign_out_others`, `true` unless it says otherwise: Laravel's `boolean`
+/// rule, with its message when it isn't one.
+fn sign_out_others(input: &Input, errors: &mut InvalidInput) -> bool {
+    match input.get("sign_out_others") {
+        None => true,
+        Some(value) => boolean(value).unwrap_or_else(|| {
+            errors.add(
+                "sign_out_others",
+                "The sign out others field must be true or false.",
+            );
+            true
+        }),
+    }
 }
 
 /// A value Laravel's `boolean` rule takes, as what it means.

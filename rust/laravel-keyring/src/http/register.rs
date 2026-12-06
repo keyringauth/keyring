@@ -57,6 +57,8 @@ where
         return Ok(home(&config).into_response());
     }
 
+    ensure_ready(&config)?;
+
     super::forms::limit::<P::User>(&config, &request, None, "register.store").await?;
 
     let mut input: Input = request.parse()?;
@@ -92,7 +94,7 @@ where
     }
 
     // They just chose their password, which counts as knowing it.
-    let proved = if user.auth_password().is_some() {
+    let proved = if crate::passwords::has_password(&user) {
         vec![Proof::new(Factor::Password).proved_now()]
     } else {
         Vec::new()
@@ -111,6 +113,23 @@ where
     .await?;
 
     super::authenticated(&request, &config, Some(alerts), true)
+}
+
+/// Refuse to register anyone who would have no way in, as the PHP
+/// package's `Registration::ensureReady()` throws `EmailSignInRequired`:
+/// without the password factor, a new account signs in with an emailed
+/// code, so the codes have to sign in
+/// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)).
+fn ensure_ready(config: &KeyringConfig) -> laravel::Result<()> {
+    if config.registers(&Factor::Password) || crate::config::EmailCodes::signs_in(config) {
+        return Ok(());
+    }
+
+    Err(laravel::Error::msg(
+        "Keyring can't register users without the password factor unless they can sign in by \
+         email: set KeyringConfig::email_codes to EmailCodes::as_sign_in(), or turn \
+         features.registration off.",
+    ))
 }
 
 /// Mail a new user their verification link, counted against the address.
@@ -176,8 +195,11 @@ where
         return Ok(());
     }
 
-    // As much work as creating the account: the hash of its password.
-    laravel::hash::make(laravel::str::random(32)).await?;
+    // As much work as creating the account: the hash of its password, while
+    // there are passwords.
+    if config.registers(&Factor::Password) {
+        laravel::hash::make(laravel::str::random(32)).await?;
+    }
 
     let pending = match users.find_for_login(&email).await? {
         Some(user) if !verified(&user).await? => Some(user),
@@ -216,9 +238,7 @@ where
         return crate::verification::send_link(&user, config).await;
     }
 
-    let reset = config
-        .features
-        .reset_passwords
+    let reset = (config.features.reset_passwords && config.registers(&Factor::Password))
         .then(|| crate::emails::link(&crate::urls::path("/forgot-password")));
 
     let message =

@@ -166,7 +166,8 @@ where
 }
 
 /// The routes a held user still needs, as the PHP package's `$except`:
-/// `user-password.update`, `keyring.confirm.*`, `keyring.sso.confirm`, `logout` and
+/// `user-password.update`, `user-password.destroy` (removing the password
+/// ends the hold too), `keyring.confirm.*`, `keyring.sso.confirm`, `logout` and
 /// `verification.*`, known by the route the request matched, so only ones
 /// Keyring registered; the page they're sent to for every method, and the
 /// application's own `password_change_except`.
@@ -175,6 +176,7 @@ fn excepted(request: &Request, config: &KeyringConfig) -> bool {
 
     let keyrings = super::keyrings_route(request).is_some_and(|handler| {
         handler == "passwords::change"
+            || handler == "passwords::destroy"
             || handler == "destroy"
             || handler.starts_with("challenge::confirm_")
             || handler == "sso::reauthenticate"
