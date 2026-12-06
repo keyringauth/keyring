@@ -52,7 +52,7 @@ func TestASignInTheLocatorCantPlaceKeepsTheLastPlaceItKnew(t *testing.T) {
 	signIn(from(b, london), "taylor@example.test", password).AssertOK()
 	b.PostJSON("/logout", nil).AssertNoContent()
 
-	signIn(b.WithHeader("CF-IPCountry", "XX"), "taylor@example.test", password).AssertOK()
+	signIn(from(b, map[string]string{"CF-IPCountry": "XX"}), "taylor@example.test", password).AssertOK()
 	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location.city", "London")
 
 	// And somewhere new replaces it.
@@ -100,9 +100,9 @@ func TestALocationJSONCantHoldIsUnknown(t *testing.T) {
 
 	// Text that isn't UTF-8, which json_encode() refuses, and a latitude
 	// past what a float holds.
-	signIn(b.WithHeader("CF-IPCity", "Z\xfcrich"), "taylor@example.test", password).AssertOK()
+	signIn(from(b, map[string]string{"CF-IPCity": "Z\xfcrich"}), "taylor@example.test", password).AssertOK()
 	b.PostJSON("/logout", nil).AssertNoContent()
-	signIn(b.WithHeader("CF-IPLatitude", "1e999"), "taylor@example.test", password).AssertOK()
+	signIn(from(b, map[string]string{"CF-IPLatitude": "1e999"}), "taylor@example.test", password).AssertOK()
 
 	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
 }
@@ -132,6 +132,7 @@ func TestTheLocatorIsAskedOncePerRequest(t *testing.T) {
 
 func TestHeaderLocatorsReadTheHeadersTheyreGiven(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
 	req.Header.Set("X-Country-Code", "NZ")
 	req.Header.Set("X-Lat", " -41.29abc")
 	req.Header.Add("X-Lat", "0")
@@ -377,6 +378,37 @@ func TestAFakeLocatorInProductionIsReportedAndPlacesNothing(t *testing.T) {
 
 	b.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
 	client.AssertReported(keyring.ErrFakeLocatorInProduction)
+}
+
+func TestAHeaderLocatorOnlyTrustsHeadersThatCameThroughATrustedProxy(t *testing.T) {
+	client := newApp(t, quick(withDevices, locating))
+	createUser(t, client, "taylor@example.test")
+
+	// Straight from a client, with no trusted proxy in the way: the
+	// kernel drops its X-Forwarded-For, and the headers place nothing.
+	stranger := browser(client, "Browser 1").WithIP("203.0.113.9").WithHeader("X-Forwarded-For", "198.51.100.7")
+	for name, value := range london {
+		stranger = stranger.WithHeader(name, value)
+	}
+	signIn(stranger, "taylor@example.test", password).AssertOK()
+	stranger.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
+
+	// From the trusted proxy, they do. Later, so its device is listed
+	// first.
+	client.Travel(time.Minute)
+	proxied := from(browser(client, "Browser 2"), london)
+	signIn(proxied, "taylor@example.test", password).AssertOK()
+	proxied.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location.city", "London")
+}
+
+func TestAHeaderLocatorPlacesNothingWithoutAForwardedFor(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("CF-IPCountry", "GB")
+
+	located, err := keyring.CloudflareLocator().Locate(&web.Request{Request: req})
+	if err != nil || located != nil {
+		t.Errorf("%+v, %v", located, err)
+	}
 }
 
 func TestAFakeLocatorOnlyPlacesRequestsInLocalAndTesting(t *testing.T) {

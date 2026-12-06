@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Where a Sign In Came From](#where-a-sign-in-came-from)
     - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Greeting the Reader by Name](#greeting-the-reader-by-name)
@@ -167,9 +168,26 @@ Laravel for Rust builds an email as it queues it, where Laravel builds it in the
 
 ### Email Types
 
-The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
+The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
 
-The `SecurityNotice` has `kind`, `at` (when it happened), `when` (the same moment as text, in UTC), `timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `device`, `ip`, `name`, `remaining`, `reasons`, `url`, `contact` and `greeting`, and `subject()`, `intro()`, `action()`, `if_not_you()`, `when_shown()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
+The `SecurityNotice` has `kind`, `at` (when it happened), `when` (the same moment as text, in UTC), `timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `device`, `ip`, `name`, `remaining`, `reasons`, `url`, `contact`, `greeting` and `location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)), and `subject()`, `intro()`, `action()`, `if_not_you()`, `when_shown()`, `place()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
+
+### Where a Sign In Came From
+
+With a [locator](devices-and-sessions.md#locations) in `devices.locator`, the emails also say roughly where the request came from, after the device, as in the PHP package:
+
+```text
+When: Fri, Dec 4, 2026 9:12 AM
+Device: Firefox on Windows
+Location: near Leeds, United Kingdom
+IP address: 203.0.113.7
+```
+
+When the locator knows only the country, the line is `Location: United Kingdom`. Without a location, the line is left out: with no locator, with one that can't place the request, and with one that fails, which is reported while the email still goes.
+
+The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A kind that's turned off asks nothing.
+
+A notice's `location` is a `location::Location` with only the `city`, `region` and `country` the locator gave as text, and `None` when nothing's left: coordinates, and whatever else a locator returns, stay off the queue. Since a [header locator](devices-and-sessions.md#locations)'s parts come from the request, each is held to what a place looks like: one line, without control or formatting characters (other than the zero-width joiners some scripts need), and not blank. A `country` must be a two-letter code, which also leaves out Cloudflare's `T1` for Tor. A `city` or `region` must be at most 64 characters, with no `/`, `:` or `@` and no dot between letters or digits, so nothing in the line looks like a link or an address. A part that doesn't fit is left out, and the rest of the location kept. `place()` gives the line's wording, for an email of your own. A two-letter country code is named in English from the table the PHP package and the Go module share, which `bin/country-names` writes from ICU, so `MK` is `North Macedonia` in every port. A code it doesn't know is shown as it is.
 
 ### Times in Emails
 

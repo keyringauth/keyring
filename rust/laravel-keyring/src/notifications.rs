@@ -15,12 +15,14 @@
 //! transaction commits: the application needs a queue worker, or the `sync`
 //! queue connection.
 
+mod country_names;
 pub(crate) mod flow;
 pub(crate) mod greeting;
 
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use laravel::auth::Authenticatable;
 use laravel::event::{Dispatcher, Event};
@@ -28,10 +30,12 @@ use laravel::mail::{Mailable, Message};
 use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
 use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
+use regex::Regex;
 use sha1::{Digest, Sha1};
 
 use crate::config::KeyringConfig;
 use crate::events;
+use crate::location::Location;
 use crate::login::throttle::rate;
 use crate::security_log;
 use crate::sessions::describe_device;
@@ -113,6 +117,11 @@ pub struct SecurityNotice {
     pub url: Option<String>,
     /// `support_contact`: a URL or an address.
     pub contact: Option<String>,
+    /// Where `devices.locator` placed the request it happened in: whichever
+    /// of `city`, `region` and `country` it knew, each as text cut to one
+    /// line, and nothing else, so coordinates stay off the queue. `None`
+    /// when it placed it nowhere. [`place`](Self::place) says it in words.
+    pub location: Option<Location>,
     /// The greeting for who it's to, such as "Hello Taylor,", from
     /// [`greet_using`](crate::config::Notifications::greet_using), or `None`
     /// for none. Plain text, so escape it in HTML.
@@ -120,6 +129,30 @@ pub struct SecurityNotice {
 }
 
 impl SecurityNotice {
+    /// Where the request came from, as the email says it: "near Leeds,
+    /// United Kingdom", or "United Kingdom" when the country is all the
+    /// locator knew, or `None`. An IP address only places someone roughly,
+    /// so a town is "near". A two-letter country code is named in English,
+    /// from the table the PHP package and the Go module share.
+    pub fn place(&self) -> Option<String> {
+        let text = |field: &str| {
+            self.location
+                .as_ref()?
+                .get(field)?
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let town = text("city").or_else(|| text("region"));
+        let country = text("country").map(country_name);
+
+        match (town, country) {
+            (None, country) => country,
+            (Some(town), None) => Some(format!("near {town}")),
+            (Some(town), Some(country)) => Some(format!("near {town}, {country}")),
+        }
+    }
+
     /// The email's subject.
     pub fn subject(&self) -> String {
         match self.kind {
@@ -257,11 +290,13 @@ impl SecurityNotice {
             .to_string()
     }
 
-    /// The details the email lists: when, the device and the IP address.
+    /// The details the email lists: when, the device, where it was and the
+    /// IP address.
     fn details(&self) -> Vec<(&'static str, Cow<'_, str>)> {
         [
             ("When", Some(Cow::Owned(self.when_shown()))),
             ("Device", self.device.as_deref().map(Cow::Borrowed)),
+            ("Location", self.place().map(Cow::Owned)),
             ("IP address", self.ip.as_deref().map(Cow::Borrowed)),
         ]
         .into_iter()
@@ -439,6 +474,25 @@ impl VerificationCode {
     }
 }
 
+/// A two-letter country code's English name ("GB" is "United Kingdom"),
+/// from the table `bin/country-names` writes from ICU. A code it doesn't
+/// know, and anything that isn't a code, is as the locator gave it.
+fn country_name(country: &str) -> String {
+    let code = country.to_ascii_uppercase();
+    let found = (country.len() == 2 && country.bytes().all(|letter| letter.is_ascii_alphabetic()))
+        .then(|| {
+            country_names::ENGLISH
+                .binary_search_by_key(&code.as_str(), |&(code, _)| code)
+                .ok()
+        })
+        .flatten();
+
+    found.map_or_else(
+        || country.to_owned(),
+        |found| country_names::ENGLISH[found].1.to_owned(),
+    )
+}
+
 fn paragraph(text: &str) -> String {
     format!("<p>{}</p>", escape(text))
 }
@@ -589,13 +643,19 @@ async fn notice(
 ) -> SecurityNotice {
     let visitor = security_log::visitor().await;
     let at = laravel::now();
-    let (device, ip) = if describe_request {
+    let (device, ip, location) = if describe_request {
+        let location = match &visitor.request {
+            Some(request) => located(request, config).await,
+            None => None,
+        };
+
         (
             describe_device(visitor.user_agent.as_deref()).map(|device| clean(&device)),
             visitor.ip,
+            location,
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     SecurityNotice {
@@ -610,8 +670,64 @@ async fn notice(
         reasons: with.reasons.map(|reasons| clean(&reasons)),
         url: with.url,
         contact: config.support_contact.clone(),
+        location,
         greeting: None,
     }
+}
+
+/// Where the locator placed the request, looked up once per request as for
+/// its device, so a sign in asks no more than it did. A request that
+/// wasn't located before, such as a password change, now is, for a notice
+/// that's on. With no locator, or one that failed (and was reported), it's
+/// unknown.
+///
+/// Only the town, region and country the email names, as text, each cut
+/// to one line, and only those that aren't blank: coordinates, and
+/// whatever else a locator returns, would otherwise sit on the queue. A
+/// location with none of them is none.
+async fn located(request: &laravel::http::Request, config: &KeyringConfig) -> Option<Location> {
+    let location: Location = crate::location::of(request, config)
+        .await?
+        .into_iter()
+        .filter(|(field, _)| matches!(field.as_str(), "city" | "region" | "country"))
+        .filter_map(|(field, value)| {
+            let part = place_part(&field, value.as_str()?)?;
+
+            Some((field, serde_json::Value::String(part)))
+        })
+        .collect();
+
+    (!location.is_empty()).then_some(location)
+}
+
+/// A part of a location as the email may show it, or `None` to leave it
+/// out, as the PHP package's `placePart()`. A header locator's parts come
+/// from the request, so they're held to what a place name looks like, the
+/// same in every port: one line, without control or formatting characters
+/// (bar the zero-width joiners some scripts need), and not blank. A
+/// country is a two-letter code, so Cloudflare's "T1" for Tor, which names
+/// no place a reader would know, is left out; the risk signals, which read
+/// the locator themselves, still see it. A town or region is at most 64
+/// characters, and nothing a mail app might show as a link or an address:
+/// no `/`, `:` or `@`, and no dot between letters or digits, as in a
+/// domain.
+fn place_part(field: &str, value: &str) -> Option<String> {
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Cc}&&[^\t\n\x0B\x0C\r]]|[\p{Cf}&&[^\x{200C}\x{200D}]]")
+            .expect("a valid pattern")
+    });
+    static LINKISH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[/:@]|[\p{L}\p{N}_]\.[\p{L}\p{N}_]").expect("a valid pattern")
+    });
+
+    let value = clean(&HIDDEN.replace_all(value, ""));
+    let fits = if field == "country" {
+        value.len() == 2 && value.bytes().all(|letter| letter.is_ascii_alphabetic())
+    } else {
+        !value.is_empty() && value.chars().count() <= 64 && !LINKISH.is_match(&value)
+    };
+
+    fits.then_some(value)
 }
 
 /// Carbon's `llll` in English, which is also the PHP package's
@@ -780,7 +896,8 @@ where
 
 /// Only a change that applied ever gave the new address the account, so
 /// there's nothing to tell it otherwise. That address may be whoever took
-/// the account, so its copy leaves out the owner's device and IP address.
+/// the account, so its copy leaves out the owner's device, IP address and
+/// location.
 async fn email_change_reverted<U>(
     event: Event<events::EmailChangeReverted<U>>,
 ) -> laravel::Result<()>
@@ -1145,8 +1262,174 @@ mod tests {
             reasons: None,
             url: None,
             contact: None,
+            location: None,
             greeting: None,
         }
+    }
+
+    /// The text and the HTML of Keyring's own email for the notice.
+    fn rendered(notice: &SecurityNotice) -> String {
+        let email = laravel::mail::render(notice.message()).expect("the email");
+
+        format!(
+            "{}\n---\n{}",
+            email.text().unwrap_or_default(),
+            email.html().unwrap_or_default()
+        )
+    }
+
+    fn located(location: serde_json::Value) -> SecurityNotice {
+        SecurityNotice {
+            location: location.as_object().cloned(),
+            ..notice(NoticeKind::NewDevice)
+        }
+    }
+
+    #[test]
+    fn the_place_is_near_the_town_in_the_named_country_or_the_country_alone() {
+        let place = |location| located(location).place();
+
+        assert_eq!(
+            place(serde_json::json!({ "city": "Leeds", "region": "England", "country": "GB" }))
+                .as_deref(),
+            Some("near Leeds, United Kingdom")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "country": "GB" })).as_deref(),
+            Some("United Kingdom")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "city": "Leeds" })).as_deref(),
+            Some("near Leeds")
+        );
+        assert_eq!(place(serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn the_place_is_as_the_locator_gave_it_when_it_is_no_country_code() {
+        let place = |location| located(location).place();
+
+        assert_eq!(
+            place(serde_json::json!({ "country": "England" })).as_deref(),
+            Some("England")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "region": "Yorkshire", "country": " " })).as_deref(),
+            Some("near Yorkshire")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "country": "T1" })).as_deref(),
+            Some("T1")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "latitude": 53.8, "longitude": -1.55 })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_location_that_doesnt_look_like_a_place_is_left_out() {
+        let long = "a".repeat(600);
+        let exactly = "a".repeat(64);
+        let cases = [
+            ("city", long.as_str(), None),
+            ("city", exactly.as_str(), Some(exactly.as_str())),
+            ("city", "[Leeds](https://evil.example/l)", None),
+            ("city", "evil.example", None),
+            ("region", "me@evil", None),
+            ("city", "call:me", None),
+            ("city", "St. Albans", Some("St. Albans")),
+            ("city", "  Leeds\n\tnext ", Some("Leeds next")),
+            ("city", "Lee\u{202E}ds\u{0007}\u{200B}", Some("Leeds")),
+            (
+                "region",
+                "Ab\u{200C}c\u{200D}d",
+                Some("Ab\u{200C}c\u{200D}d"),
+            ),
+            ("city", " \u{200B} ", None),
+            ("country", "GB", Some("GB")),
+            ("country", "England", None),
+            ("country", "GBR", None),
+            ("country", "T1", None),
+        ];
+
+        for (field, value, kept) in cases {
+            assert_eq!(
+                place_part(field, value).as_deref(),
+                kept,
+                "{field}: {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_country_is_named_in_english_from_the_table_every_port_shares() {
+        assert_eq!(country_name("GB"), "United Kingdom");
+        assert_eq!(country_name("US"), "United States");
+        assert_eq!(country_name("gb"), "United Kingdom");
+        // Where older ICU says "Macedonia", "Swaziland" and "Turkey".
+        assert_eq!(country_name("MK"), "North Macedonia");
+        assert_eq!(country_name("SZ"), "Eswatini");
+        assert_eq!(country_name("TR"), "Türkiye");
+        assert_eq!(country_name("XK"), "Kosovo");
+        assert_eq!(country_name("QQ"), "QQ");
+        assert!(country_names::ENGLISH.is_sorted_by_key(|(code, _)| *code));
+    }
+
+    #[laravel::test(app = app)]
+    async fn every_notice_says_where_after_the_device_and_nothing_without_a_location(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let kinds = [
+            NoticeKind::NewDevice,
+            NoticeKind::PasswordChanged,
+            NoticeKind::AuthenticatorAdded,
+            NoticeKind::AuthenticatorRemoved,
+            NoticeKind::SecondFactorFailed,
+            NoticeKind::RecoveryCodeUsed,
+            NoticeKind::RecoveryCodesGenerated,
+            NoticeKind::SuspiciousActivity,
+            NoticeKind::CloneSuspected,
+            NoticeKind::AccountLocked,
+            NoticeKind::EmailChanged,
+            NoticeKind::EmailChangeReverted,
+        ];
+
+        for kind in kinds {
+            let with = SecurityNotice {
+                location: serde_json::json!({ "country": "GB" }).as_object().cloned(),
+                ..notice(kind)
+            };
+            let without = notice(kind);
+
+            assert!(
+                rendered(&with).contains(
+                    "Device: Firefox on Windows\n\nLocation: United Kingdom\n\nIP address: 203.0.113.9"
+                ),
+                "{kind:?}"
+            );
+            assert!(!rendered(&without).contains("Location"), "{kind:?}");
+        }
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_place_from_the_locator_is_plain_text_in_the_html(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let notice = located(serde_json::json!({
+            "city": "[Leeds](https://evil.example/l)",
+            "country": "<https://evil.example/c>",
+        }));
+        let message = rendered(&notice);
+
+        assert!(message.contains(
+            "<p>Location: near [Leeds](https://evil.example/l), &lt;https://evil.example/c&gt;</p>"
+        ));
+        assert!(!message.contains("href=\"https://evil.example"));
+
+        Ok(())
     }
 
     #[test]
@@ -1157,16 +1440,33 @@ mod tests {
         assert!(failed.intro().contains("your password is probably known"));
     }
 
-    #[test]
-    fn whatever_a_user_named_a_key_is_escaped_in_the_html() {
+    #[laravel::test(app = app)]
+    async fn whatever_a_user_named_a_key_is_escaped_in_the_html(
+        _app: Application,
+    ) -> laravel::Result<()> {
         let cloned = SecurityNotice {
             name: Some("<a href=\"https://evil.test\">key</a>".into()),
             ..notice(NoticeKind::CloneSuspected)
         };
-        let message = format!("{:?}", cloned.message());
+        let email = laravel::mail::render(cloned.message())?;
+        let html = email.html().unwrap_or_default();
 
-        assert!(!cloned.intro().is_empty());
-        assert!(!message.contains("<a href=\"https://evil.test\">"));
+        assert!(
+            html.contains(
+                "<p>&quot;&lt;a href=&quot;https://evil.test&quot;&gt;key&lt;/a&gt;&quot; answered"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("<a href=\"https://evil.test\">"), "{html}");
+        // The plain text shows it as it was named.
+        assert!(
+            email
+                .text()
+                .unwrap_or_default()
+                .starts_with("\"<a href=\"https://evil.test\">key</a>\" answered")
+        );
+
+        Ok(())
     }
 
     #[test]

@@ -31,6 +31,7 @@ return [
     'device_name' => ':browser on :platform',
     'unknown_device' => 'Unknown device',
     'near' => 'near :place',
+    'near_in' => 'near :place, :country',
     'notice_time' => 'llll',
     'invalid_name' => 'The :attribute has characters that aren\'t valid text.',
     'password_null_byte' => 'The :attribute can\'t contain a null character.',
