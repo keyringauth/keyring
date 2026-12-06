@@ -76,6 +76,7 @@ features.devices = true;
 features.email_changes = true;
 features.sso = true;
 features.impersonation = true;
+features.bearer_tokens = true;
 features.last_login_method = true;
 ```
 
@@ -90,6 +91,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `email_changes` | `change_emails_using()`, a `ChangesEmails`. |
 | `sso` | At least one provider in `sso.providers`. |
 | `impersonation` | `allow_impersonation_when()`. Until then nobody may. |
+| `bearer_tokens` | A session driver that keeps sessions on the server, not `cookie`. See [Bearer Tokens](headless.md#bearer-tokens). |
 | `last_login_method` | Nothing, but its cookie in `EncryptCookies::except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 
 A feature that's on without what it needs stops the application booting. The security log isn't a feature here: it's `security_log.enabled`, on by default. See [Security Log](#security-log).

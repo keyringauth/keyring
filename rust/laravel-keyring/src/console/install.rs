@@ -43,7 +43,7 @@ const NO_FACTORS: &str = "none";
 const SECOND_FACTORS: [&str; 3] = ["totp", "passkeys", "security-keys"];
 
 /// Features, each with its switch in `KeyringConfig::features`.
-const FEATURES: [(&str, &str); 10] = [
+const FEATURES: [(&str, &str); 11] = [
     ("registration", "registration"),
     ("reset-passwords", "reset_passwords"),
     ("email-verification", "email_verification"),
@@ -54,6 +54,7 @@ const FEATURES: [(&str, &str); 10] = [
     ("security-log", "security_log"),
     ("impersonation", "impersonation"),
     ("last-login-method", "last_login_method"),
+    ("bearer-tokens", "bearer_tokens"),
 ];
 
 /// Where users are sent to set up a second factor, as the Quick Start
@@ -81,7 +82,7 @@ pub struct Install {
     /// A sign-in method to add besides the password: totp, passkeys, security-keys or email-codes. Without one, or with none, users sign in with the password alone
     #[arg(long = "factor")]
     factors: Vec<String>,
-    /// A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log, impersonation or last-login-method
+    /// A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log, impersonation, last-login-method or bearer-tokens
     #[arg(long = "feature")]
     features: Vec<String>,
     /// Make every user set up a second factor (the default once you add an authenticator app, passkeys or security keys)

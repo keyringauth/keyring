@@ -81,6 +81,10 @@ const (
 	// RefusalUnregistered is a session with no record of Keyring's, so
 	// there would be nothing to come back to.
 	RefusalUnregistered = "unregistered"
+	// RefusalBearer is an impersonator signed in with a bearer token
+	// ([Features.BearerTokens]): going back relies on the browser's
+	// cookies, so impersonation is kept to cookie sessions.
+	RefusalBearer = "bearer"
 )
 
 // The reasons an impersonation ends, as the PHP package's
@@ -574,6 +578,9 @@ func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) e
 		if refusal, err = k.ImpersonationRefusal(r, impersonator, user); err != nil {
 			return err
 		}
+	}
+	if refusal == "" && carriesBearer(r) {
+		refusal = RefusalBearer
 	}
 	userID := strconv.FormatInt(idOf(user), 10)
 	if refusal != "" {

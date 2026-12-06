@@ -246,7 +246,8 @@
         "email-changes",
         "security-log",
         "impersonation",
-        "last-login-method"
+        "last-login-method",
+        "bearer-tokens"
     ],
     "emails": [
         "new_device",

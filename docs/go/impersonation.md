@@ -6,6 +6,7 @@
 - [Routes](#routes)
     - [Starting](#starting)
     - [Stopping](#stopping)
+    - [Bearer Tokens](#bearer-tokens)
 - [From Your Own Code](#from-your-own-code)
 - [What Happens to the Sessions](#what-happens-to-the-sessions)
     - [Going Back](#going-back)
@@ -71,7 +72,7 @@ refusal, err := keyring.From[models.User](r).ImpersonationRefusal(r, admin, user
 // "" when they may, or keyring.RefusalDisabled, RefusalNoCallback, RefusalSelf or RefusalNotAllowed
 ```
 
-Its values are the PHP package's `ImpersonationRefusal` cases: `disabled`, `no_callback`, `self` and `not_allowed`, in that order. Starting can also be refused as `impersonating` (`RefusalImpersonating`) or `unregistered` (`RefusalUnregistered`), which depend on the session rather than the two users, and an ID nobody has is logged as `not_found` (`RefusalNotFound`) and answered as `not_allowed`. Neither method asks what `Impersonation.Middleware` asks. `err` is a callback that panicked, which `AllowsImpersonation` reports and counts as a no.
+Its values are the PHP package's `ImpersonationRefusal` cases: `disabled`, `no_callback`, `self` and `not_allowed`, in that order. Starting can also be refused as `impersonating` (`RefusalImpersonating`), `bearer` (`RefusalBearer`) or `unregistered` (`RefusalUnregistered`), which depend on the session rather than the two users, and an ID nobody has is logged as `not_found` (`RefusalNotFound`) and answered as `not_allowed`. Neither method asks what `Impersonation.Middleware` asks. `err` is a callback that panicked, which `AllowsImpersonation` reports and counts as a no.
 
 An admin without a second factor can still impersonate someone if your callback lets them and `Impersonation.Middleware` doesn't ask for AAL2, since `RequireEnrollment` doesn't stand in front of Keyring's `POST /impersonate/{user}`. If you require a second factor of admins, check it in your callback.
 
@@ -117,6 +118,10 @@ A second stop, from a stale tab say, is a `409` for JSON, and a page visit goes 
   "redirect": "http://localhost:8000/dashboard"
 }
 ```
+
+### Bearer Tokens
+
+Starting over a [bearer token](headless.md#bearer-tokens) is refused as `bearer` (`RefusalBearer`), with the same `403` as every refusal, and logged as `impersonation_refused`. Going back relies on the browser's cookies, so impersonation is kept to cookie sessions for now. `k.Impersonate` from your own code refuses it too.
 
 ## From Your Own Code
 

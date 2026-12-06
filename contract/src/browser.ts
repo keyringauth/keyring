@@ -33,10 +33,38 @@ export interface Answer {
 export const CLOCK_HEADER = 'X-Keyring-Test-Clock'
 
 /**
+ * How a browser holds its session: Laravel's cookies, or a bearer token
+ * (Keyring's bearer session tokens), as a frontend on another site or a
+ * mobile app would. New browsers use KEYRING_CONTRACT_TRANSPORT's, cookies
+ * by default.
+ */
+export type Transport = 'cookie' | 'bearer'
+
+export function defaultTransport(): Transport {
+  return process.env.KEYRING_CONTRACT_TRANSPORT === 'bearer' ? 'bearer' : 'cookie'
+}
+
+/**
+ * For a test that only means something over cookies, such as one that
+ * impersonates, which bearer clients are refused: skipped in the bearer
+ * pass (contract/bin/bearer-files).
+ */
+export const cookiesOnly = defaultTransport() === 'cookie'
+
+/** The response header a bearer client's new token comes back in. */
+export const TOKEN_HEADER = 'Keyring-Session-Token'
+
+/**
  * One simulated browser, as a headless frontend uses it: fetch() with its
  * cookies, asking for JSON, and sending the XSRF-TOKEN cookie back as the
  * X-XSRF-TOKEN header, as axios and the @keyringjs/keyring package do.
  * Redirects aren't followed, so a test sees them.
+ *
+ * Over the bearer transport it asks for a session token
+ * (`Keyring-Session: bearer`), keeps each one it's given, sends it as
+ * `Authorization: Bearer`, and sends no XSRF token. It still keeps the
+ * cookies it's given, as a mobile app's cookie jar would, so a test sees
+ * any session cookie that shouldn't be there.
  */
 export class Browser {
   /** How many browsers there have been, to give each its own user agent. */
@@ -47,10 +75,14 @@ export class Browser {
   /** How far this browser's requests run ahead of now, in seconds. */
   clock = 0
 
+  /** The bearer token it holds, over the bearer transport. */
+  token: string | null = null
+
   constructor(
     readonly base: string = baseUrl(),
     // A device of its own, to tell sessions apart in a list.
     readonly userAgent: string = `KeyringContract/1.0 (Browser ${++Browser.made})`,
+    readonly transport: Transport = defaultTransport(),
   ) {}
 
   get(path: string, headers: Record<string, string> = {}): Promise<Answer> {
@@ -79,6 +111,10 @@ export class Browser {
    * would have, so it has a token to send.
    */
   async request(method: Method, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+    if (this.transport === 'bearer') {
+      return this.send(method, path, body, headers)
+    }
+
     if (method !== 'GET' && !this.cookies.has('XSRF-TOKEN') && !('X-XSRF-TOKEN' in headers)) {
       await this.get('/login')
     }
@@ -110,7 +146,7 @@ export class Browser {
    * `_token`). `Referer` is the page the visit came from.
    */
   async visit(method: Method, path: string, form?: Record<string, string>, headers: Record<string, string> = {}): Promise<Answer> {
-    if (method !== 'GET' && !this.cookies.has('XSRF-TOKEN')) {
+    if (method !== 'GET' && !this.cookies.has('XSRF-TOKEN') && this.transport === 'cookie') {
       await this.get('/login')
     }
 
@@ -144,12 +180,19 @@ export class Browser {
         'User-Agent': this.userAgent,
         ...(this.cookies.size > 0 && { Cookie: this.cookieHeader() }),
         ...(this.clock > 0 && { [CLOCK_HEADER]: String(this.clock) }),
+        ...(this.transport === 'bearer' && { 'Keyring-Session': 'bearer' }),
+        ...(this.transport === 'bearer' && this.token !== null && { Authorization: `Bearer ${this.token}` }),
         ...headers,
       },
       body,
     })
 
     const set = this.store(response.headers.getSetCookie())
+    const token = response.headers.get(TOKEN_HEADER)
+
+    if (this.transport === 'bearer' && token !== null) {
+      this.token = token
+    }
     const text = await response.text()
     let parsed: any = null
 
@@ -170,17 +213,19 @@ export class Browser {
   }
 
   /**
-   * A second browser that holds a copy of this one's cookies, as a stolen
-   * cookie would be: the same session, sent from somewhere else.
+   * A second browser that holds a copy of this one's cookies and token, as
+   * a stolen cookie or token would be: the same session, sent from
+   * somewhere else.
    */
   copy(userAgent = this.userAgent): Browser {
-    const copy = new Browser(this.base, userAgent)
+    const copy = new Browser(this.base, userAgent, this.transport)
 
     for (const [name, cookie] of this.cookies) {
       copy.cookies.set(name, { ...cookie })
     }
 
     copy.clock = this.clock
+    copy.token = this.token
 
     return copy
   }

@@ -13,6 +13,7 @@ mod accounts;
 mod app_rules;
 mod assurance;
 mod authenticators;
+mod bearer_tokens;
 mod cache_registry;
 mod challenge;
 mod codes;

@@ -52,6 +52,7 @@ return [
         // Features::emailChanges(),
         // Features::impersonation(),
         // Features::lastLoginMethod(),
+        // Features::bearerTokens(),
     ],
 
     /*

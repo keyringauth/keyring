@@ -75,6 +75,7 @@ cfg.Features.ManageAuthenticators = true
 cfg.Features.Devices = true
 cfg.Features.EmailChanges = true
 cfg.Features.Impersonation = true
+cfg.Features.BearerTokens = true
 cfg.Features.LastLoginMethod = true
 ```
 
@@ -91,6 +92,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `Impersonation` | `AllowImpersonationWhen()`. Until then nobody may. |
 | `LastLoginMethod` | Nothing, but its cookie in `EncryptCookies`'s `Except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 | `SecurityLog` | Nothing. Off, entries go to the application's log instead. |
+| `BearerTokens` | A session driver that keeps sessions on the server, not `cookie`. Adds no routes: it lets a client carry its session in a header. See [Bearer Tokens](headless.md#bearer-tokens). |
 
 Single sign-on is a factor rather than a feature: `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](#single-sign-on).
 

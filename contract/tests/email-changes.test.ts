@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { Browser, cookiesOnly } from '../src/browser'
 import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, mailTo, securityLog, type SentMail, type TotpSecret, type User } from '../src/hooks'
 
@@ -324,7 +324,8 @@ describe('changing the email address', () => {
     expect(refused.body.reason).toBe('throttled')
   })
 
-  test('someone impersonating the user can see the change, but not ask for or cancel one', async () => {
+  // Impersonation is refused over a bearer token (bearer-tokens.test.ts).
+  test.if(cookiesOnly)('someone impersonating the user can see the change, but not ask for or cancel one', async () => {
     const admin = await createUser({ name: 'Admin Ada' })
     const secret = await addTotp(admin)
     const browser = new Browser()

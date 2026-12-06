@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { Browser, cookiesOnly } from '../src/browser'
 import { codeFor, signedIn } from '../src/flows'
 import { addTotp, securityLog, type User } from '../src/hooks'
 import { type Account, signIn } from '../src/idp'
@@ -117,7 +117,8 @@ describe('signing in from routes of the app\'s own', () => {
     expect(events.filter(event => event.type.startsWith('risk_')).map(event => event.type)).toEqual(['risk_denied'])
   })
 
-  test('remember me carries on either way', async () => {
+  // Over a bearer token "remember me" sets no cookie (bearer-tokens.test.ts).
+  test.if(cookiesOnly)('remember me carries on either way', async () => {
     const at = account()
     const signingUp = new Browser()
     expect((await signUp(signingUp, at, '?remember=1')).status).toBe(200)

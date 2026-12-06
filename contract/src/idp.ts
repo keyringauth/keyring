@@ -56,6 +56,12 @@ interface Grant {
 const grants = new Map<string, Grant>()
 let keys: { signing: CryptoKey, jwk: JsonWebKey } | null = null
 
+// Each run makes a key of its own, so its ID is new too. The bearer pass of
+// contract/bin/run-* is a second run against the same app and provider URL,
+// and an app that kept the first run's keys only reads them again for a key
+// ID it hasn't seen: under the same ID, the new key's tokens are refused.
+const KEY_ID = `contract-${crypto.randomUUID()}`
+
 async function signingKey() {
   if (keys === null) {
     const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
@@ -73,7 +79,7 @@ function base64url(bytes: Uint8Array | string): string {
 
 async function sign(claims: Record<string, unknown>): Promise<string> {
   const { signing } = await signingKey()
-  const header = base64url(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: 'contract-1' }))
+  const header = base64url(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: KEY_ID }))
   const payload = base64url(JSON.stringify(claims))
   const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signing, new TextEncoder().encode(`${header}.${payload}`))
 
@@ -141,7 +147,7 @@ export function serve(): void {
       }
 
       if (request.method === 'GET' && path === '/jwks') {
-        return json({ keys: [{ ...(await signingKey()).jwk, kid: 'contract-1', alg: 'ES256', use: 'sig' }] })
+        return json({ keys: [{ ...(await signingKey()).jwk, kid: KEY_ID, alg: 'ES256', use: 'sig' }] })
       }
 
       if (request.method === 'POST' && path === '/token') {

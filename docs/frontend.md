@@ -21,6 +21,7 @@
 - [Flash Messages and Alerts](#flash-messages-and-alerts)
 - [Frontends on Another Origin](#frontends-on-another-origin)
     - [Cookies and CSRF](#cookies-and-csrf)
+    - [Bearer Tokens](#bearer-tokens)
     - [Headless Vue and React](#headless-vue-and-react)
     - [Headless Helpers](#headless-helpers)
     - [Rendering on the Server](#rendering-on-the-server)
@@ -568,9 +569,11 @@ The Laravel side, with CORS, cookies and passkeys, is in [Headless Frontends](he
 | Option | Does |
 |---|---|
 | `baseUrl` | Where Laravel is, such as `https://api.example.com`. Every path `json()` sends goes there, Keyring's routes and yours alike. It may include a path, such as `https://example.com/backend`. It must be an absolute `http` or `https` URL with no credentials, query or fragment, or `configureRequests()` throws a `TypeError`. `null` goes back to the page's origin. |
-| `credentials` | The `credentials` of each `fetch`. Defaults to `include` for a request to a `baseUrl` on another origin, or when there's no page, as when rendering on the server. Otherwise `same-origin`. |
+| `credentials` | The `credentials` of each `fetch`. Defaults to `include` for a request to a `baseUrl` on another origin, or when there's no page, as when rendering on the server. Otherwise `same-origin`, and always `same-origin` with a `bearerToken` store. |
 | `csrfCookie` | A URL that sets the `XSRF-TOKEN` cookie, such as `/sanctum/csrf-cookie`. When the cookie is missing, `json()` fetches it before any request but a `GET`, once for requests made together. If the cookie arrives but the page can't read it, the request throws a `KeyringRequestError` with a `419`, rather than posting without a token. |
 | `fetch` | A function to use instead of the global `fetch`. See [Rendering on the Server](#rendering-on-the-server). |
+| `tokenOrigins` | Origins besides the page's and the `baseUrl`'s whose answers may hand over a [bearer token](#bearer-tokens), such as `http://laravel.internal:8000` when your `fetch` sends requests there. Whatever one of them answers sets the session, a redirect there from the `baseUrl` included, so list only origins you control, and set it only where your `fetch` runs, on the server. Each must be an `http` or `https` origin, or `configureRequests()` throws a `TypeError`. |
+| `bearerToken` | An object with `get()` and `set(token)` where your app keeps a [bearer token](#bearer-tokens), instead of the session cookie. `null` goes back to cookies. |
 
 Passing an option as `undefined` puts it back to its default. An option the package doesn't have, such as `baseURL`, throws a `TypeError`.
 
@@ -589,6 +592,71 @@ await fetch('https://api.example.com/sanctum/csrf-cookie', { credentials: 'inclu
 ```
 
 A `419` means the token was missing or didn't match: usually `SESSION_DOMAIN` is wrong, or the cookie was never fetched. The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
+
+### Bearer Tokens
+
+A frontend on another site from Laravel, or a mobile app, can't keep the session cookie, so it holds its session in a bearer token instead. Turn on [bearer tokens](headless.md#bearer-tokens) on the server, and give the package somewhere to keep the token:
+
+```ts
+import { configureRequests } from '@keyringjs/keyring'
+
+let token: string | null = null
+
+configureRequests({
+  baseUrl: 'https://example-api.net',
+  bearerToken: {
+    get: () => token,
+    set: (issued) => { token = issued },
+  },
+})
+```
+
+Every request then sends `Keyring-Session: bearer`, and `Authorization: Bearer` with the token once it has one. Whenever an answer carries a new token in the `Keyring-Session-Token` header, the first one, a sign in's, or one after a step-up or a sign-out, the package hands it to `set()`, failed answers included. It sends no XSRF token, never fetches `csrfCookie`, and sends no cookies to another origin unless you set `credentials`. The token only goes to the page's origin and the `baseUrl`, never to a full URL elsewhere.
+
+`get()` and `set()` may be async, as a mobile app's secure storage is. If `set()` throws or rejects, the request rejects with its error, though the server has already answered, and the token it gave is lost.
+
+A token is only kept from an answer that came from the page's origin or the `baseUrl`'s, judged by the `Response`'s `url`, so a redirect to another origin can't plant one. A `fetch` of your own must return the `Response` it got, not a new one built from it: a `Response` with no `url` is taken as the `baseUrl`'s. One that sends requests to an internal URL, as in [Rendering on the Server](#rendering-on-the-server), gets answers from that URL's origin instead, so name it in `tokenOrigins`, or no token is ever kept. Anything a `tokenOrigins` entry answers sets the session, a redirect to it from the `baseUrl` included, so list only origins you control, and only on the server, where that `fetch` runs.
+
+On the server, the store has to be the current request's, never a module variable (see the warning below). Node's `AsyncLocalStorage` gives each render its own:
+
+```ts
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+// Run each render inside visitor.run({ token }, render), with the token
+// from that visitor's own storage, and save the token it ends with.
+export const visitor = new AsyncLocalStorage<{ token: string | null }>()
+
+configureRequests({
+  baseUrl: 'https://api.example.com',
+  fetch: (url, init) => fetch(url.replace('https://api.example.com', 'http://laravel.internal:8000'), init),
+  tokenOrigins: ['http://laravel.internal:8000'],
+  bearerToken: {
+    get: () => visitor.getStore()?.token ?? null,
+    set: (issued) => {
+      const current = visitor.getStore()
+
+      if (current) {
+        current.token = issued
+      }
+    },
+  },
+})
+```
+
+A token in memory is lost when the page reloads, and when the browser goes to an identity provider and back. To offer [single sign-on](#signing-in-with-an-identity-provider), keep it in `sessionStorage`, which lasts for the tab, after reading [Bearer Tokens](security.md#bearer-tokens) on the security page:
+
+```ts
+configureRequests({
+  baseUrl: 'https://example-api.net',
+  bearerToken: {
+    get: () => sessionStorage.getItem('keyring-token'),
+    set: (issued) => sessionStorage.setItem('keyring-token', issued),
+  },
+})
+```
+
+> [!WARNING]
+> `configureRequests()` is one setting for the whole process. When rendering on the server, a store kept in a module variable would hand one visitor's token to the next. Configure the store in the browser only, such as in a client-only plugin, or give it a `get()` and `set()` that read and write the current request's own storage. Where a browser frontend may keep the token is in [Security](security.md#bearer-tokens).
 
 ### Headless Vue and React
 
@@ -721,6 +789,8 @@ configureRequests({
   fetch: (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'Accept-Language': 'en' } }),
 })
 ```
+
+A `fetch` that sends requests to an internal URL gets answers from that URL's origin, so with a [bearer token](#bearer-tokens) store, name that origin in `tokenOrigins` too. Whatever it answers sets the session, so name only an origin you control, and only in the server's configuration. A `fetch` of your own must return the `Response` it got, whose `url` says where the answer came from.
 
 > [!WARNING]
 > `configureRequests()` sets one configuration for the whole JavaScript process. On a server that renders pages for many users at once, never pass a `fetch` that adds one user's cookies, since another user's render may use it. Forward cookies for a single request with your framework's request-scoped fetch, and call Keyring's routes with it directly. Nuxt's `useRequestFetch()` forwards the browser's cookies, but drops the `Set-Cookie` Laravel answers with, which can end a remembered session. [Rendering on the Server](headless.md#rendering-on-the-server) in Headless Frontends covers the fix.

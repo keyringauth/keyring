@@ -48,6 +48,9 @@ ed25519-dalek.workspace = true
 ml-dsa.workspace = true
 unicode-normalization.workspace = true
 regex.workspace = true
+# To read a request's cookies as Laravel for Rust does, with their names
+# and values percent-decoded, the version it reads them with.
+cookie = { version = "0.18", features = ["percent-encode"] }
 # The system's randomness as a `rand_core` generator, which RSA's key
 # generation takes, for the testing helpers' RSA keys: the version `rsa`
 # builds with.
@@ -84,8 +87,5 @@ laravel-keyring = { path = ".", features = ["testing"] }
 laravel-rust = { workspace = true, features = ["database-sqlite", "database-postgres", "database-mysql"] }
 # The tests' software passkey signs with it.
 p256 = "0.14"
-# To read the attributes of the cookies Keyring makes, as Laravel for Rust
-# builds them.
-cookie = "0.18"
 # Worker threads, for the tests whose calls race.
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
