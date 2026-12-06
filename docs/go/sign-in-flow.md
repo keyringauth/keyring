@@ -164,7 +164,7 @@ Asking is limited three ways:
 - **By account.** Several ways of typing an address may find the same account, so the account is counted too. Past `Limits.Codes`, it's sent nothing, with the usual answer.
 - **By IP address.** One IP address can ask `Limits.GuestForms` times a minute (six), whichever addresses it names. The other guest forms share this budget, such as registration and password resets. A request past it is a `429` with `reason` `throttled`, whether or not there's an account.
 
-The address and account counts each have two buckets: browsers that signed in to that account before, and everyone else.
+The address and account counts each have two buckets: browsers that signed in to that account before, and everyone else. The address's are counted under `email-code|sign-in-known|{address}` and `email-code|sign-in|{address}`, the PHP package's keys, so no address can be typed to share the known browsers'.
 
 Guesses are capped the same way. An address, and the account it finds, get at most as many guesses as their codes could take, every `Limits.CodesPer`. That's `Limits.Codes` times `MaxGuesses`, 15 by default. After that, a guess is answered as out of guesses (`too_many_codes`).
 

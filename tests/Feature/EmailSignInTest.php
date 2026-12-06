@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Illuminate\Auth\Events\Verified;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -83,6 +85,24 @@ function emailSignInOtherSession(User $user): string
     ));
 
     return $id;
+}
+
+/**
+ * Sign in by email from this browser, sign out, and return the device
+ * cookie it was given, once the codes it took are counted out.
+ */
+function emailSignInDevice(): string
+{
+    askForCode()->assertOk();
+    $device = test()->postJson(route('keyring.login.email'), ['code' => emailedSignIn(test()->user)['code']])
+        ->assertOk()
+        ->getCookie('known_device')
+        ->getValue();
+    test()->post('/logout');
+    test()->flushSession();
+    test()->travel(11)->minutes();
+
+    return $device;
 }
 
 function askForCode(string $email = 'taylor@example.com'): TestResponse
@@ -761,6 +781,38 @@ describe('signing in with an emailed code', function () {
         }
 
         Notification::assertSentToTimes($this->user, VerificationCode::class, 3);
+    });
+
+    // A known browser's codes and guesses are counted apart from everyone
+    // else's, in a key no typed address can spell.
+    it('keeps the codes of the account\'s known browsers apart from everyone else\'s, whatever address they type', function (string $typed) {
+        $device = emailSignInDevice();
+
+        foreach (range(1, 3) as $ask) {
+            askForCode($typed)->assertOk();
+        }
+
+        askForCode($typed)->assertTooManyRequests();
+
+        $this->withCredentials()->withCookie('known_device', $device)
+            ->postJson(route('keyring.login.email.send'), ['email' => 'taylor@example.com'])
+            ->assertOk();
+
+        Notification::assertSentToTimes($this->user, VerificationCode::class, $typed === 'taylor@example.com' ? 5 : 2);
+        // The ports' key, so they share counts in one cache.
+        expect(app(RateLimiter::class)->attempts('keyring-send:'.sha1('email-code|sign-in-known|taylor@example.com')))->toBe(1);
+    })->with(['an address typed to look like theirs' => 'taylor@example.com|known', 'the address itself' => 'taylor@example.com']);
+
+    it('keeps the guesses of the account\'s known browsers apart from an address typed to look like theirs', function () {
+        $known = Request::create('/login/email-code', 'POST', cookies: ['known_device' => emailSignInDevice()]);
+        $throttle = app(Throttle::class);
+
+        foreach (range(1, 15) as $guess) {
+            $throttle->guessingSignIn(EmailCode::KEY, 'taylor@example.com|known', null, 5, request());
+        }
+
+        expect($throttle->guessingSignIn(EmailCode::KEY, 'taylor@example.com|known', null, 5, request()))->toBeTrue()
+            ->and($throttle->guessingSignIn(EmailCode::KEY, 'taylor@example.com', $this->user, 5, $known))->toBeFalse();
     });
 
     it('finishes from the link\'s button, in the browser that asked', function () {

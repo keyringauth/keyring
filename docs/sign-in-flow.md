@@ -153,7 +153,7 @@ Asking again for the same address sends a new code. The guesses made so far stil
 
 Asking is limited three ways:
 
-- **By address.** An address is sent three codes every 10 minutes (`limits.codes` and `limits.codes_per`). The count uses the address as typed. Browsers that have signed in to the account before have a separate count. A fourth request gets a `429` on `email`.
+- **By address.** An address is sent three codes every 10 minutes (`limits.codes` and `limits.codes_per`). The count uses the address as typed. Browsers that have signed in to the account before have a separate count, under a key no typed address can spell. A fourth request gets a `429` on `email`.
 - **By account.** Several ways of typing an address may find the same account, so the account is counted too. Past three, it's sent nothing, with the usual answer.
 - **By IP address.** The `keyring` limiter allows six requests a minute from one IP address, whichever addresses they name. Keyring's other guest forms share it, such as registration and password resets. A request past it gets a `429` with `reason: "throttled"`, whether or not there's an account.
 
