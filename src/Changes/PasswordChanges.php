@@ -271,7 +271,10 @@ class PasswordChanges
      * forgotten, a hold lifted, the devices it trusted no longer trusted,
      * and the other sessions signed out unless $signOutOthers says not.
      * $then runs after the sign-out, as in change(). PasswordRemoved is
-     * dispatched, which logs it and emails the user.
+     * dispatched, which logs it and emails the user. A user with no
+     * password Keyring counts (none stored, or one allowPasswordsWhen()
+     * refuses) is refused as a wrong current password is, and nothing
+     * changes.
      *
      * @param  (Closure(): void)|null  $then
      *
@@ -284,7 +287,9 @@ class PasswordChanges
         $checked = (string) $user->getAuthPassword();
 
         $take = function (Authenticatable&Model $stored) use ($user, $checked): void {
-            if (! hash_equals($checked, (string) $stored->getAuthPassword())) {
+            // Changed meanwhile, or never one Keyring counts (none at all,
+            // or one allowPasswordsWhen() refuses): nothing typed was it.
+            if (! hash_equals($checked, (string) $stored->getAuthPassword()) || ! $this->keyring()->hasPassword($stored)) {
                 throw Refused::because(RefusalReason::InvalidProof, ['current_password' => __('validation.current_password')]);
             }
 

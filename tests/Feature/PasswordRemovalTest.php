@@ -194,6 +194,20 @@ describe('removing the password', function () {
         expect(Hash::check('something else', $this->user->fresh()->password))->toBeTrue();
     });
 
+    it('refuses a user with no password Keyring counts, from code, and changes nothing', function () {
+        Event::fake([PasswordRemoved::class]);
+        establishedPasskey($this->user);
+        Keyring::allowPasswordsWhen(fn () => false);
+
+        expect(fn () => app(PasswordChanges::class)->remove($this->user, currentSession: null))->toThrow(ValidationException::class);
+        expect($this->user->fresh()->password)->not->toBeNull();
+
+        $this->user->forceFill(['password' => null])->saveQuietly();
+
+        expect(fn () => app(PasswordChanges::class)->remove($this->user->fresh(), currentSession: null))->toThrow(ValidationException::class);
+        Event::assertNotDispatched(PasswordRemoved::class);
+    });
+
     it('can be removed from code, under the user\'s lock, and refuses a user who is gone', function () {
         establishedPasskey($this->user);
 
