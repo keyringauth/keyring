@@ -59,7 +59,7 @@ function emailedSignIn(User $user): array
     return $sent;
 }
 
-function otherSession(User $user): string
+function emailSignInOtherSession(User $user): string
 {
     $now = now()->getTimestamp();
 
@@ -304,7 +304,7 @@ describe('signing in with an emailed code', function () {
 
     it('signs out whoever registered the address once its owner verifies it by email', function () {
         $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
-        $other = otherSession($this->user);
+        $other = emailSignInOtherSession($this->user);
 
         askForCode();
         $this->postJson(route('keyring.login.email'), ['code' => emailedSignIn($this->user)['code']])->assertOk();

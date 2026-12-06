@@ -40,7 +40,7 @@ Accepting every default with `php artisan keyring:install`, or running it with `
 - the password as the only sign-in method, with [Keyring's password rules](protected-changes.md#password-rules),
 - five features: `registration`, `reset-passwords`, `email-verification`, `update-passwords`, and `security-log`,
 - [registration that doesn't reveal who has an account](sign-in-flow.md#without-revealing-who-has-an-account),
-- eleven [security emails](security-log-and-emails.md#security-emails): new device, password changed, sign-in method added, sign-in method removed, second factor failed, recovery code used, new recovery codes, suspicious activity, account locked, email address changed, and email change undone,
+- twelve [security emails](security-log-and-emails.md#security-emails): new device, password changed, password removed, sign-in method added, sign-in method removed, second factor failed, recovery code used, new recovery codes, suspicious activity, account locked, email address changed, and email change undone,
 - three [risk signals](risk.md): a session turning up in another browser, repeated failed second factors, and a sign-in that follows several failures,
 - rate limits, the timebox, the session registry, and on every session a two hour inactivity limit (14 days for a browser that ticked "remember me"), a 30 day limit overall and a limit of 100 sessions per account.
 
