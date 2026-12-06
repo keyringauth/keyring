@@ -259,6 +259,24 @@ class TestHooksController
     }
 
     /**
+     * Give the user a new name, which is what the app's own rules (who may
+     * sign in, who may have a password, the policy) go by.
+     */
+    public function name(Request $request): JsonResponse
+    {
+        // Both fields first, then the address, as the Rust and Go apps check them.
+        $name = $request->validate([
+            'email' => ['required', 'string'],
+            'name' => ['required', 'string', 'max:255'],
+        ])['name'];
+        $user = $this->owner($request);
+
+        $user->forceFill(['name' => $name])->save();
+
+        return new JsonResponse(['name' => $name], 201);
+    }
+
+    /**
      * A one-time token for the app's own `partner` factor, naming the user.
      */
     public function partnerToken(Request $request): JsonResponse

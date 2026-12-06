@@ -25,6 +25,11 @@
 //!
 //! [`KeyringServiceProvider`](crate::KeyringServiceProvider) puts all three
 //! in the `web` group while the feature is on.
+//!
+//! An `Authorization` header that holds no token of the app's, such as a
+//! gateway's JWT, leaves the request alone: its cookies, the CSRF check and
+//! its answer are a cookie request's, unless it also asks for a token with
+//! `Keyring-Session: bearer`.
 
 use laravel::config::session::Driver;
 use laravel::crypt::Encrypter;
@@ -52,15 +57,16 @@ const PURPOSE: &str = "bearer-tokens";
 const XSRF_COOKIE: &str = "XSRF-TOKEN";
 const RECALLER_COOKIE: &str = "remember_web";
 
-/// On a request's extensions when it came with a token or asked for one, as
-/// the PHP package's `keyring.bearer` request attribute: the session ID the
-/// token named, if it named one of the app's.
+/// On a request's extensions when it came with one of the app's tokens or
+/// asked for one, as the PHP package's `keyring.bearer` request attribute:
+/// the session ID the token named, if it named one of the app's.
 #[derive(Debug, Clone)]
 pub(crate) struct Bearer {
     named: Option<String>,
 }
 
-/// Whether the request came with a bearer token or asked for one.
+/// Whether the request came with one of the app's bearer tokens or asked
+/// for one.
 pub(crate) fn carries(request: &Request) -> bool {
     request.extension::<Bearer>().is_some()
 }
@@ -68,15 +74,17 @@ pub(crate) fn carries(request: &Request) -> bool {
 /// The outer half of bearer tokens, ahead of `EncryptCookies`: see the
 /// [module](self).
 ///
-/// On a request with `Authorization: Bearer <token>`, or
-/// `Keyring-Session: bearer`, it takes away the cookies that would put the
+/// On a request with `Authorization: Bearer <token>` and a token of the
+/// app's, or with `Keyring-Session: bearer`, it takes away the cookies that would put the
 /// request in another session: the session's, `XSRF-TOKEN`, "remember me"
 /// and Keyring's `remembered_session`, by the names the app reads them
 /// under, percent-decoded. The device cookie stays, so a client
 /// that keeps cookies keeps device trust. On the way out it takes the same
 /// cookies off the answer, queued ones too, and when the session the answer
 /// leaves has another ID than the token named, sends its token in
-/// `Keyring-Session-Token`, with `Cache-Control: no-store, private`.
+/// `Keyring-Session-Token`, with `Cache-Control: no-store, private`. A
+/// token that isn't the app's, sent without `Keyring-Session: bearer`,
+/// leaves the request to its cookies.
 ///
 /// It fails a bearer request on the `cookie` session driver: that keeps the
 /// session in the cookie a bearer client doesn't send.
@@ -88,7 +96,18 @@ impl Middleware for BearerTokens {
         let config = laravel::config();
         let keyring = config.section::<KeyringConfig>();
 
-        if !keyring.features.bearer_tokens || !wanted(&request) {
+        if !keyring.features.bearer_tokens {
+            return Ok(next.run(request).await);
+        }
+
+        // Only a token of the app's makes a bearer request on its own:
+        // another `Authorization` header, a gateway's or another package's,
+        // leaves the request to its cookies.
+        let named = match token(&request) {
+            Some(token) => session_id(request.encrypter()?, token),
+            None => None,
+        };
+        if named.is_none() && !asked(&request) {
             return Ok(next.run(request).await);
         }
 
@@ -101,7 +120,6 @@ impl Middleware for BearerTokens {
         }
 
         let encrypter = request.encrypter()?.clone();
-        let named = token(&request).and_then(|token| session_id(&encrypter, token));
         let cookies = session_cookies(&config.session.cookie, keyring);
 
         keep_cookies(request.headers_mut(), &cookies, None);
@@ -135,9 +153,9 @@ impl Middleware for BearerTokens {
 /// the cookies and before [`BlockSession`](super::BlockSession): it puts the
 /// token's session ID where `StartSession` reads the session cookie, first
 /// and with no other session cookie beside it, so the session lock is keyed
-/// on it too. A token that isn't one of the app's
-/// leaves no session ID, and the request starts a new session, as one with
-/// no cookie does.
+/// on it too. A request that asked for a token and sent one that isn't the
+/// app's has no session ID left, and starts a new session, as one with no
+/// cookie does.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BearerSession;
 
@@ -160,10 +178,13 @@ impl Middleware for BearerSession {
 
 /// The last part of bearer tokens, after `StartSession` and before
 /// `PreventRequestForgery`: a bearer request proved its session with the
-/// token, and a browser can't add the header to another site's request
-/// without asking first (CORS), so it passes the CSRF check, as the PHP
-/// package sets `X-CSRF-TOKEN` to the session's token. Requests with
-/// cookies are checked as ever.
+/// token, carries none of the cookies a forged request would ride on, and a
+/// browser can't add the header to another site's request without asking
+/// first (CORS), so it passes the CSRF check, as the PHP package does: the
+/// token check with the session's token in `X-CSRF-TOKEN`, and
+/// `origin_only()` with `Sec-Fetch-Site: same-origin`, which a client on
+/// another site or an app never sends. Requests with cookies, a foreign
+/// `Authorization` header's included, are checked as ever.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BearerCsrf;
 
@@ -172,21 +193,20 @@ impl Middleware for BearerCsrf {
         if carries(&request)
             && let Some(session) = request.extension::<Session>().cloned()
         {
-            request
-                .headers_mut()
-                .insert("x-csrf-token", HeaderValue::try_from(session.token())?);
+            let headers = request.headers_mut();
+            headers.insert("x-csrf-token", HeaderValue::try_from(session.token())?);
+            headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
         }
 
         Ok(next.run(request).await)
     }
 }
 
-/// Whether the request came with a token or asked for one.
-fn wanted(request: &Request) -> bool {
-    token(request).is_some()
-        || request
-            .header(ASK)
-            .is_some_and(|ask| ask.eq_ignore_ascii_case("bearer"))
+/// Whether the request asked for a token, with `Keyring-Session: bearer`.
+fn asked(request: &Request) -> bool {
+    request
+        .header(ASK)
+        .is_some_and(|ask| ask.eq_ignore_ascii_case("bearer"))
 }
 
 /// The token in the `Authorization` header, the only place one is read

@@ -452,7 +452,7 @@ describe('who may impersonate', function () {
     it('refuses an ID nobody has as it refuses one it may not impersonate', function () {
         adminSignsIn();
 
-        impersonate(new User(['id' => 999]), json: true)->assertForbidden()->assertExactJson(['status' => 'impersonation-refused', 'message' => Keyring::statusMessage('impersonation-refused')]);
+        impersonate(new User(['id' => (int) User::query()->max('id') + 1000]), json: true)->assertForbidden()->assertExactJson(['status' => 'impersonation-refused', 'message' => Keyring::statusMessage('impersonation-refused')]);
     });
 
     // As Keyring's other 403s: the status for JSON clients, and Laravel's
@@ -2734,9 +2734,13 @@ describe('the security log and events', function () {
             return (string) $test->admin->getKey();
         }, ImpersonationRefusal::Self],
         'an ID nobody has' => [function ($test) {
-            impersonate(new User(['id' => 999]))->assertForbidden();
+            // Past every ID there is: MySQL doesn't roll back auto-increment,
+            // so a fixed ID may belong to someone.
+            $id = (int) User::query()->max('id') + 1000;
 
-            return '999';
+            impersonate(new User(['id' => $id]))->assertForbidden();
+
+            return (string) $id;
         }, ImpersonationRefusal::NotFound],
         'a session with no record' => [function ($test) {
             Route::middleware(['web', 'auth'])->post('/become/{id}', function (Request $request, string $id) {
@@ -2769,7 +2773,7 @@ describe('the security log and events', function () {
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => false);
         adminSignsIn();
 
-        $missing = impersonate(new User(['id' => 999]), json: true)->assertForbidden()->assertJsonPath('status', 'impersonation-refused');
+        $missing = impersonate(new User(['id' => (int) User::query()->max('id') + 1000]), json: true)->assertForbidden()->assertJsonPath('status', 'impersonation-refused');
         $refused = impersonate($this->user, json: true)->assertForbidden();
 
         expect($missing->getContent())->toBe($refused->getContent())

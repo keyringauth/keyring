@@ -167,24 +167,27 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 
 Bearer tokens need a session driver that keeps sessions on the server, such as `database` or `redis`. A bearer request with the `cookie` driver fails with a `500` saying so.
 
-Every `Authorization: Bearer` header on a `web` route is then read as Keyring's token, an API gateway's JWT included. A request like that gets a new guest session, and its session cookie is ignored, so keep other bearer tokens off the web group's routes.
+Only a token your application's key decrypts and signed, under the current key or a previous one, is read as Keyring's. Any other `Authorization: Bearer` header on a `web` route, such as an API gateway's JWT, is left alone: the request keeps its cookie session, the CSRF check is a cookie request's, and its answer carries no token. A request that also sends `Keyring-Session: bearer` is asking for a token, so it gets a new guest session and its cookies are ignored.
 
 ### Asking for a Token
 
-The client's first request sends `Keyring-Session: bearer`. The answer carries the token in the `Keyring-Session-Token` header. Send it back on every request after that:
+The client sends `Keyring-Session: bearer` on every request. The first answer carries the token in the `Keyring-Session-Token` header. Send it back on every request after that, beside `Keyring-Session`:
 
 ```http
+Keyring-Session: bearer
 Authorization: Bearer <token>
 ```
 
-Keep the newest token you're given. A new one comes back whenever the session gets a new ID: on signing in, stepping up, signing out, changing the password and every other change that moves the session. A request that doesn't change it gets no header. A token that isn't one of your app's starts a fresh guest session and is answered with a new token.
+Keep sending `Keyring-Session: bearer` with the token. A token that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`, then gets a new guest session and token, where without the header the request would be a cookie request with no cookie, refused until the client starts over.
 
-Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token. The device cookie still works for a client that keeps cookies.
+Keep the newest token you're given. A new one comes back whenever the session gets a new ID: on signing in, stepping up, signing out, changing the password and every other change that moves the session. A request that doesn't change it gets no header. A token that isn't one of your app's, sent with `Keyring-Session: bearer`, starts a fresh guest session and is answered with a new token. A token of your app's whose session has ended is still read as one, whatever cookies come with it: the request is signed out, as a cookie for that session would be, and gets a guest session's token.
+
+Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token, and passes `ValidateCSRFToken`, with `OriginOnly: true` too, as it carries no cookie for another site's page to ride on. To pass it, Keyring sets the bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, so your own middleware and handlers after `StartSession` see those values. Cookie requests are checked as ever. The device cookie still works for a client that keeps cookies.
 
 > [!NOTE]
 > "Remember me" is accepted, but sets no cookie, so nothing brings a bearer session back once it ends. Impersonating someone over a bearer token is refused with the `bearer` reason. See [Impersonation](impersonation.md#bearer-tokens).
 
-A bearer request passes `ValidateCSRFToken` with the session's token, which `OriginOnly: true` doesn't read, so with it a bearer request that changes anything is refused with a `403` unless it comes with `Sec-Fetch-Site: same-origin`, which a frontend on another site or a mobile app never sends. Leave `OriginOnly` off with bearer tokens. For single sign-on, the token has to outlast the trip to the identity provider and back, which a token kept only in memory doesn't. See [What's Different Over a Token](../headless.md#whats-different-over-a-token).
+For single sign-on, the token has to outlast the trip to the identity provider and back, which a token kept only in memory doesn't. See [What's Different Over a Token](../headless.md#whats-different-over-a-token).
 
 ### CORS for Bearer Tokens
 

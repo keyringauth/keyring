@@ -161,6 +161,87 @@ describe('reading tokens', () => {
   })
 })
 
+// Authorization headers that hold no token of the app's: another package's,
+// a gateway's, or a token of the app's tampered with.
+function foreignTokens(real: string): Record<string, string> {
+  const tampered = real.slice(0, 10) + (real[10] === 'A' ? 'B' : 'A') + real.slice(11)
+
+  return {
+    'garbage': 'not-a-token',
+    'a Sanctum token': `1|${'a'.repeat(40)}`,
+    'a JWT': 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl',
+    'a tampered token': tampered,
+  }
+}
+
+describe('foreign Authorization headers', () => {
+  test('leave a cookie request to its cookies, with no token given', async () => {
+    const user = await createUser()
+    const browser = cookies()
+    await signInWithPassword(browser, user)
+    const real = bearer()
+    await real.get('/login')
+
+    for (const [name, token] of Object.entries(foreignTokens(real.token!))) {
+      const answer = await browser.get('/user/sessions', { Authorization: `Bearer ${token}` })
+
+      expect([name, answer.status]).toEqual([name, 200])
+      expect([name, answer.headers.get(TOKEN_HEADER)]).toEqual([name, null])
+    }
+
+    expect(await signedIn(browser)).toBe(true)
+  })
+
+  test('leave the CSRF check to the cookies', async () => {
+    const user = await createUser()
+    const browser = cookies()
+    await signInWithPassword(browser, user)
+    const authorization = { Authorization: `Bearer 1|${'a'.repeat(40)}` }
+
+    // With no XSRF token, refused as any cookie request is.
+    expect((await browser.send('POST', '/logout', {}, authorization)).status).toBe(419)
+    expect(await signedIn(browser)).toBe(true)
+
+    // With it, the cookie session signs out.
+    expect((await browser.post('/logout', {}, authorization)).status).toBe(204)
+    expect(await signedIn(browser)).toBe(false)
+  })
+
+  test('with Keyring-Session: bearer, start a new session of their own, never the cookie\'s', async () => {
+    const user = await createUser()
+    const browser = cookies()
+    await signInWithPassword(browser, user)
+
+    const answer = await browser.get('/user/sessions', { 'Authorization': `Bearer 1|${'a'.repeat(40)}`, 'Keyring-Session': 'bearer' })
+
+    expect(answer.status).toBe(401)
+    expect(answer.headers.get(TOKEN_HEADER)).toEqual(expect.any(String))
+    expect(answer.set[sessionCookie()]).toBeUndefined()
+    expect(await signedIn(browser)).toBe(true)
+  })
+
+  test('never stand in for a token of the app\'s whose session ended', async () => {
+    const user = await createUser()
+    const other = await createUser()
+    const client = bearer()
+    const elsewhere = cookies()
+    await signInWithPassword(client, user)
+    await signInWithPassword(elsewhere, user)
+    expect((await elsewhere.delete('/user/sessions')).status).toBe(200)
+
+    // The ended token with someone else's signed-in cookie, not asking for
+    // a token: signed out, not the cookie's session.
+    const browser = cookies()
+    await signInWithPassword(browser, other)
+    const answer = await browser.get('/user/sessions', { Authorization: `Bearer ${client.token}` })
+
+    expectSignedOut(answer)
+    expect(answer.headers.get(TOKEN_HEADER)).toEqual(expect.any(String))
+    expect(answer.set[sessionCookie()]).toBeUndefined()
+    expect(await signedIn(browser)).toBe(true)
+  })
+})
+
 describe('remember me', () => {
   test('never signs a bearer request in with "remember me" cookies sent alongside', async () => {
     const user = await createUser()

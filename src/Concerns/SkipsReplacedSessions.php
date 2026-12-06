@@ -40,7 +40,9 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * A request with a bearer token (BearerTokens) has its session from the
  * token instead of the cookie, everything else as above, and gets its new
- * token in a header rather than cookies.
+ * token in a header rather than cookies. One whose Authorization header
+ * holds no token of the app's is a cookie request, unless it asks for a
+ * token.
  *
  * With "overlapping_requests" off, it saves every session as Laravel's
  * does, and only the bearer tokens are its own.
@@ -112,12 +114,17 @@ trait SkipsReplacedSessions
             }
         }
 
-        // A bearer request proved the session with its token, and a browser
-        // can't add the header to another site's request without asking
-        // first (CORS), so it passes Laravel's CSRF check.
+        // A bearer request proved the session with its token, carries none
+        // of the cookies a forged request would ride on, and a browser can't
+        // add the header to another site's request without asking first
+        // (CORS), so it passes Laravel's CSRF check: the token check with
+        // the session's token, and the origin-only check with
+        // Sec-Fetch-Site, which a client on another site or an app never
+        // sends as same-origin.
         if (BearerTokens::carries($request)) {
             $request->attributes->set(BearerTokens::SENT, $sent);
             $request->headers->set('X-CSRF-TOKEN', $session->token());
+            $request->headers->set('Sec-Fetch-Site', 'same-origin');
         }
 
         return $session;

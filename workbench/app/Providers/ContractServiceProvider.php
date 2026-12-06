@@ -170,10 +170,14 @@ class ContractServiceProvider extends ServiceProvider
         // In passwordless mode (KEYRING_CONTRACT_PASSWORDLESS, which
         // contract/bin/run-php sets for tests/passwordless), there's no
         // password factor, emailed codes sign in (EmailCode::asSignIn()), and
-        // registering takes no password.
-        Keyring::factors(self::passwordless()
-            ? [WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]
-            : [Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]);
+        // registering takes no password. In email sign-in mode
+        // (KEYRING_CONTRACT_EMAIL_SIGN_IN, for tests/email-sign-in), emailed
+        // codes sign in beside the password.
+        Keyring::factors(match (true) {
+            self::passwordless() => [WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class],
+            self::emailSignIn() => [Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class],
+            default => [Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class],
+        });
         Keyring::createUsersUsing(self::passwordless() ? CreateUserWithoutPassword::class : CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
@@ -206,6 +210,10 @@ class ContractServiceProvider extends ServiceProvider
         // Who may sign in at all: anyone whose name doesn't start with
         // "Banished", as the Rust app has it.
         Keyring::allowSignInWhen(fn (User $user) => ! str_starts_with((string) $user->name, 'Banished'));
+        // Who may have a password: anyone whose name doesn't start with
+        // "Keyless", as the Rust and Go apps have it. The name hook renames a
+        // user, so a test can turn their password off and on again.
+        Keyring::allowPasswordsWhen(fn (User $user) => ! str_starts_with((string) $user->name, 'Keyless'));
         // A step of the app's own: anyone whose name starts with "Blocked"
         // is refused as a wrong password is.
         Keyring::pipeline(fn (Steps $steps) => $steps->after(ResolveDevice::class, RefuseBlocked::class));
@@ -255,6 +263,7 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
+            Route::post('/name', [TestHooksController::class, 'name']);
             Route::post('/partner-token', [TestHooksController::class, 'partnerToken']);
         });
 
@@ -333,6 +342,16 @@ class ContractServiceProvider extends ServiceProvider
     public static function passwordless(): bool
     {
         return getenv('KEYRING_CONTRACT_PASSWORDLESS') === '1';
+    }
+
+    /**
+     * Whether the app runs in email sign-in mode: the usual app, but with
+     * emailed codes that sign in beside the password, in place of the step
+     * after it.
+     */
+    public static function emailSignIn(): bool
+    {
+        return getenv('KEYRING_CONTRACT_EMAIL_SIGN_IN') === '1';
     }
 
     /**

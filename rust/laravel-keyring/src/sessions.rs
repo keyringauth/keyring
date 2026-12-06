@@ -2497,10 +2497,13 @@ mod tests {
 
     #[laravel::test(app = app)]
     async fn what_was_ended_before_a_failure_is_still_announced(
-        _app: Application,
+        app: Application,
     ) -> laravel::Result<()> {
         use std::sync::atomic::AtomicUsize;
 
+        // The announcement is stamped with the time it's made, compared with
+        // `now` below, so a second mustn't tick over in between.
+        app.freeze_second();
         let events = laravel::event::fake().only::<crate::events::RegisteredSessionEnded>();
         let now = crate::login::unix_now();
         for _ in 0..3 {
