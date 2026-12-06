@@ -134,7 +134,7 @@ status=0
 
 if [ ${#usual[@]} -gt 0 ]; then
     start "$tmp/usual"
-    (cd contract && bun test --timeout=30000 "${flags[@]}" "${usual[@]}") || { status=1; failed; }
+    (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${usual[@]}") || { status=1; failed; }
     stop
 fi
 
@@ -142,7 +142,7 @@ if [ ${#passwordless[@]} -gt 0 ]; then
     : >"$log"
     export KEYRING_CONTRACT_PASSWORDLESS=1 KEYRING_CONTRACT_MODE=passwordless
     start "$tmp/passwordless"
-    (cd contract && bun test --timeout=30000 "${flags[@]}" "${passwordless[@]}") || { status=1; failed; }
+    (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${passwordless[@]}") || { status=1; failed; }
     stop
 fi
 
