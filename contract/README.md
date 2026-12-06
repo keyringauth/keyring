@@ -162,7 +162,7 @@ A new user with a verified address, who can sign in with a password.
 |---|---|
 | `email` | Optional. Lowercased. A random `user-...@example.test` when left out. |
 | `password` | Optional. `correct horse battery staple` when left out. |
-| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy, pipeline step, sign-in rule and password rule pick out names starting with `Trusting`, `Wary`, `Blocked`, `Banished` and `Keyless` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
+| `name` | Optional. `Contract User` when left out. All three apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy, pipeline step, sign-in rule and password rule pick out names starting with `Trusting`, `Wary`, `Blocked`, `Banished` and `Keyless` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
 
 ```json
 { "id": 42, "email": "user-abc123@example.test", "password": "correct horse battery staple" }
@@ -256,7 +256,7 @@ Holds the user until they choose a new password, as `Keyring::requirePasswordCha
 { "held": true }
 ```
 
-`held` is `false` for a user without a password. A session that found no hold in the last minute finds this one when that minute is up, so a test places it before the user signs in.
+`held` is `false` for a user without a password, and for one the app's [password rule](#what-a-contract-app-must-be) gives none (`Keyless`). A session that found no hold in the last minute finds this one when that minute is up, so a test places it before the user signs in.
 
 ### `POST /_keyring-test/name`
 
@@ -348,7 +348,7 @@ With `Features::bearerTokens()` on, as in every contract app, a client can hold 
 - Sends no `X-XSRF-TOKEN` header, and never loads `GET /login` first for one.
 - Still keeps the cookies it's given, as a mobile app's cookie jar would, so the device cookie works, and a test sees any session cookie that shouldn't be there.
 
-`copy()` copies the token too, as a stolen one would be. `bin/bearer-files` lists the session tests that run a second time with every browser on the bearer transport, and every file in `tests/passwordless` runs a second time that way too. A test there that only means something over cookies, such as one that impersonates, which a bearer client is refused, or one that signs back in with "remember me", whose cookie a bearer client never gets, is `test.if(cookiesOnly)`. `run-go` leaves its pending tests out of that run too.
+`copy()` copies the token too, as a stolen one would be. `bin/bearer-files` lists the session tests that run a second time with every browser on the bearer transport, and every file in `tests/email-sign-in` and `tests/passwordless` runs a second time that way too, against its mode's app. A test there that only means something over cookies, such as one that impersonates, which a bearer client is refused, or one that signs back in with "remember me", whose cookie a bearer client never gets, is `test.if(cookiesOnly)`. `run-go` leaves its pending tests out of that run too.
 
 ## What's Covered
 
@@ -581,9 +581,10 @@ In [email sign-in mode](#email-sign-in-mode):
 
 - `GET /login`'s props include `canResetPassword: true`, `canSignInWithPassword: true` and `emailSignIn: { "length": 8, "sent": false, "expiresAt": null }`.
 - A user with a password signs in with an emailed code (`POST /login/email-code/send`, then `POST /login/email-code`), and with the email's [sign-in link](#an-emailed-codes-sign-in-link-sign-in-linktestts) in the browser that asked: `200` `{ "status": "authenticated", "redirect": "<base>/dashboard", "alerts": [] }` either way.
-- The password still signs in, before an email sign-in and after one, with no emailed step after it (no email with a code is sent), and a wrong one is still the `422` `invalid_credentials` on `email`. Once a password has started a sign in, `POST /login/challenge/email-code/send` is a `404`. `POST /user/authenticators/email-code` is a `404`.
-- An email sign-in alone doesn't reach `GET /contract/aal2`, as a password alone doesn't.
-- The code is never a factor. With an established authenticator app, an email sign-in is `202` with the challenge page showing `totp`, and the app's code is another `202` with it showing `password`, signed out still: the code and the app are one factor, so the default policy asks for the password too, and the password then signs in, reaching `GET /contract/aal2`. A `Wary` user with an authenticator app, whom the policy asks for one factor, signs in with the code alone, `200`, and that session doesn't reach `GET /contract/aal2`.
+- The password still signs in, before an email sign-in and after one, with no emailed step after it (`200`, and no email with a code is sent), for a user who has an established `email-code` authenticator stored, as an app with the extra step would have saved one ([email code hook](#post-_keyring-testemail-code)): while codes sign in, that row is left aside. A wrong password is still the `422` `invalid_credentials` on `email`.
+- For a user with that row and an established authenticator app, the password is `202` with the challenge page showing `totp` and no `alternatives`, and `POST /login/challenge/email-code/send` is a `404`. `POST /user/authenticators/email-code` is a `404`.
+- An email sign-in alone, as a password alone, gets `403` `enroll-first` from `GET /contract/aal2`.
+- The code is never a factor. With an established authenticator app, an email sign-in is `202` with the challenge page showing `totp`, and the app's code is another `202` with it showing `password`, signed out still: the code and the app are one factor, so the default policy asks for the password too, and the password then signs in, reaching `GET /contract/aal2`. A `Wary` user with an authenticator app, whom the policy asks for one factor, signs in with the code alone, `200`, and that session gets `423` with `page: "confirm"` from `GET /contract/aal2`.
 - An account registered with a password and not yet verified gets the same `200` from `POST /login/email-code/send` and is sent no code (only the verification link), and a code is the usual wrong-code `422`.
 
 ### The last login method beside a password (`email-sign-in/last-login-method.test.ts`)
@@ -599,7 +600,8 @@ In [email sign-in mode](#email-sign-in-mode), for a user whose name starts with 
 - `POST /login` with the stored password is the wrong-password `422` (`invalid_credentials` on `email`), signed out. The user signs in with an emailed code instead.
 - Renamed without `Keyless`, the stored password signs in again; renamed back, it's refused again.
 - `PUT /user/password`, with the current password or without, and `DELETE /user/password` are `404`, for a session the user started by email, and for one they started with the password before they were renamed, which stays signed in. Renamed back, `PUT /user/password` changes it (`200`).
-- `POST /forgot-password` answers `200` `{ "status": "reset-link-sent", "message" }` and sends nothing, and a link sent before the rename is refused with `422` on `email`. Renamed back, the old password still signs in.
+- `POST /forgot-password` for a `Keyless` user who has never been sent a link answers `200` `{ "status": "reset-link-sent", "message" }` and sends nothing.
+- A link sent before a user was renamed `Keyless` is refused with `422` on `email`. Renamed back, the old password still signs in.
 - The [password hold hook](#post-_keyring-testpassword-hold) answers `"held": false`, and `true` once they're renamed back.
 
 ### A password hold without a second factor (`password-hold-enrollment.test.ts`)
