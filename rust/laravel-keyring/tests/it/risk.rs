@@ -15,7 +15,7 @@ use laravel::notification;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel_keyring::events::{FactorFailed, RiskAssessed, SessionEnded};
-use laravel_keyring::location::HeaderLocator;
+use laravel_keyring::location::{FakeLocator, FakeLocatorInProduction, HeaderLocator};
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
 use laravel_keyring::risk::signals::{
     BreachedPassword, CredentialStuffing, ImpossibleTravel, InactiveAccount, NewCountry, NewDevice,
@@ -123,9 +123,11 @@ async fn sign_in_from<'b>(
     app: &Application,
     headers: &[(&str, &str)],
 ) -> &'b TestResponse {
+    // Through the trusted proxy a `HeaderLocator` reads them from.
     let mut request = app
         .post("/login")
-        .json(json!({ "email": EMAIL, "password": PASSWORD }));
+        .json(json!({ "email": EMAIL, "password": PASSWORD }))
+        .header("x-forwarded-for", "127.0.0.1");
     for (name, value) in headers {
         request = request.header(name, value);
     }
@@ -441,6 +443,38 @@ async fn a_device_keeps_where_the_locator_places_it(app: Application) -> laravel
 }
 
 #[laravel::test(app = locations)]
+async fn a_header_locator_only_trusts_headers_that_came_through_a_trusted_proxy(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    // Straight from a client, with no trusted proxy in the way: the kernel
+    // drops its X-Forwarded-For, and the headers place nothing.
+    let mut stranger = Browser::new(&app, "Browser 1");
+    let mut request = app
+        .post("/login")
+        .json(json!({ "email": EMAIL, "password": PASSWORD }))
+        .with_ip([203, 0, 113, 9])
+        .header("x-forwarded-for", "198.51.100.7");
+    for (name, value) in LONDON {
+        request = request.header(name, value);
+    }
+    stranger.send(request).await.assert_ok();
+    let devices = stranger.get("/user/devices").await.json();
+    assert_eq!(devices["devices"][0]["location"], Value::Null);
+
+    // From the trusted proxy, they do. Later, so its device is listed
+    // first.
+    app.travel(1.minutes());
+    let mut proxied = Browser::new(&app, "Browser 2");
+    sign_in_from(&mut proxied, &app, &LONDON).await.assert_ok();
+    let devices = proxied.get("/user/devices").await.json();
+    assert_eq!(devices["devices"][0]["location"]["city"], "London");
+
+    Ok(())
+}
+
+#[laravel::test(app = locations)]
 async fn new_country_and_impossible_travel_find_a_sign_in_an_ocean_away(
     app: Application,
 ) -> laravel::Result<()> {
@@ -492,6 +526,83 @@ async fn travel_that_could_be_made_in_time_is_nothing(app: Application) -> larav
     .assert_ok();
 
     assert!(risk_entries().await?.is_empty());
+
+    Ok(())
+}
+
+fn faked_locations() -> Application {
+    with_config(
+        vec![
+            Arc::new(NewCountry::default()),
+            Arc::new(ImpossibleTravel::default()),
+        ],
+        |keyring| {
+            keyring.devices.locator = Some(Arc::new(
+                FakeLocator::from_string(
+                    "city=Leeds,country=GB,latitude=53.8,longitude=-1.55;\
+                    city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63",
+                )
+                .unwrap(),
+            ));
+        },
+    )
+}
+
+#[laravel::test(app = faked_locations)]
+async fn a_fake_locator_places_each_located_request_in_turn(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let devices = browser.get("/user/devices").await.json();
+    assert_eq!(
+        devices["devices"][0]["description"],
+        "Unknown device near Leeds"
+    );
+
+    // Signing out isn't located, so the next sign in is in Brazil.
+    browser.post("/logout", json!({})).await.assert_no_content();
+    app.travel(2.hours());
+    browser
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_unprocessable();
+
+    let logged = risk_entries().await?;
+    assert_eq!(
+        logged[0].1["reasons"][0],
+        "Signing in from a new country (BR)."
+    );
+
+    Ok(())
+}
+
+fn faked_in_production() -> Application {
+    support::production(|keyring| {
+        keyring.devices.locator = Some(Arc::new(
+            FakeLocator::new([json!({ "country": "GB" })]).unwrap(),
+        ));
+    })
+}
+
+#[laravel::test(app = faked_in_production)]
+async fn a_fake_locator_in_production_is_reported_and_places_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    app.command("migrate --force").await.assert_successful();
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok()
+        .assert_reported::<FakeLocatorInProduction>();
+
+    let devices = browser.get("/user/devices").await.json();
+    assert_eq!(devices["devices"][0]["location"], Value::Null);
 
     Ok(())
 }

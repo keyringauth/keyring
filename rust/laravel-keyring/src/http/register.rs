@@ -227,6 +227,9 @@ where
             .already_registered_message(&crate::notifications::AlreadyRegistered {
                 login_url: crate::emails::link(&crate::urls::path("/login")),
                 reset_url: reset,
+                greeting: config
+                    .notifications
+                    .greeting(crate::notifications::Notifiable::Address(email)),
             });
 
     crate::emails::send(email, message).await

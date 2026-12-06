@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::http::{Middleware, Next, Request, Response, header};
+use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 
 use super::{config, session_ended};
@@ -101,12 +102,13 @@ impl<P> std::fmt::Debug for AuthenticateSession<P> {
 impl<P> Middleware for AuthenticateSession<P>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         // Where the security log and emails take the request's address and
         // browser from, wherever in the request they're written.
-        crate::security_log::note_request(&request).await;
+        crate::security_log::note_request(&mut request).await;
 
         let queued = QueuedCookies::default();
         request.extensions_mut().insert(queued.clone());
@@ -151,6 +153,7 @@ where
 impl<P> AuthenticateSession<P>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     async fn check(&self, request: Request, next: Next) -> laravel::Result<Response> {
@@ -216,6 +219,18 @@ where
             // Keyring. The browser is told it was signed out, as the PHP
             // package tells one whose record ended, and the record ends.
             if let Some(id) = recorded {
+                // The password may have changed under a reset or change
+                // that was stopped early: what was started with the old
+                // one since goes now ([`unsettled`](crate::passwords::unsettled)).
+                if let Some(record) = sessions::find(&id).await? {
+                    let users = laravel::container::resolve::<P>().await?;
+                    if let Err(error) =
+                        crate::passwords::unsettled::settle_for_record(&*users, &record).await
+                    {
+                        laravel::report(error);
+                    }
+                }
+
                 sessions::end(&id, EndReason::Revoked, unix_now()).await?;
                 session.forget(sessions::KEY);
                 remember::bind(&session, false);
@@ -239,6 +254,13 @@ where
         };
 
         let account = Account::of(&user, &config)?;
+
+        // A reset or change stopped early may have saved since: if so, what
+        // the old password started goes, this session's record with it,
+        // which the rest of this signs the browser out for, back to the
+        // impersonator for one impersonating the user.
+        Box::pin(settle_unsettled::<P>(&user, &account)).await;
+
         let idle = Idle::of(&config);
         let current = match session.get::<String>(sessions::KEY) {
             Some(id) => sessions::find(&id).await?,
@@ -369,6 +391,29 @@ where
         request.extensions_mut().insert(sessions::Checked(record));
 
         hand_on(&auth, &session, request, next).await
+    }
+}
+
+/// Settle the account's mark ([`unsettled`](crate::passwords::unsettled)), if
+/// it has one. A failure is reported, not answered: a cache that can't be
+/// read doesn't sign anyone out.
+async fn settle_unsettled<P>(user: &P::User, account: &Account)
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let settled = async {
+        if !crate::passwords::unsettled::marked(account).await? {
+            return Ok(None);
+        }
+        let users = laravel::container::resolve::<P>().await?;
+
+        crate::passwords::unsettled::settle(&*users, user, account).await
+    };
+
+    if let Err(error) = settled.await {
+        laravel::report(error);
     }
 }
 

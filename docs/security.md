@@ -222,6 +222,7 @@ The failures in a row and the held locks are in your database, so the cap holds;
 - With [bearer tokens](headless.md#bearer-tokens), a token is the session's ID encrypted with `APP_KEY`, so it names the same session as a cookie would, and every guarantee above holds for it: it's revoked with its session, replaced whenever the session's ID would be, and the old one then names a session that's gone. The server stores nothing new, and no token can be made from a database's session IDs without the key. It's read from the `Authorization` header alone, never the query string, the body or a cookie, and a bearer request ignores the session and "remember me" cookies, so a token and a cookie can't be mixed into one session. A bearer request needs no CSRF token: a browser can't add the header to another site's request unless your CORS allows it. Impersonation is refused over a token.
 - Devices are recognised by a random httpOnly cookie stored as a hash. A device is never a factor; it only feeds your policy and risk signals.
 - Keyring's device and "remember me" cookies are httpOnly and `SameSite=Lax`. Once the app is served over HTTPS (`APP_URL` is `https`, or `session.secure` is on), they're `Secure` and prefixed `__Host-`, or `__Secure-` when cookies are shared with subdomains or kept to a path. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
+- With `Features::lastLoginMethod()` on, another cookie names the method the browser last signed in with, such as `passkey`. It holds no user ID, address or token, and Keyring only uses a value the login page offers, but it does tell the next person on a shared browser, any script on your pages (unless `last_login_method.http_only` is on) and, with `SESSION_DOMAIN` set, your other subdomains, that someone signed in there and how, including an identity provider's key that may name an organisation. It survives signing out on purpose, and `GET /login` differs by it, so a cache in front of the app mustn't store the login page for guests. See [Privacy and Shared Browsers](last-login-method.md#privacy-and-shared-browsers).
 - Signing out everywhere also stops trusting other devices and cancels pending email changes.
 - A device is trusted only after a login that reached AAL2, never after the password alone or an emailed code. A device never takes a cookie value the browser sent, and the first sign-in from a browser, a login that reaches AAL2, and any grant of trust give the device a new value, and a repeat password-only sign-in on a known device keeps its token. So a cookie placed before sign-in can't make a browser recognised.
 - Every device stops being trusted when the password changes, an authenticator is removed, an email change is applied, or a signed-in request places a risk lock. A lock from a login attempt doesn't do this (see [Signing In](#signing-in)).
@@ -249,7 +250,7 @@ The failures in a row and the held locks are in your database, so the cap holds;
 
 ### Links and Headers
 
-- Every Keyring response is sent with `Cache-Control: no-store, private` and `X-Content-Type-Options: nosniff`, and sign out also sends `Clear-Site-Data`.
+- Every Keyring response is sent with `Cache-Control: no-store, private` and `X-Content-Type-Options: nosniff`. Signing out and the `signed-out` answers send `Clear-Site-Data: "cache", "storage"`, and starting or stopping an [impersonation](impersonation.md#how-it-works) `Clear-Site-Data: "storage"`, which leaves what the browser cached of your app's own answers. Send `no-store` on pages and API answers that differ for each account. Laravel's default `Cache-Control: no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
 - Emailed links and the callback URL Keyring sends identity providers are built from `APP_URL`, never from the request that caused them, so neither `Host` nor an `X-Forwarded-Prefix` from your proxy reaches a link.
 - Signed links are signed over the path and query only, and are checked with `keyring.signed:relative`, which is Laravel's `signed` middleware with refused links logged. A forged `Host` can't redirect them.
 - Pages opened from emailed links carry the token in their URL, so they're sent with `Referrer-Policy: no-referrer`, and nothing they load learns that URL. A failed form still finds its way back.
@@ -341,7 +342,7 @@ This section covers what Keyring stores about a person, how it's protected, how 
 | The rate limiter's cache store | Attempt counts keyed by a SHA-1 of the factor with the account, typed name or IP; hashed sent codes; answered-challenge marks; ended-impersonation marks; enrollments under way. Risk locks in `risk.store`, keyed by a SHA-1 of the user. | Hashed keys, so no names or addresses to read back. A risk lock key can be recomputed from a known ID. | A minute for counts, up to 24 hours for locks, 30 days for typed-name failures (`limits.remember_names_for`). |
 | Laravel's own tables | The reset token and address in `password_reset_tokens`, and `remember_token`. | Laravel hashes the reset token. | `auth.passwords.*.expire`. Keyring deletes a user's reset tokens when they're deleted or their address changes. |
 
-To store less of an address, see [What's Stored](security-log-and-emails.md#whats-stored). `Keyring::recordIpsUsing()` applies to devices, sessions and the log. Security emails pass the IP address and a description of the browser to the user they're about.
+To store less of an address, see [What's Stored](security-log-and-emails.md#whats-stored). `Keyring::recordIpsUsing()` applies to devices, sessions and the log. Security emails pass the IP address, a description of the browser and, with a [locator](devices-and-sessions.md#locations), the town, region and country to the user they're about. A queued notice holds them in your queue until it's sent, and in `failed_jobs` if it fails.
 
 **Who can read it.** Keyring has no admin screens, and no route returns another person's records. A signed-in user can read their own devices ([`GET /user/devices`](devices-and-sessions.md#listing-and-revoking-devices)), alerts about their account ([was this you?](security-log-and-emails.md#was-this-you-alerts)), and their activity ([`Keyring::activity($user)`](security-log-and-emails.md#showing-recent-activity)). Everything else is readable only by your code and by whoever can read your database, cache and logs. Restrict those, and treat the log as an audit log.
 
@@ -355,7 +356,7 @@ Keyring sets headers and cookies on its own responses. Everything else a browser
 |---|---|---|
 | HTTPS on every request, and HSTS | Builds links from `APP_URL` and keeps its cookies to HTTPS once `APP_URL` is `https` | Redirect HTTP, or send `Strict-Transport-Security` |
 | Trusted proxies behind a load balancer | Reads the client address and scheme from the request Laravel gives it | Decide which proxies to trust |
-| `SESSION_SECURE_COOKIE=true` | Makes its two cookies `Secure` with the `__Host-` prefix | Change Laravel's session, CSRF or "remember me" cookies |
+| `SESSION_SECURE_COOKIE=true` | Makes its cookies `Secure` with the `__Host-` prefix | Change Laravel's session, CSRF or "remember me" cookies |
 | A `Content-Security-Policy` with `frame-ancestors` | Sends `X-Frame-Options: DENY` unless yours already say who may frame | Send a policy. Your layout decides what it must allow |
 | `nosniff` on your own responses | Sends it, plus `no-store`, `DENY`, a referrer policy and an opener policy, on every Keyring response | Add headers to routes that aren't Keyring's |
 | A bot check, if your forms need one | Limits how often anything can be tried, and makes every refusal take as long as the next | Tell people from scripts |
@@ -398,6 +399,10 @@ class ClientIpFromHost
 
         if (filter_var($ip, FILTER_VALIDATE_IP) !== false) {
             $request->headers->set('X-Forwarded-For', $ip);
+        } else {
+            // A request that came some other way keeps nothing a client
+            // could have sent.
+            $request->headers->remove('X-Forwarded-For');
         }
 
         return $next($request);
@@ -420,7 +425,7 @@ Keyring's cookies don't depend on this, since they go by `APP_URL`. Trust only p
 
 ### Secure Cookies
 
-Set `SESSION_SECURE_COOKIE=true` in production. Laravel then marks its session, CSRF and "remember me" cookies `Secure` on every response. Keyring reads the same setting, with `APP_URL`, for its own two cookies, which need nothing else from you. They're named `__Host-known_device` and `__Host-remembered_session`, or `__Secure-` when `SESSION_DOMAIN` is set or `SESSION_PATH` isn't `/`. Names you set yourself (`devices.cookie`, `sessions.remember_cookie`) are used as written, so the prefix is yours to add. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
+Set `SESSION_SECURE_COOKIE=true` in production. Laravel then marks its session, CSRF and "remember me" cookies `Secure` on every response. Keyring reads the same setting, with `APP_URL`, for its own cookies, which need nothing else from you. They're named `__Host-known_device`, `__Host-remembered_session`, `__Host-known_browser` (with devices off) and `__Host-last_login_method` (with `Features::lastLoginMethod()` on), or `__Secure-` when `SESSION_DOMAIN` is set or `SESSION_PATH` isn't `/`. Names you set yourself (`devices.cookie`, `sessions.remember_cookie`, `last_login_method.cookie`) are used as written, so the prefix is yours to add. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).
 
 Laravel's session cookie is yours to name, so give it the prefix too:
 
@@ -734,7 +739,7 @@ This section explains where Keyring's choices come from. A row that departs from
 | `nosniff` and a referrer policy on every Keyring response | ASVS 3.4.4, 3.4.5 |
 | `X-Frame-Options: DENY` on every Keyring response unless the app's policy says who may frame | OWASP Clickjacking Defense Cheat Sheet; ASVS 3.4.6 asks for `frame-ancestors`, which is your policy |
 | `Secure` cookies with the `__Host-` prefix | ASVS 3.3.1, 3.3.3; OWASP Session Management Cheat Sheet |
-| Cookie names that say what the cookie is for (`known_device`, `remembered_session`, `known_browser`) | OWASP Session Management Cheat Sheet, on fingerprinting by session ID names |
+| Cookie names that say what the cookie is for (`known_device`, `remembered_session`, `known_browser`, `last_login_method`) | OWASP Session Management Cheat Sheet, on fingerprinting by session ID names |
 | No referrer from pages whose URL holds a token | OWASP Forgot Password Cheat Sheet |
 | Emailed links act only on a `POST`, with the token in its body | ASVS 3.5.3 and 14.2.1 (the link itself carries its token once); OWASP CSRF Prevention Cheat Sheet |
 | Passwords, codes, credentials and tokens are read from the body, never a `POST`'s query string | ASVS 14.2.1, 15.3.7 |
@@ -822,7 +827,7 @@ Each of these is a choice. The reason is given once, here, and the [requirement 
   - When Keyring replaced the ID first, a signed-in request sent with the old ID isn't saved even if it changes the ID itself, so your own sign-out sent with the ID from before a step-up leaves the browser on the step-up's session.
   - For the five minutes Keyring remembers the old ID, nothing the old session held comes back. After that, a copy of a `cookie` driver session is carried on as Laravel would, until the registry signs it out.
 
-- **Location signals need trustworthy data.** `HeaderLocator` trusts request headers, so use it only behind a proxy that sets them and can't be bypassed.
+- **Location signals need trustworthy data.** `HeaderLocator` trusts request headers, so it only reads them from a request that came through a trusted proxy. Use it only behind a proxy that sets them itself and can't be bypassed: on Cloudflare, with the "Add visitor location headers" managed transform on, and an origin that only accepts Cloudflare's traffic.
 - **A provider set to `round_trip` counts as fresh when the user comes back.** By default an identity provider sign-in doesn't count toward `keyring.fresh` on an old session. A provider with [`freshness`](sso.md#freshness) set to `reauthenticate` (any OpenID Connect provider, and Microsoft) counts the sign-in from its `auth_time`, and one without `auth_time` never counts. A confirm asks for `max_age=0` (and `prompt=login` where taken), and needs an `auth_time` from after the user was sent there. Google and GitHub are `never`, so neither their sign-ins nor their confirms count, and a user whose only way in is such a link must [reset their password](sso.md#users-whose-only-way-in-is-never-fresh) before making protected changes. A `round_trip` provider counts both sign-ins and confirms from when the user comes back, so someone at a browser still signed in there gets a fresh verification without typing anything. A link from another site can start that confirm too, so a session can turn fresh without the user doing anything. See [Step-Up](sso.md#step-up).
 - **No single logout.** Signing out of Keyring doesn't sign the user out of their provider, and the provider ending its session doesn't end Keyring's. Keyring reads nothing from the provider after sign-in.
 - **Session guards only.** Pending logins and step-up live in the session, so stateless API clients and mobile apps can't use the sign-in flow directly.

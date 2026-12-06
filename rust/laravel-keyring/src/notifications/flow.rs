@@ -39,6 +39,12 @@ pub struct ResetLink {
     pub address: String,
     /// How long the link stays good, in whole minutes: `passwords.expire`.
     pub minutes: u64,
+    /// The greeting for the user, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`.
+    /// Keyring's own email leaves it out, keeping Laravel's wording, so it's
+    /// for an email of the application's own. Plain text, so escape it in
+    /// HTML.
+    pub greeting: Option<String>,
     pub(crate) user: Arc<dyn Any + Send + Sync>,
 }
 
@@ -63,6 +69,7 @@ impl std::fmt::Debug for ResetLink {
             .field("token", &"[redacted]")
             .field("address", &self.address)
             .field("minutes", &self.minutes)
+            .field("greeting", &self.greeting)
             .finish_non_exhaustive()
     }
 }
@@ -78,6 +85,12 @@ pub struct VerificationLink {
     /// How long the link stays good, in whole minutes:
     /// `verification_expire`.
     pub minutes: u64,
+    /// The greeting for the user, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`.
+    /// Keyring's own email leaves it out, keeping Laravel's wording, so it's
+    /// for an email of the application's own. Plain text, so escape it in
+    /// HTML.
+    pub greeting: Option<String>,
     pub(crate) user: Arc<dyn Any + Send + Sync>,
 }
 
@@ -101,6 +114,7 @@ impl std::fmt::Debug for VerificationLink {
             .field("url", &"[redacted]")
             .field("address", &self.address)
             .field("minutes", &self.minutes)
+            .field("greeting", &self.greeting)
             .finish_non_exhaustive()
     }
 }
@@ -114,12 +128,20 @@ pub struct AlreadyRegistered {
     pub login_url: String,
     /// The forgotten password page, while password resets are on.
     pub reset_url: Option<String>,
+    /// The greeting for the address, such as "Hello there,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), which is
+    /// given the bare address, or `None`. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 impl AlreadyRegistered {
     /// Keyring's own email, with the PHP package's wording.
     pub fn message(&self) -> Message {
-        crate::emails::already_registered(&self.login_url, self.reset_url.as_deref())
+        crate::emails::already_registered(
+            self.greeting.as_deref(),
+            &self.login_url,
+            self.reset_url.as_deref(),
+        )
     }
 }
 
@@ -131,6 +153,10 @@ pub struct ConfirmEmailChange {
     pub url: String,
     /// When the change, and the link, run out.
     pub expires_at: Timestamp,
+    /// The greeting for the address, such as "Hello there,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), which is
+    /// given the bare address, or `None`. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 impl ConfirmEmailChange {
@@ -141,7 +167,7 @@ impl ConfirmEmailChange {
         // left says "23 hours", as Carbon's would.
         let left = self.expires_at.as_millisecond() - laravel::now().timestamp().as_millisecond();
 
-        crate::emails::confirm_email_change(&self.url, left / 1_000)
+        crate::emails::confirm_email_change(self.greeting.as_deref(), &self.url, left / 1_000)
     }
 }
 
@@ -151,6 +177,7 @@ impl std::fmt::Debug for ConfirmEmailChange {
             .debug_struct("ConfirmEmailChange")
             .field("url", &"[redacted]")
             .field("expires_at", &self.expires_at)
+            .field("greeting", &self.greeting)
             .finish()
     }
 }
@@ -169,12 +196,17 @@ pub struct EmailChangeNotice {
     pub confirm_url: Option<String>,
     /// `support_contact`: a URL or an address.
     pub contact: Option<String>,
+    /// The greeting for the address, such as "Hello there,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), which is
+    /// given the bare address, or `None`. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 impl EmailChangeNotice {
     /// Keyring's own email, with the PHP package's wording.
     pub fn message(&self) -> Message {
         crate::emails::email_change_notice(
+            self.greeting.as_deref(),
             &self.email,
             &self.revert_url,
             self.confirm_url.as_deref(),
@@ -194,6 +226,7 @@ impl std::fmt::Debug for EmailChangeNotice {
                 &self.confirm_url.as_ref().map(|_| "[redacted]"),
             )
             .field("contact", &self.contact)
+            .field("greeting", &self.greeting)
             .finish()
     }
 }
@@ -202,12 +235,17 @@ impl std::fmt::Debug for EmailChangeNotice {
 /// in place of a link to confirm it, Keyring's `EmailAddressInUse`: nothing
 /// tells whoever asked that it's taken.
 #[derive(Debug, Clone, Default)]
-pub struct EmailAddressInUse {}
+pub struct EmailAddressInUse {
+    /// The greeting for the address, such as "Hello there,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), which is
+    /// given the bare address, or `None`. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
+}
 
 impl EmailAddressInUse {
     /// Keyring's own email, with the PHP package's wording.
     pub fn message(&self) -> Message {
-        crate::emails::email_address_in_use()
+        crate::emails::email_address_in_use(self.greeting.as_deref())
     }
 }
 

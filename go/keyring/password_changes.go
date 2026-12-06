@@ -218,7 +218,11 @@ func statusAnswerTo(r *web.Request, status, redirect string) *web.Response {
 // still has what follows the save done, before its failure is returned.
 // What was saved is read under the hold, as the last thing done there, and
 // the action runs with a deadline before the owner's lock lapses
-// (underOwnerLock).
+// (underOwnerLock). One stopped there, or by the client going away, may
+// still save after Keyring has looked (stoppedEarly): the change fails,
+// and the reset links, an email change, the devices' trust and the other
+// sessions go as they would after a change. What follows the action runs
+// on a context the client going away doesn't cancel (detached).
 func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, current, chosen *string, signOutOthers bool) error {
 	owner := accountOf(k.config, user)
 	checked := passwordOf(user)
@@ -251,6 +255,8 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 	// a password stored since be its write, rather than one a reset or
 	// another change saved meanwhile.
 	acted, wrote := false, false
+	// Whether the action was stopped early (stoppedEarly).
+	stopped := false
 	// Whether the write rolls back with the user's row lock when it fails:
 	// on PostgreSQL and MySQL, not SQLite.
 	transactional := false
@@ -261,7 +267,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 	written := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		taken := time.Now()
 
-		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+		err := holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			changingPassword(ctx)
 			var err error
 			if stored, err = k.findUser(ctx, owner.id); err != nil {
@@ -287,25 +293,39 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			if passwordOf(stored) != checked {
 				return refusedBecause(ReasonInvalidProof, "current_password", wrongCurrentMessage)
 			}
-			table, err := userTable(ctx, owner)
-			if err != nil {
-				return err
-			}
-			transactional = table != ""
+			transactional = holdsUserRow(ctx)
 
 			// The action may change the password, a protected attribute,
 			// and nothing else that is (Keyring.GuardChanges).
 			acted = true
 			acting, cancel := underOwnerLock(ctx, taken)
 			failed := k.updater.Update(changingProtected(acting, passwordAttribute), stored, input)
+			stopped = stoppedEarly(acting, failed)
 			cancel()
 			wrote = failed == nil
+			ctx, cancelSettle := detached(ctx)
+			defer cancelSettle()
+			// Stopped early, it may still save: the next time Keyring loads
+			// the user, it looks again (settleUnsettled).
+			if stopped {
+				if err := k.markUnsettled(ctx, owner, checked, viaChange, ""); err != nil {
+					laravel.Report(ctx, err)
+				}
+			}
 
 			// Read back last of all, under the hold, so what follows a save
 			// doesn't rest on a read once it's gone. One that fails doesn't
 			// fail the write with it: the password is taken as saved once
 			// the action returned (unreadable).
 			latest, unreadable = k.findUser(ctx, owner.id)
+
+			// One that went through settles a reset or change stopped
+			// before it (settledBy).
+			if wrote && unreadable == nil && latest != nil && passwordOf(latest) != checked {
+				if err := k.settledBy(ctx, owner, passwordOf(latest), viaChange); err != nil {
+					laravel.Report(ctx, err)
+				}
+			}
 
 			// Under the same hold as the password, so the two go together:
 			// a first password set from a session isn't established until
@@ -324,6 +344,20 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 
 			return failed
 		})
+
+		// A first password a change stopped early may still set is dated
+		// as one that was, still under the lock on the user but after the
+		// transaction its failure rolls back.
+		if stopped && checked == "" {
+			ctx, cancel := detached(ctx)
+			defer cancel()
+			now := storedNow(ctx)
+			if err := datePassword(ctx, owner, &now); err != nil {
+				laravel.Report(ctx, err)
+			}
+		}
+
+		return err
 	})
 
 	// Whether the password changed: the action's write stands (it didn't
@@ -348,12 +382,35 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 		laravel.Report(r, unreadable)
 	}
 	if written != nil {
+		// Said once what follows has run.
+		if stopped {
+			defer func() {
+				ctx, cancel := detached(r)
+				defer cancel()
+				if also := event.Dispatch(ctx, PasswordOutcomeUnknown[U]{User: stored, Via: string(viaChange)}); also != nil {
+					laravel.Report(ctx, also)
+				}
+			}()
+		}
+
 		// An action that saved and then failed, as something run after its
 		// write can: whoever knew the old password doesn't keep what they
 		// did with it, and this session carries on under the new one.
-		if changed {
+		switch {
+		case changed:
 			if also := k.changedOver(r, saved, checked, signOutOthers); also != nil {
 				laravel.Report(r, also)
+			}
+		case stopped:
+			// One stopped early may still save after this looked: what
+			// whoever knew the old password started with it ends now. The
+			// hold, the sign-in limits and this session's sign-in stay as
+			// they are: only a password known to have changed moves them
+			// on.
+			ctx, cancel := detached(r)
+			defer cancel()
+			if also := k.takeFromOldPassword(ctx, recordOf(r), stored, signOutOthers, reasonPasswordChanged); also != nil {
+				laravel.Report(ctx, also)
 			}
 		}
 
@@ -409,23 +466,37 @@ var changingPassword = func(context.Context) {}
 // password may have asked for it.
 func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOutOthers bool) error {
 	owner := accountOf(k.config, saved)
+	ctx, cancel := detached(r)
+	defer cancel()
 	var failures firstFailure
 
-	failures.note(r, cancelEmailChanges(r, k.config, owner))
-	failures.note(r, k.forgetResetLinks(r, saved))
-	failures.note(r, liftHold(r, owner, before))
-	failures.note(r, k.distrustDevices(r, owner, nil))
-	failures.note(r, k.ClearAccount(r, saved))
+	failures.note(ctx, k.takeFromOldPassword(ctx, recordOf(r), saved, signOutOthers, reasonPasswordChanged))
+	failures.note(ctx, liftHold(ctx, owner, before))
+	failures.note(ctx, k.ClearAccount(ctx, saved))
+	failures.note(ctx, k.carryOnAs(r, saved))
+
+	return failures.err
+}
+
+// takeFromOldPassword ends what whoever knew the old password started with
+// it: an email change waiting for confirmation, the reset links it could
+// have asked for, the devices it trusted, and the other sessions it signed
+// in, all but current, each tried whatever happened to the one before.
+func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, user *U, signOutOthers bool, reason endReason) error {
+	owner := accountOf(k.config, user)
+	var failures firstFailure
+
+	failures.note(ctx, cancelEmailChanges(ctx, k.config, owner))
+	failures.note(ctx, k.forgetResetLinks(ctx, user))
+	failures.note(ctx, k.distrustDevices(ctx, owner, nil))
 
 	if signOutOthers {
-		_, err := k.signOutEverywhere(r, saved, recordOf(r), reasonPasswordChanged)
-		failures.note(r, err)
+		_, err := k.signOutEverywhere(ctx, user, current, reason)
+		failures.note(ctx, err)
 	} else {
-		_, err := revokeOthers(r, owner, recordOf(r), reasonPasswordChanged, unixNow(r))
-		failures.note(r, err)
+		_, err := revokeOthers(ctx, owner, current, reason, unixNow(ctx))
+		failures.note(ctx, err)
 	}
-
-	failures.note(r, k.carryOnAs(r, saved))
 
 	return failures.err
 }

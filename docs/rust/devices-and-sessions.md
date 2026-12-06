@@ -72,10 +72,38 @@ use laravel_keyring::location::HeaderLocator;
 config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Arc::new(HeaderLocator::cloudflare()));
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies) (`trust_proxies`), as the PHP package's does. The kernel removes `X-Forwarded-For` from a request whose peer isn't a trusted proxy, so a request that still has one came through one, which Cloudflare always says. A request without it is placed nowhere, since anyone can send those headers: set your trusted proxies before you set the locator. `client_ip_using` doesn't count: the locator goes by the trusted proxies alone.
+
 > [!WARNING]
-> Anyone can send these headers. Only use `HeaderLocator` when every request reaches your application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on.
+> Even so, only use it when your origin accepts traffic from the proxy alone (for Cloudflare, from Cloudflare's addresses alone), so nobody can reach your app without passing through it. On Cloudflare, `CF-IPCountry` is always set, but the city and region only with the "Add visitor location headers" managed transform on. Without it, a `CF-IPCity` the client sent may reach your app, so turn the transform on, or map only `country`.
 
 A locator of your own implements `LocatesIps`, whose `locate()` gives a request's `country`, `region`, `city`, `latitude` and `longitude` as far as it knows them. It's asked once per request, so it may call an API. An error is reported, and the location is unknown for that request. A sign in keeps where the request was on its device, which `GET /user/devices` lists and `description` names ("near London"). The PHP package's `Location::of()` isn't public: a [risk signal](risk.md#writing-a-signal) reads the location with `Assessment::location()`.
+
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your application knows where requests come from in production but not on your own machine. `location::FakeLocator` places every request wherever you say, as the PHP package's `Keyring\Testing\FakeLocator`. Put it in `devices.locator`, and only in the local environment:
+
+```rust
+use std::sync::Arc;
+use laravel_keyring::location::FakeLocator;
+
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"
+if config.app.env.is_local() {
+    if let Ok(locations) = std::env::var("KEYRING_FAKE_LOCATIONS") {
+        let locator = FakeLocator::from_string(&locations).expect("KEYRING_FAKE_LOCATIONS");
+        config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Arc::new(locator.randomly()));
+    }
+}
+```
+
+The value is read as the application boots, so a mistake in it, such as `county=GB`, stops it with an `InvalidFakeLocation` that says what's wrong.
+
+`from_string` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, is refused. With one location, every request is there. With several, it takes them in turn, one for each request Keyring locates, or `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`.
+
+> [!WARNING]
+> Never use `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it only places requests in the `local` and `testing` environments, whatever the case of `APP_ENV`. Anywhere else, `production`, `staging` or an `APP_ENV` such as `prod`, it locates nothing and fails with `FakeLocatorInProduction`, which is reported, so every location is unknown.
+
+For tests, see [Locations](testing.md#locations) in Testing.
 
 ### Device Names
 
@@ -220,6 +248,7 @@ The provider schedules it every day at `prune_at`, `03:00` UTC, through Laravel 
 The cookies are the PHP package's, with the same names and prefixes: the device cookie (`known_device`), the "remember me" cookie (`remembered_session`), and, with devices off, the known-browser cookie (`known_browser`). Over HTTPS they're `Secure` and named `__Host-...`, or `__Secure-...` when the session cookie is shared with subdomains or kept to a path, as the [PHP docs](../devices-and-sessions.md#keyrings-cookies) describe. They're encrypted as Laravel encrypts cookies, `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain. `devices.cookie` and `sessions.remember_cookie` set names of your own.
 
 A [bearer token](headless.md#bearer-tokens) request gets none of these but the device cookie: its session, `XSRF-TOKEN` and "remember me" cookies are ignored on the way in and never set on the way out.
+With `features.last_login_method` on, a finished sign in also gives the browser the [last login method](last-login-method.md) cookie, `last_login_method`, with the same prefixes. Unlike the others, it isn't encrypted, and JavaScript can read it unless `last_login_method.http_only` is on, so list it in `EncryptCookies::except` (`last_login_method::unencrypted_cookies()`).
 
 A browser that still holds the device cookie under its plain name from before the app moved to HTTPS is found by it, and given its token back under the new name, as in the PHP package.
 

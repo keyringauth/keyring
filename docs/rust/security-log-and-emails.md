@@ -15,7 +15,10 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Where a Sign In Came From](#where-a-sign-in-came-from)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
+    - [Greeting the Reader by Name](#greeting-the-reader-by-name)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
     - [Slack, SMS and Other Channels](#slack-sms-and-other-channels)
@@ -120,7 +123,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes.
 
 ## "Was This You?" Alerts
 
@@ -165,9 +168,39 @@ Laravel for Rust builds an email as it queues it, where Laravel builds it in the
 
 ### Email Types
 
-The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
+The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
 
-The `SecurityNotice` has `kind`, `when` (the time as text, in UTC), `at`, `device`, `ip`, `name`, `remaining`, `reasons`, `url` and `contact`, and `subject()`, `intro()`, `action()`, `if_not_you()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
+The `SecurityNotice` has `kind`, `at` (when it happened), `when` (the same moment as text, in UTC), `timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `device`, `ip`, `name`, `remaining`, `reasons`, `url`, `contact`, `greeting` and `location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)), and `subject()`, `intro()`, `action()`, `if_not_you()`, `when_shown()`, `place()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
+
+### Where a Sign In Came From
+
+With a [locator](devices-and-sessions.md#locations) in `devices.locator`, the emails also say roughly where the request came from, after the device, as in the PHP package:
+
+```text
+When: Fri, Dec 4, 2026 9:12 AM
+Device: Firefox on Windows
+Location: near Leeds, United Kingdom
+IP address: 203.0.113.7
+```
+
+When the locator knows only the country, the line is `Location: United Kingdom`. Without a location, the line is left out: with no locator, with one that can't place the request, and with one that fails, which is reported while the email still goes.
+
+The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A kind that's turned off asks nothing.
+
+A notice's `location` is a `location::Location` with only the `city`, `region` and `country` the locator gave as text, and `None` when nothing's left: coordinates, and whatever else a locator returns, stay off the queue. Since a [header locator](devices-and-sessions.md#locations)'s parts come from the request, each is held to what a place looks like: one line, without control or formatting characters (other than the zero-width joiners some scripts need), and not blank. A `country` must be a two-letter code, which also leaves out Cloudflare's `T1` for Tor. A `city` or `region` must be at most 64 characters, with no `/`, `:` or `@` and no dot between letters or digits, so nothing in the line looks like a link or an address. A part that doesn't fit is left out, and the rest of the location kept. `place()` gives the line's wording, for an email of your own. A two-letter country code is named in English from the table the PHP package and the Go module share, which `bin/country-names` writes from ICU, so `MK` is `North Macedonia` in every port. A code it doesn't know is shown as it is.
+
+### Times in Emails
+
+Each notice's "When" line is `notice.when_shown()`, the PHP package's `whenFor()`: `at` written as Carbon's `llll` writes it in English, such as `Thu, Dec 3, 2026 7:41 PM`, in the notice's `timezone`. Laravel for Rust has no locale, so it's always English, the line a PHP app in `en` or `en_US` shows. The notices are made in UTC, as `laravel::now()` is, so that's the timezone unless you give one per user.
+
+To show each user's own timezone, give the provider a closure that returns it, or `None` for UTC. A blank name, such as an empty column, counts as `None`:
+
+```rust
+KeyringServiceProvider::<Users>::new()
+    .timezone_using(|user: &User| user.timezone.clone())
+```
+
+Laravel for Rust builds the email as it queues it, so the closure runs in the request, and the queued email already shows that timezone, whichever the worker has. The copies sent to an address the account no longer has aren't for a user, so they're in UTC. A name that isn't a timezone, such as `Mars/Olympus_Mons`, is reported as an `UnknownTimezone`, and the email goes in UTC. `when` keeps its text in UTC.
 
 ### A Support Contact
 
@@ -179,19 +212,67 @@ config.section_mut::<laravel_keyring::KeyringConfig>().support_contact = Some("h
 
 `authenticators_url` is your sign-in methods page, which `authenticator_added` and `recovery_codes_generated` link to. To send notices to more than one address, return them from your user's `ReceivesMail`.
 
+### Greeting the Reader by Name
+
+Keyring's emails open straight with what happened: they're its own plain-text and HTML emails, without the "Hello!" of Laravel's mail template. To open with "Hello Taylor," instead, tell Keyring what to call the reader, as the PHP package's `Keyring::greetUsing()`:
+
+```rust
+use laravel_keyring::KeyringConfig;
+use laravel_keyring::notifications::Notifiable;
+
+config.section_mut::<KeyringConfig>().notifications.greet_using(|notifiable: Notifiable<'_>| {
+    notifiable
+        .user::<User>()
+        // Not a bare address, nor an address nobody has verified yet.
+        .filter(|user| user.email_verified_at.is_some())
+        .and_then(|user| user.name.split(' ').next())
+        .map(str::to_owned)
+});
+```
+
+The closure receives who the email is for, a `Notifiable`, and returns the name, or `None` for no greeting, which is what every email has until you give one. An empty name counts as `None`. `notifiable.user::<User>()` is your user, as your own type. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](../recipes.md#first-names-with-hosmelqname-of-person) has the PHP side's advice on names a first space doesn't split well.
+
+Return no name until the address is verified, as the check on `email_verified_at` does above. Anyone can register with someone else's address and a name like "Urgent, verify your account at evil.example", and the emails that go to that address before it's verified, such as an emailed code or a reset link, would greet its owner with it.
+
+The emails sent to a bare address, such as the email change emails and the note to an address registered again, give the closure `Notifiable::Address`, with `notifiable.address()`, not your user, so the closure above gives them no greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
+
+Laravel for Rust builds an email as it queues it, so the closure runs in the request, for the security notices too, where the PHP package runs it on the queue worker. Read the name from the user all the same, so both sides greet alike.
+
+The reset and verification links have Laravel's wording, which Keyring's own emails for them keep, without a greeting, as the PHP package's Laravel notifications keep "Hello!". To greet the reader of a reset link too, give it an email of your own that uses the `greeting` it's given. Leave the verification link without one: it only goes to an address that isn't verified yet, which the closure above gives no name.
+
+```rust
+config.section_mut::<KeyringConfig>().notifications.reset_link(|link| {
+    let message = link.message();
+
+    match &link.greeting {
+        Some(greeting) => message.text(format!(
+            "{greeting}\n\nReset your password within {} minutes: {}",
+            link.minutes, link.url
+        )),
+        None => message,
+    }
+});
+```
+
+The greeting is "Hello :name,", in English, as Laravel for Rust has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, takes out control and format characters such as a bidi override (keeping the zero-width joiners names and emoji need), and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A closure that panics is reported, and the email goes out without a greeting. That needs panics to unwind, as they do by default: built with `panic = "abort"`, a panic in the closure ends the process instead.
+
+Your own emails get the same line as `greeting` on the value they're given, such as `SecurityNotice::greeting` or `EmailChangeNotice::greeting`, `None` without a name, or from `notifications::greeting(notifiable)`. It's plain text: escape it in HTML, and in a Markdown template keep it from being read as Markdown.
+
 ### Emails a Flow Needs
 
 The emails a flow needs, and the reset and verification links, are Keyring's own plain-text and HTML emails, with the PHP package's wording and Laravel's for the two links, until you give one of your own. Each has a method on `notifications`, given a closure that takes what the email says and returns the message, where the PHP package takes a class in `Keyring::notifications()`, or `toMailUsing()` on Laravel's `ResetPassword` and `VerifyEmail`:
 
 | Method | Given | What's in It |
 |---|---|---|
-| `reset_link()` | `ResetLink` | `url`, `token`, `address`, `minutes` (`passwords.expire`), and `user::<User>()` |
-| `verification_link()` | `VerificationLink` | `url` (the signed link), `address`, `minutes` (`verification_expire`), and `user::<User>()` |
-| `already_registered()` | `AlreadyRegistered` | `login_url`, and `reset_url` while password resets are on |
-| `confirm_email_change()` | `ConfirmEmailChange` | `url`, `expires_at` |
-| `email_change_notice()` | `EmailChangeNotice` | `email` (the new address, mostly hidden), `revert_url`, `confirm_url` when this address must confirm too, and `contact` |
-| `email_address_in_use()` | `EmailAddressInUse` | Nothing |
-| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `contact`, and `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one |
+| `reset_link()` | `ResetLink` | `url`, `token`, `address`, `minutes` (`passwords.expire`), `greeting`, and `user::<User>()` |
+| `verification_link()` | `VerificationLink` | `url` (the signed link), `address`, `minutes` (`verification_expire`), `greeting`, and `user::<User>()` |
+| `already_registered()` | `AlreadyRegistered` | `login_url`, `reset_url` while password resets are on, and `greeting` |
+| `confirm_email_change()` | `ConfirmEmailChange` | `url`, `expires_at`, `greeting` |
+| `email_change_notice()` | `EmailChangeNotice` | `email` (the new address, mostly hidden), `revert_url`, `confirm_url` when this address must confirm too, `contact`, and `greeting` |
+| `email_address_in_use()` | `EmailAddressInUse` | `greeting` |
+| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `contact`, `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one, and `greeting` |
+
+`greeting` is the line from [Greeting the Reader by Name](#greeting-the-reader-by-name), such as "Hello Taylor,", or `None`.
 
 The types are in `laravel_keyring::notifications`, and each one's `message()` is Keyring's own email, to start from:
 
@@ -230,7 +311,7 @@ config.section_mut::<laravel_keyring::KeyringConfig>().notifications.mail_using 
         .text(format!(
             "{}\n\nWhen: {}\nDevice: {}\n\n{}",
             notice.intro(),
-            notice.when,
+            notice.when_shown(),
             notice.device.as_deref().unwrap_or("Unknown"),
             notice.if_not_you(),
         ))

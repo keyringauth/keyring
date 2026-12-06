@@ -271,13 +271,30 @@ class Impersonation
             [$back, $reason] = [null, ImpersonationEndReason::ImpersonatorSessionEnded];
         }
 
+        // A sign out signs the browser out, whatever ended the
+        // impersonation on its way: it never goes back.
+        $signingOut = $this->signsOut($request);
+
+        if ($back !== null && $signingOut) {
+            [$back, $reason] = [null, ImpersonationEndReason::SignedOut];
+        }
+
         $this->sessions->because(SessionEndReason::ImpersonationEnded, fn () => $current === null ? null : $this->sessions->registry()->revoke($current->id));
 
         // Another request ended it first.
         if (! $this->claim($handle, $parked['expires_at'] ?? $current->expiresAt ?? now()->getTimestamp())) {
             $this->forget($request);
 
-            return $this->alreadyEnded($request);
+            // An end with no handle to claim it by is always this one's.
+            assert($handle !== null);
+
+            // That one may have gone back. A sign out still signs out: the
+            // session it went back to ends too.
+            if ($signingOut && $own !== null) {
+                $this->endWhereItWent($own, $impersonator);
+            }
+
+            return $this->alreadyEnded($request, ! $signingOut && $this->claimedJustNow($request, $handle));
         }
 
         // Nobody is going back to it, so it ends with the browser. A
@@ -362,7 +379,65 @@ class Impersonation
     {
         $for = max(0, $expiresAt - now()->getTimestamp()) + ((int) config('session.lifetime', 120) * 60) + 60;
 
-        return $handle === null || rescue(fn () => cache()->store(config('cache.limiter'))->add($this->claimKey($handle), true, $for), true);
+        return $handle === null || rescue(fn () => cache()->store(config('cache.limiter'))->add($this->claimKey($handle), now()->getTimestamp(), $for), true);
+    }
+
+    /**
+     * Whether the end of the impersonation with this handle was claimed no
+     * more than a few seconds (ReplacedSessions::SENT_WITHIN) before this
+     * request started, so the request that claimed it may still be on its
+     * way to the browser, and Keyring's StartSession (which notes when the
+     * request started) will keep this one's cookies off its answer. A
+     * claim time ahead of the clock by more than a second, or anything but
+     * a time, counts as no answer: the store's, not a request's. Redis
+     * hands a number back as a string.
+     */
+    protected function claimedJustNow(Request $request, string $handle): bool
+    {
+        $started = $request->attributes->get(ReplacedSessions::STARTED);
+        $at = rescue(fn () => cache()->store(config('cache.limiter'))->get($this->claimKey($handle)), report: false);
+
+        return is_int($started) && is_numeric($at)
+            && (int) $at <= now()->getTimestamp() + 1
+            && $started < (int) $at + ReplacedSessions::SENT_WITHIN;
+    }
+
+    /**
+     * Whether the request signs the browser out: Keyring's POST /logout, or
+     * a route of the app's own in impersonation.sign_out_routes. Anything
+     * but a list of route names, from an old published config say, lists
+     * none.
+     */
+    protected function signsOut(Request $request): bool
+    {
+        $routes = config('keyring.impersonation.sign_out_routes', []);
+        $routes = is_array($routes) ? array_filter($routes, fn (mixed $route) => is_string($route) && $route !== '') : [];
+
+        return $request->routeIs('logout', ...array_values($routes));
+    }
+
+    /**
+     * End the session the impersonator's parked one has become by now,
+     * where another request went back to it, for a sign out that lost the
+     * end to that request: the browser may keep that one's session cookie.
+     * Decided holding the impersonator's row, so a move that's still on its
+     * way lands first and is followed, or finds its record ended.
+     */
+    protected function endWhereItWent(string $own, (Authenticatable&Model)|null $impersonator): void
+    {
+        $this->sessions->because(SessionEndReason::LoggedOut, function () use ($own, $impersonator) {
+            if (($parked = $this->sessions->registry()->find($own)) === null) {
+                return null;
+            }
+
+            if ($impersonator !== null) {
+                return $this->sessions->endLatest($impersonator, $parked);
+            }
+
+            $latest = $this->sessions->latest($parked);
+
+            return $latest === null ? null : $this->sessions->registry()->revoke($latest->id);
+        });
     }
 
     /**
@@ -387,12 +462,19 @@ class Impersonation
      * request's copy of the session is a stale one, holding an impersonation
      * that's over, or the impersonator on a record that moved without it,
      * so it's emptied, as a guest's, to be signed out rather than end it
-     * again. Nothing else is touched, "remember me" cookies included:
-     * whichever answer the browser keeps last, the other request's leaves
-     * it signed in, and a remembered impersonator is brought back by their
-     * cookie when it's this one's.
+     * again. Nothing else is touched, "remember me" cookies included.
+     *
+     * When the other request claimed the end just now, its answer may
+     * still be on its way, and hands the browser the session it goes on
+     * with. So this one's is neither saved nor sent back (LEFT, with
+     * Keyring's StartSession): it may reach the browser after the other's,
+     * and its new session cookie would sign the browser out. Its old ID was
+     * destroyed, so the browser holding it on until the other answer
+     * arrives leads nowhere. A copy sent later gets the new, empty session,
+     * so a browser that never got the other answer isn't left on one that
+     * keeps ending.
      */
-    protected function alreadyEnded(Request $request): ImpersonationEndReason
+    protected function alreadyEnded(Request $request, bool $leave): ImpersonationEndReason
     {
         $guard = $this->keyring->guard();
 
@@ -401,6 +483,7 @@ class Impersonation
         $request->session()->invalidate();
         $request->session()->regenerateToken();
         $request->attributes->remove(Sessions::KEY);
+        $request->attributes->set(ReplacedSessions::LEFT, $leave);
         $guard->forgetUser();
 
         return ImpersonationEndReason::Lost;
@@ -458,11 +541,22 @@ class Impersonation
 
         $this->forget($request);
 
+        if (! $announce) {
+            return;
+        }
+
         // Whoever else finds it over, a stale copy of the session say,
         // leaves it to this one: it's announced once, not again as lost.
-        if ($announce && $this->claim($parked['handle'] ?? null, $parked['expires_at'])) {
+        if ($this->claim($parked['handle'] ?? null, $parked['expires_at'])) {
             ImpersonationEnded::dispatch($impersonator, $user, ImpersonationEndReason::SignedOut, false, $parked['handle'] ?? null);
+
+            return;
         }
+
+        // Another request ended it first, a stop say, and may have gone
+        // back. The browser may keep that one's session cookie, so the
+        // session it went back to ends too: a sign out signs out.
+        $this->endWhereItWent($parked['session'], $impersonator);
     }
 
     /**

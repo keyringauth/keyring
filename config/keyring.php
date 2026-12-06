@@ -51,6 +51,7 @@ return [
         // Features::devices(),
         // Features::emailChanges(),
         // Features::impersonation(),
+        // Features::lastLoginMethod(),
     ],
 
     /*
@@ -431,6 +432,11 @@ return [
     | Starting goes to "redirect_url". Stopping, or running out, goes back to
     | "return_url". Either is "home" when null.
     |
+    | Keyring's POST /logout always signs the browser out, even when the
+    | impersonation is over by the time it arrives: it never goes back. List
+    | routes of your own that sign out in "sign_out_routes" (names as
+    | routeIs() takes them) for the same.
+    |
     */
 
     'impersonation' => [
@@ -440,6 +446,28 @@ return [
         'middleware' => ['keyring:aal2', 'keyring.fresh:15m'],
         'redirect_url' => null,
         'return_url' => null,
+        'sign_out_routes' => [],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Last Login Method
+    |--------------------------------------------------------------------------
+    |
+    | With Features::lastLoginMethod(), a cookie remembers how each browser
+    | last signed in, and the login page gets it as "lastLoginMethod", for a
+    | "Last used" hint. "cookie" names it: null is last_login_method,
+    | prefixed over HTTPS like the device cookie. The browser keeps it for
+    | "cookie_lifetime" after each sign in (null for 30 days). With
+    | "http_only" the page's scripts can't read it, and only the login
+    | page's prop has it.
+    |
+    */
+
+    'last_login_method' => [
+        'cookie' => null,
+        'cookie_lifetime' => '30d',
+        'http_only' => false,
     ],
 
     /*

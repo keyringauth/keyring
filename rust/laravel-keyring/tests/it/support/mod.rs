@@ -364,6 +364,12 @@ fn unrefreshed(
             auth.session::<Users>();
         })
         .with_migrations(migrations())
+        // The test client's own address is a trusted proxy, so a request
+        // with X-Forwarded-For came through one, as a `HeaderLocator`
+        // needs. No test sends one otherwise.
+        .with_middleware(|middleware, _| {
+            middleware.trust_proxies(["127.0.0.1"]);
+        })
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/own-login", own_login);

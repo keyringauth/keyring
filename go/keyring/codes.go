@@ -802,7 +802,7 @@ func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, c
 		return nil
 	}
 
-	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link}
+	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link, Greeting: k.Greeting(ctx, user, recipient.Email)}
 	var mailable mail.Mailable = message
 	if build := k.config.Factors.EmailCodes.Mail; build != nil {
 		var err error
@@ -1092,6 +1092,10 @@ type VerificationCode struct {
 	// that started, and anywhere else opens a page asking for the code to
 	// be typed in the browser that started.
 	URL string
+	// Greeting is the greeting for the user, such as "Hello Taylor,", from
+	// [Keyring.GreetUsing], or "" for none. It's plain text, so escape it in
+	// HTML.
+	Greeting string
 }
 
 // String hides the code and the link, so they never reach a log.
@@ -1105,7 +1109,7 @@ func (c VerificationCode) GoString() string {
 }
 
 // Build returns Keyring's own email, with the PHP package's lines: the
-// code (Your verification code is 48291374), how long it works, the "Sign
+// Greeting when there's one, the code (Your verification code is 48291374), how long it works, the "Sign
 // in" button and which browser it works in when there's a link, what to do
 // if it wasn't the user, and who to contact. A plain-text body, its lines
 // a blank line apart and the button as "Sign in: " and its URL, and an
@@ -1119,8 +1123,9 @@ func (c VerificationCode) Build() mail.Message {
 	first := "Your verification code is " + c.Code
 	expires := "It expires in " + strconv.Itoa(c.Minutes) + " minutes."
 
-	text := []string{first, expires}
-	htmlLines := []string{paragraph(first), paragraph(expires)}
+	text, htmlLines := opening(c.Greeting)
+	text = append(text, first, expires)
+	htmlLines = append(htmlLines, paragraph(first), paragraph(expires))
 
 	if c.URL != "" {
 		const which = "The button only works in the browser where you started signing in. Anywhere else, type the code in that browser instead."

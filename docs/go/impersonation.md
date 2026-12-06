@@ -103,7 +103,7 @@ A page visit gets the `403` page with the same message. Success answers `imperso
 }
 ```
 
-Keyring's start and stop send `Clear-Site-Data: "cache", "storage"`, and an Inertia visit loads the next page in full.
+Keyring's start and stop send `Clear-Site-Data: "storage"`, leaving out `"cache"` as the [PHP package](../impersonation.md#how-it-works) does, and an Inertia visit loads the next page in full. What the browser cached of your application's own answers isn't cleared on a switch, so send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`: `no-cache` still lets the browser show a copy again on back and forward.
 
 ### Stopping
 
@@ -166,7 +166,7 @@ func impersonate(r *web.Request) *web.Response {
 		return stepUp // the confirm's 423, or enroll-first: nothing started
 	}
 
-	return web.Redirect("/dashboard").WithHeader("Clear-Site-Data", `"cache", "storage"`)
+	return web.Redirect("/dashboard").WithHeader("Clear-Site-Data", `"storage"`)
 }
 
 func stopImpersonating(r *web.Request) *web.Response {
@@ -181,14 +181,15 @@ func stopImpersonating(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if impersonator == nil {
-		return web.Redirect("/login")
+		// Signed out, as on sign out.
+		return web.Redirect("/login").WithHeader("Clear-Site-Data", `"cache", "storage"`)
 	}
 
-	return web.Redirect("/admin/users").WithHeader("Clear-Site-Data", `"cache", "storage"`)
+	return web.Redirect("/admin/users").WithHeader("Clear-Site-Data", `"storage"`)
 }
 ```
 
-Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation, and `BlockSession`, so two starts sent at once take turns. `Impersonate` asks what `Impersonation.Middleware` asks first, and returns the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. It returns `nil, nil` once it has started. Send `Clear-Site-Data: "cache", "storage"` yourself, as Keyring's routes do.
+Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation, and `BlockSession`, so two starts sent at once take turns. `Impersonate` asks what `Impersonation.Middleware` asks first, and returns the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. It returns `nil, nil` once it has started. Send `Clear-Site-Data: "storage"` with a start or a stop that went back, and `"cache", "storage"` with a stop that signed the browser out, as Keyring's routes do.
 
 A refusal is an `*keyring.ImpersonationRefusedError`, logged on the impersonator's account. Its `Reason` says why, for your own code, and its message and its answer are the same whatever the reason, so `web.Fail(err)` never tells the browser why. Find it with `errors.AsType[*keyring.ImpersonationRefusedError](err)`.
 
@@ -216,6 +217,14 @@ Put admin routes behind `RequireAssurance` or `RequireFreshVerification`, not `a
 ### Signing Out While Impersonating
 
 Keyring's `POST /logout` signs the browser out of both sessions, and leaves every remember token as it is: it signs this browser out alone, where it otherwise uses `auth.Logout`.
+
+As in the PHP package, it always signs out, even when the impersonation is over by the time the request arrives: it never goes back to the impersonator, and it ends the session another request went back to. A sign-out route of your own gets the same once its name is in `Impersonation.SignOutRoutes`, as `web.Request.RouteIs` takes them:
+
+```go
+cfg.Impersonation.SignOutRoutes = []string{"account.sign-out"}
+```
+
+That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
 
 Your own `auth.Logout` while impersonating also ends the impersonation and the parked session, but it gives the impersonated user a new remember token, which signs out every other browser where they ticked "remember me". Use Keyring's sign out while impersonating. Your own `auth.Login` as someone else, or emptying the session, ends the impersonation and the parked session too, as `signed_out`. So does every sign in of Keyring's on that browser, `k.SignInAs` included, as the PHP package's `SignIn::as()`. Put sign-up routes of your own behind `keyring.Guest[U]{}`, as Keyring's are, so an impersonating browser is sent on rather than signed in as the new account.
 

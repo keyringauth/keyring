@@ -158,6 +158,12 @@ trait SkipsReplacedSessions
      */
     protected function shouldSave(Request $request): bool
     {
+        // Another request hands the browser its session. Its answer may
+        // reach the browser first, so this one's cookies would replace it.
+        if ($request->attributes->get(ReplacedSessions::LEFT) === true) {
+            return false;
+        }
+
         $replaced = $this->replaced();
         $sent = $replaced->sentId($request);
         $current = $this->manager->driver()->getId();

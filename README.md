@@ -87,6 +87,7 @@ Everything else is already in your application, commented out. To enable a featu
 | Trusted devices, a list of where each user is signed in, and new device emails | `Features::devices()` |
 | Confirmed, undoable email changes | `Features::emailChanges()` |
 | Impersonating users, for support | `Features::impersonation()`, and the `Keyring::allowImpersonationWhen` line in your provider |
+| "Last used" next to how the browser last signed in | `Features::lastLoginMethod()` |
 | More risk signals | Their lines in `Keyring::risk()->signals([...])` |
 
 The [Adding Features](docs/quick-start.md#adding-features) documentation covers the pages each one needs.
@@ -94,7 +95,7 @@ The [Adding Features](docs/quick-start.md#adding-features) documentation covers 
 ## Documentation
 
 - **Getting Started:** [Quick Start](docs/quick-start.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Upgrading From Fortify](docs/upgrading-from-fortify.md)
-- **Signing In:** [Factors](docs/factors.md) · [Policies](docs/policies.md) · [The Sign In Flow](docs/sign-in-flow.md) · [Step-Up](docs/step-up.md) · [Passkeys & Security Keys](docs/passkeys.md) · [Single Sign-On](docs/sso.md) · [More Identity Providers](docs/sso-providers.md)
+- **Signing In:** [Factors](docs/factors.md) · [Policies](docs/policies.md) · [The Sign In Flow](docs/sign-in-flow.md) · [Step-Up](docs/step-up.md) · [Last Login Method](docs/last-login-method.md) · [Passkeys & Security Keys](docs/passkeys.md) · [Single Sign-On](docs/sso.md) · [More Identity Providers](docs/sso-providers.md)
 - **Account Security:** [Managing Authenticators](docs/authenticators.md) · [Devices & Sessions](docs/devices-and-sessions.md) · [Protected Changes](docs/protected-changes.md) · [Impersonation](docs/impersonation.md) · [Risk](docs/risk.md) · [Security Log & Emails](docs/security-log-and-emails.md) · [Events](docs/events.md)
 - **Building Your Application:** [Frontend](docs/frontend.md) · [Headless Frontends](docs/headless.md) · [Extending Keyring](docs/extending.md) · [Recipes](docs/recipes.md) · [Testing](docs/testing.md) · [Example Application](https://github.com/keyringauth/example)
 - **Security:** [Security](docs/security.md) · [OWASP ASVS and NIST SP 800-63B](docs/owasp-asvs.md)

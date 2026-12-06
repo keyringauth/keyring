@@ -151,6 +151,8 @@ The array can hold `country`, `region`, `city`, `latitude` and `longitude`. Impo
 
 If the locator throws, the location is treated as unknown for that request, the exception goes to `report()`, and the sign-in carries on.
 
+The security emails say where a sign in came from, such as "Location: near Leeds, United Kingdom". See [Where a Sign In Came From](security-log-and-emails.md#where-a-sign-in-came-from).
+
 `Keyring\Devices\HeaderLocator` reads location headers that a proxy or CDN adds. By default it reads Cloudflare's: `CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`. For another proxy, set `devices.locator` to `HeaderLocator::class` and bind it with your own map of location fields to header names:
 
 ```php
@@ -162,8 +164,33 @@ $this->app->bind(HeaderLocator::class, fn () => new HeaderLocator([
 ]));
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies) (Laravel's `TrustProxies`). A request from any other address is placed nowhere, since anyone can send those headers: set your trusted proxies before you set the locator.
+
 > [!WARNING]
-> Only use `HeaderLocator` when requests can't reach your app without passing through that proxy. Anyone can send those headers.
+> Even so, only use it when your origin accepts traffic from the proxy alone (for Cloudflare, from Cloudflare's addresses alone), so nobody can reach your app without passing through it. On Cloudflare, `CF-IPCountry` is always set, but the city and region only with the "Add visitor location headers" managed transform on. Without it, a `CF-IPCity` the client sent may reach your app, so turn the transform on, or map only `country`.
+
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your app knows where requests come from in production but not on your own machine. `Keyring\Testing\FakeLocator` places every request wherever you say. Bind it in your `AppServiceProvider`'s `register` method, and only in the local environment:
+
+```php
+use Keyring\Contracts\LocatesIps;
+use Keyring\Testing\FakeLocator;
+
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"
+if ($this->app->environment('local') && filled($locations = env('KEYRING_FAKE_LOCATIONS'))) {
+    $this->app->instance(LocatesIps::class, FakeLocator::fromString($locations)->randomly());
+}
+```
+
+The value is read as the app boots, so a mistake in it, such as `county=GB`, stops the app with an exception that says what's wrong. Read inside a `bind` closure, it would only be read when Keyring asks for a location, which [catches and reports](#locations) whatever the locator throws, so the locations would quietly go missing.
+
+`fromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, throws. With one location, every request is there. With several, `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. Without it, the locator takes them in turn, which only moves on within one instance, as in a test. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`. `env()` returns `null` once the config is cached, so a cached config leaves the fake out.
+
+> [!WARNING]
+> Never bind `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it only places requests in the `local` and `testing` environments, whatever the case of `APP_ENV`. Anywhere else, `production`, `staging` or an `APP_ENV` such as `prod`, it asks the locator `devices.locator` names instead, whoever binds it, so the location signals keep working on real locations. If that's a `FakeLocator` too, it throws, and the exception is [reported](#locations).
+
+For tests, see [Locations](testing.md#locations) in Testing.
 
 ### Device Names
 
@@ -551,6 +578,8 @@ Keyring sets cookies of its own. The device cookie identifies the browser. The "
 | Served over HTTPS | `__Host-known_device` | `__Host-remembered_session` | `__Host-known_browser` |
 | Served over HTTPS, with `session.domain` set or `session.path` other than `/` | `__Secure-known_device` | `__Secure-remembered_session` | `__Secure-known_browser` |
 | Served over plain HTTP, as on `http://localhost` | `known_device` | `remembered_session` | `known_browser` |
+
+With [`Features::lastLoginMethod()`](last-login-method.md) on, a finished sign-in also gives the browser the last login method cookie, `last_login_method`, with the same prefixes. Unlike the others, JavaScript can read it unless you turn on `last_login_method.http_only`, and it isn't encrypted. It only holds the name of a sign-in method.
 
 The names say what the cookies are for, not what sets them. OWASP's Session Management Cheat Sheet recommends that, since a name that reveals the software also tells an attacker what to look for. Laravel's session cookie is yours to name (`SESSION_COOKIE`). See [Secure Cookies](security.md#secure-cookies).
 

@@ -413,6 +413,20 @@ where
                 return Ok(None);
             };
 
+            // Auth::validate stores a new hash of a password that needs one:
+            // the same password, not a change, so a mark on the account
+            // follows it ([`unsettled::rehashed`](crate::passwords::unsettled::rehashed)).
+            let hash = |user: &P::User| user.auth_password().map(|hash| hash.as_str().to_owned());
+            // Only when what was typed is the password `from` is the hash of:
+            // a late write that landed meanwhile is a change, not a rehash.
+            if let (Some(found), Some(account), Some(to)) = (&identified, &account, hash(&user))
+                && let Some(from) = hash(found).filter(|from| *from != to)
+                && laravel::hash::check(credentials.password.as_str(), &from).await
+                && let Err(error) = crate::passwords::unsettled::rehashed(account, &from, &to).await
+            {
+                laravel::report(error);
+            }
+
             // Right, said where the PHP package's pipeline says it: before
             // the steps after the proof, which may still refuse the sign in.
             let proof = Proof::new(Factor::Password).proved_now();
@@ -628,6 +642,10 @@ where
         ));
     }
 
+    // A reset or change stopped early may have saved since: what the old
+    // password started goes before this session starts.
+    crate::passwords::unsettled::settle_user(user).await;
+
     let previous = session.get::<String>(sessions::KEY);
     let assurance = assurance(proved);
     let trust = ticked.trust && earned_trust(user, proved, config);
@@ -744,6 +762,10 @@ where
     // Signing in from a browser that followed the verification link
     // verifies the address, as the PHP package's listener on `Authenticated`.
     crate::verification::signed_in(user, session).await?;
+
+    // What started it, for the login page's "Last used" hint, as the PHP
+    // package's listener on `Authenticated`. It never fails the sign in.
+    crate::last_login_method::signed_in(request, config, user, proved).await;
 
     // "Was this you?" for anything suspicious since they last signed in. A
     // browser the account hasn't used before could be whoever caused them,

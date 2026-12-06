@@ -15,6 +15,7 @@ use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Routing\Router;
@@ -153,6 +154,11 @@ class ContractServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // The suite is the app's trusted proxy: it sends Cloudflare's
+        // location headers with X-Forwarded-For, as Cloudflare would, and
+        // the locator only believes them from a trusted proxy.
+        TrustProxies::at(['127.0.0.1', '::1']);
+
         // A full install: the usual sign-in methods, and the actions
         // registered like the published provider does. Plus `text`, a step
         // sent to an address of its own (Workbench\App\Factors\TextMessage),
@@ -177,6 +183,9 @@ class ContractServiceProvider extends ServiceProvider
         // Someone whose name starts with "Admin" may sign in as anyone whose
         // name doesn't, as the Rust app has it.
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
+        // Nobody whose name starts with "Private" has their sign in
+        // remembered, as a consent record saying no would.
+        Keyring::rememberLastLoginMethodWhen(fn (Request $request, User $user) => ! str_starts_with($user->name, 'Private'));
         // A policy only users with certain names notice: "Trusting" signs in
         // with the password alone on a device they trust, and "Wary" with
         // the password alone unless the new_device signal found something.

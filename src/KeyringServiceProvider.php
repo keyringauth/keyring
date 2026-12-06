@@ -18,6 +18,7 @@ use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Http\Request;
@@ -47,6 +48,7 @@ use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\Http\Middleware\ThrottleForms;
 use Keyring\Http\Middleware\ValidateSignature;
 use Keyring\Http\Responses as DefaultResponses;
+use Keyring\LastLoginMethod\LastLoginMethod;
 use Keyring\Login\VerificationLink;
 use Keyring\Notifications\SendSecurityNotifications;
 use Keyring\Risk\RiskLocks;
@@ -134,7 +136,14 @@ class KeyringServiceProvider extends ServiceProvider
         // A lifetime that isn't a duration would only show at the first
         // impersonation.
         if (Features::enabled(Features::impersonation())) {
-            $this->checkImpersonationLifetime();
+            $this->checkDuration('keyring.impersonation.lifetime', '1h', 1, 'Set it to a duration longer than nothing, such as "1h" or "30m", or to null for an hour.');
+        }
+
+        if (Features::enabled(Features::lastLoginMethod())) {
+            $this->checkDuration('keyring.last_login_method.cookie_lifetime', '30d', 60, 'Set it to a duration of a minute or more, such as "30d", or to null for 30 days.');
+            $this->checkLastLoginMethodCookie();
+
+            EncryptCookies::except(config('keyring.last_login_method.cookie') ?? [LastLoginMethod::COOKIE, '__Host-'.LastLoginMethod::COOKIE, '__Secure-'.LastLoginMethod::COOKIE]);
         }
 
         // Registration that hides who has an account leaves new users signed
@@ -297,6 +306,7 @@ class KeyringServiceProvider extends ServiceProvider
         Event::listen(Login::class, [Sessions::class, 'markRecalled']);
         Event::listen([Logout::class, CurrentDeviceLogout::class], [Sessions::class, 'signedOut']);
         Event::listen(Events\Authenticated::class, [VerificationLink::class, 'signedIn']);
+        Event::listen(Events\Authenticated::class, [LastLoginMethod::class, 'signedIn']);
         Event::listen(Events\PasswordReset::class, [VerificationLink::class, 'passwordReset']);
     }
 
@@ -399,16 +409,43 @@ class KeyringServiceProvider extends ServiceProvider
         });
     }
 
-    protected function checkImpersonationLifetime(): void
+    /**
+     * The last login method's cookie is left out of cookie encryption, so a
+     * name it shares with the session cookie or another of Keyring's would
+     * send that one unencrypted too, and its value would be overwritten.
+     */
+    protected function checkLastLoginMethodCookie(): void
     {
-        $lifetime = config('keyring.impersonation.lifetime') ?? '1h';
-        $seconds = is_string($lifetime) || is_int($lifetime) ? rescue(fn () => Duration::seconds($lifetime), 0, report: false) : 0;
+        $name = config('keyring.last_login_method.cookie');
 
-        if ($seconds < 1) {
+        if ($name === null) {
+            return;
+        }
+
+        $taken = collect([config('session.cookie'), config('keyring.devices.cookie'), 'known_device', config('keyring.sessions.remember_cookie'), 'remembered_session', 'known_browser'])
+            ->filter(fn (mixed $taken) => is_string($taken) && $taken !== '')
+            ->flatMap(fn (string $taken) => [$taken, '__Host-'.$taken, '__Secure-'.$taken]);
+
+        if ($taken->contains($name)) {
             throw new InvalidArgumentException(sprintf(
-                'Keyring\'s [keyring.impersonation.lifetime] option is %s. Set it to a duration longer than nothing, such as "1h" or "30m", or to null for an hour.',
-                json_encode($lifetime),
+                'Keyring\'s [keyring.last_login_method.cookie] option is %s, which another cookie has: the session\'s, the device\'s or "remember me"\'s. Set it to a name of its own, or to null for last_login_method.',
+                json_encode($name),
             ));
+        }
+    }
+
+    /**
+     * A duration that isn't one, or is shorter than it may be, would only
+     * show the first time its feature is used, so it's refused as the app
+     * boots instead.
+     */
+    protected function checkDuration(string $option, string $default, int $atLeast, string $advice): void
+    {
+        $duration = config($option) ?? $default;
+        $seconds = is_string($duration) || is_int($duration) ? rescue(fn () => Duration::seconds($duration), 0, report: false) : 0;
+
+        if ($seconds < $atLeast) {
+            throw new InvalidArgumentException(sprintf('Keyring\'s [%s] option is %s. %s', $option, json_encode($duration), $advice));
         }
     }
 

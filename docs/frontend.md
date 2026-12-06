@@ -9,6 +9,7 @@
     - [Factor Components](#factor-components)
 - [Signing In With a Passkey](#signing-in-with-a-passkey)
 - [Signing In With an Identity Provider](#signing-in-with-an-identity-provider)
+- [Showing the Last Login Method](#showing-the-last-login-method)
 - [Challenge Helpers Without Vue or React](#challenge-helpers-without-vue-or-react)
 - [Managing Authenticators](#managing-authenticators)
     - [Frozen Changes](#frozen-changes)
@@ -300,6 +301,10 @@ To link an account at a provider from a settings page, call `linkProvider()`. It
 On the confirm page, a link at an identity provider is offered like any other method, with a `challenge` of type `SsoChallenge` (`provider`, `label`, `url`). On a confirm page Laravel renders, link to that `url`. From another origin, call `confirmWithProvider(authenticator.id)`. For a provider whose [`freshness`](sso.md#freshness) is `never`, the default for Google and GitHub, the link only counts toward a level such as AAL2, never for `keyring.fresh`. So the confirm page still needs an `sso` factor component for those providers.
 
 The `routes.ssoRedirect(provider)`, `routes.ssoCallback(provider)` and `routes.ssoConfirm(authenticator?)` helpers give the paths. See [Single Sign-On](sso.md) for setting up providers and the callback page.
+
+## Showing the Last Login Method
+
+With [`Features::lastLoginMethod()`](last-login-method.md) on, the login page's `lastLoginMethod` prop names the method the browser last signed in with, such as `passkey` or `sso:google`. Compare it to a button's method, such as `props.lastLoginMethod === 'sso:google'`, for a "Last used" hint. To read the cookie in the browser instead, use `isLastLoginMethod(method)` or `lastLoginMethod()`. See [In JavaScript](last-login-method.md#in-javascript).
 
 ## Challenge Helpers Without Vue or React
 

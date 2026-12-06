@@ -15,19 +15,27 @@
 //! transaction commits: the application needs a queue worker, or the `sync`
 //! queue connection.
 
+mod country_names;
 pub(crate) mod flow;
+pub(crate) mod greeting;
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
+use std::sync::Arc;
+use std::sync::LazyLock;
 
 use laravel::auth::Authenticatable;
 use laravel::event::{Dispatcher, Event};
 use laravel::mail::{Mailable, Message};
 use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
 use laravel::time::Timestamp;
+use laravel::time::tz::TimeZone;
+use regex::Regex;
 use sha1::{Digest, Sha1};
 
 use crate::config::KeyringConfig;
 use crate::events;
+use crate::location::Location;
 use crate::login::throttle::rate;
 use crate::security_log;
 use crate::sessions::describe_device;
@@ -37,6 +45,7 @@ pub use self::flow::{
     AlreadyRegistered, ConfirmEmailChange, EmailAddressInUse, EmailChangeNotice, MailWith,
     ResetLink, VerificationLink,
 };
+pub use self::greeting::{Notifiable, greeting};
 
 /// Every kind of security notice, as the PHP package's notification types
 /// name them.
@@ -44,6 +53,9 @@ pub use self::flow::{
 pub enum NoticeKind {
     NewDevice,
     PasswordChanged,
+    /// A reset's or change's action was stopped early, so the password may
+    /// have changed. The ports' own: the PHP package has no deadline.
+    PasswordOutcomeUnknown,
     AuthenticatorAdded,
     AuthenticatorRemoved,
     SecondFactorFailed,
@@ -62,6 +74,7 @@ impl NoticeKind {
         match self {
             Self::NewDevice => "new_device",
             Self::PasswordChanged => "password_changed",
+            Self::PasswordOutcomeUnknown => "password_outcome_unknown",
             Self::AuthenticatorAdded => "authenticator_added",
             Self::AuthenticatorRemoved => "authenticator_removed",
             Self::SecondFactorFailed => "second_factor_failed",
@@ -84,8 +97,13 @@ impl NoticeKind {
 pub struct SecurityNotice {
     pub kind: NoticeKind,
     /// `at` as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC.
+    /// [`when_shown`](Self::when_shown) is the time as the email shows it.
     pub when: String,
     pub at: Timestamp,
+    /// The timezone the email shows `at` in: the user's, as
+    /// [`timezone_using`](crate::KeyringServiceProvider::timezone_using)
+    /// gives it, or UTC.
+    pub timezone: TimeZone,
     /// A readable name for the browser of the request it happened in.
     pub device: Option<String>,
     pub ip: Option<String>,
@@ -99,14 +117,48 @@ pub struct SecurityNotice {
     pub url: Option<String>,
     /// `support_contact`: a URL or an address.
     pub contact: Option<String>,
+    /// Where `devices.locator` placed the request it happened in: whichever
+    /// of `city`, `region` and `country` it knew, each as text cut to one
+    /// line, and nothing else, so coordinates stay off the queue. `None`
+    /// when it placed it nowhere. [`place`](Self::place) says it in words.
+    pub location: Option<Location>,
+    /// The greeting for who it's to, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`
+    /// for none. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 impl SecurityNotice {
+    /// Where the request came from, as the email says it: "near Leeds,
+    /// United Kingdom", or "United Kingdom" when the country is all the
+    /// locator knew, or `None`. An IP address only places someone roughly,
+    /// so a town is "near". A two-letter country code is named in English,
+    /// from the table the PHP package and the Go module share.
+    pub fn place(&self) -> Option<String> {
+        let text = |field: &str| {
+            self.location
+                .as_ref()?
+                .get(field)?
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let town = text("city").or_else(|| text("region"));
+        let country = text("country").map(country_name);
+
+        match (town, country) {
+            (None, country) => country,
+            (Some(town), None) => Some(format!("near {town}")),
+            (Some(town), Some(country)) => Some(format!("near {town}, {country}")),
+        }
+    }
+
     /// The email's subject.
     pub fn subject(&self) -> String {
         match self.kind {
             NoticeKind::NewDevice => "New sign-in to your account".into(),
             NoticeKind::PasswordChanged => "Your password was changed".into(),
+            NoticeKind::PasswordOutcomeUnknown => "Your password may have been changed".into(),
             NoticeKind::AuthenticatorAdded => "A sign-in method was added".into(),
             NoticeKind::AuthenticatorRemoved => "A sign-in method was removed".into(),
             NoticeKind::SecondFactorFailed if self.name.is_none() => {
@@ -134,6 +186,11 @@ impl SecurityNotice {
                 "Your account was just signed in to from a device we haven't seen before.".into()
             }
             NoticeKind::PasswordChanged => "The password for your account was just changed.".into(),
+            NoticeKind::PasswordOutcomeUnknown => {
+                "A change to the password for your account may have gone through, so your other \
+                sessions were signed out."
+                    .into()
+            }
             NoticeKind::AuthenticatorAdded => {
                 format!("\"{name}\" was added as a way to sign in to your account.")
             }
@@ -205,6 +262,10 @@ impl SecurityNotice {
                 "If you didn't add it, someone else may be signed in to your account. Remove it, \
                 sign out of your account everywhere, and change your password straight away."
             }
+            NoticeKind::PasswordOutcomeUnknown => {
+                "If this wasn't you, reset your password and check your sign-in methods straight \
+                away."
+            }
             NoticeKind::RecoveryCodesGenerated => {
                 "If you didn't make them, someone else may be signed in to your account. Sign out \
                 of your account everywhere, change your password, and remove any sign-in method \
@@ -217,12 +278,26 @@ impl SecurityNotice {
         }
     }
 
-    /// The details the email lists: when, the device and the IP address.
-    fn details(&self) -> Vec<(&'static str, &str)> {
+    /// `at` as the email shows it, as the PHP package's
+    /// `SecurityNotice::whenFor()` with an English locale: Carbon's `llll`,
+    /// such as "Thu, Dec 3, 2026 7:41 PM", in [`timezone`](Self::timezone).
+    /// Each notice is made for the one person it goes to, so it takes no
+    /// notifiable.
+    pub fn when_shown(&self) -> String {
+        self.at
+            .to_zoned_datetime(self.timezone.clone())
+            .strftime(NOTICE_TIME)
+            .to_string()
+    }
+
+    /// The details the email lists: when, the device, where it was and the
+    /// IP address.
+    fn details(&self) -> Vec<(&'static str, Cow<'_, str>)> {
         [
-            ("When", Some(self.when.as_str())),
-            ("Device", self.device.as_deref()),
-            ("IP address", self.ip.as_deref()),
+            ("When", Some(Cow::Owned(self.when_shown()))),
+            ("Device", self.device.as_deref().map(Cow::Borrowed)),
+            ("Location", self.place().map(Cow::Owned)),
+            ("IP address", self.ip.as_deref().map(Cow::Borrowed)),
         ]
         .into_iter()
         .filter_map(|(label, value)| {
@@ -234,12 +309,14 @@ impl SecurityNotice {
     }
 
     /// Keyring's own email for the notice, as the PHP package's
-    /// `SecurityNotice::toMail()` builds it: the intro, the details, the
-    /// button when it has one, what to do if it wasn't the user, and who to
-    /// contact. A plain-text body, and an HTML one with everything escaped.
+    /// `SecurityNotice::toMail()` builds it: the greeting when it has one,
+    /// the intro, the details, the button when it has one, what to do if it
+    /// wasn't the user, and who to contact. A plain-text body, and an HTML
+    /// one with everything escaped.
     pub fn message(&self) -> Message {
-        let mut text = vec![self.intro()];
-        let mut html = vec![paragraph(&self.intro())];
+        let (mut text, mut html) = crate::emails::opening(self.greeting.as_deref());
+        text.push(self.intro());
+        html.push(paragraph(&self.intro()));
 
         for (label, value) in self.details() {
             text.push(format!("{label}: {value}"));
@@ -317,6 +394,10 @@ pub struct VerificationCode {
     /// else opens a page asking for the code to be typed in that browser.
     /// It carries the code, so nothing should log it either.
     pub url: Option<String>,
+    /// The greeting for the user, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`
+    /// for none. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 // By hand, so the code never reaches a log through `{:?}`.
@@ -329,6 +410,7 @@ impl std::fmt::Debug for VerificationCode {
             .field("enrolling", &self.enrolling)
             .field("contact", &self.contact)
             .field("url", &self.url.as_ref().map(|_| "[redacted]"))
+            .field("greeting", &self.greeting)
             .finish()
     }
 }
@@ -350,12 +432,14 @@ impl VerificationCode {
     }
 
     /// Keyring's own email for the code, with the PHP package's wording: a
-    /// plain-text body, and an HTML one. With a `url`, a "Sign in" button
-    /// follows the code, and says where it works.
+    /// plain-text body, and an HTML one, opening with the greeting when it
+    /// has one. With a `url`, a "Sign in" button follows the code, and says
+    /// where it works.
     pub fn message(&self) -> Message {
         let expires = format!("It expires in {} minutes.", self.minutes);
-        let mut text = vec![self.intro(), expires.clone()];
-        let mut html = vec![paragraph(&self.intro()), paragraph(&expires)];
+        let (mut text, mut html) = crate::emails::opening(self.greeting.as_deref());
+        text.extend([self.intro(), expires.clone()]);
+        html.extend([paragraph(&self.intro()), paragraph(&expires)]);
 
         if let Some(url) = &self.url {
             let only_there = "The button only works in the browser where you started signing \
@@ -388,6 +472,25 @@ impl VerificationCode {
             .text(text.join("\n\n"))
             .html(html.join("\n"))
     }
+}
+
+/// A two-letter country code's English name ("GB" is "United Kingdom"),
+/// from the table `bin/country-names` writes from ICU. A code it doesn't
+/// know, and anything that isn't a code, is as the locator gave it.
+fn country_name(country: &str) -> String {
+    let code = country.to_ascii_uppercase();
+    let found = (country.len() == 2 && country.bytes().all(|letter| letter.is_ascii_alphabetic()))
+        .then(|| {
+            country_names::ENGLISH
+                .binary_search_by_key(&code.as_str(), |&(code, _)| code)
+                .ok()
+        })
+        .flatten();
+
+    found.map_or_else(
+        || country.to_owned(),
+        |found| country_names::ENGLISH[found].1.to_owned(),
+    )
 }
 
 fn paragraph(text: &str) -> String {
@@ -516,7 +619,9 @@ where
         rate::hit(&key, config.limits.notices_per).await?;
     }
 
-    let notice = notice(kind, with, true, &config).await;
+    let mut notice = notice(kind, with, true, &config).await;
+    notice.timezone = timezone_of(user);
+    notice.greeting = config.notifications.greeting(Notifiable::User(user));
 
     // Laravel for Rust builds the email as it queues it, where the PHP package
     // builds it in the queue worker: an address the mailer won't take is
@@ -538,19 +643,26 @@ async fn notice(
 ) -> SecurityNotice {
     let visitor = security_log::visitor().await;
     let at = laravel::now();
-    let (device, ip) = if describe_request {
+    let (device, ip, location) = if describe_request {
+        let location = match &visitor.request {
+            Some(request) => located(request, config).await,
+            None => None,
+        };
+
         (
             describe_device(visitor.user_agent.as_deref()).map(|device| clean(&device)),
             visitor.ip,
+            location,
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     SecurityNotice {
         kind,
-        when: at.strftime("%a, %b %-d, %Y %-I:%M %p").to_string(),
+        when: at.strftime(NOTICE_TIME).to_string(),
         at: at.timestamp(),
+        timezone: TimeZone::UTC,
         device,
         ip,
         name: with.name.map(|name| clean(&name)),
@@ -558,6 +670,124 @@ async fn notice(
         reasons: with.reasons.map(|reasons| clean(&reasons)),
         url: with.url,
         contact: config.support_contact.clone(),
+        location,
+        greeting: None,
+    }
+}
+
+/// Where the locator placed the request, looked up once per request as for
+/// its device, so a sign in asks no more than it did. A request that
+/// wasn't located before, such as a password change, now is, for a notice
+/// that's on. With no locator, or one that failed (and was reported), it's
+/// unknown.
+///
+/// Only the town, region and country the email names, as text, each cut
+/// to one line, and only those that aren't blank: coordinates, and
+/// whatever else a locator returns, would otherwise sit on the queue. A
+/// location with none of them is none.
+async fn located(request: &laravel::http::Request, config: &KeyringConfig) -> Option<Location> {
+    let location: Location = crate::location::of(request, config)
+        .await?
+        .into_iter()
+        .filter(|(field, _)| matches!(field.as_str(), "city" | "region" | "country"))
+        .filter_map(|(field, value)| {
+            let part = place_part(&field, value.as_str()?)?;
+
+            Some((field, serde_json::Value::String(part)))
+        })
+        .collect();
+
+    (!location.is_empty()).then_some(location)
+}
+
+/// A part of a location as the email may show it, or `None` to leave it
+/// out, as the PHP package's `placePart()`. A header locator's parts come
+/// from the request, so they're held to what a place name looks like, the
+/// same in every port: one line, without control or formatting characters
+/// (bar the zero-width joiners some scripts need), and not blank. A
+/// country is a two-letter code, so Cloudflare's "T1" for Tor, which names
+/// no place a reader would know, is left out; the risk signals, which read
+/// the locator themselves, still see it. A town or region is at most 64
+/// characters, and nothing a mail app might show as a link or an address:
+/// no `/`, `:` or `@`, and no dot between letters or digits, as in a
+/// domain.
+fn place_part(field: &str, value: &str) -> Option<String> {
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Cc}&&[^\t\n\x0B\x0C\r]]|[\p{Cf}&&[^\x{200C}\x{200D}]]")
+            .expect("a valid pattern")
+    });
+    static LINKISH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[/:@]|[\p{L}\p{N}_]\.[\p{L}\p{N}_]").expect("a valid pattern")
+    });
+
+    let value = clean(&HIDDEN.replace_all(value, ""));
+    let fits = if field == "country" {
+        value.len() == 2 && value.bytes().all(|letter| letter.is_ascii_alphabetic())
+    } else {
+        !value.is_empty() && value.chars().count() <= 64 && !LINKISH.is_match(&value)
+    };
+
+    fits.then_some(value)
+}
+
+/// Carbon's `llll` in English, which is also the PHP package's
+/// `toDayDateTimeString()`.
+const NOTICE_TIME: &str = "%a, %b %-d, %Y %-I:%M %p";
+
+/// The application's timezone for each of its users `U`, kept as a config
+/// section the provider sets, as the policy closure is.
+pub(crate) struct NoticeTimezone<U>(pub(crate) Arc<TimezoneOf<U>>);
+
+pub(crate) type TimezoneOf<U> = dyn Fn(&U) -> Option<String> + Send + Sync;
+
+/// The timezone the user's notices show their time in: what
+/// [`timezone_using`](crate::KeyringServiceProvider::timezone_using) gives,
+/// or UTC for none, a blank one, or one that doesn't exist, which is
+/// reported, as the PHP package's `rescue()` reports it.
+fn timezone_of<U: 'static>(user: &U) -> TimeZone {
+    let given = laravel::config()
+        .get::<NoticeTimezone<U>>()
+        .and_then(|timezone| (timezone.0)(user));
+    let Some(name) = given
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return TimeZone::UTC;
+    };
+
+    TimeZone::get(name).unwrap_or_else(|error| {
+        laravel::report(UnknownTimezone {
+            name: name.to_owned(),
+            source: error,
+        });
+        TimeZone::UTC
+    })
+}
+
+/// Reported when
+/// [`timezone_using`](crate::KeyringServiceProvider::timezone_using) gives
+/// a timezone that doesn't exist, and the email goes in UTC.
+#[derive(Debug)]
+pub struct UnknownTimezone {
+    /// The timezone it gave.
+    pub name: String,
+    source: laravel::time::Error,
+}
+
+impl std::fmt::Display for UnknownTimezone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "keyring: timezone_using gave a timezone that doesn't exist: {:?}",
+            self.name
+        )
+    }
+}
+
+impl std::error::Error for UnknownTimezone {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
     }
 }
 
@@ -584,7 +814,10 @@ async fn send_to_address(
         return Ok(());
     }
 
-    let notice = notice(kind, With::default(), describe_request, &config).await;
+    let notice = SecurityNotice {
+        greeting: config.notifications.greeting(Notifiable::Address(address)),
+        ..notice(kind, With::default(), describe_request, &config).await
+    };
     let message = config.notifications.message(&notice);
 
     if let Err(error) = laravel::mail::to(laravel::mail::Address::new(address))
@@ -628,6 +861,7 @@ where
         .listen(unrecorded_device::<U>)
         .listen(password_changed::<U>)
         .listen(password_reset::<U>)
+        .listen(password_outcome_unknown::<U>)
         .listen(authenticator_added::<U>)
         .listen(authenticator_removed::<U>)
         .listen(factor_failed::<U>)
@@ -662,7 +896,8 @@ where
 
 /// Only a change that applied ever gave the new address the account, so
 /// there's nothing to tell it otherwise. That address may be whoever took
-/// the account, so its copy leaves out the owner's device and IP address.
+/// the account, so its copy leaves out the owner's device, IP address and
+/// location.
 async fn email_change_reverted<U>(
     event: Event<events::EmailChangeReverted<U>>,
 ) -> laravel::Result<()>
@@ -727,6 +962,7 @@ where
 
 /// The reset link went to the account's address, so whoever finished the
 /// reset reads that mailbox: it's told even if nobody verified it before.
+/// Not when the account's address has changed since the link went out.
 async fn password_reset<U>(event: Event<events::PasswordReset<U>>) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,
@@ -736,7 +972,25 @@ where
         &event.user,
         NoticeKind::PasswordChanged,
         With::default(),
-        true,
+        event.address_proven,
+    )
+    .await
+}
+
+/// One from a reset goes to an address that isn't verified too, as the
+/// reset's own notice does: the link went there.
+async fn password_outcome_unknown<U>(
+    event: Event<events::PasswordOutcomeUnknown<U>>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::PasswordOutcomeUnknown,
+        With::default(),
+        event.via == "reset",
     )
     .await
 }
@@ -983,9 +1237,9 @@ mod tests {
 
         // The reset link went to the address, so whoever finished it reads
         // that mailbox.
-        password_reset(Event::__new(std::sync::Arc::new(events::PasswordReset {
-            user: unverified.clone(),
-        })))
+        password_reset(Event::__new(std::sync::Arc::new(
+            events::PasswordReset::new(unverified.clone()),
+        )))
         .await?;
 
         notifications.assert_sent_to_where::<SecurityNotice>(&unverified, |sent| {
@@ -999,7 +1253,8 @@ mod tests {
         SecurityNotice {
             kind,
             when: "Mon, Nov 30, 2026 3:04 PM".into(),
-            at: Timestamp::UNIX_EPOCH,
+            at: "2026-11-30T15:04:00Z".parse().unwrap(),
+            timezone: TimeZone::UTC,
             device: Some("Firefox on Windows".into()),
             ip: Some("203.0.113.9".into()),
             name: None,
@@ -1007,7 +1262,174 @@ mod tests {
             reasons: None,
             url: None,
             contact: None,
+            location: None,
+            greeting: None,
         }
+    }
+
+    /// The text and the HTML of Keyring's own email for the notice.
+    fn rendered(notice: &SecurityNotice) -> String {
+        let email = laravel::mail::render(notice.message()).expect("the email");
+
+        format!(
+            "{}\n---\n{}",
+            email.text().unwrap_or_default(),
+            email.html().unwrap_or_default()
+        )
+    }
+
+    fn located(location: serde_json::Value) -> SecurityNotice {
+        SecurityNotice {
+            location: location.as_object().cloned(),
+            ..notice(NoticeKind::NewDevice)
+        }
+    }
+
+    #[test]
+    fn the_place_is_near_the_town_in_the_named_country_or_the_country_alone() {
+        let place = |location| located(location).place();
+
+        assert_eq!(
+            place(serde_json::json!({ "city": "Leeds", "region": "England", "country": "GB" }))
+                .as_deref(),
+            Some("near Leeds, United Kingdom")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "country": "GB" })).as_deref(),
+            Some("United Kingdom")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "city": "Leeds" })).as_deref(),
+            Some("near Leeds")
+        );
+        assert_eq!(place(serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn the_place_is_as_the_locator_gave_it_when_it_is_no_country_code() {
+        let place = |location| located(location).place();
+
+        assert_eq!(
+            place(serde_json::json!({ "country": "England" })).as_deref(),
+            Some("England")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "region": "Yorkshire", "country": " " })).as_deref(),
+            Some("near Yorkshire")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "country": "T1" })).as_deref(),
+            Some("T1")
+        );
+        assert_eq!(
+            place(serde_json::json!({ "latitude": 53.8, "longitude": -1.55 })),
+            None
+        );
+    }
+
+    #[test]
+    fn a_part_of_a_location_that_doesnt_look_like_a_place_is_left_out() {
+        let long = "a".repeat(600);
+        let exactly = "a".repeat(64);
+        let cases = [
+            ("city", long.as_str(), None),
+            ("city", exactly.as_str(), Some(exactly.as_str())),
+            ("city", "[Leeds](https://evil.example/l)", None),
+            ("city", "evil.example", None),
+            ("region", "me@evil", None),
+            ("city", "call:me", None),
+            ("city", "St. Albans", Some("St. Albans")),
+            ("city", "  Leeds\n\tnext ", Some("Leeds next")),
+            ("city", "Lee\u{202E}ds\u{0007}\u{200B}", Some("Leeds")),
+            (
+                "region",
+                "Ab\u{200C}c\u{200D}d",
+                Some("Ab\u{200C}c\u{200D}d"),
+            ),
+            ("city", " \u{200B} ", None),
+            ("country", "GB", Some("GB")),
+            ("country", "England", None),
+            ("country", "GBR", None),
+            ("country", "T1", None),
+        ];
+
+        for (field, value, kept) in cases {
+            assert_eq!(
+                place_part(field, value).as_deref(),
+                kept,
+                "{field}: {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_country_is_named_in_english_from_the_table_every_port_shares() {
+        assert_eq!(country_name("GB"), "United Kingdom");
+        assert_eq!(country_name("US"), "United States");
+        assert_eq!(country_name("gb"), "United Kingdom");
+        // Where older ICU says "Macedonia", "Swaziland" and "Turkey".
+        assert_eq!(country_name("MK"), "North Macedonia");
+        assert_eq!(country_name("SZ"), "Eswatini");
+        assert_eq!(country_name("TR"), "Türkiye");
+        assert_eq!(country_name("XK"), "Kosovo");
+        assert_eq!(country_name("QQ"), "QQ");
+        assert!(country_names::ENGLISH.is_sorted_by_key(|(code, _)| *code));
+    }
+
+    #[laravel::test(app = app)]
+    async fn every_notice_says_where_after_the_device_and_nothing_without_a_location(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let kinds = [
+            NoticeKind::NewDevice,
+            NoticeKind::PasswordChanged,
+            NoticeKind::AuthenticatorAdded,
+            NoticeKind::AuthenticatorRemoved,
+            NoticeKind::SecondFactorFailed,
+            NoticeKind::RecoveryCodeUsed,
+            NoticeKind::RecoveryCodesGenerated,
+            NoticeKind::SuspiciousActivity,
+            NoticeKind::CloneSuspected,
+            NoticeKind::AccountLocked,
+            NoticeKind::EmailChanged,
+            NoticeKind::EmailChangeReverted,
+        ];
+
+        for kind in kinds {
+            let with = SecurityNotice {
+                location: serde_json::json!({ "country": "GB" }).as_object().cloned(),
+                ..notice(kind)
+            };
+            let without = notice(kind);
+
+            assert!(
+                rendered(&with).contains(
+                    "Device: Firefox on Windows\n\nLocation: United Kingdom\n\nIP address: 203.0.113.9"
+                ),
+                "{kind:?}"
+            );
+            assert!(!rendered(&without).contains("Location"), "{kind:?}");
+        }
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_place_from_the_locator_is_plain_text_in_the_html(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let notice = located(serde_json::json!({
+            "city": "[Leeds](https://evil.example/l)",
+            "country": "<https://evil.example/c>",
+        }));
+        let message = rendered(&notice);
+
+        assert!(message.contains(
+            "<p>Location: near [Leeds](https://evil.example/l), &lt;https://evil.example/c&gt;</p>"
+        ));
+        assert!(!message.contains("href=\"https://evil.example"));
+
+        Ok(())
     }
 
     #[test]
@@ -1018,16 +1440,33 @@ mod tests {
         assert!(failed.intro().contains("your password is probably known"));
     }
 
-    #[test]
-    fn whatever_a_user_named_a_key_is_escaped_in_the_html() {
+    #[laravel::test(app = app)]
+    async fn whatever_a_user_named_a_key_is_escaped_in_the_html(
+        _app: Application,
+    ) -> laravel::Result<()> {
         let cloned = SecurityNotice {
             name: Some("<a href=\"https://evil.test\">key</a>".into()),
             ..notice(NoticeKind::CloneSuspected)
         };
-        let message = format!("{:?}", cloned.message());
+        let email = laravel::mail::render(cloned.message())?;
+        let html = email.html().unwrap_or_default();
 
-        assert!(!cloned.intro().is_empty());
-        assert!(!message.contains("<a href=\"https://evil.test\">"));
+        assert!(
+            html.contains(
+                "<p>&quot;&lt;a href=&quot;https://evil.test&quot;&gt;key&lt;/a&gt;&quot; answered"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("<a href=\"https://evil.test\">"), "{html}");
+        // The plain text shows it as it was named.
+        assert!(
+            email
+                .text()
+                .unwrap_or_default()
+                .starts_with("\"<a href=\"https://evil.test\">key</a>\" answered")
+        );
+
+        Ok(())
     }
 
     #[test]
@@ -1057,6 +1496,7 @@ mod tests {
             enrolling: false,
             contact: None,
             url: Some("https://example.test/login/challenge/email-code/link?token=secret".into()),
+            greeting: None,
         };
 
         assert_eq!(code.intro(), "Your verification code is 12345678");

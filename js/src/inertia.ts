@@ -10,6 +10,7 @@ export { challengeFields, errorMessage, keyCredential, keyPrompt, type PasskeyLo
 
 // These two need no Inertia, so the main entry point has them too.
 export { passkeyCredential } from './login.js'
+export { isLastLoginMethod, lastLoginMethod, type LastLoginMethodOptions } from './last-login-method.js'
 export { isAbort } from './webauthn.js'
 
 /** Show another of the user's authenticators ("try another way"). */

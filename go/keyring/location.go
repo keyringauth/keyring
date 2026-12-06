@@ -5,11 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/config"
 	"go.laravel.com/web"
 
 	"keyringauth.com/go/geo"
@@ -136,9 +141,15 @@ type LocationHeader struct {
 
 // HeaderLocator reads the location headers a proxy adds, as the PHP
 // package's HeaderLocator: Cloudflare's with [CloudflareLocator], or
-// headers of your own by field. Only trust these when requests can't reach
-// the application without going through the proxy. Without such headers,
-// locations are simply unknown.
+// headers of your own by field. It only reads them from a request that
+// came through one of the application's trusted proxies (the Middleware's
+// Proxies): anyone can send these headers, so a request from anywhere else
+// is placed nowhere. The kernel removes X-Forwarded-For from a request
+// whose peer isn't a trusted proxy, so a request that still has one came
+// through one; Cloudflare always sends it. Even then, only trust the
+// headers when requests can't reach the application without going through
+// the proxy, and when the proxy sets them itself rather than passing on
+// what a client sent. Without such headers, locations are simply unknown.
 //
 //	cfg.Devices.Locator = keyring.HeaderLocator{Headers: []keyring.LocationHeader{{Field: "country", Header: "X-Country-Code"}}}
 type HeaderLocator struct {
@@ -161,8 +172,13 @@ func CloudflareLocator() HeaderLocator {
 // Locate is what the headers say, in the order of Headers: each header's
 // first value, as Laravel's header() gives it, leaving out one that's
 // missing, empty or Cloudflare's "XX" for unknown, with latitude and
-// longitude read as PHP's (float) cast reads them. Nil when there's none.
+// longitude read as PHP's (float) cast reads them. Nil when there's none,
+// or when the request didn't come through a trusted proxy.
 func (h HeaderLocator) Locate(r *web.Request) (Location, error) {
+	if r.Header.Get("X-Forwarded-For") == "" {
+		return nil, nil
+	}
+
 	var location Location
 	for _, header := range h.Headers {
 		values := r.Header.Values(header.Header)
@@ -184,16 +200,31 @@ func (h HeaderLocator) Locate(r *web.Request) (Location, error) {
 // for.
 type locatedKey struct{}
 
-// located is a request's location, looked for once.
+// located is a request's location, looked for once, and the request, so
+// a security notice written further down its context can ask for it.
 type located struct {
 	once     sync.Once
 	location Location
+	request  *web.Request
 }
 
 // withLocation gives the request somewhere to keep its location, so the
 // locator is asked once per request whoever asks first.
 func withLocation(ctx context.Context) context.Context {
 	return context.WithValue(ctx, locatedKey{}, &located{})
+}
+
+// locationOf is where the request ctx is about seems to come from, as
+// locationOfRequest says, or nil outside a request.
+func (k *Keyring[U]) locationOf(ctx context.Context) Location {
+	if r, ok := ctx.(*web.Request); ok {
+		return k.locationOfRequest(r)
+	}
+	if memo, _ := ctx.Value(locatedKey{}).(*located); memo != nil && memo.request != nil {
+		return k.locationOfRequest(memo.request)
+	}
+
+	return nil
 }
 
 // locationOfRequest is where the request seems to come from, as the PHP
@@ -281,4 +312,184 @@ func storable(value any) bool {
 	_, err := phpJSON(value)
 
 	return err == nil
+}
+
+// fakeFields are the fields a [FakeLocator] location may have, in the
+// order its refusals list them.
+var fakeFields = []string{"city", "region", "country", "latitude", "longitude"}
+
+// ErrInvalidFakeLocation is what [NewFakeLocator] and
+// [FakeLocatorFromString] refuse locations they can't use with, as the PHP
+// package's InvalidArgumentException. The error wrapping it says what's
+// wrong.
+var ErrInvalidFakeLocation = errors.New("keyring: invalid FakeLocator location")
+
+// ErrFakeLocatorInProduction is what a [FakeLocator] fails with outside
+// the local and testing environments, such as in production, where it
+// would place anyone wherever it says, as the PHP package's
+// LogicException. Keyring reports it, and the location is
+// unknown for the request.
+var ErrFakeLocatorInProduction = errors.New("keyring: a FakeLocator is Devices.Locator outside the local and testing environments, where it is no real locator. Set Devices.Locator to one, and only use FakeLocator in local and testing")
+
+// FakeLocator places every request where you say, for tests and local
+// development, where no real locator knows anything, as the PHP package's
+// Keyring\Testing\FakeLocator. Given several places, it takes them in
+// turn, one for each request Keyring locates (at most once per request,
+// and only when something needs a location), or at random after
+// [FakeLocator.Randomly]. It sits beside [HeaderLocator] rather than in
+// keyringtest, so a local application can use it without the test
+// helpers.
+//
+//	leeds, err := keyring.NewFakeLocator(keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}})
+//	inTurn, err := keyring.FakeLocatorFromString("country=GB;country=BR")
+//	cfg.Devices.Locator = inTurn.Randomly()
+//
+// Never use it in production: anyone would be wherever it says, and the
+// location risk signals would mean nothing. As a safeguard, it only places
+// requests in the local and testing environments, in any case. Anywhere
+// else (production, staging, or an APP_ENV spelled another way) it
+// locates nothing and fails with [ErrFakeLocatorInProduction], which is
+// reported. The PHP package asks
+// the locator devices.locator names there instead, and fails the same way
+// when that's a fake too, which is where this one always is.
+//
+// It's safe for concurrent use.
+type FakeLocator struct {
+	locations []Location
+	next      atomic.Uint64
+	random    bool
+}
+
+// NewFakeLocator is a locator for these locations, each with a country,
+// and any of city, region, latitude and longitude. A latitude and
+// longitude may be numbers or text that is one, and are kept as float64.
+// It refuses, wrapping [ErrInvalidFakeLocation] with what's wrong: no
+// locations, an unknown field, no country, a coordinate without the
+// other, or one that isn't a number.
+func NewFakeLocator(locations ...Location) (*FakeLocator, error) {
+	if len(locations) == 0 {
+		return nil, invalidFakeLocation(`a FakeLocator needs at least one location, such as keyring.Location{{Key: "country", Value: "GB"}}`)
+	}
+
+	checked := make([]Location, len(locations))
+	for i, location := range locations {
+		location, err := fakeLocation(location)
+		if err != nil {
+			return nil, err
+		}
+		checked[i] = location
+	}
+
+	return &FakeLocator{locations: checked}, nil
+}
+
+// FakeLocatorFromString reads locations from text, for an environment
+// variable: field=value pairs split by commas, and locations by
+// semicolons, as the PHP package's FakeLocator::fromString().
+// "city=Leeds,country=GB;country=BR" is Leeds, and somewhere in Brazil. It
+// refuses as [NewFakeLocator] does, and a field given twice in one
+// location, such as "country=GB,country=BR" with a comma for the
+// semicolon.
+func FakeLocatorFromString(text string) (*FakeLocator, error) {
+	var locations []Location
+	for _, location := range phpFiltered(strings.Split(text, ";")) {
+		var fields Location
+		for _, pair := range phpFiltered(strings.Split(location, ",")) {
+			field, value, _ := strings.Cut(pair, "=")
+			field = strings.TrimSpace(field)
+
+			// A comma for a semicolon would otherwise keep only the last.
+			if _, twice := fields.Get(field); twice {
+				return nil, invalidFakeLocation(fmt.Sprintf("a FakeLocator location has %s twice, in [%s]. Separate locations with a semicolon", field, location))
+			}
+			fields = append(fields, MetaField{Key: field, Value: strings.TrimSpace(value)})
+		}
+		locations = append(locations, fields)
+	}
+
+	return NewFakeLocator(locations...)
+}
+
+// Randomly has the locator pick one of its locations at random for each
+// request Keyring locates, rather than in turn, so a local application
+// moves between places with no order to them. It returns the locator.
+func (f *FakeLocator) Randomly() *FakeLocator {
+	f.random = true
+
+	return f
+}
+
+// Locate is the next location, in turn or at random, in the local and
+// testing environments.
+func (f *FakeLocator) Locate(r *web.Request) (Location, error) {
+	if env := string(config.From(r.Context()).App.Env); !strings.EqualFold(env, string(config.Local)) && !strings.EqualFold(env, string(config.Testing)) {
+		return nil, ErrFakeLocatorInProduction
+	}
+
+	index := f.next.Add(1) - 1
+	if f.random {
+		index = rand.Uint64()
+	}
+
+	return slices.Clone(f.locations[index%uint64(len(f.locations))]), nil
+}
+
+// fakeLocation is one of a FakeLocator's locations, checked, with its
+// coordinates as float64.
+func fakeLocation(location Location) (Location, error) {
+	var unknown []string
+	for _, field := range location {
+		if !slices.Contains(fakeFields, field.Key) {
+			unknown = append(unknown, field.Key)
+		}
+	}
+	if len(unknown) > 0 {
+		return nil, invalidFakeLocation(fmt.Sprintf("a FakeLocator location can't have %s. It takes: %s", strings.Join(unknown, ", "), strings.Join(fakeFields, ", ")))
+	}
+
+	country, _ := location.Get("country")
+	if text, ok := country.(string); !ok || text == "" {
+		return nil, invalidFakeLocation(`each FakeLocator location needs a country, such as keyring.Location{{Key: "country", Value: "GB"}}`)
+	}
+
+	// As PHP's isset(): a nil is no coordinate.
+	given := func(field string) bool {
+		value, found := location.Get(field)
+
+		return found && value != nil
+	}
+	if given("latitude") != given("longitude") {
+		return nil, invalidFakeLocation("a FakeLocator location needs both a latitude and a longitude, or neither")
+	}
+
+	checked := slices.Clone(location)
+	for i, field := range checked {
+		if (field.Key != "latitude" && field.Key != "longitude") || field.Value == nil {
+			continue
+		}
+		number, ok := coordinate(field.Value, true)
+		if !ok {
+			return nil, invalidFakeLocation(fmt.Sprintf("a FakeLocator %s must be a number, not [%v]", field.Key, field.Value))
+		}
+		checked[i].Value = number
+	}
+
+	return checked, nil
+}
+
+func invalidFakeLocation(why string) error {
+	return fmt.Errorf("%w: %s", ErrInvalidFakeLocation, why)
+}
+
+// phpFiltered is parts, trimmed, leaving out the ones PHP's array_filter()
+// drops: empty, and "0".
+func phpFiltered(parts []string) []string {
+	var kept []string
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" && part != "0" {
+			kept = append(kept, part)
+		}
+	}
+
+	return kept
 }

@@ -65,6 +65,7 @@ pub const TYPES: &[&str] = &[
     "email_change_reverted",
     "password_changed",
     "password_reset",
+    "password_outcome_unknown",
     "protection_bypassed",
     "clone_suspected",
     "risk_step_up",
@@ -112,6 +113,7 @@ impl Severity {
             | "email_changed"
             | "password_changed"
             | "password_reset"
+            | "password_outcome_unknown"
             | "risk_step_up"
             | "risk_reauthenticate"
             | "risk_notified"
@@ -315,7 +317,7 @@ fn config() -> KeyringConfig {
 /// The request an entry is written in: its address and browser, noted by
 /// [`note_request`] at the start of each request in the `web` group, and
 /// read by entries and emails written anywhere in it, listeners included.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Visitor {
     /// The address as Keyring keeps it (`record_ips_using`).
     pub ip: Option<String>,
@@ -327,6 +329,24 @@ pub(crate) struct Visitor {
     /// so they're left off that user's entries, as the PHP package's
     /// `aboutImpersonated()` leaves them.
     pub impersonated: Option<i64>,
+    /// The request without its body, for the locator: a security email
+    /// written in a listener says where the request came from, asking
+    /// `devices.locator` only then, and at most once a request.
+    pub request: Option<Arc<Request>>,
+}
+
+// By hand, so the request's copy, with its cookies and credentials, never
+// reaches a log through `{:?}`.
+impl std::fmt::Debug for Visitor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Visitor")
+            .field("ip", &self.ip)
+            .field("real_ip", &self.real_ip)
+            .field("user_agent", &self.user_agent)
+            .field("impersonated", &self.impersonated)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -339,7 +359,14 @@ async fn current() -> Arc<Current> {
 /// Note the request entries are written in, as the PHP package reads
 /// `request()` wherever an entry is made. Outside a request, such as in a
 /// queued job, entries have no address or browser.
-pub(crate) async fn note_request(request: &Request) {
+pub(crate) async fn note_request(request: &mut Request) {
+    // Everything but the body, which the locator has no use for.
+    let mut head = laravel::axum::http::Request::new(laravel::axum::body::Body::empty());
+    *head.method_mut() = request.method().clone();
+    *head.uri_mut() = request.uri().clone();
+    *head.headers_mut() = request.headers().clone();
+    *head.extensions_mut() = request.extensions_mut().clone();
+
     let visitor = Visitor {
         ip: config().recorded_ip(request),
         real_ip: Some(config().client_ip(request).to_string()),
@@ -348,6 +375,7 @@ pub(crate) async fn note_request(request: &Request) {
             .map(|agent| agent.chars().take(500).collect::<String>())
             .filter(|agent| !agent.is_empty()),
         impersonated: None,
+        request: Some(Arc::new(Request::from_http(head))),
     };
 
     *current()
@@ -1072,6 +1100,7 @@ where
         .listen(session_resumed::<U>)
         .listen(password_changed::<U>)
         .listen(password_reset::<U>)
+        .listen(password_outcome_unknown::<U>)
         .listen(clone_suspected::<U>)
         .listen(risk_assessed::<U>)
         .listen(access_refused::<U>)
@@ -1462,6 +1491,20 @@ where
     .await;
 }
 
+/// With which flow it was in `meta.via`.
+async fn password_outcome_unknown<U>(event: Event<events::PasswordOutcomeUnknown<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(
+        Entry::new("password_outcome_unknown")
+            .user(&event.user)
+            .meta("via", event.via.clone()),
+    )
+    .await;
+}
+
 /// Under the strongest thing the action did, with where it was assessed,
 /// the score and the reasons.
 async fn risk_assessed<U>(event: Event<events::RiskAssessed<U>>)
@@ -1607,6 +1650,25 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_visitor_never_shows_the_requests_copy_in_debug() {
+        let request = laravel::axum::http::Request::builder()
+            .uri("/")
+            .header("cookie", "session=secret-cookie")
+            .header("authorization", "Bearer secret-token")
+            .body(laravel::axum::body::Body::empty())
+            .unwrap();
+        let visitor = super::Visitor {
+            ip: Some("203.0.113.9".into()),
+            request: Some(std::sync::Arc::new(Request::from_http(request))),
+            ..super::Visitor::default()
+        };
+        let shown = format!("{visitor:?}");
+
+        assert!(shown.contains("203.0.113.9"));
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+
     use super::*;
 
     #[test]
@@ -1616,7 +1678,11 @@ mod tests {
         assert_eq!(Severity::of("second_factor_failed"), Severity::Warning);
         assert_eq!(Severity::of("clone_suspected"), Severity::Critical);
         assert_eq!(Severity::of("acme.exported"), Severity::Info);
-        assert_eq!(TYPES.len(), 43);
+        assert_eq!(Severity::of("password_outcome_unknown"), Severity::Notice);
+        // The PHP package's 43, and `password_outcome_unknown`, which only
+        // the ports write: the PHP package has no deadline to stop a
+        // password action at.
+        assert_eq!(TYPES.len(), 44);
     }
 
     #[test]
