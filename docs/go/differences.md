@@ -238,7 +238,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **`Keyring.Attempt` takes a factor's key**, and **`Keyring.AttemptSSO`** the identity and "remember me", where the PHP package's `Keyring::attempt()` reads them from the request. With `Factors.SingleSignOn` off, `AttemptSSO` is a `404`. A refusal is the error, for `web.Fail`, where the PHP package throws a `ValidationException`.
 - **A browser someone is signed in on is sent on** by `Attempt` and `AttemptSSO`, as `Guest` sends it, where the PHP package signs the new user in over them.
 - **`SignInAs` takes `ProvedPassword()` or `ProvedAuthenticator(id)`**, one of the user's own sign-in methods of a factor the application has, where `SignIn::as()` takes any `Verification`.
-- **`LinkedSSO` and `LinkNewAccount`** are the Rust crate's: `SingleSignOn::linked()`, and the PHP example's creating the row. `LinkNewAccount` refuses an account with any sign-in method, a password included, and dispatches nothing, as the PHP example, where the Rust crate's dispatches `AuthenticatorAdded`.
+- **`LinkedSSO` and `LinkNewAccount`** are the Rust crate's: `SingleSignOn::linked()`, and the PHP example's creating the row. `LinkNewAccount` refuses an account with any sign-in method, a password included (but not the emailed code every user has while codes sign in), and dispatches nothing, as the PHP example, where the Rust crate's dispatches `AuthenticatorAdded`.
 - **Keyring's limiters aren't yours to put on a route**, so there's no `keyring-login-options` for your own callback. Put a rate limit of your own on it.
 
 ### Pages and Responses
