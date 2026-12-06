@@ -89,6 +89,12 @@ class EmailSignInController
     public function store(Request $request): Response
     {
         $factor = $this->factor();
+
+        // The code is checked for shape first, so a request without one is
+        // refused the same with a sign-in or without, and never counted as
+        // a guess.
+        Input::validate($request, $factor->rules());
+
         $pending = $this->signIns->current();
 
         if ($pending === null) {

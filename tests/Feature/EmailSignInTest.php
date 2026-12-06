@@ -199,6 +199,23 @@ describe('signing in with an emailed code', function () {
         $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'invalid_credentials');
     });
 
+    it('checks the code for shape first, and never counts a missing one as a guess', function () {
+        $this->postJson(route('keyring.login.email'), [])->assertUnprocessable()->assertExactJson([
+            'message' => 'The code field is required.',
+            'errors' => ['code' => ['The code field is required.']],
+        ]);
+
+        askForCode();
+
+        foreach (range(1, 5) as $guess) {
+            $this->postJson(route('keyring.login.email'), ['code' => '0000000'.$guess])->assertJsonPath('reason', 'invalid_credentials');
+            $this->postJson(route('keyring.login.email'), ['code' => ''])->assertJsonValidationErrors('code');
+        }
+
+        $this->postJson(route('keyring.login.email'), ['code' => str_repeat('1', 33)])->assertJsonValidationErrors('code');
+        $this->postJson(route('keyring.login.email'), ['code' => '00000000'])->assertJsonPath('reason', 'too_many_codes');
+    });
+
     it('sends a page visit with nothing to type a code for back to the login page', function () {
         $this->post(route('keyring.login.email'), ['code' => '12345678'])
             ->assertRedirect(route('login'))

@@ -150,6 +150,25 @@ describe.skipIf(!passwordless)('signing in with an emailed code', () => {
     expectWrong(await browser.post('/login/email-code', { code: '12345670' }))
   })
 
+  test('the code is checked for shape first, and a missing one is no guess', async () => {
+    const missing = await new Browser().post('/login/email-code', {})
+
+    expect(missing.status).toBe(422)
+    expect(missing.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] } })
+
+    const email = unknownAddress()
+    const browser = new Browser()
+    await browser.post('/login/email-code/send', { email })
+
+    for (let guess = 0; guess < 5; guess++) {
+      expectWrong(await browser.post('/login/email-code', { code: `1234567${guess}` }))
+      expect((await browser.post('/login/email-code', { code: '' })).body.errors.code).toEqual([expect.any(String)])
+    }
+
+    expect((await browser.post('/login/email-code', { code: 'x'.repeat(33) })).body.errors.code).toEqual([expect.any(String)])
+    expectStartAgain(await browser.post('/login/email-code', { code: '12345670' }), 'too_many_codes')
+  })
+
   test('without asking for a code first, there\'s nothing to type it for', async () => {
     expectStartAgain(await new Browser().post('/login/email-code', { code: '12345678' }), 'expired')
   })
