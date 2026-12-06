@@ -10,7 +10,7 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 As with any minor release before 1.0, a 0.6 range doesn't take 0.7.0. Change it in each package you use:
 
-- PHP: `keyring/keyring:^0.7` in `composer.json`.
+- PHP: `"keyring/keyring": "^0.7"` in `composer.json`.
 - Rust: `laravel-keyring = { version = "0.7", features = [...] }` in `Cargo.toml`.
 - JavaScript: `"@keyringjs/keyring": "^0.7.0"` in `package.json`.
 - Go: `go get keyringauth.com/go@v0.7.0`.
@@ -25,7 +25,7 @@ Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` of
 
 ### removeCookies() Takes the Request
 
-`SkipsReplacedSessions::removeCookies()` now takes the request being handled as a second, optional parameter: `removeCookies(Response $response, ?Request $request = null)`. If a `StartSession` of yours overrides it, add the parameter and pass it on to `parent::removeCookies($response, $request)`, or PHP refuses the class.
+`SkipsReplacedSessions::removeCookies()` now takes the request being handled as a second, optional parameter: `removeCookies(Response $response, ?Request $request = null)`. If a subclass of Keyring's `StartSession` overrides it, add the parameter and pass it on to `parent::removeCookies($response, $request)`, or PHP refuses the class. An override in a class that uses the trait directly isn't refused, but it should take the parameter too, so it reads the request being handled.
 
 ### Emailed Sign-In Counts Start Over
 
@@ -33,7 +33,7 @@ The counts for emailed sign-in codes asked for and guessed from the account's ow
 
 ### Replaced Session Records Stay Findable
 
-Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too, with its `replacedBy` and `deviceId`, or a moved session isn't ended with its device. In PHP, [`KeyringConformance`](docs/testing.md#the-conformance-suite) checks this.
+Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too. The record needs its `replacedBy` and `deviceId` (`replaced_by` and `device_id` in Rust), or a moved session isn't ended with its device. In PHP, [`KeyringConformance`](docs/testing.md#the-conformance-suite) checks this.
 
 ### Linking a New Account in Rust and Go
 
