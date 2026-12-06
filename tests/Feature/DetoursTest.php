@@ -127,6 +127,8 @@ function savedFor(Model $user, string $url = 'http://localhost/invoices/42', ?in
 
 describe('enrolling', function () {
     it('hands back the page keyring.enrolled stopped them on', function () {
+        // Frozen, so the page is saved in the second the expectation reads.
+        $this->freezeSecond();
         signIn();
 
         $this->get('/invoices/42', NAVIGATE)->assertRedirect('/settings/security');
@@ -675,6 +677,8 @@ describe('a held password change', function () {
     }
 
     it('carries on to the page the hold stopped them on', function () {
+        // Frozen, so the page is saved in the second the expectation reads.
+        $this->freezeSecond();
         $this->get('/home', NAVIGATE)->assertRedirect('/settings/password');
 
         expect(session(Detours::PASSWORD_CHANGE))->toBe(savedFor($this->user, 'http://localhost/home'));

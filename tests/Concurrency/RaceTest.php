@@ -217,6 +217,45 @@ it('puts the address back when a later change is confirmed while an earlier one 
         ->and($second->fresh()->canRevert())->toBeFalse();
 });
 
+// Signing in by email verifies an unverified address, and cancels any email
+// change waiting for confirmation, which whoever registered the address may
+// have asked for. Confirming one locks the change's row, then the user's.
+// The sign-in used to cancel it while holding the user's row, the other way
+// round, and the two deadlocked; now it cancels it outside the row. The race
+// holds both rows: the confirmation waits for the change's, and the sign-in
+// for whichever it locks first. Whichever goes first, both finish.
+it('lets an email sign-in verifying the address and a confirmation of an email change to another address both finish', function () {
+    $user = taylor(['password' => null, 'email_verified_at' => null]);
+    registeredSessionFor($user, 'registrant');
+    $change = tap(new PendingChange([
+        'attribute' => 'email',
+        'value' => 'theirs@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'expires_at' => now()->addDay(),
+    ]), fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+
+    [$signedIn, $confirmed] = contend([$user, $change], [
+        ['sign-in-by-email', $user->id],
+        ['confirm-email-change', $change->id, 'confirm'],
+    ]);
+
+    $user->refresh();
+    $change->refresh();
+
+    // Signed in first, the change is cancelled before it can be confirmed.
+    // Confirmed first, the change is applied, which verifies the new
+    // address, and the sign-in finds the account verified meanwhile.
+    expect($signedIn)->toBe('signed in')
+        ->and($confirmed)->toBeIn(['Applied', 'Invalid'])
+        ->and($user->hasVerifiedEmail())->toBeTrue()
+        ->and($change->isPending())->toBeFalse()
+        ->and($user->email)->toBe($confirmed === 'Applied' ? 'theirs@example.com' : 'taylor@example.com')
+        ->and($change->applied_at !== null)->toBe($confirmed === 'Applied')
+        ->and(app(SessionRegistry::class)->find('registrant')?->revokedAt)->not->toBeNull();
+});
+
 // An undo, a reset and "this wasn't me" end the sessions holding the user's
 // row. A request that was let through before waits there, and looks again.
 it('refuses an email change from a session that is signed out while its request waits', function (bool $signedOut, mixed $expected) {

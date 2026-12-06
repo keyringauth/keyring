@@ -7,6 +7,7 @@ A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, st
 - [How the Suite Talks to the Server](#how-the-suite-talks-to-the-server)
 - [What a Contract App Must Be](#what-a-contract-app-must-be)
     - [Passwordless Mode](#passwordless-mode)
+    - [Email Sign-In Mode](#email-sign-in-mode)
 - [Test Hooks](#test-hooks)
 - [The Fake Identity Provider](#the-fake-identity-provider)
 - [The Clock Header](#the-clock-header)
@@ -25,7 +26,7 @@ composer install
 contract/bin/run-php
 ```
 
-`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Then it does the same with a second app in [passwordless mode](#passwordless-mode) for `tests/passwordless`. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file (against the app its directory says) and `contract/bin/run-php --randomize` shuffles the order. With no files named, each app's run goes again over [bearer tokens](#bearer-tokens): the session tests listed in `bin/bearer-files` on the usual app, and `tests/passwordless` on the passwordless one, as `run-rust` and `run-go` do too. When a test fails, it prints the server's log. `composer contract` runs it too.
+`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Then it does the same with a second app in [email sign-in mode](#email-sign-in-mode) for `tests/email-sign-in`, and a third in [passwordless mode](#passwordless-mode) for `tests/passwordless`. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file (against the app its directory says) and `contract/bin/run-php --randomize` shuffles the order. With no files named, each app's run goes again over [bearer tokens](#bearer-tokens): the session tests listed in `bin/bearer-files` on the usual app, and each mode's directory on that mode's app, as `run-rust` and `run-go` do too. When a test fails, it prints the server's log. `composer contract` runs it too.
 
 Against the Rust crate in `rust/`, the same way:
 
@@ -126,6 +127,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - A policy closure that only users with certain names notice: someone whose name starts with `Trusting` signs in with the password alone on a device they trust, and someone whose name starts with `Wary` with the password alone unless the `new_device` signal found something. Everyone else has the default, `Requirement::aal2()->ifEnrolled()`.
 - A pipeline step of the app's own, just after `ResolveDevice`, that refuses to sign in anyone whose name starts with `Blocked`, as a wrong password is refused. The PHP app's is `Workbench\App\Pipeline\RefuseBlocked`, the Rust app's and the Go app's `RefuseBlocked` in `rust/contract-app/src/policies.rs` and `go/contract-app/policies/policies.go`, beside each one's policy and rule about who may sign in.
 - A rule of the app's own about who may sign in at all (`Keyring::allowSignInWhen()`, `allow_sign_in_when()`): anyone whose name starts with `Banished` never may.
+- A rule of the app's own about who may have a password (`Keyring::allowPasswordsWhen()`, `allow_passwords_when()`, Go's `AllowPasswordsWhen`): anyone whose name starts with `Keyless` may not, so a password stored for them counts for nothing. The [name hook](#post-_keyring-testname) renames a user, which turns it off and on again. The Go app's is `AllowPasswords` in `go/contract-app/policies/policies.go`.
 - Two routes of the app's own in the web group, answering `{ "reached": true }`: `GET /contract/aal2` behind `keyring:aal2`, and `GET /contract/aal2-device-bound` behind `keyring:aal2,device-bound`. The PHP app's are in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/policies.rs`, the Go app's in `go/contract-app/routes/web.go` (`RequireAssurance` with `Level: AAL2`, and `DeviceBound` too).
 - Two routes of the app's own in the web group that sign people up with the `contract` provider, as [Signing Up With a Provider](../docs/sso.md#signing-up-with-a-provider) does it. `GET /contract/sign-up` answers `200` `{ "url" }`, sending the browser to the provider with the purpose `sign-up`, the callback below as `redirect_uri`, and whether `?remember` was given (read as Laravel's `boolean()` reads it) kept with the request. `GET /contract/sign-up/callback` takes the identity back. One someone linked already signs in through Keyring's pipeline with that "remember me" (`Keyring::attempt()`, `sign_in::attempt()`), answering as Keyring's own callback would. Anyone else gets a new account with the provider's address, verified, no password and the provider's account linked, signed in with that "remember me" and the link proved now (`SignIn::as()`, `sign_in::as_user()`), and the route answers `200` `{ "status": "signed-up", "user" }`. The PHP app's are `Workbench\App\Http\Controllers\SignUpController`, with a migration in `workbench/database/migrations` that lets a user have no password, the Rust app's `rust/contract-app/src/sign_up.rs`, the Go app's in `go/contract-app/routes/sign_up.go` (`Keyring.AttemptSSO`, `Keyring.LinkNewAccount` and `Keyring.SignInAs`).
 - A partner's callback of the app's own in the web group, `POST /contract/partner/callback`, for guests, taking the session lock: it signs in with the `partner` factor through Keyring's pipeline (`Keyring::attempt($request, 'partner')`, `sign_in::attempt()` with `SignInWith::Factor`), answering as `POST /login/partner` would. The PHP app's is in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/partner.rs`, the Go app's in `go/contract-app/routes/sign_up.go` (`Keyring.Attempt`).
@@ -133,12 +135,18 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 
 ### Passwordless Mode
 
-The files in `tests/passwordless` run against a second contract app, started with `KEYRING_CONTRACT_PASSWORDLESS=1`, with a SQLite file, mail file and port of its own, and skip themselves unless the suite runs with `KEYRING_CONTRACT_MODE=passwordless`. Every other file runs only against the usual app. `bin/run-php`, `bin/run-rust` and `bin/run-go` run the usual files, then start that second app and run `tests/passwordless` against it. Named files run in the mode their directory says, so `contract/bin/run-php tests/passwordless/email-sign-in.test.ts` starts only the second app. That app is the usual one but for:
+The files in `tests/passwordless` run against another contract app, started with `KEYRING_CONTRACT_PASSWORDLESS=1`, with a SQLite file, mail file and port of its own, and skip themselves unless the suite runs with `KEYRING_CONTRACT_MODE=passwordless`. Every file outside a mode's directory runs only against the usual app. `bin/run-php`, `bin/run-rust` and `bin/run-go` run the usual files, then the [email sign-in mode](#email-sign-in-mode)'s, then start this app and run `tests/passwordless` against it. Named files run in the mode their directory says, so `contract/bin/run-php tests/passwordless/email-sign-in.test.ts` starts only this app. It's the usual one but for:
 
 - No password factor: the PHP app leaves `Password` out of its factors, the Rust app sets `factors.password` to `false`, and the Go app `Factors.Password`.
 - Emailed codes that sign in, in place of the step after the password: `EmailCode::asSignIn()->withLink()` (the Rust app's `EmailCodes::as_sign_in().with_link()`, the Go app's `EmailCodesAsSignIn()` with `Link`), eight digits, ten minutes and five wrong guesses.
 - A registration action that takes `name` and `email` alone and saves no password. The PHP app's is `Workbench\App\Actions\CreateUserWithoutPassword`.
 - The [users hook](#post-_keyring-testusers) makes users with no password, and answers `"password": null`.
+
+### Email Sign-In Mode
+
+The files in `tests/email-sign-in` run against another contract app, started with `KEYRING_CONTRACT_EMAIL_SIGN_IN=1`, with a SQLite file, mail file and port of its own, and skip themselves unless the suite runs with `KEYRING_CONTRACT_MODE=email-sign-in`. The runners start it after the usual app and before the passwordless one, and named files run in the mode their directory says, so `contract/bin/run-go tests/email-sign-in` starts only this app. It's an app with both a password and email sign-in, the usual one but for:
+
+- Emailed codes that sign in, in place of the step after the password: `EmailCode::asSignIn()->withLink()` (the Rust app's `EmailCodes::as_sign_in().with_link()`, the Go app's `EmailCodesAsSignIn()` with `Link`), eight digits, ten minutes and five wrong guesses, beside the `password` factor.
 
 ## Test Hooks
 
@@ -154,7 +162,7 @@ A new user with a verified address, who can sign in with a password.
 |---|---|
 | `email` | Optional. Lowercased. A random `user-...@example.test` when left out. |
 | `password` | Optional. `correct horse battery staple` when left out. |
-| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy, pipeline step and sign-in rule pick out names starting with `Trusting`, `Wary`, `Blocked` and `Banished` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
+| `name` | Optional. `Contract User` when left out. All three apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy, pipeline step, sign-in rule and password rule pick out names starting with `Trusting`, `Wary`, `Blocked`, `Banished` and `Keyless` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
 
 ```json
 { "id": 42, "email": "user-abc123@example.test", "password": "correct horse battery staple" }
@@ -248,7 +256,20 @@ Holds the user until they choose a new password, as `Keyring::requirePasswordCha
 { "held": true }
 ```
 
-`held` is `false` for a user without a password. A session that found no hold in the last minute finds this one when that minute is up, so a test places it before the user signs in.
+`held` is `false` for a user without a password, and for one the app's [password rule](#what-a-contract-app-must-be) gives none (`Keyless`). A session that found no hold in the last minute finds this one when that minute is up, so a test places it before the user signs in.
+
+### `POST /_keyring-test/name`
+
+Gives the user a new name. The app's own rules go by it (see [What a Contract App Must Be](#what-a-contract-app-must-be)), so renaming someone `Keyless ...` takes their password away, and renaming them back gives it back.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+| `name` | Required. At most 255 characters. |
+
+```json
+{ "name": "Keyless Kim" }
+```
 
 ### `POST /_keyring-test/security-log`
 
@@ -327,7 +348,7 @@ With `Features::bearerTokens()` on, as in every contract app, a client can hold 
 - Sends no `X-XSRF-TOKEN` header, and never loads `GET /login` first for one.
 - Still keeps the cookies it's given, as a mobile app's cookie jar would, so the device cookie works, and a test sees any session cookie that shouldn't be there.
 
-`copy()` copies the token too, as a stolen one would be. `bin/bearer-files` lists the session tests that run a second time with every browser on the bearer transport, and every file in `tests/passwordless` runs a second time that way too. A test there that only means something over cookies, such as one that impersonates, which a bearer client is refused, or one that signs back in with "remember me", whose cookie a bearer client never gets, is `test.if(cookiesOnly)`. `run-go` leaves its pending tests out of that run too.
+`copy()` copies the token too, as a stolen one would be. `bin/bearer-files` lists the session tests that run a second time with every browser on the bearer transport, and every file in `tests/email-sign-in` and `tests/passwordless` runs a second time that way too, against its mode's app. A test there that only means something over cookies, such as one that impersonates, which a bearer client is refused, or one that signs back in with "remember me", whose cookie a bearer client never gets, is `test.if(cookiesOnly)`. `run-go` leaves its pending tests out of that run too.
 
 ## What's Covered
 
@@ -553,6 +574,35 @@ In [passwordless mode](#passwordless-mode):
 - `POST /register` with nothing: `422` on `name` and `email` only.
 - `{ "name", "email" }` for a new address: the `registration-received` answer, signed out, and the verification email. An email sign-in then signs in, and `GET /email/verify` answers `{ "status": "email-verified", "justNow": false }`. Signed in that way, the user adds a passkey straight away, which then signs in alone.
 - A taken address: the same answer, and the "already registered" email, with a link to `/login` and none to `/forgot-password`.
+
+### Email sign-in beside a password (`email-sign-in/email-sign-in.test.ts`)
+
+In [email sign-in mode](#email-sign-in-mode):
+
+- `GET /login`'s props include `canResetPassword: true`, `canSignInWithPassword: true` and `emailSignIn: { "length": 8, "sent": false, "expiresAt": null }`.
+- A user with a password signs in with an emailed code (`POST /login/email-code/send`, then `POST /login/email-code`), and with the email's [sign-in link](#an-emailed-codes-sign-in-link-sign-in-linktestts) in the browser that asked: `200` `{ "status": "authenticated", "redirect": "<base>/dashboard", "alerts": [] }` either way.
+- The password still signs in, before an email sign-in and after one, with no emailed step after it (`200`, and no email with a code is sent), for a user who has an established `email-code` authenticator stored, as an app with the extra step would have saved one ([email code hook](#post-_keyring-testemail-code)): while codes sign in, that row is left aside. A wrong password is still the `422` `invalid_credentials` on `email`.
+- For a user with that row and an established authenticator app, the password is `202` with the challenge page showing `totp` and no `alternatives`, and `POST /login/challenge/email-code/send` is a `404`. `POST /user/authenticators/email-code` is a `404`.
+- An email sign-in alone, as a password alone, gets `403` `enroll-first` from `GET /contract/aal2`.
+- The code is never a factor. With an established authenticator app, an email sign-in is `202` with the challenge page showing `totp`, and the app's code is another `202` with it showing `password`, signed out still: the code and the app are one factor, so the default policy asks for the password too, and the password then signs in, reaching `GET /contract/aal2`. A `Wary` user with an authenticator app, whom the policy asks for one factor, signs in with the code alone, `200`, and that session gets `423` with `page: "confirm"` from `GET /contract/aal2`.
+- An account registered with a password and not yet verified gets the same `200` from `POST /login/email-code/send` and is sent no code (only the verification link), and a code is the usual wrong-code `422`.
+
+### The last login method beside a password (`email-sign-in/last-login-method.test.ts`)
+
+In [email sign-in mode](#email-sign-in-mode):
+
+- An email sign-in sets `last_login_method` to `email-code`, readable by scripts, and a password one, in the same browser after signing out, to `password`. The login page gives either back as `lastLoginMethod`.
+
+### Who may have a password (`email-sign-in/passwords-allowed.test.ts`)
+
+In [email sign-in mode](#email-sign-in-mode), for a user whose name starts with `Keyless`, whom the app's [password rule](#what-a-contract-app-must-be) gives no password, and the [name hook](#post-_keyring-testname) to turn it off and on:
+
+- `POST /login` with the stored password is the wrong-password `422` (`invalid_credentials` on `email`), signed out. The user signs in with an emailed code instead.
+- Renamed without `Keyless`, the stored password signs in again; renamed back, it's refused again.
+- `PUT /user/password`, with the current password or without, and `DELETE /user/password` are `404`, for a session the user started by email, and for one they started with the password before they were renamed, which stays signed in. Renamed back, `PUT /user/password` changes it (`200`).
+- `POST /forgot-password` for a `Keyless` user who has never been sent a link answers `200` `{ "status": "reset-link-sent", "message" }` and sends nothing.
+- A link sent before a user was renamed `Keyless` is refused with `422` on `email`. Renamed back, the old password still signs in.
+- The [password hold hook](#post-_keyring-testpassword-hold) answers `"held": false`, and `true` once they're renamed back.
 
 ### A password hold without a second factor (`password-hold-enrollment.test.ts`)
 

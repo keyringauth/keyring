@@ -81,9 +81,17 @@ export async function confirm(browser: Browser, proofs: { password?: string, tot
  * Whether the suite runs against a contract app in passwordless mode
  * (`KEYRING_CONTRACT_MODE=passwordless`), with no password factor and
  * email sign-in on. The files in `tests/passwordless` run only there, and
- * every other file only in the normal mode.
+ * every file outside a mode's directory only in the normal mode.
  */
 export const passwordless = process.env.KEYRING_CONTRACT_MODE === 'passwordless'
+
+/**
+ * Whether the suite runs against a contract app in email sign-in mode
+ * (`KEYRING_CONTRACT_MODE=email-sign-in`): the usual app, but with emailed
+ * codes that sign in beside the password, in place of the step after it.
+ * The files in `tests/email-sign-in` run only there.
+ */
+export const emailSignIn = process.env.KEYRING_CONTRACT_MODE === 'email-sign-in'
 
 /**
  * Sign in with a code emailed to the address (`EmailCode::asSignIn()`):
