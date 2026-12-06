@@ -832,7 +832,8 @@ async fn a_listed_path_goes_back_on_options(app: Application) -> laravel::Result
 // A listed path counts only when one of the application's routes matched
 // it, as the PHP package needs a named route: a POST nothing answers under
 // `/own/*` doesn't sign out. (The web middleware doesn't run without a
-// matched route today, so this holds without `signs_out()` checking too.)
+// matched route, so this holds without `signs_out()` checking too; the
+// unit test in `src/impersonation.rs` covers that check.)
 #[laravel::test(app = own_sign_out_listed)]
 async fn a_listed_path_no_route_matched_doesnt_sign_out(app: Application) -> laravel::Result<()> {
     let (mut browser, _) = impersonating(&app).await?;
@@ -840,7 +841,7 @@ async fn a_listed_path_no_route_matched_doesnt_sign_out(app: Application) -> lar
 
     let status = browser.post("/own/nowhere", json!({})).await.status();
 
-    assert_ne!(status, 401);
+    assert_eq!(status, 404);
     assert_back(browser.get("/user/sessions").await);
     Ok(())
 }

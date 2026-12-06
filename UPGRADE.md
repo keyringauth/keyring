@@ -8,7 +8,7 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### Sign-Out Routes on GET
 
-The routes in `impersonation.sign_out_routes` (`Impersonation.SignOutRoutes` in Go) no longer sign out on `GET`, `HEAD` or `OPTIONS`. If a sign-out route of yours answers `GET`, a `GET` to it that finds the impersonation over now goes back to the impersonator rather than signing out: make the route answer `POST`, as Keyring's `POST /logout` does. In the Rust crate, a listed path also needs one of your routes to answer the request. See [Signing Out While Impersonating](docs/impersonation.md#signing-out-while-impersonating).
+The routes in `impersonation.sign_out_routes` (`Impersonation.SignOutRoutes` in Go) no longer sign out on `GET`, `HEAD` or `OPTIONS`. If a sign-out route of yours answers `GET`, a `GET` to it that finds the impersonation over now goes back to the impersonator rather than signing out: make the route answer `POST`, as Keyring's `POST /logout` does. The same goes for a route of your own named `logout`, with Keyring's routes off (`Routes` in Go). See [Signing Out While Impersonating](docs/impersonation.md#signing-out-while-impersonating).
 
 ## From 0.5 to 0.6
 

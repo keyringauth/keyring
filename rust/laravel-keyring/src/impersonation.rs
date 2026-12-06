@@ -1657,11 +1657,19 @@ async fn claimed_just_now(
 /// Whether the request signs the browser out: Keyring's `POST /logout`, or
 /// a request that matched one of the application's routes, at a path
 /// `impersonation.sign_out_routes` lists (a trailing `*` matching the rest),
-/// with any method but `GET`, `HEAD` or `OPTIONS`, as the PHP package's
-/// `signsOut()`: a page load never signs out, nor a link from another site.
+/// with any method but `GET`, `HEAD` or `OPTIONS` in any case, as the PHP
+/// package's `signsOut()`: a page load never signs out, nor a link from
+/// another site.
 fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
     use laravel::http::Method;
 
+    let method = request.method().as_str();
+    if ["GET", "HEAD", "OPTIONS"]
+        .iter()
+        .any(|safe| method.eq_ignore_ascii_case(safe))
+    {
+        return false;
+    }
     let Some(route) = request.current_route() else {
         return false;
     };
@@ -1673,12 +1681,6 @@ fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
         )
     {
         return true;
-    }
-    if matches!(
-        *request.method(),
-        Method::GET | Method::HEAD | Method::OPTIONS
-    ) {
-        return false;
     }
 
     let path = request.path();
@@ -1780,6 +1782,27 @@ mod tests {
         assert!(!returns(ImpersonationEndReason::Lost));
         assert!(!returns(ImpersonationEndReason::SignedOut));
         assert!(!returns(ImpersonationEndReason::ImpersonatorSessionEnded));
+    }
+
+    // Only a request one of the application's routes matched signs out: a
+    // listed path, or Keyring's `/logout`, with no route matched doesn't.
+    #[test]
+    fn a_request_no_route_matched_doesnt_sign_out() {
+        let mut config = KeyringConfig::default();
+        config.impersonation.sign_out_routes = vec!["/own/*".into()];
+
+        for path in ["/own/nowhere", "/logout"] {
+            let request = Request::from_http(
+                laravel::axum::http::Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .body(laravel::axum::body::Body::empty())
+                    .unwrap(),
+            );
+
+            assert!(request.current_route().is_none());
+            assert!(!signs_out(&request, &config), "POST {path} signs out");
+        }
     }
 
     #[test]

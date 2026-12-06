@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	laravel "go.laravel.com"
@@ -1672,17 +1673,18 @@ func (k *Keyring[U]) Impersonate(r *web.Request, user *U) (*web.Response, error)
 	return nil, startErr
 }
 
-// signsOut is whether the request signs the browser out: Keyring's POST
-// /logout, or a route of the application's own in
-// Impersonation.SignOutRoutes, on any method but GET, HEAD or OPTIONS, so a
-// page load never signs out, nor a link from another site.
+// signsOut is whether the request signs the browser out: the route named
+// "logout" (Keyring's POST /logout, or the application's own with Keyring's
+// routes off), or a route of the application's own in
+// Impersonation.SignOutRoutes, on any method but GET, HEAD or OPTIONS, in
+// any case, so a page load never signs out, nor a link from another site.
 func (k *Keyring[U]) signsOut(r *web.Request) bool {
-	if r.RouteIs("logout") {
-		return true
-	}
-	switch r.Method {
+	switch strings.ToUpper(r.Method) {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
+	}
+	if r.RouteIs("logout") {
+		return true
 	}
 
 	return len(k.config.Impersonation.SignOutRoutes) > 0 && r.RouteIs(k.config.Impersonation.SignOutRoutes...)
