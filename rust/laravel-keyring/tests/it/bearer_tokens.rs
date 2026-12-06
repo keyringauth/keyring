@@ -565,3 +565,112 @@ async fn a_bearer_request_isnt_signed_in_by_remember_me_cookies(
 
     Ok(())
 }
+
+/// The cookies an answer sets, as they go back to the app: encrypted.
+fn sent_back(response: &TestResponse, names: &[&str]) -> Vec<(String, String)> {
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| cookie::Cookie::parse_encoded(value.to_str().ok()?).ok())
+        .filter(|cookie| names.contains(&cookie.name()) && !cookie.value().is_empty())
+        .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned()))
+        .collect()
+}
+
+/// A `Cookie` header with these cookies under names spelled another way,
+/// `_` percent-encoded, which Laravel for Rust reads as the names
+/// themselves.
+fn spelled_another_way(cookies: &[(String, String)]) -> String {
+    cookies
+        .iter()
+        .map(|(name, value)| {
+            cookie::Cookie::new(name.as_str(), value.as_str())
+                .encoded()
+                .to_string()
+                .replacen(name.as_str(), &name.replace('_', "%5F"), 1)
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[laravel::test(app = app)]
+async fn a_bearer_request_ignores_a_session_cookie_under_another_spelling(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    user(ADMIN).await?;
+    let session = laravel::config().session.cookie.clone();
+    let mut browser = Browser::new(&app, "Browser");
+    let signed_in = browser.sign_in(TAYLOR, PASSWORD).await;
+    signed_in.assert_ok();
+    let id = signed_in.cookie(&session).expect("the session's ID");
+    let sent = sent_back(signed_in, &[session.as_str()]);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+
+    // The cookie on its own, in the header a client may write by hand.
+    let smuggled = spelled_another_way(&sent);
+    let answer = with_token(
+        app.get("/user/sessions")
+            .header("cookie", smuggled.as_str()),
+        None,
+    )
+    .await;
+
+    answer.assert_status(401);
+    let token = issued(&answer).expect("a new session's token");
+    assert_ne!(session_of(&token), id);
+
+    // Alongside a token for another session, the token's session it is.
+    let mut admin = Client::new(&app);
+    admin.sign_in(ADMIN).await.assert_ok();
+    let answer = with_token(
+        app.get("/user/sessions")
+            .header("cookie", smuggled.as_str()),
+        Some(&admin.token()),
+    )
+    .await;
+
+    // A session other than the token's would have been given a token.
+    answer.assert_ok();
+    assert_eq!(issued(&answer), None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_bearer_request_isnt_signed_in_by_remember_me_cookies_under_another_spelling(
+    app: Application,
+) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser");
+    let signed_in = browser
+        .post(
+            "/login",
+            json!({ "email": TAYLOR, "password": PASSWORD, "remember": true }),
+        )
+        .await;
+    signed_in.assert_ok();
+    let pair = sent_back(signed_in, &["remember_web", "remembered_session"]);
+    assert_eq!(pair.len(), 2, "{pair:?}");
+
+    let smuggled = spelled_another_way(&pair);
+    let answer = with_token(
+        app.get("/user/sessions")
+            .header("cookie", smuggled.as_str()),
+        None,
+    )
+    .await;
+
+    answer.assert_status(401);
+
+    // The same header brings the browser back with cookies, so it's one
+    // that would have.
+    app.get("/user/sessions")
+        .header("accept", "application/json")
+        .header("cookie", smuggled.as_str())
+        .await
+        .assert_ok();
+
+    Ok(())
+}

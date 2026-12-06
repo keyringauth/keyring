@@ -71,7 +71,8 @@ pub(crate) fn carries(request: &Request) -> bool {
 /// On a request with `Authorization: Bearer <token>`, or
 /// `Keyring-Session: bearer`, it takes away the cookies that would put the
 /// request in another session: the session's, `XSRF-TOKEN`, "remember me"
-/// and Keyring's `remembered_session`. The device cookie stays, so a client
+/// and Keyring's `remembered_session`, by the names the app reads them
+/// under, percent-decoded. The device cookie stays, so a client
 /// that keeps cookies keeps device trust. On the way out it takes the same
 /// cookies off the answer, queued ones too, and when the session the answer
 /// leaves has another ID than the token named, sends its token in
@@ -103,7 +104,7 @@ impl Middleware for BearerTokens {
         let named = token(&request).and_then(|token| session_id(&encrypter, token));
         let cookies = session_cookies(&config.session.cookie, keyring);
 
-        strip_cookies(request.headers_mut(), &cookies);
+        keep_cookies(request.headers_mut(), &cookies, None);
         request.extensions_mut().insert(Bearer {
             named: named.clone(),
         });
@@ -112,7 +113,10 @@ impl Middleware for BearerTokens {
 
         strip_set_cookies(response.headers_mut(), &cookies);
 
-        // StartSession leaves the session on the answer once it's saved.
+        // StartSession leaves the session on the answer once it's saved,
+        // and `EndUnsavedSignIns` takes it off one that left the session to
+        // another request, which nothing sends, as the PHP package's
+        // `saved: false`.
         let saved = response.extensions().get::<Session>().map(Session::id);
         if let Some(id) = saved.filter(|id| Some(id) != named.as_ref()) {
             let headers = response.headers_mut();
@@ -129,8 +133,9 @@ impl Middleware for BearerTokens {
 
 /// The middle part of bearer tokens, after `EncryptCookies` has decrypted
 /// the cookies and before [`BlockSession`](super::BlockSession): it puts the
-/// token's session ID where `StartSession` reads the session cookie, so
-/// the session lock is keyed on it too. A token that isn't one of the app's
+/// token's session ID where `StartSession` reads the session cookie, first
+/// and with no other session cookie beside it, so the session lock is keyed
+/// on it too. A token that isn't one of the app's
 /// leaves no session ID, and the request starts a new session, as one with
 /// no cookie does.
 #[derive(Debug, Clone, Copy, Default)]
@@ -138,22 +143,15 @@ pub struct BearerSession;
 
 impl Middleware for BearerSession {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
-        if let Some(id) = request
-            .extension::<Bearer>()
-            .and_then(|bearer| bearer.named.clone())
-        {
-            let name = laravel::config().session.cookie.clone();
-            let headers = request.headers_mut();
-            let held = headers
-                .get_all(header::COOKIE)
-                .iter()
-                .filter_map(|value| value.to_str().ok())
-                .map(str::to_owned)
-                .chain([format!("{name}={id}")])
-                .collect::<Vec<_>>()
-                .join("; ");
+        if let Some(bearer) = request.extension::<Bearer>().cloned() {
+            let config = laravel::config();
+            let name = &config.session.cookie;
+            let cookies = session_cookies(name, config.section::<KeyringConfig>());
+            let token = bearer.named.as_deref().map(|id| (name.as_str(), id));
 
-            headers.insert(header::COOKIE, HeaderValue::try_from(held)?);
+            // Once more now `EncryptCookies` has decrypted them, so the
+            // token's session cookie is the only one, and the first.
+            keep_cookies(request.headers_mut(), &cookies, token);
         }
 
         Ok(next.run(request).await)
@@ -247,15 +245,27 @@ fn session_cookies(session: &str, keyring: &KeyringConfig) -> Vec<String> {
     names.into_iter().chain(earlier).collect()
 }
 
-/// Take these cookies out of the request's `Cookie` headers.
-fn strip_cookies(headers: &mut HeaderMap, names: &[String]) {
-    let kept = headers
+/// Take these cookies out of the request's `Cookie` headers, and put
+/// `first` ahead of the rest.
+///
+/// The cookies are read as Laravel for Rust reads them, with their names
+/// percent-decoded and pairs that don't parse dropped, and written back
+/// encoded in one header, so a name spelled another way, such as
+/// `laravel%5Fsession`, is taken out as the name it's read as. A request
+/// reads the first cookie with a name, so `first` wins over any other.
+fn keep_cookies(headers: &mut HeaderMap, names: &[String], first: Option<(&str, &str)>) {
+    let sent = headers
         .get_all(header::COOKIE)
         .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .map(str::trim)
-        .filter(|pair| !pair.is_empty() && !names.iter().any(|name| *name == cookie_name(pair)))
+        .filter_map(|value| std::str::from_utf8(value.as_bytes()).ok())
+        .flat_map(cookie::Cookie::split_parse_encoded)
+        .filter_map(Result::ok)
+        .filter(|pair| !names.iter().any(|name| name == pair.name()))
+        .map(|pair| pair.encoded().to_string());
+    let kept = first
+        .map(|(name, value)| cookie::Cookie::new(name, value).encoded().to_string())
+        .into_iter()
+        .chain(sent)
         .collect::<Vec<_>>()
         .join("; ");
 
@@ -312,7 +322,7 @@ mod tests {
             HeaderValue::from_static("known_device=b; Path=/"),
         );
 
-        strip_cookies(&mut headers, &names);
+        keep_cookies(&mut headers, &names, None);
         strip_set_cookies(&mut headers, &names);
 
         assert_eq!(headers[header::COOKIE], "known_device=b");
@@ -322,6 +332,27 @@ mod tests {
                 .iter()
                 .collect::<Vec<_>>(),
             ["known_device=b; Path=/"]
+        );
+    }
+
+    #[test]
+    fn a_cookie_is_taken_off_by_the_name_it_is_read_as() {
+        let names = ["laravel_session".to_owned(), "remember_web".to_owned()];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("laravel%5Fsession=a; remember%5fweb=b; theme=d%3Bark"),
+        );
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static(" laravel_session =c; broken; known_device=e"),
+        );
+
+        keep_cookies(&mut headers, &names, Some(("laravel_session", "token")));
+
+        assert_eq!(
+            headers.get_all(header::COOKIE).iter().collect::<Vec<_>>(),
+            ["laravel_session=token; theme=d%3Bark; known_device=e"]
         );
     }
 }
