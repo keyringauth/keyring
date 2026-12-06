@@ -1655,11 +1655,18 @@ async fn claimed_just_now(
 }
 
 /// Whether the request signs the browser out: Keyring's `POST /logout`, or
-/// a route of the application's own whose path `impersonation.sign_out_routes`
-/// lists, a trailing `*` matching the rest.
+/// a request to a path `impersonation.sign_out_routes` lists, a trailing `*`
+/// matching the rest, with any method but `GET`, `HEAD` or `OPTIONS`, so a
+/// page at a listed path goes back. The PHP package matches a route's name,
+/// on the methods that route answers, which a path can't tell apart.
 fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
+    use laravel::http::Method;
+
     let path = request.path();
-    let own = config
+    let own = !matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) && config
         .impersonation
         .sign_out_routes
         .iter()
@@ -1669,7 +1676,7 @@ fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
             None => path == route,
         });
 
-    own || request.method() == laravel::http::Method::POST
+    own || request.method() == Method::POST
         && request.current_route().is_some_and(|route| {
             crate::urls::is_route(
                 route.uri(),

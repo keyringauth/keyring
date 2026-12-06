@@ -2296,6 +2296,29 @@ describe('signing out while impersonating', function () {
         'not a list, from an old config' => ['my-logout', false],
     ]);
 
+    it('signs out on the methods the listed route answers, not on another route at the same path', function (string $method, bool $signsOut) {
+        config(['keyring.impersonation.sign_out_routes' => ['my-logout']]);
+        Route::middleware(['web', 'auth'])->match(['POST', 'DELETE'], '/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('my-logout');
+        Route::middleware(['web', 'auth'])->get('/my-logout', fn () => 'sure?')->name('my-logout.confirm');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->json($method, '/my-logout');
+
+        $signsOut ? $answer->assertUnauthorized()->assertJson(['status' => 'signed-out']) : $answer->assertConflict()->assertJson(['status' => 'impersonation-ended']);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'POST' => ['POST', true],
+        'DELETE' => ['DELETE', true],
+        'GET, another route' => ['GET', false],
+    ]);
+
     it('does the same for the app\'s own Auth::logout()', function () {
         Route::middleware(['web', 'auth'])->post('/my-logout', function () {
             Auth::logout();

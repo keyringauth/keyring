@@ -164,6 +164,8 @@ config.section_mut::<KeyringConfig>().impersonation.sign_out_routes = vec!["/acc
 
 That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
 
+A listed path matches every method but `GET`, `HEAD` and `OPTIONS`, so a page at the same path goes back as any other request does. The PHP package matches a name on the methods its route answers instead, which a path can't tell apart. A path ending in `*` covers everything under it: each `POST`, `PUT`, `PATCH` or `DELETE` there that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
+
 ## What's Refused While Impersonating
 
 As in the PHP package, these get the `403` `{"status": "impersonating", "message": "..."}`: the confirm routes, every changes route (whatever `changes_fresh_for` says), `/confirm/sso/redirect` and an identity provider's callback for a link or a confirm, posting a verification link and sending another, cancelling or requesting an email change, and starting another impersonation. A fresh verification or AAL2 asked anywhere else, your own `RequireFreshVerification` and `RequireAssurance` included, answers the same rather than sending the browser to confirm, and so does `StepUp::unless_met()`. `RequireEnrollment` and a password hold let the impersonator through.

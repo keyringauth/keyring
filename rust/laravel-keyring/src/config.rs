@@ -537,9 +537,10 @@ pub struct Impersonation {
     pub return_url: Option<String>,
     /// Paths of the application's own routes that sign out, a trailing `*`
     /// matching the rest, where the PHP package's `sign_out_routes` names
-    /// routes. Keyring's `POST /logout`, and these, always sign the browser
-    /// out, even when the impersonation is over by the time they arrive:
-    /// they never go back.
+    /// routes. They match any method but `GET`, `HEAD` and `OPTIONS`.
+    /// Keyring's `POST /logout`, and these, always sign the browser out,
+    /// even when the impersonation is over by the time they arrive: they
+    /// never go back, so a broad path signs out every such request under it.
     pub sign_out_routes: Vec<String>,
 }
 

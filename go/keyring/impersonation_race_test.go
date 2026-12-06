@@ -169,6 +169,40 @@ func TestASignOutThatLostTheEndSignsOutTheSessionAnotherRequestWentBackTo(t *tes
 	}
 }
 
+// A listed name signs out on the methods its route answers, as the PHP
+// package's routeIs() does: another route at the same path, a GET page
+// say, goes back.
+func TestASignOutRouteSignsOutOnTheMethodsItsRouteAnswers(t *testing.T) {
+	for method, signsOut := range map[string]bool{"POST": true, "DELETE": true, "GET": false} {
+		t.Run(method, func(t *testing.T) {
+			client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
+				cfg.Impersonation.SignOutRoutes = []string{"own.sign-out-by-method"}
+			}))
+			b, _ := started(t, client, false)
+			client.Travel(61 * time.Minute)
+
+			var res *webtest.Response
+			switch method {
+			case "POST":
+				res = b.PostJSON("/own/sign-out-by-method", map[string]any{})
+			case "DELETE":
+				res = b.DeleteJSON("/own/sign-out-by-method")
+			default:
+				res = b.GetJSON("/own/sign-out-by-method")
+			}
+
+			if signsOut {
+				assertSignedOut(t, res)
+			} else {
+				assertBack(t, res)
+			}
+			if signedIn(t, b) == signsOut {
+				t.Errorf("signed in afterwards: %v", !signsOut)
+			}
+		})
+	}
+}
+
 // A route of the application's own in Impersonation.SignOutRoutes signs
 // out as Keyring's POST /logout does; one that isn't goes back.
 func TestARouteOfTheApplicationsOwnInSignOutRoutesSignsOutRatherThanGoingBack(t *testing.T) {

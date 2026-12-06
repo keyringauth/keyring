@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### Impersonation
+
+- The Rust crate's `impersonation.sign_out_routes` matches a listed path on every method but `GET`, `HEAD` and `OPTIONS`. It matched any method before, so a page load under a listed path, `/account/*` say, that found the impersonation over signed the browser out rather than going back to the impersonator. Only the Rust crate changes: the PHP package's `impersonation.sign_out_routes` and the Go module's `Impersonation.SignOutRoutes` list route names, which match on the methods each route answers, and a path can't tell routes on different methods apart. The guides now say which methods each port matches, and that a broad pattern signs out every request it matches that finds the impersonation over. See [Signing Out While Impersonating](docs/rust/impersonation.md#signing-out-while-impersonating).
+
 ## v0.6.0 - 2026-12-06
 
 ### Versions

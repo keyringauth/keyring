@@ -4,6 +4,12 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Sign-Out Paths in the Rust Crate
+
+The Rust crate's `impersonation.sign_out_routes` no longer matches `GET`, `HEAD` or `OPTIONS` requests. If a sign-out route of yours answers `GET`, a `GET` to it that finds the impersonation over now goes back to the impersonator rather than signing out: make the route answer `POST`, as Keyring's `POST /logout` does. The PHP package and the Go module don't change. See [Signing Out While Impersonating](docs/rust/impersonation.md#signing-out-while-impersonating).
+
 ## From 0.5 to 0.6
 
 ### One Version for Every Package

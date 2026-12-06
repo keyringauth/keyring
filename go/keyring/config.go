@@ -305,9 +305,11 @@ type Impersonation struct {
 	ReturnURL   string
 	// SignOutRoutes names routes of the application's own that sign out,
 	// as web.Request.RouteIs takes them ("account.sign-out", say), as the
-	// PHP package's impersonation.sign_out_routes. Keyring's POST /logout,
-	// and these, always sign the browser out, even when the impersonation
-	// is over by the time they arrive: they never go back.
+	// PHP package's impersonation.sign_out_routes, on the methods each
+	// route answers. Keyring's POST /logout, and these, always sign the
+	// browser out, even when the impersonation is over by the time they
+	// arrive: they never go back, so a broad pattern signs out every route
+	// it matches.
 	SignOutRoutes []string
 }
 
