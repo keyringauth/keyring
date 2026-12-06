@@ -121,7 +121,7 @@ go mod tidy
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:
 
 ```json
-"@keyringjs/keyring": "^0.6.0"
+"@keyringjs/keyring": "^0.7.0"
 ```
 
 The `dedupe` list in `vite.config.ts` only matters for the local copy, which brings its own `node_modules`. It's harmless to keep.

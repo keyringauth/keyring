@@ -4,15 +4,15 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
-## Unreleased
+## From 0.6.1 to 0.7.0
 
 ### Other Bearer Tokens Keep the Cookie Session
 
 With `Features::bearerTokens()` on (`features.bearer_tokens` in Rust, `Features.BearerTokens` in Go), an `Authorization: Bearer` header that isn't one of Keyring's tokens no longer makes the request a bearer one. It keeps its session cookie and is CSRF-checked as a cookie request, and its answer carries no `Keyring-Session-Token`. If a client of yours sent such a header without `Keyring-Session: bearer` and counted on getting a guest session and a token back, have it send `Keyring-Session: bearer` too, as the browser package already does.
 
-That includes a token of Keyring's that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`. A native client that sends only `Authorization` after its first request then becomes a cookie request with no cookie: it gets `401`s with no new token, and a `419` when it tries to sign in again. Have every native client send both headers, `Keyring-Session: bearer` and `Authorization: Bearer <token>`, on every request, so such a token gets a new guest session and token instead.
+That includes a token of Keyring's that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`. A native client that sends only `Authorization` after its first request then becomes a cookie request with no cookie. It gets `401`s with no new token, and a `419` when it tries to sign in again. Have every native client send both headers, `Keyring-Session: bearer` and `Authorization: Bearer <token>`, on every request, so such a token gets a new guest session and token instead.
 
-Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on. To pass them, Keyring sets a bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, in every port, so code of yours that runs after the session middleware and reads `Sec-Fetch-Site` sees `same-origin` on a bearer request.
+Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on. To pass them, Keyring sets a bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, in every port. Code of yours that runs after the session middleware and reads `Sec-Fetch-Site` sees `same-origin` on a bearer request.
 
 ### removeCookies() Takes the Request
 
