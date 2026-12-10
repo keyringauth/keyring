@@ -486,8 +486,9 @@ async fn a_new_passkey_excludes_the_users_keys_but_not_a_linked_single_sign_on_a
         .await
         .assert_ok();
 
-    // A security key the PHP package added, though security keys are off
-    // here, is a key all the same.
+    // An unconfirmed security key the PHP package began adding, though
+    // security keys are off here, is a key all the same (matching Go's test,
+    // since confirmed unregistered factors fail step-up closed).
     let (row, now) = (
         laravel::str::ulid().to_string().to_lowercase(),
         laravel::now(),
@@ -498,7 +499,7 @@ async fn a_new_passkey_excludes_the_users_keys_but_not_a_linked_single_sign_on_a
             (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
                 confirmed_at, created_at, updated_at)
         VALUES ({row}, {MORPH_CLASS}, {id}, 'security-key', 'Security key', 'c2VjdXJpdHkta2V5',
-            {record}, {now}, {now}, {now})"
+            {record}, NULL, {now}, {now})"
     )
     .insert()
     .await?;
