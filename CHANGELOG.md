@@ -24,7 +24,7 @@
 
 ### Passkeys and Security Keys
 
-- A user with a linked single sign-on account can add a passkey or a security key again. Before, `POST /user/authenticators/passkey` (or `security-key`) answered `500` in PHP. A new key's options list the keys the user has, so the browser doesn't make a second one on the same authenticator. That list took every row with a credential ID, and a single sign-on link has one too, which isn't a WebAuthn ID. The Rust crate and the Go module sent the link's ID to the browser instead, where the browser package failed to read it before asking for the key. Now only keys go in that list: every key of the user's, of any WebAuthn factor, unconfirmed ones too. In every port.
+- A user with a linked single sign-on account can add a passkey or a security key again. Before, `POST /user/authenticators/passkey` (or `security-key`) answered `500` in PHP. A new key's options list the keys the user has, so the browser doesn't make a second one on the same authenticator. That list took every row with a credential ID, and a single sign-on link has one too, which isn't a WebAuthn ID. The Rust crate and the Go module sent the link's ID to the browser instead, where the browser package failed to read it before asking for the key. Now only keys go in that list, told apart by their public key, which a link doesn't have. That's every key of the user's, unconfirmed ones too, under any factor. It includes a key of a factor the app doesn't register, such as a security key another app added to a shared database. In every port.
 
 ### Impersonation
 
