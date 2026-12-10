@@ -604,9 +604,18 @@ func TestANewPasskeyExcludesTheUsersKeysButNotALinkedSingleSignOnAccount(t *test
 	addAuthenticator(t, client, id, db.Values{"factor": "sso", "name": "IdP", "credential_id": "sso:" + hexOf(sum[:])})
 	b := browser(client, "Browser 1")
 	signInWithPasskey(b, existing.assert(t, loginOptions(t, b))).AssertOK()
+	// Keys a PHP application began adding and never confirmed, of factors
+	// Keyring for Go doesn't have (a security key, and a second kind of key
+	// under a key of its own), are keys all the same.
+	addAuthenticator(t, client, id, db.Values{"factor": "security-key", "name": "Security key", "credential_id": "c2VjdXJpdHkta2V5", "public_key": "{}", "confirmed_at": nil})
+	addAuthenticator(t, client, id, db.Values{"factor": "backup-key", "name": "Backup key", "credential_id": "YmFja3VwLWtleQ", "public_key": "{}", "confirmed_at": nil})
 
 	excluded, _ := creationOptions(t, b, map[string]any{"password": password})["excludeCredentials"].([]any)
-	if len(excluded) != 1 || excluded[0].(map[string]any)["id"] != existing.credentialID() {
+	ids := []any{}
+	for _, descriptor := range excluded {
+		ids = append(ids, descriptor.(map[string]any)["id"])
+	}
+	if !slices.Equal(ids, []any{existing.credentialID(), "c2VjdXJpdHkta2V5", "YmFja3VwLWtleQ"}) {
 		t.Fatalf("%v", excluded)
 	}
 }

@@ -366,15 +366,16 @@ type keyRow struct {
 	Transports   *string `db:"transports"`
 }
 
-// keysOf is every key the owner has, of any WebAuthn factor, as
-// descriptors for a browser: a passkey, or a security key a PHP application
-// added. Only keys: a single sign-on link has a credential ID too, but it's
-// no WebAuthn credential.
+// keysOf is every WebAuthn key the owner has, as descriptors for a
+// browser: the rows with a public key, which only a key has. That takes in
+// a key of a factor Keyring for Go doesn't have, such as a security key a
+// PHP application added, and leaves out a single sign-on link, though it
+// has a credential ID.
 func keysOf(ctx context.Context, owner account) ([]webauthn.Descriptor, error) {
 	rows, err := db.Table("keyring_authenticators").Select("credential_id", "transports").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
-		WhereIn("factor", []string{"passkey", "security-key"}).
+		WhereNotNull("public_key").
 		WhereNotNull("credential_id").
 		OrderBy("id").
 		Get[keyRow](ctx)

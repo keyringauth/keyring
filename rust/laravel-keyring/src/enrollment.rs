@@ -247,7 +247,6 @@ pub(crate) async fn begin<U>(
     user: &U,
     request: &laravel::http::Request,
     input: &Map<String, Value>,
-    authenticators: &[Authenticator],
     config: &KeyringConfig,
     encrypter: &laravel::crypt::Encrypter,
 ) -> laravel::Result<Begun>
@@ -327,20 +326,11 @@ where
                 .as_ref()
                 .and_then(|address| address.name().map(str::to_owned))
                 .unwrap_or_else(|| email.clone());
-            // Every key the user has, of any WebAuthn factor, unconfirmed
-            // ones too, so the browser doesn't make a second one on the same
-            // authenticator. Only keys: a single sign-on link has a
-            // credential ID too, but it's no WebAuthn credential.
-            let unconfirmed =
-                crate::login::authenticators::load_unconfirmed(config, user.auth_id().to_i64()?)
-                    .await?;
-            let exclude: Vec<&Authenticator> = authenticators
-                .iter()
-                .chain(&unconfirmed)
-                .filter(|authenticator| {
-                    authenticator.factor.is_key() && authenticator.credential_id.is_some()
-                })
-                .collect();
+            // Every key the user has, unconfirmed ones too, so the browser
+            // doesn't make a second one on the same authenticator.
+            let keys =
+                crate::login::authenticators::load_keys(config, user.auth_id().to_i64()?).await?;
+            let exclude: Vec<&Authenticator> = keys.iter().collect();
             let issued = registration::creation_options(
                 config,
                 &profile,

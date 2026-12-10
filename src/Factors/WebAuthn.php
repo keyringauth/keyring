@@ -327,13 +327,13 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
 
     public function beginEnrollment(Authenticatable&Model $user, Request $request): Enrollment
     {
-        // Every key the user has, of any WebAuthn factor, unconfirmed ones
-        // too, so the browser doesn't make a second one on the same
-        // authenticator. Only keys: a single sign-on link has a credential
-        // ID too, but it's no WebAuthn credential.
+        // Every key the user has, unconfirmed ones too, so the browser
+        // doesn't make a second one on the same authenticator: the rows with
+        // a public key, which only a key has, whatever factor it's under. A
+        // single sign-on link has a credential ID too, but no public key.
         $exclude = Keyring::authenticatorModel()::query()
             ->ownedBy($user)
-            ->whereIn('factor', Keyring::registered()->whereInstanceOf(self::class)->keys()->all())
+            ->whereNotNull('public_key')
             ->whereNotNull('credential_id')
             ->get()
             ->map($this->descriptor(...))

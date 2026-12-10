@@ -14,6 +14,7 @@ use Keyring\Enums\Purpose;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
@@ -565,19 +566,25 @@ it('will not register the same key twice', function () {
 });
 
 it('excludes only keys, not a linked single sign-on account, from a new key', function () {
+    Keyring::factors([Password::class, WebAuthn::passkeys(), WebAuthn::securityKeys(), RecoveryCodes::class, SingleSignOn::class]);
     $key = new VirtualAuthenticator;
     enroll('passkey', $key);
     Authenticator::factory()->sso()->for($this->user, 'authenticatable')->create();
+    // A key of a factor this app doesn't register, never confirmed, as
+    // another app sharing the database may have left one.
+    $other = Authenticator::factory()->securityKey()->unconfirmed()->for($this->user, 'authenticatable')->create(['factor' => 'backup-key']);
 
     provedEveryKey();
 
-    // A key of any WebAuthn factor stays excluded from every one.
     foreach (['passkey', 'security-key'] as $factor) {
         $options = $this->postJson(route('keyring.authenticators.store', $factor), ['password' => 'password'])
             ->assertOk()
             ->json('enrollment.options');
 
-        expect(array_column($options['excludeCredentials'], 'id'))->toBe([$this->user->keyring->of('passkey')->first()->credential_id]);
+        expect(array_column($options['excludeCredentials'], 'id'))->toEqualCanonicalizing([
+            $this->user->keyring->of('passkey')->first()->credential_id,
+            $other->credential_id,
+        ]);
     }
 });
 

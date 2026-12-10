@@ -468,32 +468,58 @@ async fn a_new_passkey_excludes_the_users_keys_but_not_a_linked_single_sign_on_a
     added_days_ago(id, 8).await?;
     let mut browser = signed_in_with_totp(&app).await;
 
+    // Only the link has a credential ID so far.
     let mut key = VirtualPasskey::new();
     let options = browser
         .post("/user/authenticators/passkey", json!({}))
         .await
+        .assert_ok()
         .json()["enrollment"]["options"]
         .clone();
+    assert_eq!(options["excludeCredentials"], json!([]));
+    let credential = key.attest(&options);
     browser
         .post(
             "/user/authenticators/passkey/confirm",
-            json!({ "credential": key.attest(&options) }),
+            json!({ "credential": credential }),
         )
         .await
         .assert_ok();
 
-    let begun = browser
+    // A security key the PHP package added, though security keys are off
+    // here, is a key all the same.
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    let record = "{}";
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'security-key', 'Security key', 'c2VjdXJpdHkta2V5',
+            {record}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    added_days_ago(id, 8).await?;
+
+    let options = browser
         .post("/user/authenticators/passkey", json!({}))
-        .await;
-    begun.assert_ok();
-    let options = begun.json()["enrollment"]["options"].clone();
-    let excluded: Vec<&Value> = options["excludeCredentials"]
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+    let mut excluded: Vec<&str> = options["excludeCredentials"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|descriptor| &descriptor["id"])
+        .filter_map(|descriptor| descriptor["id"].as_str())
         .collect();
-    assert_eq!(excluded, [&key.attest(&options)["id"]]);
+    excluded.sort_unstable();
+    let mut expected = vec![credential["id"].as_str().unwrap(), "c2VjdXJpdHkta2V5"];
+    expected.sort_unstable();
+    assert_eq!(excluded, expected);
 
     Ok(())
 }
@@ -818,11 +844,14 @@ async fn unconfirmed(id: i64, factor: &str, credential: Option<&str>) -> laravel
         laravel::str::ulid().to_string().to_lowercase(),
         laravel::now(),
     );
+    // A key's row has its public key as well as its credential ID.
+    let record = credential.map(|_| "{}");
     db::query!(
         "INSERT INTO keyring_authenticators
-            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, created_at,
-                updated_at)
-        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Unconfirmed', {credential}, {now}, {now})"
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Unconfirmed', {credential}, {record}, {now},
+            {now})"
     )
     .insert()
     .await?;
