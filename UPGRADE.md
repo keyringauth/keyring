@@ -4,19 +4,28 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
-## Unreleased
+## From 0.6.1 to 0.7.0
+
+### Change the Version You Depend On
+
+As with any minor release before 1.0, a 0.6 range doesn't take 0.7.0. Change it in each package you use:
+
+- PHP: `"keyring/keyring": "^0.7"` in `composer.json`.
+- Rust: `laravel-keyring = { version = "0.7", features = [...] }` in `Cargo.toml`.
+- JavaScript: `"@keyringjs/keyring": "^0.7.0"` in `package.json`.
+- Go: `go get keyringauth.com/go@v0.7.0`.
 
 ### Other Bearer Tokens Keep the Cookie Session
 
 With `Features::bearerTokens()` on (`features.bearer_tokens` in Rust, `Features.BearerTokens` in Go), an `Authorization: Bearer` header that isn't one of Keyring's tokens no longer makes the request a bearer one. It keeps its session cookie and is CSRF-checked as a cookie request, and its answer carries no `Keyring-Session-Token`. If a client of yours sent such a header without `Keyring-Session: bearer` and counted on getting a guest session and a token back, have it send `Keyring-Session: bearer` too, as the browser package already does.
 
-That includes a token of Keyring's that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`. A native client that sends only `Authorization` after its first request then becomes a cookie request with no cookie: it gets `401`s with no new token, and a `419` when it tries to sign in again. Have every native client send both headers, `Keyring-Session: bearer` and `Authorization: Bearer <token>`, on every request, so such a token gets a new guest session and token instead.
+That includes a token of Keyring's that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`. A native client that sends only `Authorization` after its first request then becomes a cookie request with no cookie. It gets `401`s with no new token, and a `419` when it tries to sign in again. Have every native client send both headers, `Keyring-Session: bearer` and `Authorization: Bearer <token>`, on every request, so such a token gets a new guest session and token instead.
 
-Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on. To pass them, Keyring sets a bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, in every port, so code of yours that runs after the session middleware and reads `Sec-Fetch-Site` sees `same-origin` on a bearer request.
+Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on. To pass them, Keyring sets a bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, in every port. Code of yours that runs after the session middleware and reads `Sec-Fetch-Site` sees `same-origin` on a bearer request.
 
 ### removeCookies() Takes the Request
 
-`SkipsReplacedSessions::removeCookies()` now takes the request being handled as a second, optional parameter: `removeCookies(Response $response, ?Request $request = null)`. If a `StartSession` of yours overrides it, add the parameter and pass it on to `parent::removeCookies($response, $request)`, or PHP refuses the class.
+`SkipsReplacedSessions::removeCookies()` now takes the request being handled as a second, optional parameter: `removeCookies(Response $response, ?Request $request = null)`. If a subclass of Keyring's `StartSession` overrides it, add the parameter and pass it on to `parent::removeCookies($response, $request)`, or PHP refuses the class. An override in a class that uses the trait directly isn't refused, but it should take the parameter too, so it reads the request being handled.
 
 ### Emailed Sign-In Counts Start Over
 
@@ -24,7 +33,7 @@ The counts for emailed sign-in codes asked for and guessed from the account's ow
 
 ### Replaced Session Records Stay Findable
 
-Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too, with its `replacedBy` and `deviceId`, or a moved session isn't ended with its device. In PHP, [`KeyringConformance`](docs/testing.md#the-conformance-suite) checks this.
+Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too. The record needs its `replacedBy` and `deviceId` (`replaced_by` and `device_id` in Rust), or a moved session isn't ended with its device. In PHP, [`KeyringConformance`](docs/testing.md#the-conformance-suite) checks this.
 
 ### Linking a New Account in Rust and Go
 
