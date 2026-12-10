@@ -450,6 +450,81 @@ async fn an_account_with_an_established_second_factor_adds_another_without_the_p
     Ok(())
 }
 
+/// With single sign-on, as `SingleSignOn` registers it.
+fn with_sso() -> Application {
+    let app = support::configure(support::idp::configure).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_sso)]
+async fn a_new_passkey_excludes_the_users_keys_but_not_a_linked_single_sign_on_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    support::idp::link(id, "taylor").await?;
+    added_days_ago(id, 8).await?;
+    let mut browser = signed_in_with_totp(&app).await;
+
+    // Only the link has a credential ID so far.
+    let mut key = VirtualPasskey::new();
+    let options = browser
+        .post("/user/authenticators/passkey", json!({}))
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+    assert_eq!(options["excludeCredentials"], json!([]));
+    let credential = key.attest(&options);
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": credential }),
+        )
+        .await
+        .assert_ok();
+
+    // An unconfirmed security key the PHP package began adding, though
+    // security keys are off here, is a key all the same (matching Go's test,
+    // since confirmed unregistered factors fail step-up closed).
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    let record = "{}";
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'security-key', 'Security key', 'c2VjdXJpdHkta2V5',
+            {record}, NULL, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    added_days_ago(id, 8).await?;
+
+    let options = browser
+        .post("/user/authenticators/passkey", json!({}))
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+    let mut excluded: Vec<&str> = options["excludeCredentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|descriptor| descriptor["id"].as_str())
+        .collect();
+    excluded.sort_unstable();
+    let mut expected = vec![credential["id"].as_str().unwrap(), "c2VjdXJpdHkta2V5"];
+    expected.sort_unstable();
+    assert_eq!(excluded, expected);
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn a_passkey_answer_to_options_answered_before_is_refused(
     app: Application,
@@ -785,11 +860,14 @@ async fn unconfirmed(id: i64, factor: &str, credential: Option<&str>) -> laravel
         laravel::str::ulid().to_string().to_lowercase(),
         laravel::now(),
     );
+    // A key's row has its public key as well as its credential ID.
+    let record = credential.map(|_| "{}");
     db::query!(
         "INSERT INTO keyring_authenticators
-            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, created_at,
-                updated_at)
-        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Unconfirmed', {credential}, {now}, {now})"
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Unconfirmed', {credential}, {record}, {now},
+            {now})"
     )
     .insert()
     .await?;

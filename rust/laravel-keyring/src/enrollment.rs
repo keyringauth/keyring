@@ -247,7 +247,6 @@ pub(crate) async fn begin<U>(
     user: &U,
     request: &laravel::http::Request,
     input: &Map<String, Value>,
-    authenticators: &[Authenticator],
     config: &KeyringConfig,
     encrypter: &laravel::crypt::Encrypter,
 ) -> laravel::Result<Begun>
@@ -327,18 +326,11 @@ where
                 .as_ref()
                 .and_then(|address| address.name().map(str::to_owned))
                 .unwrap_or_else(|| email.clone());
-            // Every key the user has, of any kind, unconfirmed ones too, as
-            // the PHP package excludes every row of theirs with a credential
-            // ID, so the browser doesn't make a second one on the same
-            // authenticator.
-            let unconfirmed =
-                crate::login::authenticators::load_unconfirmed(config, user.auth_id().to_i64()?)
-                    .await?;
-            let exclude: Vec<&Authenticator> = authenticators
-                .iter()
-                .chain(&unconfirmed)
-                .filter(|authenticator| authenticator.credential_id.is_some())
-                .collect();
+            // Every key the user has, unconfirmed ones too, so the browser
+            // doesn't make a second one on the same authenticator.
+            let keys =
+                crate::login::authenticators::load_keys(config, user.auth_id().to_i64()?).await?;
+            let exclude: Vec<&Authenticator> = keys.iter().collect();
             let issued = registration::creation_options(
                 config,
                 &profile,

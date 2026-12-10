@@ -206,6 +206,32 @@ pub(crate) async fn load_unconfirmed(
     load_rows(config, id, false, false).await
 }
 
+/// Every WebAuthn key the user has, confirmed or not: the rows with a public
+/// key, which only a key has. A key under a factor this application doesn't
+/// register counts too, such as a security key the PHP package added while
+/// security keys are off here, and a single sign-on link never does, though
+/// it has a credential ID.
+pub(crate) async fn load_keys(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<Vec<Authenticator>> {
+    let kind = &config.authenticatable_type;
+
+    db::query!(
+        "SELECT id, factor, name, secret, meta, is_default, credential_id, transports, created_at,
+            last_used_at, attestation
+        FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+            AND public_key IS NOT NULL AND credential_id IS NOT NULL
+        ORDER BY created_at ASC, id ASC"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(Authenticator::from_row)
+    .collect()
+}
+
 /// Every stored row in `keyring_authenticators` for this owner, confirmed or
 /// unconfirmed, including stored `email-code` rows while emailed codes sign in,
 /// for forced removal and email-change revert.
