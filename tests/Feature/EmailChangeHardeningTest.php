@@ -1104,6 +1104,34 @@ it('asks the current address too when the request comes from a session keyring n
     expect($change->current_token)->not->toBeNull();
 });
 
+it('cancels cleanly when a concurrent save claims the new address inside apply()', function () {
+    $this->actingAs($this->user)->withAssurance(Assurance::AAL1)
+        ->postJson(route('keyring.email.store'), ['email' => 'raced@example.com'])->assertOk();
+
+    $change = PendingChange::query()->sole();
+    $tokens = tokensFor('raced@example.com', 'taylor@example.com');
+
+    app(EmailChanges::class)->confirm($change, $tokens['current']);
+
+    // Claim the address right as User::save() runs inside apply()'s savepoint.
+    $claimed = false;
+    User::updating(function (User $saving) use (&$claimed) {
+        if (! $claimed && $saving->email === 'raced@example.com') {
+            $claimed = true;
+            User::query()->insert([
+                'name' => 'Racer',
+                'email' => 'raced@example.com',
+                'password' => 'secret',
+            ]);
+        }
+    });
+
+    expect(app(EmailChanges::class)->confirm($change->fresh(), $tokens['confirm']))->toBe(EmailConfirmation::Invalid)
+        ->and($change->fresh()->cancelled_at)->not->toBeNull()
+        ->and($change->fresh()->applied_at)->toBeNull()
+        ->and($this->user->fresh()->email)->toBe('taylor@example.com');
+});
+
 /**
  * An app's own notification, nothing to do with Keyring's.
  */
