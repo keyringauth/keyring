@@ -146,7 +146,7 @@ func (k *Keyring[U]) showOption(r *web.Request, user *U, shown *attempt, options
 	}
 
 	shown.present(chosen)
-	challenge, err := k.challengeFor(r, shown, chosen, authenticators)
+	challenge, err := k.challengeFor(r, shown, chosen, options)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -442,7 +442,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	if err != nil {
 		return answered{}, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, k.config.emailSignsIn(), factor, clientIP(r), owner, shown, known, cleared)
 
 	// Whether a step of the pipeline refused a right answer: refused as a
 	// wrong one, without saying the factor failed.
@@ -547,7 +547,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	throttled, err := throttle(r, limits, k.config.Limits, check, onFailed)
 	// Said once the failure is counted, whatever a FactorFailed listener
 	// did, as at sign in.
-	if throttled.accountLocked && startsSignIn(factor) {
+	if throttled.accountLocked && k.startsSignIn(factor) {
 		err = errors.Join(err, event.Dispatch(r, AccountLocked[U]{User: user, Factor: factor}))
 	}
 	if err != nil {
@@ -572,7 +572,15 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 // its limits are the account's, and failures in a row lock it for the
 // account. The application's own primary factors (isPrimaryKey) can too.
 func startsSignIn(factor string) bool {
-	return slices.Contains([]string{"password", "passkey", "sso"}, factor) || isPrimaryKey(factor)
+	return startsSignInFor(false, factor)
+}
+
+func startsSignInFor(emailCodesSignIn bool, factor string) bool {
+	return (emailCodesSignIn && factor == "email-code") || slices.Contains([]string{"password", "passkey", "sso"}, factor) || isPrimaryKey(factor)
+}
+
+func (k *Keyring[U]) startsSignIn(factor string) bool {
+	return startsSignInFor(k.config.emailSignsIn(), factor)
 }
 
 // verifyPassword checks the password typed at a challenge against the
@@ -629,7 +637,7 @@ func requiredString(input map[string]any, field string) error {
 // refuses quietly: the account is the one the attempt is for, which the
 // browser proved a factor of already. A factor that only comes second has
 // no hold after LockAfter lockouts: its user signs in another way.
-func challengeLimits(settings Limits, devices bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
+func challengeLimits(settings Limits, devices, emailCodesSignIn bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
 	// A known browser's minute is told apart before the account, as
 	// factorLimits() tells it apart.
 	perAccount, suffix := "|account|", ""
@@ -638,7 +646,7 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 	}
 	since := ""
 	var holdAfter int64
-	if startsSignIn(factor) {
+	if startsSignInFor(emailCodesSignIn, factor) {
 		since = "|cleared|" + cleared
 		holdAfter = int64(settings.LockAfter)
 	}
@@ -658,7 +666,7 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 	accountLimit.holdAfter = holdAfter
 	limits = append(limits, accountLimit)
 
-	if counts := consecutiveFor(settings, devices, factor, &owner, known); counts != nil && shown != nil {
+	if counts := consecutiveFor(settings, devices, emailCodesSignIn, factor, &owner, known); counts != nil && shown != nil {
 		counts.authenticator = shown.ID
 		limits = append(limits, limit{
 			key:      factor + "|consecutive" + suffix,

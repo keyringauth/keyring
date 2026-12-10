@@ -1243,6 +1243,31 @@ func TestAListenerThatFailsAfterTheSaveStillMovesTheSessionOn(t *testing.T) {
 	assertErrorOn(t, b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 1)}), "code", "Setting this up took too long. Please start again.")
 }
 
+func TestAUniqueViolationInAListenerAfterTheSaveStillMovesTheSessionOn(t *testing.T) {
+	client := managingWith(t, []laraveltest.Option{laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Listeners = append(options.Listeners, laravel.ListenAtDispatch(func(ctx context.Context, e keyring.AuthenticatorAdded[user]) error {
+			return db.Table("users").Insert(ctx, db.Values{
+				"name":     "Duplicate",
+				"email":    "taylor@example.test",
+				"password": "secret",
+			})
+		}))
+	})})
+	id := createUser(t, client, "taylor@example.test")
+	b := withPassword(t, client)
+	secret := beganApp(t, b, map[string]any{"password": password})
+	before := sessionRows(t, client)
+
+	res := b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertStatus(500)
+	if res.Cookie(sessionCookie(client)) == nil {
+		t.Fatal("the session kept its ID")
+	}
+	if rows := sessionRows(t, client); len(rows) != len(before)+1 {
+		t.Fatalf("%+v", rows)
+	}
+	rowOf(t, client, id, "totp")
+}
+
 func TestTheEmailsAboutANewMethodLinkToTheApplicationsPageForThem(t *testing.T) {
 	client := managing(t, func(cfg *keyring.Config) { cfg.AuthenticatorsURL = "/settings/security" })
 	fake := mailtest.New(client)

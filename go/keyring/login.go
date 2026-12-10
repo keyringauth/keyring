@@ -432,7 +432,7 @@ func throttledOn(r *web.Request, field string, reason RefusalReason, message str
 // again.
 func (k *Keyring[U]) lockedOut(factor string, retryAfter *int64) (reason RefusalReason, message string) {
 	if retryAfter == nil || *retryAfter > seconds(k.config.Limits.LongestLock) {
-		if !startsSignIn(factor) {
+		if !k.startsSignIn(factor) {
 			return ReasonFactorLocked, "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again."
 		}
 

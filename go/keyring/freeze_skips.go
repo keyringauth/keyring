@@ -152,6 +152,11 @@ func (k *Keyring[U]) registersFactor(factor string) bool {
 		return true
 	case "passkey":
 		return k.config.Factors.Passkeys
+	case "sso":
+		return k.config.ssoRoutes()
+	}
+	if k.primaryFactor(factor) != nil {
+		return true
 	}
 	_, sends := k.config.codeSettingsOf(factor)
 

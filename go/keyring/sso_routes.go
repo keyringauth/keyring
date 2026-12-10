@@ -683,8 +683,10 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 
 			return failedTo(r, back, err)
 		}
-		if db.IsUniqueViolation(err) {
+		if result == nil && db.IsUniqueViolation(err) {
 			// Only when two links of one account race each other.
+			forgetEnrollment(r, "sso")
+
 			return refuse()
 		}
 		// Saved, and then something failed, an AuthenticatorAdded

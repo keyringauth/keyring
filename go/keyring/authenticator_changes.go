@@ -653,7 +653,8 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			new.Meta = append(new.Meta, MetaField{Key: addedWithoutPassword, Value: true})
 		}
 		hasDefault := slices.ContainsFunc(all, func(a authenticator) bool {
-			return a.IsDefault || !a.virtual && answersChallenges(a.Factor)
+			return !slices.ContainsFunc(replaced, func(old authenticator) bool { return old.ID == a.ID }) &&
+				(a.IsDefault || !a.virtual && answersChallenges(a.Factor))
 		})
 
 		return db.Transaction(ctx, func(ctx context.Context) error {
@@ -1219,7 +1220,7 @@ func (k *Keyring[U]) factorCheck(r *web.Request, user *U, checking *attempt, fac
 	if err != nil {
 		return nil, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, &shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, k.config.emailSignsIn(), factor, clientIP(r), owner, &shown, known, cleared)
 
 	var proof *verification
 	check := func() (bool, error) {
@@ -1251,7 +1252,7 @@ func (k *Keyring[U]) factorCheck(r *web.Request, user *U, checking *attempt, fac
 	}
 
 	throttled, err := throttle(r, limits, k.config.Limits, check, onFailed)
-	if throttled.accountLocked && startsSignIn(factor) {
+	if throttled.accountLocked && k.startsSignIn(factor) {
 		err = errors.Join(err, event.Dispatch(r, AccountLocked[U]{User: user, Factor: factor}))
 	}
 	if err != nil {
