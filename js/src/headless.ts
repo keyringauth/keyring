@@ -427,6 +427,7 @@ export function challengeFlow(
   }
 
   async function load(option?: Pick<AuthenticatorSummary, 'factor' | 'id'>, again = true): Promise<void> {
+    promptForKey.abort()
     const load = ++loads
     set({ loading: true, error: null })
 
@@ -493,6 +494,7 @@ export function challengeFlow(
     /** Drop whatever is still loading. */
     stop(): void {
       loads++
+      promptForKey.abort()
     },
     reload: () => load(state.props?.authenticator),
     submit,
@@ -504,16 +506,19 @@ export function challengeFlow(
         return
       }
 
+      const at = loads
       form().clearErrors()
 
       try {
         const credential = await promptForKey(props)
 
-        if (credential) {
+        if (credential && loads === at && state.props === props) {
           await submit({ credential })
         }
       } catch (error) {
-        form().setError('credential', errorMessage(error))
+        if (loads === at && state.props === props) {
+          form().setError('credential', errorMessage(error))
+        }
       }
     },
     switchTo(option: AuthenticatorSummary): Promise<void> {

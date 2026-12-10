@@ -278,15 +278,8 @@ where
                     }
 
                     if factor.is_key() {
-                        let checked = key(
-                            attempt,
-                            factor,
-                            authenticator,
-                            authenticators,
-                            input,
-                            config,
-                        )
-                        .await?;
+                        let checked =
+                            key(attempt, factor, authenticator, &options, input, config).await?;
 
                         let answered = match checked {
                             Some((answered, Checked::Right(asserted))) => {
@@ -609,13 +602,14 @@ where
 /// before the answer is looked at, so a failure can't be tried again.
 /// Options from a sign in with a passkey alone never count here.
 ///
-/// The browser may answer with any of the user's passkeys, not just the one
-/// the page showed. Returns the one that answered, and how checking it went.
+/// The browser may answer with any of the user's eligible passkeys for this
+/// challenge, not just the one the page showed. Returns the one that answered,
+/// and how checking it went.
 async fn key<'a>(
     attempt: &mut Attempt,
     factor: &Factor,
     shown: Option<&'a Authenticator>,
-    authenticators: &'a [Authenticator],
+    options: &[&'a Authenticator],
     input: &Map<String, Value>,
     config: &KeyringConfig,
 ) -> laravel::Result<Option<(&'a Authenticator, Checked)>> {
@@ -629,7 +623,7 @@ async fn key<'a>(
         .state
         .remove(factor.key())
         .and_then(|state| state.get("options")?.as_str().map(str::to_owned));
-    let options = match kept {
+    let kept_options = match kept {
         Some(kept) => passkeys::once(&kept, attempt.expires_at, super::unix_now()).await?,
         None => None,
     };
@@ -641,18 +635,18 @@ async fn key<'a>(
     let answered = if shown.credential_id == id {
         Some(shown)
     } else {
-        authenticators.iter().find(|authenticator| {
+        options.iter().copied().find(|authenticator| {
             &authenticator.factor == factor && authenticator.credential_id == id
         })
     };
 
-    let (Some(options), Some(answered)) = (options, answered) else {
+    let (Some(kept_options), Some(answered)) = (kept_options, answered) else {
         return Ok(None);
     };
 
     Ok(Some((
         answered,
-        passkeys::verify(config, answered, &answer, &options).await?,
+        passkeys::verify(config, answered, &answer, &kept_options).await?,
     )))
 }
 

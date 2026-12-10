@@ -258,9 +258,23 @@ class Ceremonies
      */
     public function userHandle(Authenticatable&Model $user): string
     {
-        $existing = $this->keyring->authenticatorModel()::query()->ownedBy($user)->whereNotNull('public_key')->oldest()->value('public_key');
+        $existing = $this->keyring->authenticatorModel()::query()
+            ->ownedBy($user)
+            ->confirmed()
+            ->whereNotNull('public_key')
+            ->oldest()
+            ->orderBy('id')
+            ->pluck('public_key');
 
-        return $this->record($existing)->userHandle ?? KeyedHash::make(KeyedHash::USER_HANDLES, $user->getMorphClass().':'.$user->getAuthIdentifier());
+        foreach ($existing as $json) {
+            $handle = $this->record($json)?->userHandle;
+
+            if ($handle !== null && $handle !== '') {
+                return $handle;
+            }
+        }
+
+        return KeyedHash::make(KeyedHash::USER_HANDLES, $user->getMorphClass().':'.$user->getAuthIdentifier());
     }
 
     /**

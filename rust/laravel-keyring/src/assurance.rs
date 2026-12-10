@@ -425,15 +425,19 @@ async fn kept(
 
             db::query!(
                 "SELECT id FROM keyring_authenticators
-                WHERE id IN ({...ids}) AND authenticatable_type = {kind} AND authenticatable_id = {id}"
+                WHERE id IN ({...ids}) AND authenticatable_type = {kind} AND authenticatable_id = {id}
+                    AND confirmed_at IS NOT NULL"
             )
             .select()
             .await?
         }
         None => {
-            db::query!("SELECT id FROM keyring_authenticators WHERE id IN ({...ids})")
-                .select()
-                .await?
+            db::query!(
+                "SELECT id FROM keyring_authenticators
+                WHERE id IN ({...ids}) AND confirmed_at IS NOT NULL"
+            )
+            .select()
+            .await?
         }
     };
     let kept: Vec<String> = rows

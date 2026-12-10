@@ -717,6 +717,21 @@ async fn renaming_and_choosing_the_default(app: Application) -> laravel::Result<
         "The default field is prohibited."
     );
 
+    for target in [&app_id, &codes] {
+        let null_default = patch(
+            &mut browser,
+            &app,
+            &format!("/user/authenticators/{target}"),
+            json!({ "default": null }),
+        )
+        .await;
+        null_default.assert_unprocessable();
+        assert_eq!(
+            error(null_default, "default"),
+            "The default field must be true or false."
+        );
+    }
+
     let too_long = patch(
         &mut browser,
         &app,
@@ -2724,6 +2739,105 @@ async fn a_passkey_nested_deeper_than_the_other_ports_read_is_refused(
         )
         .await
         .assert_ok();
+
+    Ok(())
+}
+
+fn without_changes_fresh() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.changes_fresh_for = None;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = without_changes_fresh)]
+async fn unregistered_factor_freezes_account_returns_404_and_keeps_recovery_codes(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let app_id = totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    added_days_ago(id, 8).await?;
+
+    let mut browser = signed_in_with_totp(&app).await;
+
+    // A newly added unregistered factor freezes the account and is hidden from
+    // sign-in management.
+    let (unknown_id, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id,
+                is_default, confirmed_at, created_at, updated_at)
+        VALUES ({unknown_id}, {MORPH_CLASS}, {id}, 'made-up', 'Unknown', 'unknown-cred',
+                false, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let methods = sign_in_methods(id).await?;
+    assert_eq!(methods["frozen"]["reason"], json!("new-authenticator"));
+    let listed: Vec<&str> = methods["authenticators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["factor"].as_str())
+        .collect();
+    assert!(!listed.contains(&"made-up"));
+
+    // Managing the unregistered row directly returns 404.
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{unknown_id}"),
+        json!({ "name": "Renamed" }),
+    )
+    .await
+    .assert_status(404);
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{unknown_id}"),
+        json!({}),
+    )
+    .await
+    .assert_status(404);
+
+    // Renaming the established TOTP is refused while frozen by the new unregistered factor.
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{app_id}"),
+        json!({ "name": "Hijacked" }),
+    )
+    .await
+    .assert_unprocessable();
+
+    // Once established, removing the TOTP succeeds and keeps recovery codes
+    // because the unregistered factor remains; recovery stays enrollable.
+    added_days_ago(id, 8).await?;
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{app_id}"),
+        json!({ "password": PASSWORD }),
+    )
+    .await
+    .assert_ok();
+
+    assert_eq!(factors(id).await?, ["made-up", "recovery"]);
+    let after = sign_in_methods(id).await?;
+    let enrollable: Vec<&str> = after["enrollable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(enrollable.contains(&"recovery"));
 
     Ok(())
 }

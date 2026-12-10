@@ -52,9 +52,8 @@ What the session proved counts only for the user its record belongs to. On a rou
 
 `aal3()` needs a key added with a [verified attestation](passkeys.md#attestation-and-aal3). Without attestation, ask for a variant of AAL2 instead: `.device_bound()` for a phishing-resistant key that stays on its device, as `keyring:aal2,device-bound`, or `.phishing_resistant()` for any passkey or security key, as `keyring:aal2,phishing-resistant`. [`RequireEnrollment::requiring()`](policies.md#requiring-a-second-factor) takes the same requirements.
 
-Two differences from the PHP package:
+One difference from the PHP package:
 
-- The confirm asks for the whole level afresh, where the PHP package's builds on what still counts toward it.
 - `aal1()` takes no recovery code alone, where the PHP package's `keyring:aal1` does. This is deliberate: a recovery code stands in for a lost factor beside another one, never as the whole of what's asked.
 
 A level lapses on its own clock, as in the PHP package. At AAL2, it lapses after an hour without a request, or 24 hours overall. See [Timeouts](devices-and-sessions.md#timeouts). The idle limit is kept by `AuthenticateSession`, which is in the `web` group. A [risk response](risk.md#checkpoints) can clear a level, and removing an authenticator stops it counting everywhere.
@@ -103,7 +102,7 @@ async fn authorize(auth: Auth<User>, session: Session, request: Request) -> lara
 }
 ```
 
-It returns `None` when the user has already proved what's asked. Otherwise it returns what the middleware would: a redirect to the confirm page, a `423` for JSON, or the enroll-first answer. `level` works like `RequireAssurance`, and asks for that level afresh. `since` works like `RequireFreshVerification`.
+It returns `None` when the user has already proved what's asked. Otherwise it returns what the middleware would: a redirect to the confirm page, a `423` for JSON, or the enroll-first answer. `level` works like `RequireAssurance`, building on what still counts toward it. `since` works like `RequireFreshVerification`.
 
 With nobody signed in, `unless_met()` fails with `abort_with(401)`, where the PHP package throws an `AuthenticationException`. It fails with a plain error when asked for nothing, for `Assurance::None`, or for a moment more than `StepUp::CLOCK_LEEWAY` (5) seconds in the future.
 

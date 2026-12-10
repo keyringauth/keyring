@@ -42,7 +42,7 @@ export const routes = {
  * away, so they're refused.
  */
 function segment(value: string): string {
-  if (value === '.' || value === '..') {
+  if (value === '' || value === '.' || value === '..') {
     throw new TypeError(`Keyring can't put [${value}] in a URL path.`)
   }
 

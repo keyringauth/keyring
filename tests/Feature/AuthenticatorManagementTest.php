@@ -21,12 +21,14 @@ use Keyring\Enums\Purpose;
 use Keyring\Events\AccountLocked;
 use Keyring\Events\AuthenticatorAdded;
 use Keyring\Events\AuthenticatorRemoved;
+use Keyring\Events\EnrollmentRefused;
 use Keyring\Events\FactorFailed;
 use Keyring\Events\FactorVerified;
 use Keyring\Events\Lockout;
 use Keyring\Events\RecoveryCodesGenerated;
 use Keyring\Events\RecoveryCodeUsed;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
@@ -905,4 +907,45 @@ describe('what a sign-in method shows of itself', function () {
             ->and($props['alternatives'])->toHaveCount(1)
             ->and($props['alternatives'][0])->toHaveKeys(['factor', 'id', 'name', 'remaining', 'replace'])->not->toHaveKeys(['createdAt', 'lastUsedAt']);
     });
+});
+
+it('keeps the replacement as default when replacing the sole single-instance authenticator', function () {
+    Keyring::factors([Password::class, EmailCode::asExtraStep()]);
+    $first = Authenticator::factory()->emailCode()->default()->for($this->user, 'authenticatable')->create();
+
+    $replacement = new Authenticator(['factor' => 'email-code', 'name' => 'Email']);
+    app(AuthenticatorChanges::class)->add(
+        $this->user,
+        Keyring::factor('email-code'),
+        $replacement,
+        ignoreFreeze: true,
+        passwordConfirmed: true,
+    );
+
+    expect($replacement->fresh()->is_default)->toBeTrue()
+        ->and(Authenticator::find($first->id))->toBeNull();
+});
+
+it('answers 422 invalid_proof when a concurrent insert hits a unique constraint before save', function () {
+    Event::fake([EnrollmentRefused::class]);
+
+    $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');
+
+    // Simulate a racing enrollment claiming the same unique key right before insert.
+    Authenticator::creating(function (Authenticator $authenticator) {
+        if ($authenticator->factor === 'totp') {
+            User::query()->insert([
+                'name' => 'Duplicate',
+                'email' => $this->user->email,
+                'password' => 'secret',
+            ]);
+        }
+    });
+
+    $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret)])
+        ->assertUnprocessable()
+        ->assertJsonPath('reason', 'invalid_proof');
+
+    expect($this->user->authenticators()->where('factor', 'totp')->count())->toBe(0);
+    Event::assertDispatched(EnrollmentRefused::class, fn ($event) => $event->factor === 'totp' && $event->reason === 'invalid');
 });

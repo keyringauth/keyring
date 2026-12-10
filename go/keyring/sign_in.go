@@ -314,9 +314,16 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 		}
 
 		link, err := k.insertAuthenticator(ctx, owner, *adding, false)
+		if err != nil {
+			if db.IsUniqueViolation(err) {
+				return fmt.Errorf("keyring: that account at [%s] is linked already", identity.Provider)
+			}
+
+			return err
+		}
 		id = link.ID
 
-		return err
+		return nil
 	})
 
 	return id, err

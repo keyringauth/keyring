@@ -24,7 +24,7 @@ export async function supportsAutofill(): Promise<boolean> {
 export async function createCredential(options: Json): Promise<Json> {
   ensureSupported()
 
-  const publicKey = 'parseCreationOptionsFromJSON' in PublicKeyCredential
+  const publicKey = typeof PublicKeyCredential.parseCreationOptionsFromJSON === 'function'
     ? PublicKeyCredential.parseCreationOptionsFromJSON(options as PublicKeyCredentialCreationOptionsJSON)
     : {
         ...options,
@@ -44,7 +44,7 @@ export async function createCredential(options: Json): Promise<Json> {
 export async function getCredential(options: Json, { autofill = false, signal }: { autofill?: boolean, signal?: AbortSignal } = {}): Promise<Json> {
   ensureSupported()
 
-  const publicKey = 'parseRequestOptionsFromJSON' in PublicKeyCredential
+  const publicKey = typeof PublicKeyCredential.parseRequestOptionsFromJSON === 'function'
     ? PublicKeyCredential.parseRequestOptionsFromJSON(options as PublicKeyCredentialRequestOptionsJSON)
     : {
         ...options,
@@ -98,7 +98,7 @@ function toJson(credential: Credential | null): Json {
       ...('signature' in response && {
         authenticatorData: toBase64Url(response.authenticatorData),
         signature: toBase64Url(response.signature),
-        userHandle: response.userHandle ? toBase64Url(response.userHandle) : null,
+        userHandle: response.userHandle && response.userHandle.byteLength > 0 ? toBase64Url(response.userHandle) : null,
       }),
     },
   }
@@ -109,7 +109,14 @@ function descriptor(credential: Json): PublicKeyCredentialDescriptor {
 }
 
 export function toBase64Url(buffer: ArrayBuffer): string {
-  return btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  }
+
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 export function fromBase64Url(value: string): ArrayBuffer {

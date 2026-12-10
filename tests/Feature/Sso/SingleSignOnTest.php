@@ -7,6 +7,7 @@ use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
@@ -976,6 +977,25 @@ describe('linking from a session', function () {
 
         // The session ID changes on every request here, so the registry
         // says whether the session rotated: its record moved on.
+        $link = $this->user->keyring->refresh()->of('sso')->sole();
+        expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))
+            ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
+    });
+
+    it('still counts the link as proved, on a new session record, when a listener hits a unique constraint once it\'s saved', function () {
+        Event::listen(function (AuthenticatorAdded $event) {
+            DB::transaction(fn () => User::query()->insert([
+                'name' => 'Duplicate',
+                'email' => $this->user->email,
+                'password' => 'secret',
+            ]));
+        });
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
         $link = $this->user->keyring->refresh()->of('sso')->sole();
         expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
             ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))

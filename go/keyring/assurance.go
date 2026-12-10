@@ -300,6 +300,7 @@ func stillOnAccount(ctx context.Context, owner account, verifications []verifica
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
 		WhereIn("id", ids).
+		WhereNotNull("confirmed_at").
 		Pluck[string](ctx, "id")
 	if err != nil {
 		return nil, err

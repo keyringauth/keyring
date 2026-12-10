@@ -887,7 +887,21 @@ impl Requirement {
         authenticators: &[Authenticator],
         config: &KeyringConfig,
     ) -> bool {
-        self.is_met_by(&askable(authenticators, config, Purpose::Confirm))
+        self.can_confirm_with(authenticators, &[], config)
+    }
+
+    /// Whether a confirm that builds on `proved` could meet it, with
+    /// everything the confirm page can ask for.
+    pub(crate) fn can_confirm_with(
+        &self,
+        authenticators: &[Authenticator],
+        proved: &[Proof],
+        config: &KeyringConfig,
+    ) -> bool {
+        let mut combined = proved.to_vec();
+        combined.extend(askable(authenticators, config, Purpose::Confirm));
+
+        self.is_met_by(&combined)
     }
 }
 

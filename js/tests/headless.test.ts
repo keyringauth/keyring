@@ -625,6 +625,15 @@ describe('challengeFlow', () => {
     server.browser.prompts[2].reject(new DOMException('This key is not registered.', 'InvalidStateError'))
     await failing
     expect(record.errors).toEqual({ credential: 'This key is not registered.' })
+
+    // Switching factors aborts an open WebAuthn prompt and drops any late credential.
+    server.reply('GET /confirm/totp?authenticator=a1', [200, { ...loginProps, purpose: 'confirm' }])
+    const pending = challenge.verifyKey()
+    const switched = challenge.switchTo({ factor: 'totp', id: 'a1', name: 'App' })
+    server.browser.prompts[3].resolve({ id: 'late-key' })
+    await Promise.all([pending, switched])
+
+    expect(server.calls.filter(call => call.method === 'POST')).toHaveLength(1)
   })
 
   test('switches to another authenticator, keeping only the newest', async () => {

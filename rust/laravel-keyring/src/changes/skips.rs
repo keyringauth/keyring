@@ -80,10 +80,11 @@ async fn provers(
         .collect())
 }
 
-/// Whether it can prove a change: a key, whose answers are bound to this
-/// site, or an authenticator app when `skip_with_totp` says so.
+/// Whether it can prove a change: a phishing-resistant factor that answers
+/// challenges (a key or custom phishing-resistant factor), or an authenticator
+/// app when `skip_with_totp` says so.
 fn may_prove(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
-    authenticator.factor.is_key()
+    (authenticator.factor.phishing_resistant() && authenticator.factor.answers_challenges())
         || (authenticator.factor == Factor::Totp && config.authenticator_changes.skip_with_totp)
 }
 

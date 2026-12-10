@@ -48,9 +48,9 @@ class UserKeyring
     public function unregistered(): array
     {
         return array_values($this->stored()
+            ->reject(fn (Authenticator $authenticator) => $this->keyring->hasFactor($authenticator->factor))
             ->map(fn (Authenticator $authenticator) => $authenticator->factor)
             ->unique()
-            ->reject(fn (string $factor) => $this->keyring->hasFactor($factor))
             ->all());
     }
 
@@ -81,7 +81,7 @@ class UserKeyring
      */
     public function default(): ?Authenticator
     {
-        return $this->all()->firstWhere('is_default', true)
+        return $this->all()->first(fn (Authenticator $authenticator) => $authenticator->is_default && ! $authenticator->isVirtual() && $this->answers($authenticator))
             ?? $this->all()->first(fn (Authenticator $authenticator) => ! $authenticator->isVirtual() && $this->answers($authenticator));
     }
 
@@ -404,6 +404,7 @@ class UserKeyring
 
         $keyring = clone $this;
         $keyring->authenticators = $this->all()->reject(fn (Authenticator $other) => in_array($other->id, $ids, true))->values();
+        $keyring->stored = $this->stored()->reject(fn (Authenticator $other) => in_array($other->id, $ids, true))->values();
 
         return $keyring;
     }

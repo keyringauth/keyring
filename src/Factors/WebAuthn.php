@@ -236,7 +236,9 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
 
     public function challenge(Attempt $attempt, Authenticator $authenticator): array
     {
-        ['browser' => $browser, 'kept' => $kept] = $this->requestOptionsFor($attempt->keyring()->of($this->key()));
+        $keys = $attempt->options()->where('factor', '===', $this->key())->values();
+
+        ['browser' => $browser, 'kept' => $kept] = $this->requestOptionsFor($keys->isEmpty() ? [$authenticator] : $keys);
 
         $attempt->put($this->key(), 'options', $kept);
 
@@ -276,11 +278,16 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
 
         $credential = $this->credential($request);
 
-        // The browser may answer with any of the user's keys, not just the one shown.
+        // The browser may answer with any of the user's eligible keys for this
+        // factor, not just the one shown — and never one that can't meet the
+        // requirement (e.g. a synced passkey when device-bound is asked for).
         $id = $this->ceremonies()->credentialId($credential);
-        $actual = $authenticator->credential_id === $id
+        $allowed = $attempt->requirement === null
+            ? $attempt->keyring()->of($this->key())
+            : $attempt->options()->where('factor', '===', $this->key())->values();
+        $actual = $authenticator->credential_id === $id && ($attempt->requirement === null || $allowed->contains('id', '===', $authenticator->id))
             ? $authenticator
-            : $attempt->keyring()->of($this->key())->firstWhere('credential_id', '===', $id);
+            : $allowed->firstWhere('credential_id', '===', $id);
 
         if (! is_string($options) || $actual === null) {
             return null;

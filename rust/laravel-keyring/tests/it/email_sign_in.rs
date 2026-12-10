@@ -6,6 +6,7 @@
 use crate::support;
 
 use laravel::Application;
+use laravel::auth::UserProvider;
 use laravel::db;
 use laravel::mail::{MailFake, Message};
 use laravel::testing::prelude::*;
@@ -835,6 +836,35 @@ async fn a_code_is_refused_once_the_mail_goes_elsewhere_whatever_finds_the_accou
         .assert_json_path("reason", "invalid_credentials");
     assert!(!browser.signed_in().await);
     assert_eq!(sessions_of(id).await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = signing_in)]
+async fn clear_account_clears_email_code_failure_counts_when_codes_sign_in(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let now = laravel::now();
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures, known_failures, locked_at, created_at, updated_at)
+        VALUES ('ec', {MORPH_CLASS}, {id}, 'email-code', 'email-code', 10, 0, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let account = support::Users.find(&id).await?.expect("the user");
+    laravel_keyring::clear_account(&account).await?;
+
+    let remaining = db::query!(
+        "SELECT COUNT(*) FROM keyring_failure_counts
+        WHERE authenticatable_type = {MORPH_CLASS} AND authenticatable_id = {id} AND factor = 'email-code'"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+    assert_eq!(remaining, 0);
 
     Ok(())
 }
