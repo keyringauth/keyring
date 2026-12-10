@@ -22,6 +22,10 @@
 
 - A reset back to the password a hold was placed over now puts the hold back in force even when the password was removed in between, by the user or by `forceRemove()`. Before, a reset after a removal counted as a new password, so the held password was stored with no hold and no change asked for. Setting it with `PUT /user/password` was already refused. In every port. See [Requiring a Password Change](docs/protected-changes.md#requiring-a-password-change).
 
+### Passkeys and Security Keys
+
+- A user with a linked single sign-on account can add a passkey or a security key again. Before, `POST /user/authenticators/passkey` (or `security-key`) answered `500` in PHP. A new key's options list the keys the user has, so the browser doesn't make a second one on the same authenticator. That list took every row with a credential ID, and a single sign-on link has one too, which isn't a WebAuthn ID. The Rust crate and the Go module sent the link's ID to the browser instead, where the browser package failed to read it before asking for the key. Now only keys go in that list: every key of the user's, of any WebAuthn factor, unconfirmed ones too. In every port.
+
 ### Impersonation
 
 - Starting an impersonation over a bearer token is now refused before any step-up, in every port. Before, Keyring's `POST /impersonate/{user}` asked a bearer client whose session fell short to confirm (a `423`) or to add a second factor (`enroll-first`) first, and only refused it with `ImpersonationRefusal::Bearer` once it had. The refusal is the same `403` `impersonation-refused`, logged as `impersonation_refused` with the `bearer` reason, and still counts against the route's rate limit. Cookie sessions are asked for the step-up first as before. In PHP the route's step-up middleware now runs inside `StepUpToImpersonate`, which reads `impersonation.middleware` when the request arrives; the Rust crate's `impersonation::impersonate()` and the Go module's `k.Impersonate` skip the step-up for a bearer request too. The contract suite checks it in `bearer-tokens.test.ts`. See [Starting](docs/impersonation.md#starting).
