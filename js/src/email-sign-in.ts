@@ -1,4 +1,4 @@
-import { json } from './http.js'
+import { isTrustedPath, json } from './http.js'
 import { routes } from './routes.js'
 import type { SignInLinkProps } from './types.js'
 
@@ -71,10 +71,5 @@ function isPathOnThisSite(url: string): boolean {
     return false
   }
 
-  try {
-    return new URL(url, 'https://one.keyring.invalid').origin === 'https://one.keyring.invalid'
-      && new URL(url, 'https://two.keyring.invalid').origin === 'https://two.keyring.invalid'
-  } catch {
-    return false
-  }
+  return isTrustedPath(url)
 }

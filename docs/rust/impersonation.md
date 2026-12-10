@@ -56,8 +56,6 @@ impersonation.requires_aal2 = false;
 impersonation.fresh_for = Some(std::time::Duration::from_secs(15 * 60)); // or None for nothing more
 ```
 
-The confirm for AAL2 asks for both factors afresh, where the PHP package's builds on what still counts toward it.
-
 > [!WARNING]
 > Every server must share the default cache store. An impersonation's end is claimed there, so servers with separate caches can each log it.
 

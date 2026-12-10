@@ -28,12 +28,12 @@ use crate::user::IntegerId;
 /// A session short of it begins a confirm and is answered as
 /// [`RequireFreshVerification`](super::RequireFreshVerification) answers:
 /// a `423` `{ "message", "page": "confirm", "redirect" }` for JSON, and a
-/// redirect to the confirm page otherwise. The confirm asks for the whole
-/// requirement afresh, where the PHP package's builds on what still counts
-/// toward the level. A user without the authenticators for it gets the
-/// `403` `enroll-first`, a browser impersonating the user the `403`
-/// `impersonating`, and a guest Laravel for Rust's `401` (a browser is sent to
-/// the login page), as the PHP package throws `AuthenticationException`.
+/// redirect to the confirm page otherwise. The confirm builds on what still
+/// counts toward the level, as the PHP package's `unlessReached()` does. A user
+/// without the authenticators for it gets the `403` `enroll-first`, a browser
+/// impersonating the user the `403` `impersonating`, and a guest Laravel for
+/// Rust's `401` (a browser is sent to the login page), as the PHP package
+/// throws `AuthenticationException`.
 ///
 /// It goes in the `web` group, after the session has started: without the
 /// session it fails closed, as a server error.

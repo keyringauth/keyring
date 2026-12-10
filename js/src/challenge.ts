@@ -46,16 +46,18 @@ function oneAtATime(): <T>(signal: AbortSignal, request: () => Promise<T>) => Pr
   }
 }
 
+export type KeyPrompt = ((props: ChallengeProps) => Promise<Record<string, any> | null>) & { abort: () => void }
+
 /**
  * Make a key prompt for a challenge page. Browsers allow one prompt at a
  * time, so a newer call aborts the one still open and takes over. Resolves to
  * the credential, or null when the prompt was cancelled or replaced.
  */
-export function keyPrompt(): (props: ChallengeProps) => Promise<Record<string, any> | null> {
+export function keyPrompt(): KeyPrompt {
   let current: AbortController | null = null
   const queue = oneAtATime()
 
-  return async (props) => {
+  const prompt = (async (props: ChallengeProps) => {
     current?.abort()
     const controller = (current = new AbortController())
 
@@ -68,7 +70,14 @@ export function keyPrompt(): (props: ChallengeProps) => Promise<Record<string, a
 
       throw error
     }
+  }) as KeyPrompt
+
+  prompt.abort = () => {
+    current?.abort()
+    current = null
   }
+
+  return prompt
 }
 
 export function errorMessage(error: unknown): string {

@@ -856,21 +856,27 @@ pub(crate) async fn user_handle(
     {
         let kind = config.authenticatable_type.clone();
 
-        let existing = db::query!(
+        let rows = db::query!(
             "SELECT public_key FROM keyring_authenticators
             WHERE authenticatable_type = {kind} AND authenticatable_id = {user_id}
-                AND public_key IS NOT NULL
+                AND confirmed_at IS NOT NULL AND public_key IS NOT NULL
             ORDER BY created_at ASC, id ASC"
         )
-        .scalar::<String>()
+        .select()
         .await?;
 
-        let handle = existing
-            .and_then(|record| serde_json::from_str::<Value>(&record).ok())
-            .and_then(|record| decode(record.get("userHandle")?.as_str()?));
+        for row in &rows {
+            let Some(record) = row.try_get::<Option<String>>("public_key")? else {
+                continue;
+            };
+            let handle = serde_json::from_str::<Value>(&record)
+                .ok()
+                .and_then(|record| decode(record.get("userHandle")?.as_str()?))
+                .filter(|handle| !handle.is_empty());
 
-        if let Some(handle) = handle {
-            return Ok(handle);
+            if let Some(handle) = handle {
+                return Ok(handle);
+            }
         }
 
         let key = encrypter

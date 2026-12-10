@@ -49,10 +49,37 @@ where
         crate::passwords::has_password(user),
     )
     .await?;
-    let requirement = crate::policy::fresh(user, request, &authenticators, config).await?;
+    let known = checks_every(user, &authenticators);
+
+    unless_fresh_checked::<P>(
+        request,
+        session,
+        config,
+        user,
+        since,
+        &authenticators,
+        known,
+    )
+    .await
+}
+
+async fn unless_fresh_checked<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+    since: i64,
+    authenticators: &[authenticators::Authenticator],
+    known: bool,
+) -> laravel::Result<Option<Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let requirement = crate::policy::fresh(user, request, authenticators, config).await?;
     let proved = proved(request, session, config, user).await?;
 
-    if requirement.is_met_by(&proved.since(since)) {
+    if known && requirement.is_met_by(&proved.since(since)) {
         return Ok(None);
     }
 
@@ -64,7 +91,7 @@ where
     // Without the sign-in methods to meet it on the confirm page,
     // confirming can't help: the user would prove what they can and be
     // stuck, or go round in a loop.
-    if !requirement.can_confirm(&authenticators, config) {
+    if !requirement.can_confirm(authenticators, config) {
         return enroll_first(request, session, config, user, None, Some(&requirement)).map(Some);
     }
 
@@ -79,9 +106,8 @@ where
 /// behind `keyring:aal2`: each level counts what still counts toward it on
 /// its own clock, and that has to meet `requirement` too, the level's own
 /// or one that asks more of it (`keyring:aal2,device-bound`). Otherwise it
-/// begins a confirm for the requirement and answers as [`unless_fresh`]
-/// does. The confirm asks for it afresh, where the PHP package's builds on
-/// what still counts toward the level.
+/// begins a confirm for the requirement, building on what still counts toward
+/// the level, and answers as [`unless_fresh`] does.
 pub(crate) async fn unless_reached<P>(
     request: &Request,
     session: &Session,
@@ -94,12 +120,61 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    if reached(
-        &proved(request, session, config, user).await?,
+    let authenticators = authenticators::load(
         config,
+        user.auth_id().to_i64()?,
+        crate::passwords::has_password(user),
+    )
+    .await?;
+    let known = checks_every(user, &authenticators);
+
+    unless_reached_checked::<P>(
+        request,
+        session,
+        config,
+        user,
         level,
-        &requirement,
-    ) {
+        requirement,
+        &authenticators,
+        known,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn unless_reached_checked<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+    level: u8,
+    requirement: Requirement,
+    authenticators: &[authenticators::Authenticator],
+    known: bool,
+) -> laravel::Result<Option<Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let proved = proved(request, session, config, user).await?;
+
+    if !known {
+        if crate::impersonation::active(session) {
+            return crate::http::refuse_while_impersonating(request).map(Some);
+        }
+
+        if !requirement.can_confirm(authenticators, config) {
+            return enroll_first(request, session, config, user, None, Some(&requirement))
+                .map(Some);
+        }
+
+        let users = laravel::container::resolve::<P>().await?;
+        begin(session, &*users, config, user, requirement).await?;
+
+        return confirmation_required(request).map(Some);
+    }
+
+    if reached(&proved, config, level, &requirement) {
         return Ok(None);
     }
 
@@ -108,19 +183,14 @@ where
         return crate::http::refuse_while_impersonating(request).map(Some);
     }
 
-    let authenticators = authenticators::load(
-        config,
-        user.auth_id().to_i64()?,
-        crate::passwords::has_password(user),
-    )
-    .await?;
+    let carried = proved.counting_toward(config, level);
 
-    if !requirement.can_confirm(&authenticators, config) {
+    if !requirement.can_confirm_with(authenticators, &carried, config) {
         return enroll_first(request, session, config, user, None, Some(&requirement)).map(Some);
     }
 
     let users = laravel::container::resolve::<P>().await?;
-    begin(session, &*users, config, user, requirement).await?;
+    begin_with(session, &*users, config, user, requirement, carried).await?;
 
     confirmation_required(request).map(Some)
 }
@@ -158,25 +228,37 @@ where
         crate::policy::fresh_at_level(user, request, &authenticators, config, Some(level)).await?;
     let proved = proved(request, session, config, user).await?;
 
-    if verified_since(&proved, config, since, &requirement, Some(level)) {
+    let known = checks_every(user, &authenticators);
+    if known && verified_since(&proved, config, since, &requirement, Some(level)) {
         return Ok(None);
     }
 
     if !requirement.can_confirm(&authenticators, config) {
-        if let Some(response) = unless_reached::<P>(
+        if let Some(response) = unless_reached_checked::<P>(
             request,
             session,
             config,
             user,
             level,
             Requirement::for_level(level),
+            &authenticators,
+            known,
         )
         .await?
         {
             return Ok(Some(response));
         }
 
-        return unless_fresh::<P>(request, session, config, user, since).await;
+        return unless_fresh_checked::<P>(
+            request,
+            session,
+            config,
+            user,
+            since,
+            &authenticators,
+            known,
+        )
+        .await;
     }
 
     // Whoever is impersonating the user can't prove anything as them.
@@ -207,6 +289,16 @@ where
     U::Id: IntegerId,
 {
     let proved = proved(request, session, config, user).await?;
+    let authenticators = authenticators::load(
+        config,
+        user.auth_id().to_i64()?,
+        crate::passwords::has_password(user),
+    )
+    .await?;
+
+    if !checks_every(user, &authenticators) {
+        return Ok(false);
+    }
 
     let Some(since) = since else {
         let level = level.unwrap_or(1);
@@ -219,12 +311,6 @@ where
         ));
     };
 
-    let authenticators = authenticators::load(
-        config,
-        user.auth_id().to_i64()?,
-        crate::passwords::has_password(user),
-    )
-    .await?;
     let requirement =
         crate::policy::fresh_at_level(user, request, &authenticators, config, level).await?;
 
@@ -334,6 +420,21 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
+    begin_with(session, users, config, user, requirement, Vec::new()).await
+}
+
+async fn begin_with<P>(
+    session: &Session,
+    users: &P,
+    config: &KeyringConfig,
+    user: &P::User,
+    requirement: Requirement,
+    carried: Vec<crate::login::Proof>,
+) -> laravel::Result<()>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
     let id = user.auth_id().to_i64()?;
     let current = attempts::current_for(
         session,
@@ -349,7 +450,7 @@ where
         return Ok(());
     }
 
-    start(session, config, user, requirement).map(|_| ())
+    start_with(session, config, user, requirement, carried).map(|_| ())
 }
 
 /// Start a confirm for the signed-in user that has to meet `requirement`,
@@ -364,17 +465,65 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let attempt = Attempt::start(
+    start_with(session, config, user, requirement, Vec::new())
+}
+
+fn start_with<U>(
+    session: &Session,
+    config: &KeyringConfig,
+    user: &U,
+    requirement: Requirement,
+    carried: Vec<crate::login::Proof>,
+) -> laravel::Result<Attempt>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let carried_count = carried.len();
+    let mut attempt = Attempt::start(
         Purpose::Confirm,
         user,
         requirement,
-        Vec::new(),
+        carried,
         config,
         unix_now(),
     )?;
+    attempt.carried = carried_count;
     attempts::save(session, &attempt)?;
 
     Ok(attempt)
+}
+
+/// Whether this application knows every factor the user has an
+/// authenticator of: an unknown factor fails closed so step-up doesn't
+/// fall back to password alone, matching Go's `checksEvery`.
+fn checks_every<U>(user: &U, authenticators: &[authenticators::Authenticator]) -> bool
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let unknown: Vec<&str> = authenticators
+        .iter()
+        .filter_map(|authenticator| match &authenticator.factor {
+            crate::login::Factor::Other(key) => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    if unknown.is_empty() {
+        return true;
+    }
+
+    let id = user
+        .auth_id()
+        .to_i64()
+        .map_or_else(|_| "?".to_owned(), |id| id.to_string());
+    laravel::report(laravel::Error::msg(format!(
+        "Keyring refused step-up for user {id}: account has unregistered factors [{}]",
+        unknown.join(", ")
+    )));
+
+    false
 }
 
 /// Finish a confirm that met its requirement, as the PHP package's

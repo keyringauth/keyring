@@ -76,7 +76,7 @@ As in the PHP package: a TOTP code can't be reused (each authenticator keeps the
 
 ### Second Factors and Step-Up
 
-As in the PHP package, with one tightening: `RequireAssurance::aal1()` takes no recovery code alone, where the PHP package's `keyring:aal1` does. `RequireAssurance`'s confirm asks for the whole level afresh, where the PHP package builds on what still counts toward it.
+As in the PHP package, with one tightening: `RequireAssurance::aal1()` takes no recovery code alone, where the PHP package's `keyring:aal1` does.
 
 The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()` and `meets()`, and the step-up before impersonating) count what the browser session proved only for the user its Keyring record belongs to, and only that user's own authenticators. The PHP package gets this by working with session guards only. Here a route can take its user from a request guard, with Laravel for Rust's `Authenticate::via()`, while the browser session is someone else's: that session counts as having proved nothing, so the gate asks for a confirm (or enrollment) and never lets the request through on another account's proofs. Put the gate after `Authenticate::via()` on such a route. A gate ahead of it checks the session's own user, and the request guard changes who the handler acts as afterwards. When an application can't order the two, such as a gate added to a whole group whose routes pick their own guards, one middleware of its own that runs the guard and then the gate does the same.
 

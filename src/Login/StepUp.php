@@ -6,6 +6,8 @@ namespace Keyring\Login;
 
 use DateTimeInterface;
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Keyring\Contracts\Responses\ConfirmationRequiredResponse;
@@ -14,6 +16,7 @@ use Keyring\Devices\DeviceManager;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Category;
 use Keyring\Enums\Purpose;
+use Keyring\Exceptions\UnregisteredFactor;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
@@ -84,7 +87,9 @@ class StepUp
         $asked = $this->asked($level, $since);
 
         // Throws for a guest, as unlessReached() does.
-        $this->keyring->user();
+        if (! $this->checksEvery($this->keyring->user())) {
+            return false;
+        }
 
         if ($asked instanceof Assurance) {
             return $this->reached($asked, Requirement::for($asked));
@@ -108,7 +113,9 @@ class StepUp
         // Throws for a guest. Their session can still hold what the last user
         // proved, when the guard can no longer load that user, say because
         // the account was deleted.
-        $this->keyring->user();
+        if (! $this->checksEvery($this->keyring->user())) {
+            return $this->require($request, $requirement);
+        }
 
         if ($this->reached($level, $requirement)) {
             return null;
@@ -136,7 +143,7 @@ class StepUp
     {
         $requirement = $this->freshRequirement($request, $level);
 
-        if ($this->verifiedSince($since, $requirement, $level)) {
+        if ($this->checksEvery($this->keyring->user()) && $this->verifiedSince($since, $requirement, $level)) {
             return null;
         }
 
@@ -146,6 +153,22 @@ class StepUp
         }
 
         return $this->require($request, $requirement);
+    }
+
+    /**
+     * Whether this application knows every factor the user has a confirmed
+     * authenticator of: an unknown factor fails closed so step-up doesn't
+     * let the request through on a weakened requirement, matching Rust and Go.
+     */
+    protected function checksEvery(Authenticatable&Model $user): bool
+    {
+        if (($unregistered = $this->keyring->for($user)->unregistered()) === []) {
+            return true;
+        }
+
+        report(UnregisteredFactor::for($user, $unregistered));
+
+        return false;
     }
 
     /**

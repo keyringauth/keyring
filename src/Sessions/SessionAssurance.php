@@ -6,6 +6,7 @@ namespace Keyring\Sessions;
 
 use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Contracts\Session\Session;
+use Illuminate\Database\Eloquent\Model;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Category;
 use Keyring\Enums\Purpose;
@@ -178,7 +179,13 @@ class SessionAssurance
             return $verifications;
         }
 
-        $kept = $this->keyring->authenticatorModel()::query()->whereKey($ids)->pluck('id')->all();
+        $query = $this->keyring->authenticatorModel()::query()->confirmed()->whereKey($ids);
+
+        if (($user = $this->keyring->guard()->user()) instanceof Model) {
+            $query->ownedBy($user);
+        }
+
+        $kept = $query->pluck('id')->all();
 
         return array_values(array_filter($verifications, fn (Verification $verification) => $verification->authenticator === null || in_array($verification->authenticator, $kept, true)));
     }

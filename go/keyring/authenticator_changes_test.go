@@ -16,6 +16,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
 	"go.laravel.com/str"
+	"go.laravel.com/web"
 
 	keyring "keyringauth.com/go"
 )
@@ -457,7 +458,8 @@ func TestANewerPasskeyCantAnswerAProofsOptions(t *testing.T) {
 	old := newPasskey(t)
 	backdate(t, client, old.add(t, client, id, nil), 8)
 	newer := newPasskey(t)
-	newer.add(t, client, id, nil)
+	newerID := newer.add(t, client, id, nil)
+	newer.counter = 5
 	b := browser(client, "Browser 1")
 	signInWithPasskey(b, old.assert(t, loginOptions(t, b))).AssertOK()
 
@@ -466,6 +468,41 @@ func TestANewerPasskeyCantAnswerAProofsOptions(t *testing.T) {
 	assertErrorOn(t, b.DeleteJSON("/user/authenticators/"+app, map[string]any{"proof": map[string]any{"factor": "passkey", "credential": newer.assert(t, options)}}),
 		"proof", "That didn't prove it's you. Try again.")
 	rowOf2(t, client, app)
+
+	// Ineligible passkeys must be rejected before checkPasskey mutates them.
+	if stored, _ := storedPasskey(t, client, newerID); stored.SignCount != 0 || stored.LastUsedAt != nil {
+		t.Errorf("the ineligible passkey was mutated: %+v", stored)
+	}
+}
+
+func TestAddingDoesNotCreateSecondDefaultWhenUnmanagedRowIsDefault(t *testing.T) {
+	client := managing(t, func(cfg *keyring.Config) {
+		cfg.ChangesMiddleware = []web.Middleware{}
+	})
+	id := createUser(t, client, "taylor@example.test")
+	unknown := addAuthenticator(t, client, id, db.Values{
+		"factor":        "made-up",
+		"name":          "Unknown",
+		"credential_id": "unknown-default",
+		"is_default":    true,
+	})
+	b := withPassword(t, client)
+	secret := beganApp(t, b, map[string]any{"password": password})
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertOK()
+
+	defaults, err := db.Table("keyring_authenticators").
+		Where("authenticatable_id", "=", id).
+		Where("is_default", "=", true).
+		Count(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaults != 1 {
+		t.Fatalf("got %d default rows, want 1", defaults)
+	}
+	if got := rowOf2(t, client, unknown); !got.IsDefault {
+		t.Errorf("unmanaged default row lost is_default: %+v", got)
+	}
 }
 
 func TestAProofAimedAtOneKeyTakesOnlyThatKeysAnswer(t *testing.T) {

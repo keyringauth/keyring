@@ -511,12 +511,16 @@ where
     let (kind, id) = (&account.kind, account.id);
     // The factors that can start a sign in, whose limits are the account's,
     // as the PHP package's `clearAccount()` takes them: single sign-on's
-    // links and the application's own first factors among them.
+    // links, emailed codes when they sign in on their own, and the
+    // application's own first factors among them.
     let mut factors = vec![
         Factor::Password.key().to_owned(),
         Factor::Passkey.key().to_owned(),
         Factor::Sso.key().to_owned(),
     ];
+    if Factor::EmailCode.starts_sign_in() {
+        factors.push(Factor::EmailCode.key().to_owned());
+    }
     factors.extend(crate::primary::keys());
 
     db::query!(

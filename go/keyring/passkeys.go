@@ -635,9 +635,10 @@ func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, an
 // as the PHP package's WebAuthn::verify(): against the options the page
 // kept in the attempt, taken out of it and spent on the server before the
 // answer is looked at, so a failure can't be tried again. The browser may
-// answer with any of the user's passkeys, not just the one the page
-// showed. Options from a sign in with a passkey alone never count here.
-func verifyPasskey[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, input map[string]any) (*verification, error) {
+// answer with any of the user's eligible passkeys for this challenge, not
+// just the one the page showed. Options from a sign in with a passkey alone
+// never count here.
+func verifyPasskey[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error) {
 	answer, _ := webauthn.ParseAssertion(input["credential"])
 
 	var kept string
@@ -658,17 +659,13 @@ func verifyPasskey[U any](k *Keyring[U], r *web.Request, user *U, current *attem
 
 	answered := shown
 	if id := webauthn.Encode(answer.RawID); shown.CredentialID == nil || *shown.CredentialID != id {
-		authenticators, err := k.authenticatorsOf(r, user)
-		if err != nil {
-			return nil, err
-		}
-		at := slices.IndexFunc(authenticators, func(a authenticator) bool {
+		at := slices.IndexFunc(candidates, func(a authenticator) bool {
 			return a.Factor == "passkey" && a.CredentialID != nil && *a.CredentialID == id
 		})
 		if at < 0 {
 			return nil, nil
 		}
-		answered = authenticators[at]
+		answered = candidates[at]
 	}
 
 	checked, err := k.checkPasskey(r, answered, answer, options)
@@ -902,15 +899,18 @@ func (k *Keyring[U]) UserHandle(ctx context.Context, user *U) ([]byte, error) {
 	keys, err := db.Table("keyring_authenticators").Select("public_key").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
+		WhereNotNull("confirmed_at").
 		WhereNotNull("public_key").
 		OrderBy("created_at").OrderBy("id").
-		Limit(1).
 		Get[passkeyRow](ctx)
 	if err != nil {
 		return nil, err
 	}
-	if len(keys) > 0 && keys[0].PublicKey != nil {
-		if record, ok := parsePasskeyRecord(*keys[0].PublicKey); ok {
+	for _, key := range keys {
+		if key.PublicKey == nil {
+			continue
+		}
+		if record, ok := parsePasskeyRecord(*key.PublicKey); ok && len(record.userHandle) > 0 {
 			return record.userHandle, nil
 		}
 	}

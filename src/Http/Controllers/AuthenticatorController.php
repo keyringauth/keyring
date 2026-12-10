@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Keyring\Http\Controllers;
 
 use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -147,13 +148,23 @@ class AuthenticatorController
                 passwordConfirmed: $enrollment->state(static::PASSWORD_CONFIRMED) === true,
             ));
         } catch (Throwable $e) {
-            // Saved, and then something failed, an AuthenticatorAdded
-            // listener say: the other sessions still go, if asked, and the
-            // session still gets its new ID. The failure is the one thrown.
             // Asked of the database: a model keeps saying it exists after
             // the transaction that inserted it was rolled back.
             if ($this->stored($authenticator)) {
+                // Saved, and then something failed, an AuthenticatorAdded
+                // listener say: the other sessions still go, if asked, and the
+                // session still gets its new ID. The failure is the one thrown.
                 rescue(fn () => $this->added($request, $factor, $authenticator));
+
+                throw $e;
+            }
+
+            if ($e instanceof UniqueConstraintViolationException) {
+                // Two enrollments raced with the same credential ID: the other one
+                // was saved first.
+                EnrollmentRefused::dispatch($this->keyring->user(), $factor->key(), 'invalid');
+
+                throw Refused::because(RefusalReason::InvalidProof, [$factor->errorKey() => __('keyring::keyring.invalid')]);
             }
 
             throw $e;

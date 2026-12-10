@@ -100,18 +100,17 @@ class AuthenticatorChanges
      */
     public function add(Authenticatable&Model $user, Enrollable $factor, Authenticator $authenticator, ?Request $request = null, bool $ignoreFreeze = false, bool $passwordConfirmed = false): ?array
     {
-        $keyring = $this->keyring->for($user);
         $isRecovery = $factor->key() === RecoveryCodes::KEY;
         // One that can only start a sign in, like an identity provider, is
         // never asked for as a second step: no code would stand in for it,
         // and it's never the one a challenge offers first.
         $challengeable = ! $factor instanceof PrimaryFactor || $factor->answersChallenges();
         $recoverable = $challengeable && array_any($factor->categories($authenticator), fn (Category $category) => $category->authenticates());
-        $recovery = ! $isRecovery && $recoverable && ! $keyring->hasRecoveryCodes() ? $this->recoveryCodes() : null;
+        $recovery = null;
 
         // One change to a user's sign-in methods at a time, so two can't each
-        // find the account unfrozen.
-        $save = fn () => $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recovery, $ignoreFreeze, $passwordConfirmed) {
+        // find the account unfrozen or generate competing recovery code sets.
+        $save = fn (): ?array => $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed): ?array {
             $keyring = $this->keyring->for($user);
 
             // Checked again here, where no other change can come between: a
@@ -121,6 +120,7 @@ class AuthenticatorChanges
                 throw $this->passwordRequired();
             }
 
+            $recovery = ! $isRecovery && $recoverable && ! $keyring->hasRecoveryCodes() ? $this->recoveryCodes() : null;
             $replaced = $factor->multiple() ? collect() : $keyring->of($factor->key());
             $lost = $recovery === null ? $replaced : $replaced->merge($keyring->of(RecoveryCodes::KEY));
 
@@ -143,7 +143,13 @@ class AuthenticatorChanges
                 $authenticator->withMeta(self::ADDED_WITHOUT_PASSWORD, true);
             }
 
-            $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && $keyring->default() === null);
+            $remaining = $replaced->isEmpty() ? $keyring : $keyring->without(...$replaced->all());
+            $hasDefault = $remaining->default() !== null
+                || $this->keyring->authenticatorModel()::query()
+                    ->ownedBy($user)
+                    ->where('is_default', true)
+                    ->exists();
+            $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && ! $hasDefault);
 
             if ($recovery !== null) {
                 $keyring->of(RecoveryCodes::KEY)->each->delete();
@@ -153,10 +159,12 @@ class AuthenticatorChanges
             if ($destructive) {
                 $this->recordChange($user);
             }
+
+            return $recovery;
         });
 
         try {
-            $request === null ? RowLock::hold($user, $save) : $this->sessions->whileSignedIn($request, $user, $save);
+            $recovery = $request === null ? RowLock::hold($user, $save) : $this->sessions->whileSignedIn($request, $user, $save);
         } catch (SignInChangesFrozen $e) {
             // Out here, once the lock's transaction is over: a log entry
             // written inside it would be rolled back with it.
@@ -314,9 +322,20 @@ class AuthenticatorChanges
     public function frozen(Authenticatable&Model $user): ?Freeze
     {
         $for = Duration::seconds(config('keyring.authenticator_changes.established_after'));
+        $cutoff = Duration::ago(config('keyring.authenticator_changes.established_after'));
         $keyring = $this->keyring->for($user);
+        $unregistered = $keyring->unregistered();
+        $unregisteredAdded = $unregistered === []
+            ? collect()
+            : $this->keyring->authenticatorModel()::query()
+                ->ownedBy($user)
+                ->confirmed()
+                ->whereIn('factor', $unregistered)
+                ->where('created_at', '>', $cutoff)
+                ->get();
         $added = $keyring->all()
             ->reject(fn (Authenticator $authenticator) => $authenticator->factor === RecoveryCodes::KEY || $keyring->isEstablished($authenticator))
+            ->concat($unregisteredAdded)
             ->max(fn (Authenticator $authenticator) => $authenticator->created_at?->getTimestamp());
         $changed = SignInChange::query()->ownedBy($user)->first()?->changed_at;
 
@@ -405,12 +424,14 @@ class AuthenticatorChanges
                 $this->ensureMayLose($user, $keyring, [$authenticator], $ignoreFreeze);
             }
 
-            // Not its own copy: unset there and saved, then set here, it
-            // would look unchanged here and not be saved back.
+            // Clear every other default row on this owner (including disabled
+            // or unconfirmed rows) so at most one row holds is_default = true.
             if ($changes['default'] ?? false) {
-                $keyring->all()
-                    ->filter(fn (Authenticator $other) => $other->exists && $other->is_default && $other->isNot($authenticator))
-                    ->each(fn (Authenticator $other) => $other->forceFill(['is_default' => false])->save());
+                $this->keyring->authenticatorModel()::query()
+                    ->ownedBy($user)
+                    ->where('is_default', true)
+                    ->whereKeyNot($authenticator->getKey())
+                    ->update(['is_default' => false]);
             }
 
             $authenticator->fill(Arr::only($changes, 'name'));
@@ -445,12 +466,14 @@ class AuthenticatorChanges
         // counted whatever happens to the removal: the lock's transaction
         // would roll the count back with it. One that's missing is asked
         // for once the removal is otherwise allowed.
-        $passwordChecked = $password !== null && $password !== ''
+        $checkedHash = $password !== null && $password !== ''
             && ($owned = $this->owned($user, $id)) !== null
             && $this->leavesNoSecondFactor($this->keyring->for($user), $owned)
-            && $this->ensurePasswordStandsAlone($user, $password);
+            && $this->ensurePasswordStandsAlone($user, $password)
+                ? (string) $user->getAuthPassword()
+                : null;
 
-        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $passwordChecked) {
+        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $checkedHash) {
             if (! $stored instanceof Authenticatable) {
                 throw new AuthenticationException;
             }
@@ -481,10 +504,11 @@ class AuthenticatorChanges
                 return [$authenticator, false, null];
             }
 
-            // Without a password checked above, removing what's now the
-            // last second factor asks for one. Decided here, where no other
-            // change can come between.
-            if (! $passwordChecked && $this->leavesNoSecondFactor($keyring, $authenticator) && $this->hasPassword($user)) {
+            // Without a password checked above against the hash still stored
+            // now, removing what's now the last second factor asks for one.
+            $passwordStillChecked = $checkedHash !== null && hash_equals($checkedHash, (string) $stored->getAuthPassword());
+
+            if (! $passwordStillChecked && $this->leavesNoSecondFactor($keyring, $authenticator) && $this->hasPassword($user)) {
                 throw $this->passwordToRemove();
             }
 
@@ -593,7 +617,7 @@ class AuthenticatorChanges
     public function forceRemove(Authenticatable&Model $user, string $id): array
     {
         $removed = RowLock::hold($user, function () use ($user, $id) {
-            $authenticator = $this->owned($user, $id);
+            $authenticator = $this->owned($user, $id, registeredOnly: false);
 
             if ($authenticator === null) {
                 return [];
@@ -713,7 +737,9 @@ class AuthenticatorChanges
     protected function leftAfter(UserKeyring $keyring, Authenticator $authenticator): array
     {
         $remaining = $keyring->without($authenticator);
-        $cascade = $remaining->hasFactorToRecover() ? [] : array_values($remaining->of(RecoveryCodes::KEY)->all());
+        $cascade = ($remaining->hasFactorToRecover() || $remaining->unregistered() !== [])
+            ? []
+            : array_values($remaining->of(RecoveryCodes::KEY)->all());
 
         return [$remaining->without(...$cascade), $cascade];
     }
@@ -787,12 +813,18 @@ class AuthenticatorChanges
         return $this->owned($user, $id) ?? $this->keyring->authenticatorModel()::refuse($user, $id);
     }
 
-    protected function owned(Authenticatable&Model $user, string $id): ?Authenticator
+    protected function owned(Authenticatable&Model $user, string $id, bool $registeredOnly = true): ?Authenticator
     {
-        return $this->keyring->authenticatorModel()::query()
+        $authenticator = $this->keyring->authenticatorModel()::query()
             ->ownedBy($user)
             ->find($id)
             ?->setRelation('authenticatable', $user);
+
+        if ($authenticator === null || ($registeredOnly && ! $this->keyring->hasFactor($authenticator->factor))) {
+            return null;
+        }
+
+        return $authenticator;
     }
 
     /**

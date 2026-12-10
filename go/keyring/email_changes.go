@@ -607,6 +607,7 @@ func (k *Keyring[U]) provedEstablishedSecondFactor(r *web.Request, owner account
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
 		WhereIn("id", ids).
+		WhereNotNull("confirmed_at").
 		Pluck[*time.Time](r, "created_at")
 	if err != nil {
 		return false, err

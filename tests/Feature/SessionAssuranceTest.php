@@ -9,6 +9,7 @@ use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Login\Verification;
+use Keyring\Models\Authenticator;
 use Keyring\Sessions\SessionAssurance;
 
 /**
@@ -65,4 +66,21 @@ describe('lowering to aal1', function () {
         expect($assurance->signedInLevel())->toBe(Assurance::AAL1)
             ->and($assurance->level())->toBe(Assurance::None);
     });
+});
+
+it('drops unconfirmed authenticators and authenticators belonging to another user', function () {
+    $alice = taylor();
+    $bob = taylor(['email' => 'bob@example.com']);
+    $unconfirmed = Authenticator::factory()->totp()->unconfirmed()->for($alice, 'authenticatable')->create();
+    $bobsTotp = Authenticator::factory()->totp()->for($bob, 'authenticatable')->create();
+
+    $this->actingAs($alice);
+    $assurance = proved([
+        new Verification(Password::KEY, null, [Category::Knowledge], at: now()->getTimestamp()),
+        new Verification(Totp::KEY, $unconfirmed->id, [Category::Possession], at: now()->getTimestamp()),
+        new Verification(Totp::KEY, $bobsTotp->id, [Category::Possession], at: now()->getTimestamp()),
+    ]);
+
+    expect(array_column($assurance->all(), 'factor'))->toBe([Password::KEY])
+        ->and($assurance->level())->toBe(Assurance::AAL1);
 });

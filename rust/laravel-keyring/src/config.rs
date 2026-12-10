@@ -1292,6 +1292,7 @@ impl KeyringConfig {
                 self.webauthn.keys.iter().any(|keys| &keys.key == key)
             }
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
+            crate::login::Factor::Sso => crate::sso::enabled(self),
             crate::login::Factor::Code(key) => self
                 .code_factors
                 .iter()
@@ -1304,7 +1305,6 @@ impl KeyringConfig {
                 .second_factors
                 .iter()
                 .any(|settings| &settings.key == key),
-            _ => true,
         }
     }
 }

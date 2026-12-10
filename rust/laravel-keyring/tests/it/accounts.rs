@@ -576,6 +576,7 @@ fn saving_late() -> Application {
         |keyring| {
             keyring.features.reset_passwords = true;
             keyring.features.update_passwords = true;
+            support::idp::configure(keyring);
         },
         |provider| {
             provider
@@ -727,6 +728,7 @@ fn saving_then(then: SavesThen) -> Application {
         |keyring| {
             keyring.features.reset_passwords = true;
             keyring.features.update_passwords = true;
+            support::idp::configure(keyring);
         },
         move |provider| {
             provider
@@ -1298,7 +1300,10 @@ impl ResetsUserPasswords<User> for ResetLateThenAtOnce {
 
 fn resetting_again() -> Application {
     let app = support::configure_with(
-        |keyring| keyring.features.reset_passwords = true,
+        |keyring| {
+            keyring.features.reset_passwords = true;
+            support::idp::configure(keyring);
+        },
         |provider| provider.reset_user_passwords_using(ResetLateThenAtOnce),
     )
     .create();

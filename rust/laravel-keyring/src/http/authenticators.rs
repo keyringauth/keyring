@@ -432,6 +432,15 @@ where
 
             return Err(error);
         }
+        Err(Refused::Error(error)) if laravel::db::is_unique_violation(&error) => {
+            changes::refuse_enrollment(&user, &factor, "invalid").await?;
+
+            return Err(changes::invalid_because(
+                crate::http::RefusalReason::InvalidProof,
+                factor.field(&config.username),
+                enrollment::INVALID,
+            ));
+        }
         Err(refusal) => return refused(&request, refusal, &user, &session, &config).await,
     };
 
@@ -611,11 +620,19 @@ where
     };
     let default = match input.get("default") {
         None => None,
+        Some(Value::Null) => {
+            errors.add("default", "The default field must be true or false.");
+            None
+        }
         // The default is what the challenge page asks for first. Recovery
         // codes are a fallback, never that, and a factor that never answers
-        // a challenge, like an identity provider's link, can't be, as the
-        // PHP package's `AuthenticatorController::update()` prohibits.
-        Some(_) if matches!(authenticator.factor, Factor::Recovery | Factor::Sso) => {
+        // a challenge, like an identity provider's link or a non-challengeable
+        // primary factor, can't be, as the PHP package's
+        // `AuthenticatorController::update()` prohibits.
+        Some(_)
+            if authenticator.factor == Factor::Recovery
+                || !authenticator.factor.answers_challenges() =>
+        {
             errors.add("default", "The default field is prohibited.");
             None
         }

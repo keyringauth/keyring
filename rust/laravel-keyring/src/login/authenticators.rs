@@ -232,6 +232,37 @@ pub(crate) async fn load_keys(
     .collect()
 }
 
+/// Every stored row in `keyring_authenticators` for this owner, confirmed or
+/// unconfirmed, including stored `email-code` rows while emailed codes sign in,
+/// for forced removal and email-change revert.
+pub(crate) async fn load_all_stored(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<Vec<Authenticator>> {
+    let kind = &config.authenticatable_type;
+
+    let rows = db::query!(
+        "SELECT id, factor, name, secret, meta, is_default, credential_id,
+            transports, created_at, last_used_at, attestation
+        FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+        ORDER BY created_at ASC, id ASC"
+    )
+    .select()
+    .await?;
+
+    let mut authenticators = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let mut authenticator = Authenticator::from_row(row)?;
+        if !config.registers(&authenticator.factor) {
+            authenticator.factor = Factor::Other(authenticator.factor.key().to_owned());
+        }
+        authenticators.push(authenticator);
+    }
+
+    Ok(authenticators)
+}
+
 async fn load_rows(
     config: &KeyringConfig,
     id: i64,
