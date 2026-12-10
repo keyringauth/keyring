@@ -201,7 +201,7 @@ async fn default_authenticator_skips_non_answering_default_rows(
     let id = user("taylor@example.test").await?;
     let now = laravel::now();
 
-    let meta = r#"{"provider":"google"}"#;
+    let meta = serde_json::json!({ "provider": "google" });
     // A non-answering SSO row marked as default must not shadow an answering TOTP row.
     db::query!(
         "INSERT INTO keyring_authenticators
