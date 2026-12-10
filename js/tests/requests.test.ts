@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { enroll } from '../src/enroll'
 import { configureRequests, json, KeyringRequestError } from '../src/http'
@@ -519,5 +520,307 @@ describe('a bearer token', () => {
 
     expect(requests[0].headers.Authorization).toBeUndefined()
     expect(requests[0].headers['X-XSRF-TOKEN']).toBe('abc=')
+  })
+
+  test('does not let a slower response overwrite a newer bearer token', async () => {
+    const { kept, store: bearerToken } = store()
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+
+    let finishFirst!: (response: Response) => void
+    let call = 0
+    answer = () => {
+      call++
+
+      if (call === 1) {
+        return new Promise<Response>((resolve) => {
+          finishFirst = resolve
+        })
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'authed' } })
+    }
+
+    const slow = json('GET', '/login/passkey/options')
+    await json('POST', '/login', { email: 'taylor@example.com' })
+    finishFirst(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'guest' } }))
+    await slow
+
+    expect(kept.token).toBe('authed')
+    expect(kept.stored).toEqual(['authed'])
+  })
+
+  test('still keeps a later request\'s bearer token when an earlier overlapping one lands first', async () => {
+    const { kept, store: bearerToken } = store()
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+
+    let finishLogin!: (response: Response) => void
+    let call = 0
+    answer = () => {
+      call++
+
+      if (call === 1) {
+        return new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'guest' } })
+      }
+
+      return new Promise<Response>((resolve) => {
+        finishLogin = resolve
+      })
+    }
+
+    const options = json('GET', '/login/passkey/options')
+    const login = json('POST', '/login', { email: 'taylor@example.com' })
+    await options
+    finishLogin(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'authed' } }))
+    await login
+
+    expect(kept.token).toBe('authed')
+    expect(kept.stored).toEqual(['guest', 'authed'])
+  })
+
+  test('keeps tokens for independent logical stores behind one bearerToken object (such as SSR)', async () => {
+    const visitors = { a: null as string | null, b: null as string | null }
+    let active: 'a' | 'b' = 'a'
+    const sharedStore = {
+      get: () => visitors[active],
+      set: (token: string) => {
+        visitors[active] = token
+      },
+    }
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken: sharedStore })
+
+    let finishA!: (response: Response) => void
+    let call = 0
+    answer = () => {
+      call++
+
+      if (call === 1) {
+        return new Promise<Response>((resolve) => {
+          finishA = resolve
+        })
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'token-b' } })
+    }
+
+    active = 'a'
+    const reqA = json('GET', '/login')
+    active = 'b'
+    await json('POST', '/login', { email: 'b@example.com' })
+
+    active = 'a'
+    finishA(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'token-a' } }))
+    await reqA
+
+    expect(visitors).toEqual({ a: 'token-a', b: 'token-b' })
+  })
+
+  test('keeps an in-flight token when configureRequests is called again with the same store', async () => {
+    const { kept, store: bearerToken } = store()
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+
+    let finish!: (response: Response) => void
+    answer = () => new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+
+    const inflight = json('POST', '/login', { email: 'taylor@example.com' })
+    await Promise.resolve()
+    configureRequests({ bearerToken })
+    finish(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'authed' } }))
+    await inflight
+
+    expect(kept.token).toBe('authed')
+    expect(kept.stored).toEqual(['authed'])
+  })
+
+  test('serializes check-and-set so an async store cannot race when responses land close together', async () => {
+    const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    const kept = { token: null as string | null, stored: [] as string[] }
+    const asyncStore = {
+      get: async () => {
+        await delay(10)
+
+        return kept.token
+      },
+      set: async (token: string) => {
+        await delay(10)
+        kept.token = token
+        kept.stored.push(token)
+      },
+    }
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken: asyncStore })
+
+    let finishOptions!: (response: Response) => void
+    let finishLogin!: (response: Response) => void
+    let call = 0
+    answer = () => {
+      call++
+
+      return new Promise<Response>((resolve) => {
+        if (call === 1) {
+          finishOptions = resolve
+        } else {
+          finishLogin = resolve
+        }
+      })
+    }
+
+    const options = json('GET', '/login/passkey/options')
+    const login = json('POST', '/login', { email: 'taylor@example.com' })
+    await delay(25)
+
+    // Login lands first; options lands 2ms later while login's async get() is still pending.
+    finishLogin(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'authed' } }))
+    await delay(2)
+    finishOptions(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'guest' } }))
+
+    await Promise.all([options, login])
+
+    expect(kept.token).toBe('authed')
+    expect(kept.stored).toEqual(['authed'])
+  })
+
+  test('keeps tokens apart across overlapping AsyncLocalStorage renders behind one store', async () => {
+    const visitor = new AsyncLocalStorage<{ token: string | null }>()
+    configureRequests({
+      baseUrl: 'https://api.example.net',
+      bearerToken: {
+        get: () => visitor.getStore()?.token ?? null,
+        set: (issued) => {
+          const current = visitor.getStore()
+
+          if (current) {
+            current.token = issued
+          }
+        },
+      },
+    })
+
+    let finishA!: (response: Response) => void
+    let call = 0
+    answer = () => {
+      call++
+
+      if (call === 1) {
+        return new Promise<Response>((resolve) => {
+          finishA = resolve
+        })
+      }
+
+      return new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'visitor-b' } })
+    }
+
+    const storeA = { token: null as string | null }
+    const storeB = { token: null as string | null }
+
+    const reqA = visitor.run(storeA, () => json('GET', '/login'))
+    await visitor.run(storeB, () => json('POST', '/login', { email: 'b@example.com' }))
+
+    finishA(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'visitor-a' } }))
+    await reqA
+
+    expect(storeA.token).toBe('visitor-a')
+    expect(storeB.token).toBe('visitor-b')
+  })
+
+  test('writes an in-flight token to the store it was asked from even if configureRequests swaps stores', async () => {
+    const first = store()
+    const second = store()
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken: first.store })
+
+    let finish!: (response: Response) => void
+    answer = () => new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+
+    const inflight = json('POST', '/login', { email: 'taylor@example.com' })
+    await Promise.resolve()
+    configureRequests({ bearerToken: second.store })
+    finish(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'for-first' } }))
+    await inflight
+
+    expect(first.kept.token).toBe('for-first')
+    expect(second.kept.token).toBeNull()
+  })
+
+  test('does not poison later token updates when store.set rejects once', async () => {
+    const kept = { token: null as string | null, stored: [] as string[] }
+    let failNext = true
+    configureRequests({
+      baseUrl: 'https://api.example.net',
+      bearerToken: {
+        get: () => kept.token,
+        set: async (token: string) => {
+          if (failNext) {
+            failNext = false
+            throw new Error('storage full')
+          }
+          kept.token = token
+          kept.stored.push(token)
+        },
+      },
+    })
+
+    answer = () => new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'first' } })
+    await expect(json('GET', '/login')).rejects.toThrow('storage full')
+    expect(kept.token).toBeNull()
+
+    answer = () => new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'second' } })
+    await json('POST', '/login', { email: 'taylor@example.com' })
+    expect(kept.token).toBe('second')
+    expect(kept.stored).toEqual(['second'])
+  })
+
+  test('does not trust protocol-relative URLs resolved to http on an http page or base URI', async () => {
+    const { kept, store: bearerToken } = store('held')
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    const restoreHttp = standIn({
+      location: { origin: 'http://app.example.test', href: 'http://app.example.test/login' },
+      document: { cookie: 'XSRF-TOKEN=abc%3D', baseURI: 'http://app.example.test/login' },
+    })
+
+    try {
+      await json('POST', '//api.example.net/hook')
+      await json('POST', '/\\api.example.net/hook')
+    } finally {
+      restoreHttp()
+    }
+
+    expect(requests[0].headers.Authorization).toBeUndefined()
+    expect(requests[0].headers['Keyring-Session']).toBeUndefined()
+    expect(requests[1].headers.Authorization).toBeUndefined()
+    expect(kept.token).toBe('held')
+
+    const restoreBase = standIn({
+      location: { origin: 'https://app.example.test', href: 'https://app.example.test/login' },
+      document: { cookie: 'XSRF-TOKEN=abc%3D', baseURI: 'http://app.example.test/' },
+    })
+
+    try {
+      configureRequests({ baseUrl: null, bearerToken: null })
+      await json('POST', '//app.example.test/hook')
+    } finally {
+      restoreBase()
+    }
+
+    expect(requests[2].headers['X-XSRF-TOKEN']).toBeUndefined()
+  })
+
+  test('ignores a malformed XSRF-TOKEN cookie instead of throwing URIError', async () => {
+    const restoreBadCookie = standIn({ document: { cookie: 'XSRF-TOKEN=%ZZ' } })
+
+    try {
+      await json('POST', '/user/password')
+    } finally {
+      restoreBadCookie()
+    }
+
+    expect(requests[0].headers['X-XSRF-TOKEN']).toBeUndefined()
+  })
+
+  test('throws KeyringRequestError when a 200 response is not JSON', async () => {
+    answer = () => new Response('<html>Dashboard</html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+
+    await expect(json('GET', '/auth/github/redirect')).rejects.toMatchObject({ status: 200, message: 'Expected a JSON response' })
   })
 })

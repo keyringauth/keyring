@@ -4,6 +4,8 @@ import { followSignInLink, requestSignInCode, signInWithCode } from '../src/emai
 import { KeyringRequestError } from '../src/http'
 import { endOtherSessions, endSession, listSessions } from '../src/sessions'
 import { impersonate, stopImpersonating } from '../src/impersonation'
+import { configureRoutes, routes } from '../src/routes'
+import { confirmWithProvider, linkProvider, signInWithProvider } from '../src/sso'
 import { createCredential, fromBase64Url, getCredential, toBase64Url } from '../src/webauthn'
 import { standIn } from './browser'
 
@@ -376,8 +378,50 @@ describe('impersonation', () => {
   })
 })
 
-test('base64url decoding accepts what the server sends', () => {
+test('base64url decoding accepts what the server sends, and encoding handles large buffers', () => {
   expect(new Uint8Array(fromBase64Url('-_8'))).toEqual(Uint8Array.from([251, 255]))
+
+  const large = new Uint8Array(150_000)
+  for (let i = 0; i < large.length; i++) {
+    large[i] = i & 0xFF
+  }
+
+  expect(new Uint8Array(fromBase64Url(toBase64Url(large.buffer)))).toEqual(large)
+})
+
+test('empty segments are refused so session and impersonation helpers cannot hit collection routes', () => {
+  expect(() => endSession('')).toThrow(TypeError)
+  expect(() => impersonate('')).toThrow(TypeError)
+  expect(requests).toEqual([])
+})
+
+describe('single sign-on redirects', () => {
+  test('only redirects to http or https URLs and preserves existing query parameters', async () => {
+    const visited: string[] = []
+    const originalSsoRedirect = routes.ssoRedirect
+    const restoreLocation = standIn({ location: { origin: 'https://app.example.test', assign: (url: string) => visited.push(url) } })
+
+    try {
+      answers.push({ status: 200, body: { url: 'javascript:alert(1)' } })
+      await expect(signInWithProvider('github')).rejects.toThrow(TypeError)
+
+      answers.push({ status: 200, body: { url: 'data:text/html,hi' } })
+      await expect(confirmWithProvider('auth-1')).rejects.toThrow(TypeError)
+
+      answers.push({ status: 200, body: { enrollment: { url: 'javascript:alert(1)' } } })
+      await expect(linkProvider('github')).rejects.toThrow(TypeError)
+
+      configureRoutes({ ssoRedirect: provider => `/auth/${provider}/redirect?prompt=select` })
+      answers.push({ status: 200, body: { url: 'https://idp.example.test/authorize' } })
+      await signInWithProvider('github', { remember: true })
+
+      expect(requests.at(-1)?.url).toBe('/auth/github/redirect?prompt=select&remember=1')
+      expect(visited).toEqual(['https://idp.example.test/authorize'])
+    } finally {
+      configureRoutes({ ssoRedirect: originalSsoRedirect })
+      restoreLocation()
+    }
+  })
 })
 
 describe('signing in with an emailed code', () => {
@@ -427,6 +471,17 @@ describe('signing in with an emailed code', () => {
 
     for (const url of ['https://elsewhere.example/steal', '//elsewhere.example/steal', '/\\elsewhere.example', '/\t/elsewhere.example', '/\n/elsewhere.example', '/\r\n/elsewhere.example', '/x\u0000', '//[elsewhere']) {
       await expect(followSignInLink({ code: '12345678', sameBrowser: true, url, expiresAt: null })).rejects.toThrow(TypeError)
+    }
+
+    const restoreBase = standIn({
+      location: { origin: 'https://app.example.test' },
+      document: { cookie: 'XSRF-TOKEN=abc%3D', baseURI: 'https://cdn.example.test/assets/' },
+    })
+
+    try {
+      await expect(followSignInLink({ code: '12345678', sameBrowser: true, url: '/login/challenge/email-code/link', expiresAt: null })).rejects.toThrow(TypeError)
+    } finally {
+      restoreBase()
     }
 
     expect(requests).toEqual([])
