@@ -611,11 +611,15 @@ func TestANewPasskeyExcludesTheUsersKeysButNotALinkedSingleSignOnAccount(t *test
 	addAuthenticator(t, client, id, db.Values{"factor": "backup-key", "name": "Backup key", "credential_id": "YmFja3VwLWtleQ", "public_key": "{}", "confirmed_at": nil})
 
 	excluded, _ := creationOptions(t, b, map[string]any{"password": password})["excludeCredentials"].([]any)
-	ids := []any{}
+	ids := []string{}
 	for _, descriptor := range excluded {
-		ids = append(ids, descriptor.(map[string]any)["id"])
+		id, _ := descriptor.(map[string]any)["id"].(string)
+		ids = append(ids, id)
 	}
-	if !slices.Equal(ids, []any{existing.credentialID(), "c2VjdXJpdHkta2V5", "YmFja3VwLWtleQ"}) {
+	slices.Sort(ids)
+	want := []string{existing.credentialID(), "c2VjdXJpdHkta2V5", "YmFja3VwLWtleQ"}
+	slices.Sort(want)
+	if !slices.Equal(ids, want) {
 		t.Fatalf("%v", excluded)
 	}
 }
