@@ -329,7 +329,7 @@ describe('linking an account', () => {
     expect(answer.body.status).toBe('sso-cancelled')
   })
 
-  test('a new passkey leaves out the user\'s keys, but not their link', async () => {
+  test('a new passkey excludes the user\'s keys, not their link', async () => {
     const user = await createUser()
     const { browser } = await link(user, account())
     const passkey = await VirtualPasskey.create()
