@@ -38,7 +38,7 @@ import (
 // attempt (a passkey's options) is taken out of it. An input error is
 // answered as one, counted against the rate limits but not as a failure in
 // a row.
-type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, input map[string]any) (*verification, error)
+type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error)
 
 // challengeVerifiers are the factors a challenge can check an answer for,
 // by key: the password (while Factors.Password is on), passkeys (while Factors.Passkeys is on), the
@@ -146,7 +146,7 @@ func (k *Keyring[U]) showOption(r *web.Request, user *U, shown *attempt, options
 	}
 
 	shown.present(chosen)
-	challenge, err := k.challengeFor(r, shown, chosen, authenticators)
+	challenge, err := k.challengeFor(r, shown, chosen, options)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -427,8 +427,9 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	// Out of guesses, nothing can finish it. Failing it here rather than
 	// refusing keeps the account's counts counting.
 	var shown *authenticator
+	var options []authenticator
 	if !confirming.Exhausted {
-		options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, confirming.Purpose))
+		options = usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, confirming.Purpose))
 		if found, ok := pick(*confirming, options, factor, stringField(input, "authenticator"), true); ok {
 			shown = &found
 		}
@@ -442,7 +443,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	if err != nil {
 		return answered{}, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, k.config.emailSignsIn(), factor, clientIP(r), owner, shown, known, cleared)
 
 	// Whether a step of the pipeline refused a right answer: refused as a
 	// wrong one, without saying the factor failed.
@@ -474,7 +475,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 				proof = &proved
 			}
 		} else {
-			proof, err = verify(k, r, user, confirming, *shown, input)
+			proof, err = verify(k, r, user, confirming, *shown, options, input)
 		}
 		if err != nil {
 			return false, err
@@ -547,7 +548,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	throttled, err := throttle(r, limits, k.config.Limits, check, onFailed)
 	// Said once the failure is counted, whatever a FactorFailed listener
 	// did, as at sign in.
-	if throttled.accountLocked && startsSignIn(factor) {
+	if throttled.accountLocked && k.startsSignIn(factor) {
 		err = errors.Join(err, event.Dispatch(r, AccountLocked[U]{User: user, Factor: factor}))
 	}
 	if err != nil {
@@ -572,7 +573,15 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 // its limits are the account's, and failures in a row lock it for the
 // account. The application's own primary factors (isPrimaryKey) can too.
 func startsSignIn(factor string) bool {
-	return slices.Contains([]string{"password", "passkey", "sso"}, factor) || isPrimaryKey(factor)
+	return startsSignInFor(false, factor)
+}
+
+func startsSignInFor(emailCodesSignIn bool, factor string) bool {
+	return (emailCodesSignIn && factor == "email-code") || slices.Contains([]string{"password", "passkey", "sso"}, factor) || isPrimaryKey(factor)
+}
+
+func (k *Keyring[U]) startsSignIn(factor string) bool {
+	return startsSignInFor(k.config.emailSignsIn(), factor)
 }
 
 // verifyPassword checks the password typed at a challenge against the
@@ -580,7 +589,7 @@ func startsSignIn(factor string) bool {
 // past what bcrypt reads never passes on its start. The hash isn't
 // upgraded here, as it isn't at sign in: auth.Session signs a fingerprint
 // of it into every session.
-func verifyPassword[U any](k *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
+func verifyPassword[U any](k *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
 	hashed := k.passwordOf(r, user)
 	if hashed == "" || !hash.From(r).CheckLogin(forVerifying(stringField(input, "password"), hashed), hashed) {
 		return nil, nil
@@ -629,7 +638,7 @@ func requiredString(input map[string]any, field string) error {
 // refuses quietly: the account is the one the attempt is for, which the
 // browser proved a factor of already. A factor that only comes second has
 // no hold after LockAfter lockouts: its user signs in another way.
-func challengeLimits(settings Limits, devices bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
+func challengeLimits(settings Limits, devices, emailCodesSignIn bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
 	// A known browser's minute is told apart before the account, as
 	// factorLimits() tells it apart.
 	perAccount, suffix := "|account|", ""
@@ -638,7 +647,7 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 	}
 	since := ""
 	var holdAfter int64
-	if startsSignIn(factor) {
+	if startsSignInFor(emailCodesSignIn, factor) {
 		since = "|cleared|" + cleared
 		holdAfter = int64(settings.LockAfter)
 	}
@@ -658,7 +667,7 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 	accountLimit.holdAfter = holdAfter
 	limits = append(limits, accountLimit)
 
-	if counts := consecutiveFor(settings, devices, factor, &owner, known); counts != nil && shown != nil {
+	if counts := consecutiveFor(settings, devices, emailCodesSignIn, factor, &owner, known); counts != nil && shown != nil {
 		counts.authenticator = shown.ID
 		limits = append(limits, limit{
 			key:      factor + "|consecutive" + suffix,

@@ -45,7 +45,11 @@ export interface RequestOptions {
    * Hold the session in a bearer token rather than Laravel's cookies, for a
    * frontend on another site or a mobile app (the server's bearer tokens
    * feature). Your app keeps the token: get() reads it and set() stores
-   * each new one Keyring sends. Requests then ask for a token, send it as
+   * each new one Keyring sends. When a response carries a new token, get()
+   * is read again before set() so a slower overlapping response cannot
+   * overwrite a token stored by a request that started later (or an external
+   * write of a new token); both get() and set() are serialized per store so
+   * async stores cannot race. Requests ask for a token, send it as
    * "Authorization: Bearer", and send no XSRF token. The token only goes to
    * the page's own origin and the baseUrl. null goes back to cookies. When
    * set() throws or rejects, json() rejects with its error, though the
@@ -75,7 +79,90 @@ const settings: { baseUrl: string, credentials?: RequestCredentials, csrfCookie:
 
 const options = ['baseUrl', 'credentials', 'csrfCookie', 'fetch', 'tokenOrigins', 'bearerToken']
 
+type TokenRecord = {
+  seq: number
+  mutating: boolean
+  tokenlessGet: boolean
+}
+
+type StoreState = {
+  tail: Promise<void>
+  order: Map<string, TokenRecord>
+}
+
 let fetchingCsrfCookie: Promise<void> | null = null
+let requestSequence = 0
+const MAX_TRACKED_TOKENS = 1024
+const storeStates = new WeakMap<BearerTokenStore, StoreState>()
+
+function storeState(store: BearerTokenStore): StoreState {
+  let state = storeStates.get(store)
+
+  if (!state) {
+    state = { tail: Promise.resolve(), order: new Map() }
+    storeStates.set(store, state)
+  }
+
+  return state
+}
+
+/**
+ * A 128-bit fingerprint for ordering tracked tokens without keeping raw
+ * bearer tokens in module memory after sign-out.
+ */
+function tokenKey(token: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b1
+  let h3 = 0x85ebca77
+  let h4 = 0xc2b2ae3d
+
+  for (let i = 0; i < token.length; i++) {
+    const c = token.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193)
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b)
+    h3 = Math.imul(h3 ^ (c * 31 + i), 0xc2b2ae35)
+    h4 = Math.imul(h4 ^ ((c << 7) | (c >>> 9)), 0x27d4eb2f)
+  }
+
+  return `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${(h3 >>> 0).toString(16)}:${(h4 >>> 0).toString(16)}`
+}
+
+function recordTokenOrder(state: StoreState, token: string, record: TokenRecord): void {
+  const key = tokenKey(token)
+  // Refresh insertion order so eviction always drops the oldest tracked token.
+  state.order.delete(key)
+  state.order.set(key, record)
+
+  if (state.order.size > MAX_TRACKED_TOKENS) {
+    state.order.delete(state.order.keys().next().value!)
+  }
+}
+
+async function storeBearerToken(store: BearerTokenStore, sent: string | null, issued: string, seq: number, mutating: boolean): Promise<void> {
+  const state = storeState(store)
+  const tokenlessGet = sent === null && !mutating
+  // Serialize get -> compare -> set per store so async stores (such as mobile
+  // secure storage) cannot interleave check and write across concurrent answers.
+  const run = state.tail.then(async () => {
+    const current = await store.get()
+    const currentRecord = current !== null ? state.order.get(tokenKey(current)) : undefined
+    const shouldStore = current === sent
+      || (currentRecord !== undefined && (
+        (currentRecord.tokenlessGet && mutating)
+        || (currentRecord.seq < seq && !(tokenlessGet && currentRecord.mutating))
+      ))
+
+    if (shouldStore) {
+      await store.set(issued)
+      recordTokenOrder(state, issued, { seq, mutating, tokenlessGet })
+    }
+  })
+
+  // Never let a rejection poison later updates on this store.
+  state.tail = run.catch(() => {})
+
+  await run
+}
 
 /**
  * Say once, at startup, how json() sends requests. Only the options given
@@ -122,7 +209,7 @@ export function configureRequests(given: RequestOptions): void {
  * WebAuthn options, enrolling). Sends Laravel's XSRF cookie like Inertia does.
  * A GET can't have a body, so one given a body throws a TypeError.
  */
-export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: unknown): Promise<T> {
+export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: unknown, options: { signal?: AbortSignal } = {}): Promise<T> {
   if (method === 'GET' && body !== undefined) {
     throw new TypeError('A GET request can\'t have a body. Put its fields in the URL\'s query string.')
   }
@@ -149,6 +236,7 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
 
   const response = await send(target, {
     method,
+    signal: options.signal,
     headers: {
       'Content-Type': 'application/json',
       ...(token && { 'X-XSRF-TOKEN': token }),
@@ -156,8 +244,24 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 
-  // An error page may not be JSON; the status still tells the story.
-  const data = response.status === 204 ? {} : await response.json().catch(() => ({}))
+  // An error page may not be JSON; the status still tells the story. A 2xx
+  // answer other than 204/205 is expected to be JSON (a redirect to an HTML
+  // page, for instance, shouldn't silently turn into {}).
+  let data: any
+
+  if (response.status === 204 || response.status === 205) {
+    data = {}
+  } else {
+    try {
+      data = await response.json()
+    } catch {
+      if (!response.ok) {
+        data = {}
+      } else {
+        throw new KeyringRequestError(response.status, 'Expected a JSON response', {}, {})
+      }
+    }
+  }
 
   if (!response.ok) {
     throw new KeyringRequestError(response.status, data?.message ?? 'Request failed', data?.errors ?? {}, data)
@@ -226,6 +330,7 @@ async function send(target: Target, { headers, ...init }: Omit<RequestInit, 'hea
   const request = settings.fetch ?? fetch
   // Read once, so the answer is stored in the same store it was asked from.
   const store = target.trusted ? settings.bearerToken : null
+  const seq = ++requestSequence
   const bearer = store === null ? null : await store.get()
 
   const response = await request(target.url, {
@@ -248,8 +353,12 @@ async function send(target: Target, { headers, ...init }: Omit<RequestInit, 'hea
   const landed = !response.url || locate(response.url).trusted || settings.tokenOrigins.includes(origin(response.url) ?? '')
   const issued = store === null || !landed ? null : response.headers.get(BEARER_TOKEN_HEADER)
 
+  // Drop a token from a slower request once a request that started later (or an
+  // external write of a new token) has already updated the store, while letting
+  // later-started overlapping requests, swapped stores and independent SSR
+  // request stores keep their tokens.
   if (store !== null && issued) {
-    await store.set(issued)
+    await storeBearerToken(store, bearer, issued, seq, (init.method ?? 'GET').toUpperCase() !== 'GET')
   }
 
   return response
@@ -300,6 +409,15 @@ function exactOrigin(value: string): string {
  */
 type Target = { url: string, toBase: boolean, trusted: boolean }
 
+/** Whether a path goes to a trusted origin (the baseUrl or the page's own origin). */
+export function isTrustedPath(url: string): boolean {
+  const one = parse(url, 'https://one.keyring.invalid')
+  const two = parse(url, 'https://two.keyring.invalid')
+  const isPath = one !== null && two !== null && one.origin !== two.origin
+
+  return isPath && locate(url).trusted
+}
+
 /**
  * Decided the way the browser will read the URL, not by how it looks:
  * "/\evil.test", " //evil.test" and "\thttps://evil.test" are all full URLs
@@ -319,15 +437,22 @@ function locate(url: string): Target {
   if (isPath) {
     // With no page, as when rendering on the server, a path has nowhere else
     // to go. With one, it goes where the document's base URL says.
-    const page = typeof document !== 'undefined' && typeof document.baseURI === 'string' ? document.baseURI : pageOrigin()
+    const page = documentBase()
 
     return { url, toBase: false, trusted: page === null || parse(url, page)?.origin === pageOrigin() }
   }
 
-  const target = one?.origin ?? null
+  // A non-path URL may still be scheme-relative ("//api.example.com/..."),
+  // which fetch() resolves against the document's base URL (or page URL),
+  // not necessarily https://. Check what fetch() will actually reach, and
+  // pass the resolved URL once trusted so fetch() can't land elsewhere.
+  const page = documentBase()
+  const resolved = page !== null ? parse(url, page) : parseAbsolute(url)
+  const target = resolved?.origin ?? null
   const toBase = target !== null && settings.baseUrl !== '' && target === origin(settings.baseUrl)
+  const trusted = target !== null && target !== 'null' && (target === pageOrigin() || toBase)
 
-  return { url, toBase, trusted: target !== null && target !== 'null' && (target === pageOrigin() || toBase) }
+  return { url: trusted && resolved !== null ? resolved.href : url, toBase, trusted }
 }
 
 function parse(url: string, base: string): URL | null {
@@ -336,6 +461,22 @@ function parse(url: string, base: string): URL | null {
   } catch {
     return null
   }
+}
+
+function parseAbsolute(url: string): URL | null {
+  try {
+    return new URL(url)
+  } catch {
+    return null
+  }
+}
+
+function documentBase(): string | null {
+  if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '') {
+    return document.baseURI
+  }
+
+  return typeof location !== 'undefined' && typeof location.href === 'string' && location.href !== '' ? location.href : pageOrigin()
 }
 
 function origin(url: string): string | null {
@@ -353,5 +494,13 @@ function xsrf(): string | null {
 
   const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/)
 
-  return match ? decodeURIComponent(match[1]) : null
+  if (!match) {
+    return null
+  }
+
+  try {
+    return decodeURIComponent(match[1])
+  } catch {
+    return null
+  }
 }

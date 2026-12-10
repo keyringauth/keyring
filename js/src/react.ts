@@ -22,6 +22,21 @@ export type FactorComponent = ComponentType<{ challenge: Challenge }>
 export function useChallenge(props: ChallengeProps, factors: Record<string, FactorComponent>) {
   const form = useForm<Record<string, any>>(challengeFields())
   const [promptForKey] = useState(keyPrompt)
+  const propsRef = useRef(props)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    propsRef.current = props
+  })
+
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+      promptForKey.abort()
+    }
+  }, [promptForKey])
 
   function submit(data: Record<string, unknown> = {}) {
     form.transform(fields => ({ ...fields, ...data, authenticator: props.authenticator.id }))
@@ -30,16 +45,19 @@ export function useChallenge(props: ChallengeProps, factors: Record<string, Fact
 
   /** Run the passkey or security key prompt, then submit. */
   async function verifyKey() {
+    const started = props
     form.clearErrors()
 
     try {
-      const credential = await promptForKey(props)
+      const credential = await promptForKey(started)
 
-      if (credential) {
+      if (credential && mounted.current && propsRef.current.factor === started.factor && propsRef.current.authenticator.id === started.authenticator.id) {
         submit({ credential })
       }
     } catch (error) {
-      form.setError('credential', errorMessage(error))
+      if (mounted.current && propsRef.current.factor === started.factor && propsRef.current.authenticator.id === started.authenticator.id) {
+        form.setError('credential', errorMessage(error))
+      }
     }
   }
 
@@ -49,7 +67,11 @@ export function useChallenge(props: ChallengeProps, factors: Record<string, Fact
     Component: factors[props.factor] as FactorComponent | undefined,
     submit,
     verifyKey,
-    switchTo: (option: AuthenticatorSummary) => switchTo(props, option),
+    switchTo: (option: AuthenticatorSummary) => {
+      promptForKey.abort()
+
+      return switchTo(props, option)
+    },
     send: () => sendCode(props),
   }
 }

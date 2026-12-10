@@ -321,7 +321,7 @@ window.location.assign(answer.redirect)
 |---|---|
 | `requestSignInCode(address, { field? })` | `POST /login/email-code/send`, with the address under `field`, the username field your app reads (`email` unless you changed `keyring.username`). Resolves to the `code-sent` status, whether or not the address has an account. A fourth ask for one address in ten minutes throws with status `429`, and so does one past the `keyring` limiter's six a minute from one IP address, which it shares with Keyring's other guest forms, such as registration and password resets. |
 | `signInWithCode(code, { remember?, trust? })` | `POST /login/email-code`. Resolves to `{ status, redirect, alerts? }`, with `status` `authenticated`, or `challenge` (a `202`) for a second factor. A wrong code throws a `KeyringRequestError` with an error on `code`. One out of guesses or time throws with `reason` `too_many_codes` or `expired`: ask for a new code. |
-| `followSignInLink(props)` | The `sign-in-link` page's button: posts `props.code` to `props.url`. Rejects with a `TypeError` unless `props.sameBrowser`, and for a `url` that isn't a path on this site, so the code is never posted elsewhere. |
+| `followSignInLink(props)` | The `sign-in-link` page's button: posts `props.code` to `props.url`. Rejects with a `TypeError` unless `props.sameBrowser`, and for a `url` that isn't a path on this site (including under a cross-origin `<base href>`), so the code is never posted elsewhere. |
 
 The `SignInLinkProps` type describes that page's props.
 
@@ -634,7 +634,7 @@ configureRequests({
 })
 ```
 
-Every request then sends `Keyring-Session: bearer`, and `Authorization: Bearer` with the token once it has one. Whenever an answer carries a new token in the `Keyring-Session-Token` header, the first one, a sign in's, or one after a step-up or a sign-out, the package hands it to `set()`, failed answers included. It sends no XSRF token, never fetches `csrfCookie`, and sends no cookies to another origin unless you set `credentials`. The token only goes to the page's origin and the `baseUrl`, never to a full URL elsewhere.
+Every request then sends `Keyring-Session: bearer`, and `Authorization: Bearer` with the token once it has one. Whenever an answer carries a new token in the `Keyring-Session-Token` header, the first one, a sign in's, or one after a step-up or a sign-out, the package reads `get()` again and hands it to `set()` (failed answers included), serialised per store, unless a request that started later—or an external write of an untracked token—already updated the store. A mutating request (such as `POST /login`) always takes precedence over an overlapping tokenless `GET` guest token regardless of start or landing order. It sends no XSRF token, never fetches `csrfCookie`, and sends no cookies to another origin unless you set `credentials`. The token only goes to the page's origin and the `baseUrl`, never to a full URL elsewhere.
 
 `get()` and `set()` may be async, as a mobile app's secure storage is. If `set()` throws or rejects, the request rejects with its error, though the server has already answered, and the token it gave is lost.
 

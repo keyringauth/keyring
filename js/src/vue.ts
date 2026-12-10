@@ -1,5 +1,5 @@
 import { useForm } from '@inertiajs/vue3'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, type Component } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref, type Component } from 'vue'
 import { challengeFields, errorMessage, keyPrompt, passkeyLogin, sendCode, switchTo, type PasskeyLoginOptions } from './inertia.js'
 import { routes } from './routes.js'
 import type { AuthenticatorSummary, ChallengeProps } from './types.js'
@@ -21,6 +21,14 @@ export type Challenge = ReturnType<typeof useChallenge>
 export function useChallenge(props: ChallengeProps, factors: Record<string, Component>) {
   const form = useForm<Record<string, any>>(challengeFields())
   const promptForKey = keyPrompt()
+  let stopped = false
+
+  if (getCurrentInstance()) {
+    onBeforeUnmount(() => {
+      stopped = true
+      promptForKey.abort()
+    })
+  }
 
   function submit(data: Record<string, unknown> = {}) {
     form
@@ -30,16 +38,20 @@ export function useChallenge(props: ChallengeProps, factors: Record<string, Comp
 
   /** Run the passkey or security key prompt, then submit. */
   async function verifyKey() {
+    const startedFactor = props.factor
+    const startedId = props.authenticator.id
     form.clearErrors()
 
     try {
       const credential = await promptForKey(props)
 
-      if (credential) {
+      if (credential && !stopped && props.factor === startedFactor && props.authenticator.id === startedId) {
         submit({ credential })
       }
     } catch (error) {
-      form.setError('credential', errorMessage(error))
+      if (!stopped && props.factor === startedFactor && props.authenticator.id === startedId) {
+        form.setError('credential', errorMessage(error))
+      }
     }
   }
 
@@ -49,7 +61,11 @@ export function useChallenge(props: ChallengeProps, factors: Record<string, Comp
     component: computed(() => factors[props.factor] as Component | undefined),
     submit,
     verifyKey,
-    switchTo: (option: AuthenticatorSummary) => switchTo(props, option),
+    switchTo: (option: AuthenticatorSummary) => {
+      promptForKey.abort()
+
+      return switchTo(props, option)
+    },
     send: () => sendCode(props),
   })
 }

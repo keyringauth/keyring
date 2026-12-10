@@ -147,12 +147,17 @@ if [ ${#usual[@]} -gt 0 ]; then
     start "$tmp/usual"
     run_failed=
     (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${usual[@]}") || run_failed=1
-    if [ -z "$named" ]; then
-        mapfile -t bearer < contract/bin/bearer-files
-        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${bearer[@]}") || run_failed=1
-    fi
     [ -n "$run_failed" ] && { status=1; failed; }
     stop
+    if [ -z "$named" ]; then
+        : >"$log"
+        start "$tmp/usual-bearer"
+        run_failed=
+        mapfile -t bearer < contract/bin/bearer-files
+        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${bearer[@]}") || run_failed=1
+        [ -n "$run_failed" ] && { status=1; failed; }
+        stop
+    fi
 fi
 
 if [ ${#email_sign_in[@]} -gt 0 ]; then
@@ -161,11 +166,16 @@ if [ ${#email_sign_in[@]} -gt 0 ]; then
     start "$tmp/email-sign-in"
     run_failed=
     (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${email_sign_in[@]}") || run_failed=1
-    if [ -z "$named" ]; then
-        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${email_sign_in[@]}") || run_failed=1
-    fi
     [ -n "$run_failed" ] && { status=1; failed; }
     stop
+    if [ -z "$named" ]; then
+        : >"$log"
+        start "$tmp/email-sign-in-bearer"
+        run_failed=
+        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${email_sign_in[@]}") || run_failed=1
+        [ -n "$run_failed" ] && { status=1; failed; }
+        stop
+    fi
     unset KEYRING_CONTRACT_EMAIL_SIGN_IN
 fi
 
@@ -175,11 +185,16 @@ if [ ${#passwordless[@]} -gt 0 ]; then
     start "$tmp/passwordless"
     run_failed=
     (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${passwordless[@]}") || run_failed=1
-    if [ -z "$named" ]; then
-        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${passwordless[@]}") || run_failed=1
-    fi
     [ -n "$run_failed" ] && { status=1; failed; }
     stop
+    if [ -z "$named" ]; then
+        : >"$log"
+        start "$tmp/passwordless-bearer"
+        run_failed=
+        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${passwordless[@]}") || run_failed=1
+        [ -n "$run_failed" ] && { status=1; failed; }
+        stop
+    fi
 fi
 
 exit $status

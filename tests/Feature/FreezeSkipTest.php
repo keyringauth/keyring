@@ -527,7 +527,7 @@ describe('with an authenticator app', function () {
 
     it('gives back what it counted when the factor fails to check', function () {
         config(['keyring.authenticator_changes.skip_with_totp' => true, 'keyring.limits.consecutive' => 1]);
-        Keyring::factors([Password::class, new class(app(Google2FA::class)) extends Totp
+        Keyring::factors([Password::class, WebAuthn::passkeys(), new class(app(Google2FA::class)) extends Totp
         {
             public function verify(Attempt $attempt, Authenticator $authenticator, Request $request): ?Verification
             {

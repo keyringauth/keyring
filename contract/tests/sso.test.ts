@@ -4,6 +4,7 @@ import { baseUrl } from '../src/config'
 import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, securityLog, type User } from '../src/hooks'
 import { type Account, CLIENT_ID, PROVIDER, signIn } from '../src/idp'
+import { VirtualPasskey } from '../src/passkey'
 
 // Single sign-on with the fake OpenID Connect provider the suite serves
 // (src/idp.ts), configured in each app as "contract". An account there signs
@@ -326,6 +327,22 @@ describe('linking an account', () => {
 
     expect(answer.status).toBe(200)
     expect(answer.body.status).toBe('sso-cancelled')
+  })
+
+  test('a new passkey excludes the user\'s keys, not their link', async () => {
+    const user = await createUser()
+    const { browser } = await link(user, account())
+    const passkey = await VirtualPasskey.create()
+    const first = await browser.post('/user/authenticators/passkey', { password: user.password })
+
+    expect(first.status).toBe(200)
+    expect(first.body.enrollment.options.excludeCredentials).toEqual([])
+    expect((await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(first.body.enrollment.options) })).status).toBe(200)
+
+    const second = await browser.post('/user/authenticators/passkey', { password: user.password })
+
+    expect(second.status).toBe(200)
+    expect(second.body.enrollment.options.excludeCredentials.map((key: { id: string }) => key.id)).toEqual([passkey.id])
   })
 })
 

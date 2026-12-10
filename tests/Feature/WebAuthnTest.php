@@ -14,6 +14,7 @@ use Keyring\Enums\Purpose;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
@@ -564,6 +565,29 @@ it('will not register the same key twice', function () {
         ->assertUnprocessable();
 });
 
+it('excludes only keys, not a linked single sign-on account, from a new key', function () {
+    Keyring::factors([Password::class, WebAuthn::passkeys(), WebAuthn::securityKeys(), RecoveryCodes::class, SingleSignOn::class]);
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+    Authenticator::factory()->sso()->for($this->user, 'authenticatable')->create();
+    // A key of a factor this app doesn't register, never confirmed, as
+    // another app sharing the database may have left one.
+    $other = Authenticator::factory()->securityKey()->unconfirmed()->for($this->user, 'authenticatable')->create(['factor' => 'backup-key']);
+
+    provedEveryKey();
+
+    foreach (['passkey', 'security-key'] as $factor) {
+        $options = $this->postJson(route('keyring.authenticators.store', $factor), ['password' => 'password'])
+            ->assertOk()
+            ->json('enrollment.options');
+
+        expect(array_column($options['excludeCredentials'], 'id'))->toEqualCanonicalizing([
+            $this->user->keyring->of('passkey')->first()->credential_id,
+            $other->credential_id,
+        ]);
+    }
+});
+
 it('lets a passkey satisfy a phishing resistant policy', function () {
     Keyring::require(Requirement::aal2()->phishingResistant());
     $key = new VirtualAuthenticator;
@@ -741,3 +765,48 @@ it('checks an assertion against the stored count, not a copy read before another
     expect($stored->sign_count)->toBe($first->sign_count)
         ->and($ceremonies->fromJson($stored->public_key, CredentialRecord::class)->counter)->toBe($first->sign_count);
 });
+
+it('only offers and accepts eligible keys on a device-bound challenge', function () {
+    $synced = new VirtualAuthenticator(synced: true);
+    $bound = new VirtualAuthenticator(synced: false);
+    enroll('passkey', $synced, 'Synced');
+    enroll('passkey', $bound, 'Bound');
+
+    $syncedRow = $this->user->keyring->refresh()->of('passkey')->firstWhere('name', 'Synced');
+    $boundRow = $this->user->keyring->of('passkey')->firstWhere('name', 'Bound');
+
+    $attempt = Attempt::start(Purpose::Confirm, $this->user, requirement: Requirement::aal2()->deviceBound());
+    $challenge = Keyring::factor('passkey')->challenge($attempt, $boundRow);
+
+    expect(array_column($challenge['options']['allowCredentials'], 'id'))->toBe([$boundRow->credential_id]);
+
+    // Answering the challenge with the ineligible synced passkey is refused.
+    $response = Keyring::factor('passkey')->verify(
+        $attempt,
+        $boundRow,
+        Request::create('/', 'POST', ['credential' => $synced->assert($challenge['options'])]),
+    );
+
+    expect($response)->toBeNull();
+});
+
+it('skips unconfirmed, unreadable or empty-handle rows when looking up a user handle', function () {
+    // An older unconfirmed row and a corrupt row must not mask the valid handle.
+    Authenticator::factory()->passkey()->unconfirmed()->for($this->user, 'authenticatable')->create([
+        'public_key' => json_encode(['userHandle' => Base64UrlSafe::encodeUnpadded('unconfirmed-handle')]),
+        'created_at' => now()->subDays(3),
+    ]);
+    Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create([
+        'public_key' => '{not-valid-json',
+        'created_at' => now()->subDays(2),
+    ]);
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+    $expected = app(Ceremonies::class)->record($this->user->keyring->refresh()->of('passkey')->last()->public_key)->userHandle;
+
+    expect(app(Ceremonies::class)->userHandle($this->user))->toBe($expected);
+});
+
+it('rejects invalid custom webauthn factor keys', function (string $key) {
+    expect(fn () => WebAuthn::passkeys()->as($key))->toThrow(InvalidArgumentException::class);
+})->with(['challenge', 'work_passkey', 'WorkKey', '']);

@@ -412,6 +412,30 @@ func loadUnconfirmed(ctx context.Context, cfg Config, owner account) ([]authenti
 	return loadStored(ctx, cfg, owner, false, false)
 }
 
+// loadAllStored returns every row the user has in keyring_authenticators,
+// confirmed or unconfirmed and including dormant email-code rows when
+// emailed codes sign in, for forced removal to take away too.
+func loadAllStored(ctx context.Context, cfg Config, owner account) ([]authenticator, error) {
+	rows, err := db.Table("keyring_authenticators").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Where("authenticatable_id", "=", owner.id).
+		OrderBy("id").
+		Get[storedAuthenticator](ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var stored []authenticator
+	for _, row := range rows {
+		if row.Type != owner.kind {
+			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
+		}
+		stored = append(stored, row.read(ctx, cfg))
+	}
+
+	return stored, nil
+}
+
 func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, confirmed bool) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
 		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").

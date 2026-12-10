@@ -193,3 +193,35 @@ async fn an_email_sign_in_isnt_a_step_on_top_of_a_password_and_an_app(
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn default_authenticator_skips_non_answering_default_rows(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let now = laravel::now();
+
+    let meta = serde_json::json!({ "provider": "google" });
+    // A non-answering SSO row marked as default must not shadow an answering TOTP row.
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, meta,
+                is_default, confirmed_at, created_at, updated_at)
+        VALUES ('sso-default', {MORPH_CLASS}, {id}, 'sso', 'Google', 'google-sub', {meta},
+                true, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    let app_id = totp(id, MORPH_CLASS).await?;
+    db::query!("UPDATE keyring_authenticators SET is_default = false WHERE id = {app_id}")
+        .update()
+        .await?;
+
+    let keyring = keyring_of(id).await?;
+    assert_eq!(
+        keyring.default_authenticator().map(|a| a.id),
+        Some(Some(app_id))
+    );
+
+    Ok(())
+}

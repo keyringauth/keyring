@@ -65,6 +65,10 @@ final readonly class Profile
     #[\NoDiscard]
     public function as(string $key): self
     {
+        if (preg_match('/^(?!challenge$)[a-z0-9-]+$/D', $key) !== 1) {
+            throw new InvalidArgumentException("WebAuthn factor key [{$key}] must use only lowercase letters, digits and hyphens, and cannot be [challenge].");
+        }
+
         return clone ($this, ['key' => $key]);
     }
 

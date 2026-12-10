@@ -11,6 +11,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -337,6 +338,12 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 	result, err := k.addAuthenticator(r, user, *new, kept.flag(enrollmentProved), kept.flag(enrollmentPasswordConfirmed))
 	forgetEnrollment(r, factor)
 	if err != nil {
+		if result == nil && db.IsUniqueViolation(err) {
+			return web.Fail(errors.Join(
+				event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "invalid"}),
+				refusedBecause(ReasonInvalidProof, k.errorKeyOf(factor), invalidMessage),
+			))
+		}
 		// Saved, and then something failed, an AuthenticatorAdded
 		// listener say: the other sessions still go, if asked, and the
 		// session still gets its new ID. The failure is the one returned.
@@ -523,7 +530,7 @@ func (k *Keyring[U]) changeAuthenticator(r *web.Request) *web.Response {
 		return k.refusedChange(r, user, err)
 	}
 
-	return statusWith(r, "authenticator-updated", ordered{{"authenticator", updated.present()}})
+	return statusWith(r, "authenticator-updated", ordered{{"authenticator", k.hinted(user, []authenticator{updated})[0].present()}})
 }
 
 // filledValue reports whether a value counts as given, as Laravel's
@@ -729,7 +736,11 @@ type SignInMethod struct {
 	Replace   *bool `json:"replace,omitempty"`
 	// Hint is an emailed code's: the address it goes to, as its first
 	// character, ••• and the domain.
-	Hint      *string `json:"hint,omitempty"`
+	Hint *string `json:"hint,omitempty"`
+	// Provider and Email are a single sign-on link's: the provider's name in
+	// config and the address it last reported for the account.
+	Provider  *string `json:"provider,omitempty"`
+	Email     *string `json:"email,omitempty"`
 	IsDefault bool    `json:"isDefault"`
 	// Frozen is whether the freeze holds it just now.
 	Frozen bool `json:"frozen"`
@@ -786,6 +797,14 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 		if a.Factor == "email-code" {
 			hint := a.hint
 			method.Hint = &hint
+		}
+		if a.Factor == "sso" {
+			if provider, ok := metaValue(a.Meta, "provider").(string); ok {
+				method.Provider = &provider
+			}
+			if email, ok := metaValue(a.Meta, "email").(string); ok {
+				method.Email = &email
+			}
 		}
 		methods.Authenticators = append(methods.Authenticators, method)
 	}

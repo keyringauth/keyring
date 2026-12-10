@@ -395,21 +395,27 @@ class SingleSignOnController
             $this->enrollments->forget($factor->key());
 
             return $this->failed($request, $return, $e->errors(), $e);
-            // @codeCoverageIgnoreStart
-        } catch (UniqueConstraintViolationException) {
-            // Only when two links of the same account race each other: the
-            // other one was saved first.
-            return $refuse();
-            // @codeCoverageIgnoreEnd
         } catch (Throwable $e) {
-            // Saved, and then something failed, an AuthenticatorAdded
-            // listener say: the session still gets its new ID. The failure
-            // is the one thrown. Asked of the database: a model keeps saying
-            // it exists after the transaction that inserted it was rolled
-            // back.
+            // Asked of the database: a model keeps saying it exists after
+            // the transaction that inserted it was rolled back.
             if ($authenticator->getKey() !== null && $this->keyring->authenticatorModel()::query()->whereKey($authenticator->getKey())->exists()) {
+                // Saved, and then something failed, an AuthenticatorAdded
+                // listener say: the session still gets its new ID. The failure
+                // is the one thrown.
                 rescue(fn () => $this->signIn->enrolled($request, $authenticator, $factor->provedBy($authenticator, $identity)));
+
+                throw $e;
             }
+
+            // @codeCoverageIgnoreStart
+            if ($e instanceof UniqueConstraintViolationException) {
+                // Only when two links of the same account race each other: the
+                // other one was saved first.
+                $this->enrollments->forget($factor->key());
+
+                return $refuse();
+            }
+            // @codeCoverageIgnoreEnd
 
             throw $e;
         }

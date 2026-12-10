@@ -707,6 +707,12 @@ where
 
     match added {
         Ok(added) => Ok(added.authenticator.id),
+        Err(crate::changes::Refused::Error(error)) if db::is_unique_violation(&error) => {
+            Err(LinkRefused::Taken {
+                provider: identity.provider.clone(),
+            }
+            .into())
+        }
         Err(
             crate::changes::Refused::Error(error) | crate::changes::Refused::AfterSaved(_, error),
         ) => Err(error),

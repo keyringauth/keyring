@@ -114,8 +114,9 @@ pub(crate) struct Attempt {
 
 impl Attempt {
     /// An attempt for `purpose` by `user`, which has to meet `requirement`,
-    /// with what's been `proved` so far: the password for a sign in, nothing
-    /// for a confirm, which asks afresh.
+    /// with what's been `proved` so far: the password for a sign in, what still
+    /// counts toward a level confirm (marked via `carried`), or nothing for a
+    /// fresh confirm.
     pub fn start<U>(
         purpose: Purpose,
         user: &U,
@@ -380,5 +381,35 @@ mod tests {
         older.as_object_mut().unwrap().remove("requirement");
         let attempt: Attempt = serde_json::from_value(older).unwrap();
         assert_eq!(attempt.requirement, Requirement::aal2());
+    }
+
+    #[test]
+    fn added_returns_only_proofs_after_carried() {
+        let carried = Proof {
+            at: 100,
+            ..Proof::by(Factor::Totp, "app")
+        };
+        let added = Proof {
+            at: 200,
+            authenticated_at: Some(Proof::UNKNOWN),
+            ..Proof::by(Factor::Sso, "link")
+        };
+        let kept = json!({
+            "id": "x",
+            "purpose": "confirm",
+            "guard": "web",
+            "user_id": 1,
+            "expires_at": 0,
+            "remember": false,
+            "verifications": [carried, added],
+            "carried": 1,
+            "requirement": null,
+            "credentials": "",
+        });
+
+        let attempt: Attempt = serde_json::from_value(kept).unwrap();
+        assert_eq!(attempt.added().len(), 1);
+        assert_eq!(attempt.added()[0].factor, Factor::Sso);
+        assert_eq!(attempt.added()[0].proved_at(), 0);
     }
 }

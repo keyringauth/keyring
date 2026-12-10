@@ -731,3 +731,33 @@ func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
 		form(b).Post("/login/challenge/totp", url.Values{"code": {code(client, 0)}}).AssertExactJSON(map[string]any{"why": "factor_locked"})
 	})
 }
+
+func TestClearAccountClearsEmailCodeFailuresWhenCodesSignIn(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
+	}))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
+
+	if err := db.Table("keyring_failure_counts").Insert(client.Context(), db.Values{
+		"id":                   "ec",
+		"authenticatable_type": `App\Models\User`,
+		"authenticatable_id":   id,
+		"factor":               "email-code",
+		"authenticator":        "email-code",
+		"failures":             10,
+		"known_failures":       0,
+		"locked_at":            now,
+		"created_at":           now,
+		"updated_at":           now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	clearAccount(t, client, "taylor@example.test")
+
+	if failures, _ := failureCounts(t, client); failures != -1 {
+		t.Errorf("ClearAccount left %d email-code failures in a row", failures)
+	}
+}

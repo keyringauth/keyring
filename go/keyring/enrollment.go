@@ -344,8 +344,8 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 		options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
 	}
 
-	// Every key the user has, of any factor, confirmed or not, as the PHP
-	// package excludes every row of theirs with a credential ID.
+	// Every key the user has, confirmed or not, so the browser doesn't make
+	// a second one on the same authenticator.
 	excluded, err := keysOf(r, accountOf(k.config, user))
 	if err != nil {
 		return begun{}, err
@@ -360,17 +360,22 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 	return begun{props: ordered{{"options", options}}, state: map[string]any{"options": string(kept)}}, nil
 }
 
-// keyRow is a row of the user's with a credential ID.
+// keyRow is a key of the user's.
 type keyRow struct {
 	CredentialID string  `db:"credential_id"`
 	Transports   *string `db:"transports"`
 }
 
-// keysOf is every key the owner has, as descriptors for a browser.
+// keysOf is every WebAuthn key the owner has, as descriptors for a
+// browser: the rows with a public key, which only a key has. That takes in
+// a key of a factor Keyring for Go doesn't have, such as a security key a
+// PHP application added, and leaves out a single sign-on link, though it
+// has a credential ID.
 func keysOf(ctx context.Context, owner account) ([]webauthn.Descriptor, error) {
 	rows, err := db.Table("keyring_authenticators").Select("credential_id", "transports").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
+		WhereNotNull("public_key").
 		WhereNotNull("credential_id").
 		OrderBy("id").
 		Get[keyRow](ctx)

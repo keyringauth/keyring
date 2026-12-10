@@ -160,7 +160,7 @@ func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner
 	if known {
 		perAccount, perName, suffix = "|account-known|", "|consecutive-known|", "|known"
 	}
-	counts := consecutiveFor(settings, devices, factor, owner, known)
+	counts := consecutiveFor(settings, devices, false, factor, owner, known)
 
 	var limits []limit
 	if settings.PerIP > 0 {
@@ -217,8 +217,8 @@ func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner
 // ConsecutiveElsewhere of them, but only with devices on, as the PHP
 // package's Throttle::consecutive(): without them no browser is known, so
 // nothing is kept back for the owner's and the whole cap is shared.
-func consecutiveFor(settings Limits, devices bool, factor string, owner *account, known bool) *failureCount {
-	if settings.Consecutive <= 0 && (settings.LockAfter <= 0 || !startsSignIn(factor)) {
+func consecutiveFor(settings Limits, devices, emailCodesSignIn bool, factor string, owner *account, known bool) *failureCount {
+	if settings.Consecutive <= 0 && (settings.LockAfter <= 0 || !startsSignInFor(emailCodesSignIn, factor)) {
 		return nil
 	}
 
@@ -700,9 +700,16 @@ func (k *Keyring[U]) ClearAccount(ctx context.Context, user *U) error {
 	}
 
 	// The factors that can start a sign in, whose limits are the
-	// account's, as the PHP package's clearAccount() takes them: the
-	// application's own primary factors too.
-	return forgetFailures(ctx, owner, append([]string{"password", "passkey", "sso"}, k.config.primaryKeys()...)...)
+	// account's, as the PHP package's clearAccount() takes them: emailed
+	// codes when they sign in on their own, and the application's own
+	// primary factors too.
+	factors := []string{"password", "passkey", "sso"}
+	if k.config.emailSignsIn() {
+		factors = append(factors, "email-code")
+	}
+	factors = append(factors, k.config.primaryKeys()...)
+
+	return forgetFailures(ctx, owner, factors...)
 }
 
 // Laravel's RateLimiter, on the cache: a count that expires a window after
