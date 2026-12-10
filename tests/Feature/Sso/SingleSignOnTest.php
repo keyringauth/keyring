@@ -7,6 +7,7 @@ use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
@@ -984,11 +985,11 @@ describe('linking from a session', function () {
 
     it('still counts the link as proved, on a new session record, when a listener hits a unique constraint once it\'s saved', function () {
         Event::listen(function (AuthenticatorAdded $event) {
-            User::query()->insert([
+            DB::transaction(fn () => User::query()->insert([
                 'name' => 'Duplicate',
                 'email' => $this->user->email,
                 'password' => 'secret',
-            ]);
+            ]));
         });
         $callback = $this->idp->approve(beginLink());
         $record = session(Sessions::KEY);

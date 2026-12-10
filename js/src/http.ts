@@ -128,11 +128,7 @@ function recordTokenOrder(state: StoreState, token: string, seq: number): void {
   state.order.set(key, seq)
 
   if (state.order.size > MAX_TRACKED_TOKENS) {
-    const oldest = state.order.keys().next().value
-
-    if (oldest !== undefined) {
-      state.order.delete(oldest)
-    }
+    state.order.delete(state.order.keys().next().value!)
   }
 }
 

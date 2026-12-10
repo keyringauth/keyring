@@ -110,55 +110,53 @@ class AuthenticatorChanges
 
         // One change to a user's sign-in methods at a time, so two can't each
         // find the account unfrozen or generate competing recovery code sets.
-        $save = function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed): ?array {
-            return $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed): ?array {
-                $keyring = $this->keyring->for($user);
+        $save = fn (): ?array => $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed): ?array {
+            $keyring = $this->keyring->for($user);
 
-                // Checked again here, where no other change can come between: a
-                // factor that was established when the enrollment began may have
-                // gone since.
-                if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
-                    throw $this->passwordRequired();
-                }
+            // Checked again here, where no other change can come between: a
+            // factor that was established when the enrollment began may have
+            // gone since.
+            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
+                throw $this->passwordRequired();
+            }
 
-                $recovery = ! $isRecovery && $recoverable && ! $keyring->hasRecoveryCodes() ? $this->recoveryCodes() : null;
-                $replaced = $factor->multiple() ? collect() : $keyring->of($factor->key());
-                $lost = $recovery === null ? $replaced : $replaced->merge($keyring->of(RecoveryCodes::KEY));
+            $recovery = ! $isRecovery && $recoverable && ! $keyring->hasRecoveryCodes() ? $this->recoveryCodes() : null;
+            $replaced = $factor->multiple() ? collect() : $keyring->of($factor->key());
+            $lost = $recovery === null ? $replaced : $replaced->merge($keyring->of(RecoveryCodes::KEY));
 
-                $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze);
+            $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze);
 
-                $replaced->each->delete();
+            $replaced->each->delete();
 
-                // New recovery codes are upkeep, not a change of sign-in method.
-                // Any other new one may be asked for at sign in, so browsers
-                // that signed in without it stop counting as known for the rate
-                // limits, and get no codes of their own, until they sign in
-                // again. Devices stay trusted unless something was replaced.
-                if (! $isRecovery && $replaced->isNotEmpty()) {
-                    $this->sessions->distrustDevices($user);
-                } elseif (! $isRecovery) {
-                    app(Throttle::class)->forgetBrowsers($user);
-                }
+            // New recovery codes are upkeep, not a change of sign-in method.
+            // Any other new one may be asked for at sign in, so browsers
+            // that signed in without it stop counting as known for the rate
+            // limits, and get no codes of their own, until they sign in
+            // again. Devices stay trusted unless something was replaced.
+            if (! $isRecovery && $replaced->isNotEmpty()) {
+                $this->sessions->distrustDevices($user);
+            } elseif (! $isRecovery) {
+                app(Throttle::class)->forgetBrowsers($user);
+            }
 
-                if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator)) {
-                    $authenticator->withMeta(self::ADDED_WITHOUT_PASSWORD, true);
-                }
+            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator)) {
+                $authenticator->withMeta(self::ADDED_WITHOUT_PASSWORD, true);
+            }
 
-                $remaining = $replaced->isEmpty() ? $keyring : $keyring->without(...$replaced->all());
-                $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && $remaining->default() === null);
+            $remaining = $replaced->isEmpty() ? $keyring : $keyring->without(...$replaced->all());
+            $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && $remaining->default() === null);
 
-                if ($recovery !== null) {
-                    $keyring->of(RecoveryCodes::KEY)->each->delete();
-                    $this->save($user, $recovery['authenticator']);
-                }
+            if ($recovery !== null) {
+                $keyring->of(RecoveryCodes::KEY)->each->delete();
+                $this->save($user, $recovery['authenticator']);
+            }
 
-                if ($destructive) {
-                    $this->recordChange($user);
-                }
+            if ($destructive) {
+                $this->recordChange($user);
+            }
 
-                return $recovery;
-            });
-        };
+            return $recovery;
+        });
 
         try {
             $recovery = $request === null ? RowLock::hold($user, $save) : $this->sessions->whileSignedIn($request, $user, $save);

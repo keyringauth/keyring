@@ -823,4 +823,39 @@ describe('a bearer token', () => {
 
     await expect(json('GET', '/auth/github/redirect')).rejects.toMatchObject({ status: 200, message: 'Expected a JSON response' })
   })
+
+  test('bounds tracked token fingerprints per store and still keeps newer tokens', async () => {
+    const { kept, store: bearerToken } = store()
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+
+    let n = 0
+    answer = () => new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': `tok-${++n}` } })
+
+    for (let i = 0; i < 1030; i++) {
+      await json('GET', '/login')
+    }
+
+    expect(kept.token).toBe('tok-1030')
+  })
+
+  test('resolves absolute URLs on the server without location or document, and leaves scheme-relative ones untrusted', async () => {
+    const savedLocation = (globalThis as any).location
+    const savedDocument = (globalThis as any).document
+    delete (globalThis as any).location
+    delete (globalThis as any).document
+
+    try {
+      const { store: bearerToken } = store('held')
+      configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+
+      await json('GET', 'https://api.example.net/me')
+      await json('GET', '//api.example.net/me')
+    } finally {
+      ;(globalThis as any).location = savedLocation
+      ;(globalThis as any).document = savedDocument
+    }
+
+    expect(requests[0].headers.Authorization).toBe('Bearer held')
+    expect(requests[1].headers.Authorization).toBeUndefined()
+  })
 })

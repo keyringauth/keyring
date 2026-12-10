@@ -411,6 +411,12 @@ describe('single sign-on redirects', () => {
       answers.push({ status: 200, body: { enrollment: { url: 'javascript:alert(1)' } } })
       await expect(linkProvider('github')).rejects.toThrow(TypeError)
 
+      answers.push({ status: 200, body: {} })
+      await expect(linkProvider('github')).rejects.toThrow(TypeError)
+
+      answers.push({ status: 200, body: { enrollment: { url: 'not a url' } } })
+      await expect(linkProvider('github')).rejects.toThrow(TypeError)
+
       configureRoutes({ ssoRedirect: provider => `/auth/${provider}/redirect?prompt=select` })
       answers.push({ status: 200, body: { url: 'https://idp.example.test/authorize' } })
       await signInWithProvider('github', { remember: true })

@@ -1336,11 +1336,11 @@ describe('ending other sessions along with a change to how the user signs in', f
     it('still ends them, and moves this session on, when a listener hits a unique constraint once the authenticator is added', function () {
         ($this->signInTwice)();
         Event::listen(function (AuthenticatorAdded $event) {
-            User::query()->insert([
+            DB::transaction(fn () => User::query()->insert([
                 'name' => 'Duplicate',
                 'email' => $this->user->email,
                 'password' => 'secret',
-            ]);
+            ]));
         });
 
         $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');

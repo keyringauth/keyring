@@ -236,9 +236,7 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
 
     public function challenge(Attempt $attempt, Authenticator $authenticator): array
     {
-        $keys = $attempt->requirement === null
-            ? $attempt->keyring()->of($this->key())
-            : $attempt->options()->where('factor', '===', $this->key())->values();
+        $keys = $attempt->options()->where('factor', '===', $this->key())->values();
 
         ['browser' => $browser, 'kept' => $kept] = $this->requestOptionsFor($keys->isEmpty() ? [$authenticator] : $keys);
 
