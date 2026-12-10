@@ -328,7 +328,8 @@ class ImportCommand extends Command
      */
     protected function importPasskey(string $model, stdClass $passkey): void
     {
-        if (Keyring::authenticatorModel()::query()->where('credential_id', $passkey->credential_id)->exists()) {
+        if (is_string($passkey->credential_id) && $passkey->credential_id !== ''
+            && Keyring::authenticatorModel()::query()->where('credential_id', $passkey->credential_id)->exists()) {
             $this->counts['already_imported']++;
 
             return;
@@ -379,8 +380,8 @@ class ImportCommand extends Command
             'credential_id' => $passkey->credential_id,
             'public_key' => json_encode($credential),
             'sign_count' => (int) ($credential['counter'] ?? 0),
-            'aaguid' => $credential['aaguid'] ?? null,
-            'transports' => $credential['transports'] ?? [],
+            'aaguid' => $record->aaguid->toRfc4122(),
+            'transports' => $record->transports,
             'confirmed_at' => $passkey->created_at ?? now(),
             'created_at' => $passkey->created_at ?? now(),
             'last_used_at' => $passkey->last_used_at ?? null,
@@ -455,7 +456,7 @@ class ImportCommand extends Command
      */
     protected function isCredentialId(mixed $id): bool
     {
-        return is_string($id) && $id !== '' && rescue(fn () => Base64UrlSafe::encodeUnpadded(Base64UrlSafe::decodeNoPadding($id)) === $id, false, report: false);
+        return is_string($id) && $id !== '' && strlen($id) <= 512 && rescue(fn () => Base64UrlSafe::encodeUnpadded(Base64UrlSafe::decodeNoPadding($id)) === $id, false, report: false);
     }
 
     /**

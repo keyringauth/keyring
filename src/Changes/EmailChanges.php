@@ -9,6 +9,7 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
@@ -22,6 +23,7 @@ use Keyring\Events\EmailChangeRequested;
 use Keyring\Events\EmailChangeReverted;
 use Keyring\Events\LinkRefused;
 use Keyring\Exceptions\MissingNotification;
+use Keyring\Exceptions\ReservedAddressException;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\KeyringManager;
 use Keyring\Login\Verification;
@@ -432,10 +434,18 @@ class EmailChanges
                 return false;
             }
 
-            $this->protection->changing(fn () => $user->forceFill([
-                $change->attribute => $change->value,
-                ...(array_key_exists('email_verified_at', $user->getAttributes()) ? ['email_verified_at' => now()] : []),
-            ])->save());
+            try {
+                // Savepoint so a concurrent unique/reserved collision leaves
+                // the outer lock transaction clean to cancel the change.
+                $user->getConnection()->transaction(fn () => $this->protection->changing(fn () => $user->forceFill([
+                    $change->attribute => $change->value,
+                    ...(array_key_exists('email_verified_at', $user->getAttributes()) ? ['email_verified_at' => now()] : []),
+                ])->save()));
+            } catch (UniqueConstraintViolationException|ReservedAddressException) {
+                $change->forceFill(['cancelled_at' => now()])->save();
+
+                return false;
+            }
 
             $change->forceFill([
                 'applied_at' => now(),

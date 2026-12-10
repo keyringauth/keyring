@@ -982,6 +982,25 @@ describe('linking from a session', function () {
             ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
     });
 
+    it('still counts the link as proved, on a new session record, when a listener hits a unique constraint once it\'s saved', function () {
+        Event::listen(function (AuthenticatorAdded $event) {
+            User::query()->insert([
+                'name' => 'Duplicate',
+                'email' => $this->user->email,
+                'password' => 'secret',
+            ]);
+        });
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
+        $link = $this->user->keyring->refresh()->of('sso')->sole();
+        expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))
+            ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
+    });
+
     it('leaves the session as it was when the link\'s save is rolled back', function () {
         // Thrown inside add()'s transaction, after the insert: the model
         // still says it exists, but nothing was saved.

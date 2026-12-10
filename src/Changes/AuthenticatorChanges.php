@@ -100,63 +100,68 @@ class AuthenticatorChanges
      */
     public function add(Authenticatable&Model $user, Enrollable $factor, Authenticator $authenticator, ?Request $request = null, bool $ignoreFreeze = false, bool $passwordConfirmed = false): ?array
     {
-        $keyring = $this->keyring->for($user);
         $isRecovery = $factor->key() === RecoveryCodes::KEY;
         // One that can only start a sign in, like an identity provider, is
         // never asked for as a second step: no code would stand in for it,
         // and it's never the one a challenge offers first.
         $challengeable = ! $factor instanceof PrimaryFactor || $factor->answersChallenges();
         $recoverable = $challengeable && array_any($factor->categories($authenticator), fn (Category $category) => $category->authenticates());
-        $recovery = ! $isRecovery && $recoverable && ! $keyring->hasRecoveryCodes() ? $this->recoveryCodes() : null;
+        $recovery = null;
 
         // One change to a user's sign-in methods at a time, so two can't each
-        // find the account unfrozen.
-        $save = fn () => $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recovery, $ignoreFreeze, $passwordConfirmed) {
-            $keyring = $this->keyring->for($user);
+        // find the account unfrozen or generate competing recovery code sets.
+        $save = function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed): ?array {
+            return $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed): ?array {
+                $keyring = $this->keyring->for($user);
 
-            // Checked again here, where no other change can come between: a
-            // factor that was established when the enrollment began may have
-            // gone since.
-            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
-                throw $this->passwordRequired();
-            }
+                // Checked again here, where no other change can come between: a
+                // factor that was established when the enrollment began may have
+                // gone since.
+                if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
+                    throw $this->passwordRequired();
+                }
 
-            $replaced = $factor->multiple() ? collect() : $keyring->of($factor->key());
-            $lost = $recovery === null ? $replaced : $replaced->merge($keyring->of(RecoveryCodes::KEY));
+                $recovery = ! $isRecovery && $recoverable && ! $keyring->hasRecoveryCodes() ? $this->recoveryCodes() : null;
+                $replaced = $factor->multiple() ? collect() : $keyring->of($factor->key());
+                $lost = $recovery === null ? $replaced : $replaced->merge($keyring->of(RecoveryCodes::KEY));
 
-            $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze);
+                $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze);
 
-            $replaced->each->delete();
+                $replaced->each->delete();
 
-            // New recovery codes are upkeep, not a change of sign-in method.
-            // Any other new one may be asked for at sign in, so browsers
-            // that signed in without it stop counting as known for the rate
-            // limits, and get no codes of their own, until they sign in
-            // again. Devices stay trusted unless something was replaced.
-            if (! $isRecovery && $replaced->isNotEmpty()) {
-                $this->sessions->distrustDevices($user);
-            } elseif (! $isRecovery) {
-                app(Throttle::class)->forgetBrowsers($user);
-            }
+                // New recovery codes are upkeep, not a change of sign-in method.
+                // Any other new one may be asked for at sign in, so browsers
+                // that signed in without it stop counting as known for the rate
+                // limits, and get no codes of their own, until they sign in
+                // again. Devices stay trusted unless something was replaced.
+                if (! $isRecovery && $replaced->isNotEmpty()) {
+                    $this->sessions->distrustDevices($user);
+                } elseif (! $isRecovery) {
+                    app(Throttle::class)->forgetBrowsers($user);
+                }
 
-            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator)) {
-                $authenticator->withMeta(self::ADDED_WITHOUT_PASSWORD, true);
-            }
+                if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator)) {
+                    $authenticator->withMeta(self::ADDED_WITHOUT_PASSWORD, true);
+                }
 
-            $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && $keyring->default() === null);
+                $remaining = $replaced->isEmpty() ? $keyring : $keyring->without(...$replaced->all());
+                $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && $remaining->default() === null);
 
-            if ($recovery !== null) {
-                $keyring->of(RecoveryCodes::KEY)->each->delete();
-                $this->save($user, $recovery['authenticator']);
-            }
+                if ($recovery !== null) {
+                    $keyring->of(RecoveryCodes::KEY)->each->delete();
+                    $this->save($user, $recovery['authenticator']);
+                }
 
-            if ($destructive) {
-                $this->recordChange($user);
-            }
-        });
+                if ($destructive) {
+                    $this->recordChange($user);
+                }
+
+                return $recovery;
+            });
+        };
 
         try {
-            $request === null ? RowLock::hold($user, $save) : $this->sessions->whileSignedIn($request, $user, $save);
+            $recovery = $request === null ? RowLock::hold($user, $save) : $this->sessions->whileSignedIn($request, $user, $save);
         } catch (SignInChangesFrozen $e) {
             // Out here, once the lock's transaction is over: a log entry
             // written inside it would be rolled back with it.
@@ -445,12 +450,14 @@ class AuthenticatorChanges
         // counted whatever happens to the removal: the lock's transaction
         // would roll the count back with it. One that's missing is asked
         // for once the removal is otherwise allowed.
-        $passwordChecked = $password !== null && $password !== ''
+        $checkedHash = $password !== null && $password !== ''
             && ($owned = $this->owned($user, $id)) !== null
             && $this->leavesNoSecondFactor($this->keyring->for($user), $owned)
-            && $this->ensurePasswordStandsAlone($user, $password);
+            && $this->ensurePasswordStandsAlone($user, $password)
+                ? (string) $user->getAuthPassword()
+                : null;
 
-        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $passwordChecked) {
+        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $checkedHash) {
             if (! $stored instanceof Authenticatable) {
                 throw new AuthenticationException;
             }
@@ -481,10 +488,11 @@ class AuthenticatorChanges
                 return [$authenticator, false, null];
             }
 
-            // Without a password checked above, removing what's now the
-            // last second factor asks for one. Decided here, where no other
-            // change can come between.
-            if (! $passwordChecked && $this->leavesNoSecondFactor($keyring, $authenticator) && $this->hasPassword($user)) {
+            // Without a password checked above against the hash still stored
+            // now, removing what's now the last second factor asks for one.
+            $passwordStillChecked = $checkedHash !== null && hash_equals($checkedHash, (string) $stored->getAuthPassword());
+
+            if (! $passwordStillChecked && $this->leavesNoSecondFactor($keyring, $authenticator) && $this->hasPassword($user)) {
                 throw $this->passwordToRemove();
             }
 
