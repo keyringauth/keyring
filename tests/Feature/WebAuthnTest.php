@@ -564,6 +564,23 @@ it('will not register the same key twice', function () {
         ->assertUnprocessable();
 });
 
+it('excludes only keys, not a linked single sign-on account, from a new key', function () {
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+    Authenticator::factory()->sso()->for($this->user, 'authenticatable')->create();
+
+    provedEveryKey();
+
+    // A key of any WebAuthn factor stays excluded from every one.
+    foreach (['passkey', 'security-key'] as $factor) {
+        $options = $this->postJson(route('keyring.authenticators.store', $factor), ['password' => 'password'])
+            ->assertOk()
+            ->json('enrollment.options');
+
+        expect(array_column($options['excludeCredentials'], 'id'))->toBe([$this->user->keyring->of('passkey')->first()->credential_id]);
+    }
+});
+
 it('lets a passkey satisfy a phishing resistant policy', function () {
     Keyring::require(Requirement::aal2()->phishingResistant());
     $key = new VirtualAuthenticator;

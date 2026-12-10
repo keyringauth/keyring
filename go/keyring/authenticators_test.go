@@ -595,6 +595,22 @@ func TestAPasskeyIsAddedAsWebauthnLibStoresItAndSignsInAlone(t *testing.T) {
 	signInWithPasskey(alone, key.assert(t, loginOptions(t, alone))).AssertOK()
 }
 
+func TestANewPasskeyExcludesTheUsersKeysButNotALinkedSingleSignOnAccount(t *testing.T) {
+	client := managing(t, ssoOn)
+	id := createUser(t, client, "taylor@example.test")
+	existing := newPasskey(t)
+	existing.add(t, client, id, nil)
+	sum := sha256.Sum256([]byte(idpIssuer + "\x00taylor"))
+	addAuthenticator(t, client, id, db.Values{"factor": "sso", "name": "IdP", "credential_id": "sso:" + hexOf(sum[:])})
+	b := browser(client, "Browser 1")
+	signInWithPasskey(b, existing.assert(t, loginOptions(t, b))).AssertOK()
+
+	excluded, _ := creationOptions(t, b, map[string]any{"password": password})["excludeCredentials"].([]any)
+	if len(excluded) != 1 || excluded[0].(map[string]any)["id"] != existing.credentialID() {
+		t.Fatalf("%v", excluded)
+	}
+}
+
 func TestAPasskeyFromAnotherOriginIsRefusedAndSpendsTheOptions(t *testing.T) {
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")

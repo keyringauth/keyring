@@ -344,8 +344,8 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 		options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
 	}
 
-	// Every key the user has, of any factor, confirmed or not, as the PHP
-	// package excludes every row of theirs with a credential ID.
+	// Every key the user has, confirmed or not, so the browser doesn't make
+	// a second one on the same authenticator.
 	excluded, err := keysOf(r, accountOf(k.config, user))
 	if err != nil {
 		return begun{}, err
@@ -360,17 +360,21 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 	return begun{props: ordered{{"options", options}}, state: map[string]any{"options": string(kept)}}, nil
 }
 
-// keyRow is a row of the user's with a credential ID.
+// keyRow is a key of the user's.
 type keyRow struct {
 	CredentialID string  `db:"credential_id"`
 	Transports   *string `db:"transports"`
 }
 
-// keysOf is every key the owner has, as descriptors for a browser.
+// keysOf is every key the owner has, of any WebAuthn factor, as
+// descriptors for a browser: a passkey, or a security key a PHP application
+// added. Only keys: a single sign-on link has a credential ID too, but it's
+// no WebAuthn credential.
 func keysOf(ctx context.Context, owner account) ([]webauthn.Descriptor, error) {
 	rows, err := db.Table("keyring_authenticators").Select("credential_id", "transports").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
+		WhereIn("factor", []string{"passkey", "security-key"}).
 		WhereNotNull("credential_id").
 		OrderBy("id").
 		Get[keyRow](ctx)

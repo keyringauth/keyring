@@ -450,6 +450,54 @@ async fn an_account_with_an_established_second_factor_adds_another_without_the_p
     Ok(())
 }
 
+/// With single sign-on, as `SingleSignOn` registers it.
+fn with_sso() -> Application {
+    let app = support::configure(support::idp::configure).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_sso)]
+async fn a_new_passkey_excludes_the_users_keys_but_not_a_linked_single_sign_on_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    support::idp::link(id, "taylor").await?;
+    added_days_ago(id, 8).await?;
+    let mut browser = signed_in_with_totp(&app).await;
+
+    let mut key = VirtualPasskey::new();
+    let options = browser
+        .post("/user/authenticators/passkey", json!({}))
+        .await
+        .json()["enrollment"]["options"]
+        .clone();
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    let begun = browser
+        .post("/user/authenticators/passkey", json!({}))
+        .await;
+    begun.assert_ok();
+    let options = begun.json()["enrollment"]["options"].clone();
+    let excluded: Vec<&Value> = options["excludeCredentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|descriptor| &descriptor["id"])
+        .collect();
+    assert_eq!(excluded, [&key.attest(&options)["id"]]);
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn a_passkey_answer_to_options_answered_before_is_refused(
     app: Application,

@@ -327,17 +327,19 @@ where
                 .as_ref()
                 .and_then(|address| address.name().map(str::to_owned))
                 .unwrap_or_else(|| email.clone());
-            // Every key the user has, of any kind, unconfirmed ones too, as
-            // the PHP package excludes every row of theirs with a credential
-            // ID, so the browser doesn't make a second one on the same
-            // authenticator.
+            // Every key the user has, of any WebAuthn factor, unconfirmed
+            // ones too, so the browser doesn't make a second one on the same
+            // authenticator. Only keys: a single sign-on link has a
+            // credential ID too, but it's no WebAuthn credential.
             let unconfirmed =
                 crate::login::authenticators::load_unconfirmed(config, user.auth_id().to_i64()?)
                     .await?;
             let exclude: Vec<&Authenticator> = authenticators
                 .iter()
                 .chain(&unconfirmed)
-                .filter(|authenticator| authenticator.credential_id.is_some())
+                .filter(|authenticator| {
+                    authenticator.factor.is_key() && authenticator.credential_id.is_some()
+                })
                 .collect();
             let issued = registration::creation_options(
                 config,
