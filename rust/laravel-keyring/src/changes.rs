@@ -14,6 +14,7 @@ use laravel::db;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
+use subtle::ConstantTimeEq;
 
 use crate::account::Account;
 use crate::config::KeyringConfig;
@@ -266,7 +267,8 @@ fn counted_on(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
     keyring::is_established(authenticator, config)
         && authenticator.usable()
         && (Proof::new(authenticator.factor.clone()).authenticates()
-            || authenticator.factor.brings_its_own_address())
+            || authenticator.factor.brings_its_own_address()
+            || matches!(authenticator.factor, Factor::Other(_)))
 }
 
 /// When the account last lost something it counted on, from
@@ -711,11 +713,27 @@ where
         meta.insert(ADDED_WITHOUT_PASSWORD.to_owned(), Value::Bool(true));
     }
 
-    let has_default = all.iter().any(|authenticator| {
+    let mut has_default = all.iter().any(|authenticator| {
         !replaced.iter().any(|old| old.id == authenticator.id)
             && (authenticator.is_default
                 || (!authenticator.is_virtual() && authenticator.factor.answers_challenges()))
     });
+    if !has_default && !is_recovery && factor.answers_challenges() {
+        let (kind, id, yes) = (&account.kind, account.id, true);
+        let stored_defaults = db::query!(
+            "SELECT id FROM keyring_authenticators
+             WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND is_default = {yes}"
+        )
+        .select()
+        .await?;
+        for row in &stored_defaults {
+            let row_id: String = row.try_get("id")?;
+            if !replaced.iter().any(|old| old.id == row_id) {
+                has_default = true;
+                break;
+            }
+        }
+    }
     let default = !is_recovery && factor.answers_challenges() && !has_default;
 
     let saved = insert(
@@ -923,9 +941,11 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let found = all
-        .iter()
-        .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id);
+    let found = all.iter().find(|authenticator| {
+        !authenticator.is_virtual()
+            && !matches!(authenticator.factor, Factor::Other(_))
+            && authenticator.id == id
+    });
 
     if let Some(found) = found {
         return Ok(Some(found.clone()));
@@ -934,7 +954,9 @@ where
     Ok(load_unconfirmed(user, config)
         .await?
         .into_iter()
-        .find(|authenticator| authenticator.id == id))
+        .find(|authenticator| {
+            !matches!(authenticator.factor, Factor::Other(_)) && authenticator.id == id
+        }))
 }
 
 /// One of the user's authenticators, as the PHP package's `find()`: asking
@@ -1075,7 +1097,7 @@ fn left_after<'a>(
         .filter(|other| other.id != authenticator.id)
         .collect();
     let owned: Vec<Authenticator> = remaining.iter().map(|other| (*other).clone()).collect();
-    let cascade: Vec<&Authenticator> = if keyring::has_factor_to_recover(&owned) {
+    let cascade: Vec<&Authenticator> = if keyring::has_factor_to_recover_or_unknown(&owned) {
         Vec::new()
     } else {
         remaining
@@ -1129,22 +1151,27 @@ where
 
     // A password given is checked before the lock, so a wrong one stays
     // counted whatever happens to the removal. One that's missing is asked
-    // for once the removal is otherwise allowed.
-    let password_checked = match password.filter(|password| !password.is_empty()) {
+    // for once the removal is otherwise allowed. Keep the hash that passed so
+    // a concurrent password change under lock forces a fresh check.
+    let checked_hash = match password.filter(|password| !password.is_empty()) {
         Some(password) => {
             let all = load(user, config).await?;
 
-            match all
-                .iter()
-                .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
-            {
-                Some(owned) if leaves_no_second_factor(&all, owned, config) => {
-                    stands_alone(user, &all, password, request, config).await?
+            match all.iter().find(|authenticator| {
+                !authenticator.is_virtual()
+                    && !matches!(authenticator.factor, Factor::Other(_))
+                    && authenticator.id == id
+            }) {
+                Some(owned)
+                    if leaves_no_second_factor(&all, owned, config)
+                        && stands_alone(user, &all, password, request, config).await? =>
+                {
+                    user.auth_password().map(|hash| hash.as_str().to_owned())
                 }
-                _ => false,
+                _ => None,
             }
         }
-        None => false,
+        None => None,
     };
 
     let removed =
@@ -1182,10 +1209,15 @@ where
                 return Ok(Removal::LastFactor(authenticator));
             }
 
-            // Without a password checked above, removing what's now the last
-            // second factor asks for one. Decided here, where no other change
-            // can come between.
-            if !password_checked
+            // Without a password checked above against the hash still stored
+            // now, removing what's now the last second factor asks for one.
+            let password_still_checked = checked_hash.as_deref().is_some_and(|checked| {
+                user.auth_password().is_some_and(|stored| {
+                    bool::from(checked.as_bytes().ct_eq(stored.as_str().as_bytes()))
+                })
+            });
+
+            if !password_still_checked
                 && leaves_no_second_factor(&all, &authenticator, config)
                 && crate::passwords::has_password(user)
                 && config.registers(&Factor::Password)
@@ -1348,15 +1380,14 @@ where
     U::Id: IntegerId,
 {
     let config = laravel::config().section::<KeyringConfig>().clone();
-    let mut chosen: Vec<Authenticator> = load(user, &config)
-        .await?
-        .into_iter()
-        .chain(load_unconfirmed(user, &config).await?)
-        .filter(|authenticator| {
-            !authenticator.is_virtual()
-                && factor.is_none_or(|factor| authenticator.factor.key() == factor)
-        })
-        .collect();
+    let mut chosen: Vec<Authenticator> =
+        authenticators::load_all_stored(&config, user.auth_id().to_i64()?)
+            .await?
+            .into_iter()
+            .filter(|authenticator| {
+                factor.is_none_or(|factor| authenticator.factor.key() == factor)
+            })
+            .collect();
     // Recovery codes last, so they go with the last factor they back up, as
     // they would if the user removed it, rather than on their own.
     chosen.sort_by_key(|authenticator| authenticator.factor == Factor::Recovery);
@@ -1386,14 +1417,10 @@ where
 
     let removed = holding(&account, || async {
         let all = load(user, config).await?;
-        // An unconfirmed one goes too, as the PHP package's forceRemove()
-        // takes any the user owns, gauged against the confirmed ones.
-        let unconfirmed = load_unconfirmed(user, config).await?;
-        let Some(authenticator) = all
-            .iter()
-            .chain(&unconfirmed)
-            .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
-        else {
+        // Every stored row (including unconfirmed and email-code rows while
+        // emailed codes sign in), gauged against the confirmed ones.
+        let stored = authenticators::load_all_stored(config, user.auth_id().to_i64()?).await?;
+        let Some(authenticator) = stored.iter().find(|authenticator| authenticator.id == id) else {
             return Ok(Vec::new());
         };
 
@@ -1616,7 +1643,9 @@ where
 
     let authenticators = all
         .iter()
-        .filter(|authenticator| !authenticator.is_virtual())
+        .filter(|authenticator| {
+            !authenticator.is_virtual() && !matches!(authenticator.factor, Factor::Other(_))
+        })
         .map(|authenticator| {
             let mut presented = authenticator.present_managed(email);
             presented["isDefault"] = json!(authenticator.is_default);
@@ -1658,9 +1687,13 @@ where
         .into_iter()
         .filter(|factor| crate::enrollment::enrollable(factor, &config))
         // Recovery codes stand in for a factor, so they're only offered to
-        // an account with one, as the PHP package's `hasFactorToRecover()`:
-        // confirming them alone is refused.
-        .filter(|factor| *factor != Factor::Recovery || keyring::has_factor_to_recover(&all))
+        // an account with one (or an existing set to replace), matching PHP
+        // and Go.
+        .filter(|factor| {
+            *factor != Factor::Recovery
+                || keyring::has_factor_to_recover(&all)
+                || keyring::has_recovery_codes(&all)
+        })
         .collect();
 
     Ok(SignInMethods {

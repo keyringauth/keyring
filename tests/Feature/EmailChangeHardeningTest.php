@@ -1132,6 +1132,28 @@ it('cancels cleanly when a concurrent save claims the new address inside apply()
         ->and($this->user->fresh()->email)->toBe('taylor@example.com');
 });
 
+it('keeps recovery codes on revert when an unregistered factor remains', function () {
+    $codes = Authenticator::factory()->recoveryCodes()->established()->for($this->user, 'authenticatable')->create();
+
+    $change = requestChange($this->user, 'new@example.com');
+    $tokens = tokensFor('new@example.com', 'taylor@example.com');
+    confirmBoth($change, $tokens);
+
+    Authenticator::factory()->for($this->user, 'authenticatable')->established()->create([
+        'factor' => 'made-up',
+        'name' => 'Unknown key',
+        'credential_id' => 'unknown-cred',
+    ]);
+
+    // Add a TOTP after the email change; reverting removes it, but recovery codes must stay for the unregistered factor.
+    $added = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->addMinute()]);
+
+    app(EmailChanges::class)->revert($change->fresh(), $tokens['revert']);
+
+    expect($added->fresh())->toBeNull()
+        ->and($codes->fresh())->not->toBeNull();
+});
+
 /**
  * An app's own notification, nothing to do with Keyring's.
  */

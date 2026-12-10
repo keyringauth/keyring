@@ -638,7 +638,7 @@ func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, an
 // answer with any of the user's eligible passkeys for this challenge, not
 // just the one the page showed. Options from a sign in with a passkey alone
 // never count here.
-func verifyPasskey[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, input map[string]any) (*verification, error) {
+func verifyPasskey[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error) {
 	answer, _ := webauthn.ParseAssertion(input["credential"])
 
 	var kept string
@@ -659,17 +659,13 @@ func verifyPasskey[U any](k *Keyring[U], r *web.Request, user *U, current *attem
 
 	answered := shown
 	if id := webauthn.Encode(answer.RawID); shown.CredentialID == nil || *shown.CredentialID != id {
-		authenticators, err := k.authenticatorsOf(r, user)
-		if err != nil {
-			return nil, err
-		}
-		at := slices.IndexFunc(authenticators, func(a authenticator) bool {
+		at := slices.IndexFunc(candidates, func(a authenticator) bool {
 			return a.Factor == "passkey" && a.CredentialID != nil && *a.CredentialID == id
 		})
 		if at < 0 {
 			return nil, nil
 		}
-		answered = authenticators[at]
+		answered = candidates[at]
 	}
 
 	checked, err := k.checkPasskey(r, answered, answer, options)

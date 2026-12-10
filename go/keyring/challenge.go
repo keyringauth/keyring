@@ -38,7 +38,7 @@ import (
 // attempt (a passkey's options) is taken out of it. An input error is
 // answered as one, counted against the rate limits but not as a failure in
 // a row.
-type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, input map[string]any) (*verification, error)
+type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error)
 
 // challengeVerifiers are the factors a challenge can check an answer for,
 // by key: the password (while Factors.Password is on), passkeys (while Factors.Passkeys is on), the
@@ -427,8 +427,9 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	// Out of guesses, nothing can finish it. Failing it here rather than
 	// refusing keeps the account's counts counting.
 	var shown *authenticator
+	var options []authenticator
 	if !confirming.Exhausted {
-		options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, confirming.Purpose))
+		options = usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, confirming.Purpose))
 		if found, ok := pick(*confirming, options, factor, stringField(input, "authenticator"), true); ok {
 			shown = &found
 		}
@@ -474,7 +475,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 				proof = &proved
 			}
 		} else {
-			proof, err = verify(k, r, user, confirming, *shown, input)
+			proof, err = verify(k, r, user, confirming, *shown, options, input)
 		}
 		if err != nil {
 			return false, err
@@ -588,7 +589,7 @@ func (k *Keyring[U]) startsSignIn(factor string) bool {
 // past what bcrypt reads never passes on its start. The hash isn't
 // upgraded here, as it isn't at sign in: auth.Session signs a fingerprint
 // of it into every session.
-func verifyPassword[U any](k *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
+func verifyPassword[U any](k *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
 	hashed := k.passwordOf(r, user)
 	if hashed == "" || !hash.From(r).CheckLogin(forVerifying(stringField(input, "password"), hashed), hashed) {
 		return nil, nil

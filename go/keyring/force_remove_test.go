@@ -266,3 +266,23 @@ func TestForcingOffOneOfAFactorKeyringForGoCantCheckCountsAsOneItCountsOn(t *tes
 		t.Error("taking one Keyring can't check didn't start the freeze over")
 	}
 }
+
+func TestForceRemoveDeletesDormantEmailCodeRowsWhenCodesSignIn(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
+	}))
+	mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	dormant := addAuthenticator(t, client, id, db.Values{"factor": "email-code", "name": "Email"})
+
+	removed, err := keyring.From[user](client.Context()).ForceRemoveAuthenticators(client.Context(), taylor(t, client), "email-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0].ID != dormant {
+		t.Fatalf("removed %+v, want dormant email-code row %s", removed, dormant)
+	}
+	if left := factorsOf(t, client, id); len(left) != 0 {
+		t.Errorf("the user still has %v left", left)
+	}
+}

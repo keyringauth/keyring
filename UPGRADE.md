@@ -55,6 +55,10 @@ In the Rust crate, `KeyringConfig::registers()` now treats `sso` as unregistered
 
 `RequireAssurance` and `StepUp::unless_met()` with a level now build on verifications that still count toward the level (matching PHP and Go) instead of asking for the whole level afresh. Fresh-verification gates (`RequireFreshVerification` and `StepUp::unless_met()` with `since`) still ask afresh. If tests in your Rust app assert that stepping up to AAL2 asks for the password again after a recent password sign-in, update them to expect only the missing factor.
 
+### Minimum PHP Dependency Versions
+
+To keep `composer audit` free of known security advisories, the PHP package now requires `laravel/framework` `^13.46.0`, `spomky-labs/cbor-php` `^3.4.3`, and `spomky-labs/pki-framework` `^1.6.4`, and conflicts with vulnerable releases of `guzzlehttp/guzzle`, `league/commonmark`, and `nesbot/carbon`. Run `composer update` when upgrading.
+
 ## From 0.6.0 to 0.6.1
 
 ### Passwordless Sign-In

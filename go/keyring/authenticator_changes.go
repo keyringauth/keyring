@@ -3,6 +3,7 @@ package keyring
 import (
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -656,6 +657,23 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			return !slices.ContainsFunc(replaced, func(old authenticator) bool { return old.ID == a.ID }) &&
 				(a.IsDefault || !a.virtual && answersChallenges(a.Factor))
 		})
+		if !hasDefault && !isRecovery && answersChallenges(new.Factor) {
+			type defaultRow struct {
+				ID string `db:"id"`
+			}
+			storedDefaults, err := db.Table("keyring_authenticators").
+				Select("id").
+				Where("authenticatable_type", "=", owner.kind).
+				Where("authenticatable_id", "=", owner.id).
+				Where("is_default", "=", true).
+				Get[defaultRow](ctx)
+			if err != nil {
+				return err
+			}
+			hasDefault = slices.ContainsFunc(storedDefaults, func(row defaultRow) bool {
+				return !slices.ContainsFunc(replaced, func(old authenticator) bool { return old.ID == row.ID })
+			})
+		}
 
 		return db.Transaction(ctx, func(ctx context.Context) error {
 			if err := deleteAuthenticators(ctx, owner, replaced); err != nil {
@@ -859,6 +877,7 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 	// would roll the count back with it. One that's missing is asked for
 	// once the removal is otherwise allowed.
 	passwordChecked := false
+	checkedHash := ""
 	if password != "" {
 		all, err := k.managedAuthenticators(r, user)
 		if err != nil {
@@ -867,6 +886,9 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		if owned, ok := find(all, id); ok && leavesNoSecondFactor(r, all, owned) {
 			if passwordChecked, err = k.passwordStandsAlone(r, user, password); err != nil {
 				return err
+			}
+			if passwordChecked {
+				checkedHash = k.passwordOf(r, user)
 			}
 		}
 	}
@@ -933,10 +955,12 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 			return nil
 		}
 
-		// Without a password checked above, removing what's now the last
-		// second factor asks for one. Decided here, where no other change
-		// can come between.
-		if !passwordChecked && leavesNoSecondFactor(ctx, all, found) && k.hasPassword(ctx, locked) {
+		// Without a password checked above against the current password hash,
+		// removing what's now the last second factor asks for one. Decided
+		// here, where no other change can come between.
+		lockedHash := k.passwordOf(ctx, locked)
+		samePassword := passwordChecked && checkedHash != "" && subtle.ConstantTimeCompare([]byte(checkedHash), []byte(lockedHash)) == 1
+		if !samePassword && leavesNoSecondFactor(ctx, all, found) && lockedHash != "" {
 			return invalidOn("password", passwordToRemoveMessage)
 		}
 
@@ -1033,13 +1057,13 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 		if err != nil {
 			return err
 		}
-		// An unconfirmed one goes too, as the PHP package's forceRemove()
-		// takes any the user owns, gauged against the confirmed ones.
-		unconfirmed, err := loadUnconfirmed(ctx, k.config, owner)
+		// Any stored row goes too — unconfirmed ones and dormant email-code
+		// rows alike — gauged against the confirmed ones.
+		stored, err := loadAllStored(ctx, k.config, owner)
 		if err != nil {
 			return err
 		}
-		found, ok := find(slices.Concat(all, unconfirmed), id)
+		found, ok := find(stored, id)
 		if !ok {
 			return nil
 		}
@@ -1104,15 +1128,10 @@ func (k *Keyring[U]) ForceRemoveAuthenticators(ctx context.Context, user *U, fac
 // as ForceRemoveAuthenticator removes it.
 func (k *Keyring[U]) forceRemoveEach(ctx context.Context, user *U, chosen func(authenticator) bool) ([]AuthenticatorRemoved[U], error) {
 	owner := accountOf(k.config, user)
-	all, err := loadAuthenticators(ctx, k.config, owner, false)
+	all, err := loadAllStored(ctx, k.config, owner)
 	if err != nil {
 		return nil, err
 	}
-	unconfirmed, err := loadUnconfirmed(ctx, k.config, owner)
-	if err != nil {
-		return nil, err
-	}
-	all = append(all, unconfirmed...)
 
 	// Recovery codes last, so they go with the last factor they back up,
 	// as they would if the user removed it, rather than on their own.
@@ -1224,7 +1243,7 @@ func (k *Keyring[U]) factorCheck(r *web.Request, user *U, checking *attempt, fac
 
 	var proof *verification
 	check := func() (bool, error) {
-		proved, err := verify(k, r, user, checking, shown, input)
+		proved, err := verify(k, r, user, checking, shown, candidates, input)
 		if err != nil || proved == nil {
 			return false, err
 		}

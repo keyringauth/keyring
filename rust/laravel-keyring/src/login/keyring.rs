@@ -116,7 +116,10 @@ pub(crate) fn is_factor(authenticator: &Authenticator) -> bool {
 /// session. An emailed code always is.
 pub(crate) fn is_established(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
     if !is_factor(authenticator)
-        && !matches!(authenticator.factor, Factor::Recovery | Factor::Password)
+        && !matches!(
+            authenticator.factor,
+            Factor::Recovery | Factor::Password | Factor::Other(_)
+        )
         && !authenticator.factor.brings_its_own_address()
     {
         return true;
@@ -198,6 +201,16 @@ pub(crate) fn has_factor_to_recover(authenticators: &[Authenticator]) -> bool {
     authenticators
         .iter()
         .any(|authenticator| is_factor(authenticator) && authenticator.factor.answers_challenges())
+}
+
+/// Whether recovery codes should stay: a registered factor they can stand in
+/// for, or an unregistered factor row that another app sharing the database
+/// may still count on, matching Go's `mayBeFactor`.
+pub(crate) fn has_factor_to_recover_or_unknown(authenticators: &[Authenticator]) -> bool {
+    has_factor_to_recover(authenticators)
+        || authenticators
+            .iter()
+            .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
 }
 
 /// Whether the user has recovery codes left.

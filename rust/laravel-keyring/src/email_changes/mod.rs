@@ -1243,55 +1243,20 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let all = crate::changes::load(user, config).await?;
+    // Load every stored row directly (confirmed, unconfirmed, and stored
+    // email-code rows even while emailed codes sign in), matching PHP.
+    let stored =
+        crate::login::authenticators::load_all_stored(config, user.auth_id().to_i64()?).await?;
     let mut removed = Vec::new();
 
     // One with no date is passed over, as the PHP package's query passes it
     // over. The password has no row to remove.
-    for authenticator in all.iter().filter(|authenticator| {
-        !authenticator.is_virtual() && authenticator.created_at.is_some_and(|added| added >= since)
-    }) {
+    for authenticator in stored
+        .iter()
+        .filter(|authenticator| authenticator.created_at.is_some_and(|added| added >= since))
+    {
         crate::changes::delete(account, &[authenticator]).await?;
         removed.push(events::Authenticator::from(authenticator));
-    }
-
-    // Rows nobody confirmed, which the loader leaves out.
-    let (kind, owner) = (&account.kind, account.id);
-    let unconfirmed = db::query!(
-        "SELECT id, factor, name, created_at FROM keyring_authenticators
-        WHERE authenticatable_type = {kind} AND authenticatable_id = {owner}
-            AND confirmed_at IS NULL"
-    )
-    .select()
-    .await?;
-
-    for row in &unconfirmed {
-        let added = row
-            .try_get::<Option<Timestamp>>("created_at")?
-            .map(Timestamp::as_second);
-
-        if !added.is_some_and(|added| added >= since) {
-            continue;
-        }
-
-        let id: String = row.try_get("id")?;
-
-        db::query!("DELETE FROM keyring_authenticators WHERE id = {id}")
-            .delete()
-            .await?;
-        db::query!(
-            "DELETE FROM keyring_failure_counts
-            WHERE authenticatable_type = {kind} AND authenticatable_id = {owner}
-                AND authenticator = {id}"
-        )
-        .delete()
-        .await?;
-
-        removed.push(events::Authenticator {
-            id: Some(id),
-            factor: row.try_get("factor")?,
-            name: row.try_get("name").unwrap_or_default(),
-        });
     }
 
     if removed.is_empty() {
@@ -1300,7 +1265,7 @@ where
 
     let left = crate::changes::load(user, config).await?;
 
-    if crate::login::keyring::has_factor_to_recover(&left) {
+    if crate::login::keyring::has_factor_to_recover_or_unknown(&left) {
         return Ok(removed);
     }
 

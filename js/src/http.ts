@@ -79,9 +79,15 @@ const settings: { baseUrl: string, credentials?: RequestCredentials, csrfCookie:
 
 const options = ['baseUrl', 'credentials', 'csrfCookie', 'fetch', 'tokenOrigins', 'bearerToken']
 
+type TokenRecord = {
+  seq: number
+  mutating: boolean
+  tokenlessGet: boolean
+}
+
 type StoreState = {
   tail: Promise<void>
-  order: Map<string, number>
+  order: Map<string, TokenRecord>
 }
 
 let fetchingCsrfCookie: Promise<void> | null = null
@@ -121,28 +127,34 @@ function tokenKey(token: string): string {
   return `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${(h3 >>> 0).toString(16)}:${(h4 >>> 0).toString(16)}`
 }
 
-function recordTokenOrder(state: StoreState, token: string, seq: number): void {
+function recordTokenOrder(state: StoreState, token: string, record: TokenRecord): void {
   const key = tokenKey(token)
   // Refresh insertion order so eviction always drops the oldest tracked token.
   state.order.delete(key)
-  state.order.set(key, seq)
+  state.order.set(key, record)
 
   if (state.order.size > MAX_TRACKED_TOKENS) {
     state.order.delete(state.order.keys().next().value!)
   }
 }
 
-async function storeBearerToken(store: BearerTokenStore, sent: string | null, issued: string, seq: number): Promise<void> {
+async function storeBearerToken(store: BearerTokenStore, sent: string | null, issued: string, seq: number, mutating: boolean): Promise<void> {
   const state = storeState(store)
+  const tokenlessGet = sent === null && !mutating
   // Serialize get -> compare -> set per store so async stores (such as mobile
   // secure storage) cannot interleave check and write across concurrent answers.
   const run = state.tail.then(async () => {
     const current = await store.get()
-    const currentSeq = current !== null ? state.order.get(tokenKey(current)) : undefined
+    const currentRecord = current !== null ? state.order.get(tokenKey(current)) : undefined
+    const shouldStore = current === sent
+      || (currentRecord !== undefined && (
+        (currentRecord.tokenlessGet && mutating)
+        || (currentRecord.seq < seq && !(tokenlessGet && currentRecord.mutating))
+      ))
 
-    if (current === sent || (currentSeq !== undefined && currentSeq < seq)) {
+    if (shouldStore) {
       await store.set(issued)
-      recordTokenOrder(state, issued, seq)
+      recordTokenOrder(state, issued, { seq, mutating, tokenlessGet })
     }
   })
 
@@ -346,7 +358,7 @@ async function send(target: Target, { headers, ...init }: Omit<RequestInit, 'hea
   // later-started overlapping requests, swapped stores and independent SSR
   // request stores keep their tokens.
   if (store !== null && issued) {
-    await storeBearerToken(store, bearer, issued, seq)
+    await storeBearerToken(store, bearer, issued, seq, (init.method ?? 'GET').toUpperCase() !== 'GET')
   }
 
   return response

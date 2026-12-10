@@ -577,6 +577,65 @@ describe('a bearer token', () => {
     expect(kept.stored).toEqual(['guest', 'authed'])
   })
 
+  test('lets a mutating sign-in beat a later-started tokenless GET in both landing orders', async () => {
+    // Order 1: POST /login starts first, GET /options starts second and lands first.
+    {
+      const { kept, store: bearerToken } = store()
+      configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+
+      let finishLogin!: (response: Response) => void
+      let call = 0
+      answer = () => {
+        call++
+
+        if (call === 1) {
+          return new Promise<Response>((resolve) => {
+            finishLogin = resolve
+          })
+        }
+
+        return new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'guest' } })
+      }
+
+      const login = json('POST', '/login', { email: 'taylor@example.com' })
+      await json('GET', '/login/passkey/options')
+      finishLogin(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'authed' } }))
+      await login
+
+      expect(kept.token).toBe('authed')
+      expect(kept.stored).toEqual(['guest', 'authed'])
+    }
+
+    // Order 2: POST /login starts first and lands first, later-started tokenless GET lands second.
+    {
+      const { kept, store: bearerToken } = store()
+      configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+
+      let finishOptions!: (response: Response) => void
+      let call = 0
+      answer = () => {
+        call++
+
+        if (call === 1) {
+          return new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'authed' } })
+        }
+
+        return new Promise<Response>((resolve) => {
+          finishOptions = resolve
+        })
+      }
+
+      const login = json('POST', '/login', { email: 'taylor@example.com' })
+      const options = json('GET', '/login/passkey/options')
+      await login
+      finishOptions(new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'guest' } }))
+      await options
+
+      expect(kept.token).toBe('authed')
+      expect(kept.stored).toEqual(['authed'])
+    }
+  })
+
   test('keeps tokens for independent logical stores behind one bearerToken object (such as SSR)', async () => {
     const visitors = { a: null as string | null, b: null as string | null }
     let active: 'a' | 'b' = 'a'

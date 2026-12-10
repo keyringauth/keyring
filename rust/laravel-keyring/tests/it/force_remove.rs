@@ -346,3 +346,39 @@ async fn removing_from_the_applications_reset_action_doesnt_wait_on_the_resets_l
 
     Ok(())
 }
+
+fn email_sign_in_app() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = email_sign_in_app)]
+async fn forced_removal_deletes_dormant_email_code_rows_when_codes_sign_in(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (id, user) = taylor().await?;
+    let _notifications = notification::fake();
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let removed = force_remove_authenticators(&user, "email-code").await?;
+
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].id, Some(row));
+    assert!(left(id).await?.is_empty());
+
+    Ok(())
+}

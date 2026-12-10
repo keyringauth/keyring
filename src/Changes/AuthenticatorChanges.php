@@ -144,7 +144,12 @@ class AuthenticatorChanges
             }
 
             $remaining = $replaced->isEmpty() ? $keyring : $keyring->without(...$replaced->all());
-            $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && $remaining->default() === null);
+            $hasDefault = $remaining->default() !== null
+                || $this->keyring->authenticatorModel()::query()
+                    ->ownedBy($user)
+                    ->where('is_default', true)
+                    ->exists();
+            $this->save($user, $authenticator, default: ! $isRecovery && $challengeable && ! $hasDefault);
 
             if ($recovery !== null) {
                 $keyring->of(RecoveryCodes::KEY)->each->delete();
@@ -317,9 +322,20 @@ class AuthenticatorChanges
     public function frozen(Authenticatable&Model $user): ?Freeze
     {
         $for = Duration::seconds(config('keyring.authenticator_changes.established_after'));
+        $cutoff = Duration::ago(config('keyring.authenticator_changes.established_after'));
         $keyring = $this->keyring->for($user);
+        $unregistered = $keyring->unregistered();
+        $unregisteredAdded = $unregistered === []
+            ? collect()
+            : $this->keyring->authenticatorModel()::query()
+                ->ownedBy($user)
+                ->confirmed()
+                ->whereIn('factor', $unregistered)
+                ->where('created_at', '>', $cutoff)
+                ->get();
         $added = $keyring->all()
             ->reject(fn (Authenticator $authenticator) => $authenticator->factor === RecoveryCodes::KEY || $keyring->isEstablished($authenticator))
+            ->concat($unregisteredAdded)
             ->max(fn (Authenticator $authenticator) => $authenticator->created_at?->getTimestamp());
         $changed = SignInChange::query()->ownedBy($user)->first()?->changed_at;
 
@@ -408,12 +424,14 @@ class AuthenticatorChanges
                 $this->ensureMayLose($user, $keyring, [$authenticator], $ignoreFreeze);
             }
 
-            // Not its own copy: unset there and saved, then set here, it
-            // would look unchanged here and not be saved back.
+            // Clear every other default row on this owner (including disabled
+            // or unconfirmed rows) so at most one row holds is_default = true.
             if ($changes['default'] ?? false) {
-                $keyring->all()
-                    ->filter(fn (Authenticator $other) => $other->exists && $other->is_default && $other->isNot($authenticator))
-                    ->each(fn (Authenticator $other) => $other->forceFill(['is_default' => false])->save());
+                $this->keyring->authenticatorModel()::query()
+                    ->ownedBy($user)
+                    ->where('is_default', true)
+                    ->whereKeyNot($authenticator->getKey())
+                    ->update(['is_default' => false]);
             }
 
             $authenticator->fill(Arr::only($changes, 'name'));
@@ -599,7 +617,7 @@ class AuthenticatorChanges
     public function forceRemove(Authenticatable&Model $user, string $id): array
     {
         $removed = RowLock::hold($user, function () use ($user, $id) {
-            $authenticator = $this->owned($user, $id);
+            $authenticator = $this->owned($user, $id, registeredOnly: false);
 
             if ($authenticator === null) {
                 return [];
@@ -719,7 +737,9 @@ class AuthenticatorChanges
     protected function leftAfter(UserKeyring $keyring, Authenticator $authenticator): array
     {
         $remaining = $keyring->without($authenticator);
-        $cascade = $remaining->hasFactorToRecover() ? [] : array_values($remaining->of(RecoveryCodes::KEY)->all());
+        $cascade = ($remaining->hasFactorToRecover() || $remaining->unregistered() !== [])
+            ? []
+            : array_values($remaining->of(RecoveryCodes::KEY)->all());
 
         return [$remaining->without(...$cascade), $cascade];
     }
@@ -793,12 +813,18 @@ class AuthenticatorChanges
         return $this->owned($user, $id) ?? $this->keyring->authenticatorModel()::refuse($user, $id);
     }
 
-    protected function owned(Authenticatable&Model $user, string $id): ?Authenticator
+    protected function owned(Authenticatable&Model $user, string $id, bool $registeredOnly = true): ?Authenticator
     {
-        return $this->keyring->authenticatorModel()::query()
+        $authenticator = $this->keyring->authenticatorModel()::query()
             ->ownedBy($user)
             ->find($id)
             ?->setRelation('authenticatable', $user);
+
+        if ($authenticator === null || ($registeredOnly && ! $this->keyring->hasFactor($authenticator->factor))) {
+            return null;
+        }
+
+        return $authenticator;
     }
 
     /**

@@ -92,19 +92,20 @@ impl UserKeyring {
     /// The authenticator offered first for an extra factor: the default, or
     /// the first one a challenge can ask for, as `default()`.
     pub fn default_authenticator(&self) -> Option<KeyringAuthenticator> {
+        let eligible = |authenticator: &&Authenticator| {
+            !authenticator.is_virtual()
+                && authenticator.usable()
+                && answers(
+                    authenticator,
+                    crate::login::attempts::Purpose::Login,
+                    &self.config,
+                )
+        };
+
         self.authenticators
             .iter()
-            .find(|authenticator| authenticator.is_default)
-            .or_else(|| {
-                self.authenticators.iter().find(|authenticator| {
-                    !authenticator.is_virtual()
-                        && answers(
-                            authenticator,
-                            crate::login::attempts::Purpose::Login,
-                            &self.config,
-                        )
-                })
-            })
+            .find(|authenticator| authenticator.is_default && eligible(authenticator))
+            .or_else(|| self.authenticators.iter().find(eligible))
             .map(Self::present)
     }
 

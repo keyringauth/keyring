@@ -525,7 +525,7 @@ class EmailChanges
 
         $keyring = $this->keyring->for($user)->refresh();
 
-        if ($removed->isEmpty() || $keyring->hasFactorToRecover()) {
+        if ($removed->isEmpty() || $keyring->hasFactorToRecover() || $keyring->unregistered() !== []) {
             return;
         }
 
