@@ -204,7 +204,7 @@ func security(r *web.Request) *web.Response {
 
 | Field | Key | |
 |---|---|---|
-| `Authenticators` | `authenticators` | The user's authenticators, the password left out, each a `SignInMethod` as the routes present one (`factor`, `id`, `name`, `createdAt`, `lastUsedAt`, and `remaining`, `replace` or `hint` where the factor has them), with `isDefault`, and `frozen` when the freeze holds it. |
+| `Authenticators` | `authenticators` | The user's authenticators, the password left out, each a `SignInMethod` as the routes present one (`factor`, `id`, `name`, `createdAt`, `lastUsedAt`, and `remaining`, `replace`, `hint`, `provider` or `email` where the factor has them), with `isDefault`, and `frozen` when the freeze holds it. |
 | `Enrollable` | `enrollable` | The keys of the factors the user can add. Recovery codes only once the account has a factor for them to stand in for. |
 | `PasswordToAdd` | `passwordToAdd` | The keys of those that take the current password to add. |
 | `Frozen` | `frozen` | The freeze's `reason`, `until` (ISO 8601) and `message`, or `null`. |

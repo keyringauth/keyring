@@ -37,6 +37,24 @@ If you only pass a user you just created, nothing changes. If you pass one you l
 
 In Rust, `link_new_account()` now reads the user again through your provider. It fails unless `KeyringServiceProvider` was added for the user type.
 
+### Stricter `json()` Responses and `followSignInLink()` in `@keyringjs/keyring`
+
+`json()` (and headless forms built on it) now throws a `KeyringRequestError` when a `2xx` response other than `204` or `205` has a non-JSON body, instead of silently resolving to `{}`. Keyring's own routes already answer JSON or `204`, so this only affects custom app routes or followed redirects that return HTML with `200 OK`.
+
+`followSignInLink()` now also rejects when a `<base href>` element on the page points to another origin (unless `baseUrl` is configured), since a relative path would post the sign-in code to that origin.
+
+### Custom WebAuthn Profile Keys in PHP
+
+`WebAuthn::passkeys()->as(...)` and `WebAuthn::securityKeys()->as(...)` now throw an `InvalidArgumentException` for keys that don't match `[a-z0-9-]+` or that equal `challenge`. If you registered a custom key with uppercase letters or underscores (such as `WorkKey`), rename it to lowercase kebab-case before upgrading.
+
+### Stored SSO Rows While `features.sso` Is Off in Rust
+
+In the Rust crate, `KeyringConfig::registers()` now treats `sso` as unregistered when `features.sso` is off or no provider is configured, matching PHP and Go. In a shared-database setup where an account already has a confirmed `sso` row in `keyring_authenticators`, sign-in and step-up will refuse (`unavailable` / confirm) on the Rust app until `features.sso` is enabled or the SSO link is removed.
+
+### Level Step-Up Carries Existing Proofs in Rust
+
+`RequireAssurance` and `StepUp::unless_met()` with a level now build on verifications that still count toward the level (matching PHP and Go) instead of asking for the whole level afresh. Fresh-verification gates (`RequireFreshVerification` and `StepUp::unless_met()` with `since`) still ask afresh. If tests in your Rust app assert that stepping up to AAL2 asks for the password again after a recent password sign-in, update them to expect only the missing factor.
+
 ## From 0.6.0 to 0.6.1
 
 ### Passwordless Sign-In

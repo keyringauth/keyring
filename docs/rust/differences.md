@@ -97,7 +97,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 - **A step can only fail a verification** (`Flow::Fail`, as `$context->fail()`), not lock it out.
 - **The context** carries the request, the factor's key, whether it identified the user, the attempt as the policy sees it and the requirement once `DetermineRequirement` has run, not the PHP package's `Factor`, `Authenticator` or `Verification` objects.
 - **A factor checked inside another request** (the password that adds a first second factor or removes the last, the key that proves a change to a frozen account) doesn't run the steps, as the PHP package's `FactorCheck` doesn't.
-- **`RequireAssurance`'s confirm** asks for the whole level afresh, where the PHP package's `unlessReached()` builds on what still counts toward it. Its levels and modifiers are methods (`RequireAssurance::aal2().device_bound()`) rather than a parameter string, as Laravel for Rust has no middleware names.
+- **`RequireAssurance`'s levels and modifiers** are methods (`RequireAssurance::aal2().device_bound()`) rather than a parameter string, as Laravel for Rust has no middleware names.
 - **`RequireAssurance::aal1()` takes no recovery code alone**, where the PHP package's `keyring:aal1` does. This is a deliberate tightening: a recovery code stands in for a lost factor beside another one, never as the whole of what's asked.
 
 ### Requiring a Second Factor
@@ -168,7 +168,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 
 - Who may impersonate whom is given to the provider (`allow_impersonation_when()`), not a global `Keyring::allowImpersonationWhen()`. The closure has the PHP one's shape, the impersonator and then the user.
 - `impersonation::impersonate()` and `stop_impersonating()` take the request's `Auth`, `Session` and `Request`. `impersonate()` asks what `impersonation.requires_aal2` and `fresh_for` ask before it starts anything, and returns `ImpersonationStart::StepUp` with the step-up's answer for you to send, where the PHP package leaves that to the route's middleware.
-- Starting asks `impersonation.requires_aal2` and `impersonation.fresh_for` rather than a list of middleware, as Laravel for Rust has no middleware names for a setting to list. The confirm for AAL2 asks for both factors afresh, where the PHP package's builds on what still counts toward it.
+- Starting asks `impersonation.requires_aal2` and `impersonation.fresh_for` rather than a list of middleware, as Laravel for Rust has no middleware names for a setting to list.
 - Laravel for Rust has no `->block()` for a route, so you list your start route in `sessions.block`.
 - Every start, Keyring's route's too, also refuses, as `impersonating`, a start from a session record an impersonation that hasn't ended already parked: a copy of the session from before a start. The PHP package doesn't check this. That impersonation ends as it's refused, so a session left that way isn't refused again.
 - `ImpersonationRefusal::Myself` is the PHP package's `Self`, a name Rust keeps for itself. Its value is `self`.
@@ -311,7 +311,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 - `sign_out()` doesn't follow a record another request moved the session to, and returns the user for your route to answer. Its `only_this_browser` leaves the remember token alone, as `logoutCurrentDevice()` does, by signing the browser out the way impersonation does: it relies on Laravel for Rust's private `remember_web` cookie name, and leaves the request's `Auth` holding the user until the request ends, so only use it where you answer straight away.
 - `revoke()` says whether a session ended and refuses one that isn't the user's, where the PHP package's returns nothing and doesn't check.
 - `list()` gives the route's JSON.
-- `StepUp::unless_met()` with a level asks for that level afresh, as `RequireAssurance` does. A guest is `abort_with(401)`, and bad arguments are a plain error.
+- `StepUp::unless_met()` fails with `abort_with(401)` for a guest, and bad arguments are a plain error.
 - There's no `Keyring::factor()` returning a factor, as there's no public factor type. `SessionAssurance::since()` and `provedSince()` aren't there.
 - `RegisteredSession` (from `Sessions`) and `events::RegisteredSession` (in events) are different types.
 - `UserKeyring` is what the user's sign-in methods were when it was loaded: load it again after changing them, as the PHP package's `refresh()`.
