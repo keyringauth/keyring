@@ -548,20 +548,6 @@ where
     let account = Account::of(user, config)?;
     let factor = adding.factor.clone();
     let is_recovery = factor == Factor::Recovery;
-    let before = load(user, config).await?;
-    // Only while the application has recovery codes, as the PHP package
-    // adds a set only once `RecoveryCodes` is registered.
-    let recovery = match &config.factors.recovery_codes {
-        Some(settings)
-            if !is_recovery
-                && factor.answers_challenges()
-                && is_factor(&factor)
-                && !keyring::has_recovery_codes(&before) =>
-        {
-            Some(RecoveryCodes::generate_count(settings.count, encrypter)?)
-        }
-        _ => None,
-    };
 
     let saved = holding(&account, || async {
         if let Some(session) = session {
@@ -576,10 +562,10 @@ where
                 user,
                 &account,
                 &adding,
-                recovery.as_ref(),
                 ignore_freeze,
                 password_confirmed,
                 config,
+                encrypter,
             )
             .await
         })
@@ -587,7 +573,7 @@ where
     })
     .await;
 
-    let (authenticator, recovery_set) = match saved {
+    let (authenticator, recovery_set, recovery_codes) = match saved {
         Ok(Ok(saved)) => saved,
         Ok(Err(Refused::Frozen(freeze))) => {
             refuse_enrollment(user, &factor, "frozen").await?;
@@ -644,7 +630,7 @@ where
 
     Ok(Added {
         authenticator,
-        recovery_codes: recovery_set.and(recovery.map(|set| set.codes.clone())),
+        recovery_codes,
     })
 }
 
@@ -654,11 +640,11 @@ async fn save_adding<U>(
     user: &U,
     account: &Account,
     adding: &Adding,
-    recovery: Option<&RecoveryCodes>,
     ignore_freeze: bool,
     password_confirmed: bool,
     config: &KeyringConfig,
-) -> laravel::Result<Result<(Authenticator, Option<Authenticator>), Refused>>
+    encrypter: &laravel::crypt::Encrypter,
+) -> laravel::Result<Result<(Authenticator, Option<Authenticator>, Option<Vec<String>>), Refused>>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -672,6 +658,20 @@ where
     if !password_confirmed && needs_password(&all, factor, config) {
         return Ok(Err(invalid("password", PASSWORD_TO_ADD).into()));
     }
+
+    // Only while the application has recovery codes, decided under the lock so
+    // two concurrent enrollments cannot overwrite each other's generated set.
+    let recovery = match &config.factors.recovery_codes {
+        Some(settings)
+            if !is_recovery
+                && factor.answers_challenges()
+                && is_factor(factor)
+                && !keyring::has_recovery_codes(&all) =>
+        {
+            Some(RecoveryCodes::generate_count(settings.count, encrypter)?)
+        }
+        _ => None,
+    };
 
     let replaced: Vec<&Authenticator> = if factor.multiple() {
         Vec::new()
@@ -712,8 +712,9 @@ where
     }
 
     let has_default = all.iter().any(|authenticator| {
-        authenticator.is_default
-            || (!authenticator.is_virtual() && authenticator.factor.answers_challenges())
+        !replaced.iter().any(|old| old.id == authenticator.id)
+            && (authenticator.is_default
+                || (!authenticator.is_virtual() && authenticator.factor.answers_challenges()))
     });
     let default = !is_recovery && factor.answers_challenges() && !has_default;
 
@@ -727,7 +728,7 @@ where
     )
     .await?;
 
-    let set = match recovery {
+    let (set, codes) = match recovery {
         Some(set) => {
             let old: Vec<&Authenticator> = all
                 .iter()
@@ -735,26 +736,26 @@ where
                 .collect();
             delete(account, &old).await?;
 
-            Some(
-                insert(
-                    account,
-                    &Adding {
-                        secret: Some(set.secret.clone()),
-                        ..Adding::new(Factor::Recovery, "Recovery codes")
-                    },
-                    false,
-                )
-                .await?,
+            let stored = insert(
+                account,
+                &Adding {
+                    secret: Some(set.secret.clone()),
+                    ..Adding::new(Factor::Recovery, "Recovery codes")
+                },
+                false,
             )
+            .await?;
+
+            (Some(stored), Some(set.codes))
         }
-        None => None,
+        None => (None, None),
     };
 
     if destructive {
         record_change(account).await?;
     }
 
-    Ok(Ok((saved, set)))
+    Ok(Ok((saved, set, codes)))
 }
 
 /// Store an authenticator, confirmed now.

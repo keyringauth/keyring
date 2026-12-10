@@ -717,6 +717,21 @@ async fn renaming_and_choosing_the_default(app: Application) -> laravel::Result<
         "The default field is prohibited."
     );
 
+    for target in [&app_id, &codes] {
+        let null_default = patch(
+            &mut browser,
+            &app,
+            &format!("/user/authenticators/{target}"),
+            json!({ "default": null }),
+        )
+        .await;
+        null_default.assert_unprocessable();
+        assert_eq!(
+            error(null_default, "default"),
+            "The default field must be true or false."
+        );
+    }
+
     let too_long = patch(
         &mut browser,
         &app,

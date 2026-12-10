@@ -979,7 +979,7 @@ where
             // Two links of the same account raced, and the other was saved
             // first: the unique credential ID turned this one away. Refused
             // as any account linked to someone else is.
-            if flow::taken(&identity).await.unwrap_or(false) {
+            if laravel::db::is_unique_violation(&error) {
                 return refuse().await;
             }
 

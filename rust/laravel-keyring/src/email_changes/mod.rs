@@ -493,7 +493,8 @@ async fn proved_established_second_factor(
     // holds reads as the time it is.
     let rows = db::query!(
         "SELECT created_at FROM keyring_authenticators
-        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND id IN ({...ids})"
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND id IN ({...ids})
+            AND confirmed_at IS NOT NULL"
     )
     .select()
     .await?;

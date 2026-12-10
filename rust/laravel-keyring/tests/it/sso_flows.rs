@@ -853,3 +853,84 @@ async fn posting_to_sign_in_with_sso_names_nobody_and_counts_against_the_address
 
     Ok(())
 }
+
+fn carried_never_fresh_app() -> Application {
+    async fn confirmed_at(session: laravel::session::Session) -> impl laravel::http::IntoResponse {
+        laravel::http::Json(json!({
+            "confirmed_at": session.get::<i64>("auth.password_confirmed_at"),
+        }))
+    }
+
+    let app = support::configure(|keyring| {
+        idp::configure(keyring);
+        keyring.sso.providers[0].freshness = Some(SsoFreshness::Never);
+        keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+        keyring.policy = laravel_keyring::Requirement::steps(2);
+    })
+    .with_routing(|routing, _| {
+        routing.web(|route| {
+            route.get("/confirmed-at", confirmed_at);
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = carried_never_fresh_app)]
+async fn carried_proof_does_not_move_password_confirmed_at_when_finished_by_never_fresh_sso(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    let mail = laravel::mail::fake();
+    let id = support::user_without_password(EMAIL).await?;
+    support::totp(id, MORPH_CLASS).await?;
+    idp::link(id, SUBJECT).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    let code = crate::email_sign_in::codes_to(&mail, EMAIL, 1)
+        .await
+        .pop()
+        .expect("a code");
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": support::code(0) }))
+        .await
+        .assert_ok();
+
+    // Signing in with an emailed code + TOTP gives AAL1 (only TOTP counts as a
+    // factor: possession) and does not set auth.password_confirmed_at.
+    browser
+        .get("/confirmed-at")
+        .await
+        .assert_ok()
+        .assert_json_path("confirmed_at", Value::Null);
+
+    // Asking for AAL2 carries the TOTP proof from sign-in and finishes with the
+    // never-fresh SSO link (knowledge). The carried TOTP proof must not advance
+    // auth.password_confirmed_at.
+    browser.get("/aal2").await.assert_status(423);
+    let url = confirm_at_provider(&mut browser).await;
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+    browser
+        .last()
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+
+    browser.get("/aal2").await.assert_no_content();
+    browser
+        .get("/confirmed-at")
+        .await
+        .assert_ok()
+        .assert_json_path("confirmed_at", Value::Null);
+
+    Ok(())
+}

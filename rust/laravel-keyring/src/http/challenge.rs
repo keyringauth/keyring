@@ -343,10 +343,14 @@ async fn challenge_for(
         return Ok(json!([]));
     }
 
-    let keys: Vec<&Authenticator> = authenticators
-        .iter()
+    let eligible = attempt.options(authenticators, config);
+    let mut keys: Vec<&Authenticator> = eligible
+        .into_iter()
         .filter(|authenticator| authenticator.factor == chosen.factor)
         .collect();
+    if keys.is_empty() {
+        keys.push(chosen);
+    }
     let required = config
         .webauthn
         .profile(&chosen.factor)
