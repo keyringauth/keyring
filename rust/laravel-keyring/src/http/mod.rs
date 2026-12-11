@@ -30,6 +30,8 @@ mod sign_in_link;
 mod sso;
 mod verification;
 
+pub(crate) use lock::BETWEEN_ATTEMPTS;
+
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
 use laravel::http::middleware::LimitBody;

@@ -224,9 +224,13 @@ pub(crate) fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
 }
 
 /// How long a change to an owner's sessions holds their lock at most, and
-/// how long another waits for it: as long as the session lock's.
+/// how long another waits for it: as long as the session lock's, waiting a
+/// second and one more attempt past the hold, which a lock's expiry rounded
+/// up to `DB_TIME_PRECISION` can run over.
 const HOLD_FOR: Duration = Duration::from_secs(10);
-const WAIT_FOR: Duration = Duration::from_secs(10);
+const WAIT_FOR: Duration = HOLD_FOR
+    .saturating_add(Duration::from_secs(1))
+    .saturating_add(crate::http::BETWEEN_ATTEMPTS);
 
 /// How long before the owner's lock lapses an application's password action
 /// run under it (a change's or a reset's) has to be done: what follows it
@@ -340,7 +344,7 @@ where
     }
 
     let hold = hold_for();
-    let lock = cache::lock(&key, hold)?.between_attempts(Duration::from_millis(50));
+    let lock = cache::lock(&key, hold)?.between_attempts(crate::http::BETWEEN_ATTEMPTS);
 
     // What the change ended is announced once the lock has gone, so no
     // listener runs while it's held.
