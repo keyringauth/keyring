@@ -5,6 +5,7 @@
 package settings
 
 import (
+	"slices"
 	"time"
 
 	"go.laravel.com/auth"
@@ -85,15 +86,30 @@ func Password(r *web.Request) *web.Response {
 }
 
 // Security is the user's sign-in methods, what they can add, which of
-// those take their password, and whether the account's sign-in methods
-// are frozen.
+// those take their password, whether the account's sign-in methods are
+// frozen, and the configured identity providers when single sign-on can
+// be linked.
 func Security(r *web.Request) *web.Response {
-	methods, err := keyring.From[models.User](r).SignInMethods(r, auth.User[models.User](r))
+	k := keyring.From[models.User](r)
+	methods, err := k.SignInMethods(r, auth.User[models.User](r))
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	return inertia.Render("settings/security", inertia.Props{"methods": methods})
+	providers := []map[string]string{}
+	if slices.Contains(methods.Enrollable, "sso") {
+		for _, provider := range k.SSOProviders(r) {
+			providers = append(providers, map[string]string{
+				"name":  provider.Name,
+				"label": provider.Label,
+			})
+		}
+	}
+
+	return inertia.Render("settings/security", inertia.Props{
+		"methods":   methods,
+		"providers": providers,
+	})
 }
 
 // Sessions is the sessions and devices page, which loads them itself from
