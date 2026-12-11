@@ -124,8 +124,11 @@ const NOT_FOCUSED = 'The document is not focused.'
 const NOT_ALLOWED = 'The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.'
 
 // How long to wait to prove autofill was NOT offered again. A wrongly re-armed
-// request starts synchronously from the event, but it fetches options and the
-// request listener hears of them asynchronously, so give it a moment.
+// request only starts synchronously from the event while the shared WebAuthn
+// lock is free; if an earlier request still holds it, the new one waits up to
+// ABORT_SETTLE_MS (150ms in js/src/challenge.ts) first. Then it fetches options,
+// which the request listener hears of asynchronously. Keep this well above
+// 150ms so a wrong request has time to show up.
 const QUIET_MS = 300
 
 /**
@@ -137,7 +140,7 @@ const QUIET_MS = 300
  *   `message`. With `focusBack`, focus returns to the page just before that,
  *   as when the user cancels the sheet. Ignores AbortSignal throughout.
  * - late: ignores AbortSignal and waits for releaseLate(), then hands over a
- *   real credential from the CDP authenticator.
+ *   real credential from the CDP authenticator (and sets lateResolved).
  * - pending: waits until aborted, as a browser's autofill does.
  */
 type ConditionalStep =
@@ -150,26 +153,29 @@ interface AutofillFake {
   conditional: number
   modal: number
   settled: number
+  lateResolved: boolean
   states: Array<{ processing: boolean, error: string | null }>
   destinations: number
 }
 
 /**
- * Stub document.hasFocus() (headless Chromium always says yes) and
- * navigator.credentials.get(), then mount the real headless passkeyLogin()
+ * Stub document.hasFocus() and document.visibilityState (headless Chromium
+ * always says focused and visible) and navigator.credentials.get(), then mount the real headless passkeyLogin()
  * with autofill on, so the built bundle's own focus, blur and
  * visibilitychange listeners decide when autofill is offered again.
  */
-async function mountAutofill(page: Page, plan: ConditionalStep[], { focused = true, modalPlan = [] as Array<'cancel' | 'real'> } = {}): Promise<void> {
-  await page.evaluate(async ({ plan, focused, modalPlan }) => {
+async function mountAutofill(page: Page, plan: ConditionalStep[], { focused = true, visible = true, modalPlan = [] as Array<'cancel' | 'real'> } = {}): Promise<void> {
+  await page.evaluate(async ({ plan, focused, visible, modalPlan }) => {
     const k = (window as any).__keyring
     const realGet = navigator.credentials.get.bind(navigator.credentials)
     const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
     const fake = {
       focused,
+      visible,
       conditional: 0,
       modal: 0,
       settled: 0,
+      lateResolved: false,
       states: [] as Array<{ processing: boolean, error: string | null }>,
       destinations: [] as unknown[],
       releaseLate: () => {},
@@ -177,11 +183,17 @@ async function mountAutofill(page: Page, plan: ConditionalStep[], { focused = tr
         fake.focused = next
         window.dispatchEvent(new Event(next ? 'focus' : 'blur'))
       },
+      setVisible(next: boolean) {
+        fake.visible = next
+        document.dispatchEvent(new Event('visibilitychange'))
+      },
       login: null as any,
     }
     ;(window as any).__fake = fake
 
     document.hasFocus = () => fake.focused
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (fake.visible ? 'visible' : 'hidden') })
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => !fake.visible })
 
     navigator.credentials.get = (async (options: any) => {
       if (options?.mediation !== 'conditional') {
@@ -210,7 +222,10 @@ async function mountAutofill(page: Page, plan: ConditionalStep[], { focused = tr
               fake.releaseLate = resolve
             })
 
-            return await realGet({ publicKey: options.publicKey })
+            const credential = await realGet({ publicKey: options.publicKey })
+            fake.lateResolved = credential !== null
+
+            return credential
           default:
             return await new Promise((_resolve, reject) => {
               options?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
@@ -226,14 +241,14 @@ async function mountAutofill(page: Page, plan: ConditionalStep[], { focused = tr
       (s: any) => fake.states.push({ processing: s.processing, error: s.error }),
     )
     await fake.login.start()
-  }, { plan, focused, modalPlan })
+  }, { plan, focused, visible, modalPlan })
 }
 
 async function autofillFake(page: Page): Promise<AutofillFake> {
   return await page.evaluate(() => {
     const fake = (window as any).__fake
 
-    return { conditional: fake.conditional, modal: fake.modal, settled: fake.settled, states: fake.states, destinations: fake.destinations.length }
+    return { conditional: fake.conditional, modal: fake.modal, settled: fake.settled, lateResolved: fake.lateResolved, states: fake.states, destinations: fake.destinations.length }
   })
 }
 
@@ -246,15 +261,20 @@ async function waitForAutofill(page: Page, conditional: number, settled = 0): Pr
   }, { conditional, settled }, { timeout: 5000 })
 }
 
-/** Set whether the page has focus and fire the event a real return or departure fires. */
+/** Set whether the page has focus and fire the focus or blur event a real return or departure fires. */
 async function setFocus(page: Page, focused: boolean): Promise<void> {
   await page.evaluate(next => (window as any).__fake.setFocus(next), focused)
 }
 
+/** Set whether the tab is visible and fire visibilitychange, as switching tabs does. */
+async function setVisible(page: Page, visible: boolean): Promise<void> {
+  await page.evaluate(next => (window as any).__fake.setVisible(next), visible)
+}
+
 /**
- * Fire focus, blur or visibilitychange without changing whether the page
- * has focus: the stray events Safari and 1Password send a window that hasn't
- * got it.
+ * Fire focus, blur or visibilitychange without changing whether the page has
+ * focus or is visible: the stray events Safari and 1Password send a window
+ * that hasn't got focus.
  */
 async function strayEvents(page: Page, events: Array<'focus' | 'blur' | 'visibilitychange'>): Promise<void> {
   await page.evaluate((events) => {
@@ -264,13 +284,18 @@ async function strayEvents(page: Page, events: Array<'focus' | 'blur' | 'visibil
   }, events)
 }
 
-/** Leave and come back `cycles` times, `gap` ms apart, firing visibilitychange on each return too. */
-async function focusCycles(page: Page, cycles: number, gap = 50): Promise<void> {
+/**
+ * Switch away and back `cycles` times, `gap` ms apart: the tab is hidden
+ * and loses focus (visibilitychange, blur), then is shown and focused again
+ * (visibilitychange, focus), as a real tab switch does.
+ */
+async function leaveAndReturn(page: Page, cycles: number, gap = 50): Promise<void> {
   for (let i = 0; i < cycles; i++) {
+    await setVisible(page, false)
     await setFocus(page, false)
     await page.waitForTimeout(gap)
+    await setVisible(page, true)
     await setFocus(page, true)
-    await strayEvents(page, ['visibilitychange'])
     await page.waitForTimeout(gap)
   }
 }
@@ -294,7 +319,10 @@ function countPasskeyRequests(page: Page): { options: number, posts: number } {
 /** Poll until `check` passes, for counts the request listener updates asynchronously. */
 async function until(check: () => boolean, timeout = 5000): Promise<void> {
   const deadline = Date.now() + timeout
-  while (!check() && Date.now() < deadline) {
+  while (!check()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`until() timed out after ${timeout}ms`)
+    }
     await Bun.sleep(25)
   }
 }
@@ -919,12 +947,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
 
       // Every usernameless options fetch: one for autofill on start, one per click. Autofill
       // offered again after the cancelled click would fetch a fourth during the wait below.
-      let optionsRequests = 0
-      page.on('request', (request) => {
-        if (request.method() === 'GET' && new URL(request.url()).pathname === '/login/passkey/options') {
-          optionsRequests++
-        }
-      })
+      const requests = countPasskeyRequests(page)
 
       // Disable automatic presence on the first explicit attempt by rejecting once with NotAllowedError
       // (simulating user pressing Escape on the OS passkey sheet), then delegate to real CDP on retry.
@@ -1004,7 +1027,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
       // Still only the first autofill request by the end of both clicks, and no options fetched for
       // another during the wait after the cancelled click.
       expect(outcome.conditionalAttempts).toBe(1)
-      expect(optionsRequests).toBe(3)
+      expect(requests.options).toBe(3)
       expect(outcome.destinationStatus).toBe('authenticated')
       expect(outcome.authenticated).toBe(true)
       // Touch cdp/authenticatorId to confirm it stayed healthy.
@@ -1040,14 +1063,50 @@ describe('real-browser WebAuthn & extension E2E', () => {
       await until(() => requests.options >= 2)
       expect(requests.options).toBe(2)
 
-      // That request is waiting, so leaving and coming back again asks nothing more.
-      await focusCycles(page, 3)
+      // That request is waiting, so switching away and back again asks nothing more.
+      await leaveAndReturn(page, 2)
       await page.waitForTimeout(QUIET_MS)
       const fake = await autofillFake(page)
       expect(fake.conditional).toBe(2)
       expect(fake.modal).toBe(0)
       expect(requests.options).toBe(2)
       expect(fake.states.every(s => s.error === null && !s.processing)).toBe(true)
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('Chromium: autofill that fails while the tab is hidden is offered again once the tab is visible and focused, not on visibilitychange alone', async () => {
+    const context = await chromiumBrowser.newContext()
+    await attachHarnessRoutes(context)
+    const page = await openHarness(context)
+    const requests = countPasskeyRequests(page)
+
+    try {
+      // The page mounts in a background tab and autofill fails there. The
+      // generic message shows it's being hidden, not the wording, that counts.
+      // The extra refusals are only reached if autofill loops.
+      await mountAutofill(page, Array.from({ length: 4 }, () => ({ kind: 'reject' as const, message: NOT_ALLOWED })), { focused: false, visible: false })
+      await waitForAutofill(page, 1, 1)
+
+      // The tab is shown but the window hasn't got focus yet: not yet.
+      await setVisible(page, true)
+      await strayEvents(page, ['focus'])
+      await page.waitForTimeout(QUIET_MS)
+      expect((await autofillFake(page)).conditional).toBe(1)
+      expect(requests.options).toBe(1)
+
+      // Focus comes back: offered once. That one is refused with the page in
+      // view and focused, so switching away and back asks nothing more.
+      await setFocus(page, true)
+      await waitForAutofill(page, 2, 2)
+      await leaveAndReturn(page, 3)
+      await page.waitForTimeout(QUIET_MS)
+
+      const fake = await autofillFake(page)
+      expect(fake.conditional).toBe(2)
+      expect(fake.modal).toBe(0)
+      expect(requests.options).toBe(2)
     } finally {
       await context.close()
     }
@@ -1060,11 +1119,13 @@ describe('real-browser WebAuthn & extension E2E', () => {
     const requests = countPasskeyRequests(page)
 
     try {
-      // The user dismisses autofill (or 1Password refuses it) with the page in view and focused.
-      await mountAutofill(page, [{ kind: 'reject', message: NOT_ALLOWED }])
+      // The user dismisses autofill (or 1Password refuses it) with the page in
+      // view and focused. The extra refusals are only reached if autofill
+      // loops, so a loop shows up as a growing count.
+      await mountAutofill(page, Array.from({ length: 4 }, () => ({ kind: 'reject' as const, message: NOT_ALLOWED })))
       await waitForAutofill(page, 1, 1)
 
-      await focusCycles(page, 5)
+      await leaveAndReturn(page, 3)
       await strayEvents(page, ['focus', 'visibilitychange', 'blur', 'focus'])
       await page.waitForTimeout(QUIET_MS)
 
@@ -1078,46 +1139,27 @@ describe('real-browser WebAuthn & extension E2E', () => {
     }
   })
 
-  test('Chromium: locked 1Password turning autofill into a sheet the user cancels in view does not loop over focus cycles', async () => {
+  test('Chromium: locked 1Password hand-off refused while the page has no focus is offered again once per real return and stops once its sheet is cancelled in view', async () => {
     const context = await chromiumBrowser.newContext()
     await attachHarnessRoutes(context)
     const page = await openHarness(context)
     const requests = countPasskeyRequests(page)
 
     try {
-      // 1Password opens its unlock sheet in place of autofill (taking focus), the
-      // user cancels it and is back on the page, then the request is refused.
-      await mountAutofill(page, [{ kind: 'handoff', message: NOT_ALLOWED, after: 150, focusBack: true }])
-      await waitForAutofill(page, 1, 1)
-
-      // About 1.5s of leaving and coming back: a loop would open the sheet on every return.
-      await focusCycles(page, 10, 75)
-      await page.waitForTimeout(QUIET_MS)
-
-      const fake = await autofillFake(page)
-      expect(fake.conditional).toBe(1)
-      expect(fake.modal).toBe(0)
-      expect(requests.options).toBe(1)
-    } finally {
-      await context.close()
-    }
-  })
-
-  test('Chromium: locked 1Password hand-off refused while the page has no focus is offered again once per real return and stops once cancelled in view', async () => {
-    const context = await chromiumBrowser.newContext()
-    await attachHarnessRoutes(context)
-    const page = await openHarness(context)
-    const requests = countPasskeyRequests(page)
-
-    try {
+      // 1Password turns each autofill request into its unlock sheet, which takes focus.
+      const cancelledInView = { kind: 'handoff' as const, message: NOT_ALLOWED, after: 150, focusBack: true }
       await mountAutofill(page, [
-        // 1. The sheet takes focus and the browser then says the document isn't focused.
+        // 1. The browser then says the document isn't focused.
         { kind: 'handoff', message: NOT_FOCUSED, after: 150, focusBack: false },
         // 2. Offered again on the real return; this time focus comes back before
         //    the "not focused" refusal lands, so it's offered once straight away.
         { kind: 'handoff', message: NOT_FOCUSED, after: 150, focusBack: true },
-        // 3. The user cancels the sheet with the page in view: no more.
-        { kind: 'handoff', message: NOT_ALLOWED, after: 150, focusBack: true },
+        // 3. The user cancels the sheet and is back on the page: no more.
+        cancelledInView,
+        // Only reached if autofill loops, opening the sheet again and again.
+        cancelledInView,
+        cancelledInView,
+        cancelledInView,
       ])
       await waitForAutofill(page, 1, 1)
 
@@ -1129,7 +1171,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
       await setFocus(page, true)
       await waitForAutofill(page, 3, 3)
 
-      await focusCycles(page, 10, 75)
+      await leaveAndReturn(page, 3)
       await page.waitForTimeout(QUIET_MS)
 
       const fake = await autofillFake(page)
@@ -1141,7 +1183,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
     }
   })
 
-  test('Chromium CDP: a late credential from an aborted autofill (1Password ignoring abort) after the button is ignored, and focus cycles do not re-offer autofill', async () => {
+  test('Chromium CDP: a late credential from an aborted autofill (1Password ignoring abort) after the button is ignored', async () => {
     const user = await createUser()
     const context = await chromiumBrowser.newContext()
     await attachHarnessRoutes(context)
@@ -1167,15 +1209,13 @@ describe('real-browser WebAuthn & extension E2E', () => {
       expect(afterButton.modal).toBe(1)
       expect(afterButton.states.at(-1)).toEqual({ processing: false, error: null })
 
-      // After the button autofill isn't offered again, even on real returns.
-      await focusCycles(page, 3)
-
       // Now the abandoned autofill request hands over a real passkey.
       await page.evaluate(() => (window as any).__fake.releaseLate())
       await waitForAutofill(page, 1, 1)
       await page.waitForTimeout(QUIET_MS)
 
       const fake = await autofillFake(page)
+      expect(fake.lateResolved).toBe(true)
       expect(fake.conditional).toBe(1)
       expect(fake.states).toEqual(afterButton.states)
       expect(fake.destinations).toBe(0)
@@ -1222,7 +1262,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
       }, undefined, { timeout: 5000 })
       await until(() => requests.posts >= 1)
 
-      await focusCycles(page, 3)
+      await leaveAndReturn(page, 3)
       await page.waitForTimeout(QUIET_MS)
       const afterButton = await autofillFake(page)
       expect(afterButton.conditional).toBe(1)
