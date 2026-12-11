@@ -137,7 +137,9 @@ export type SignInWith = (factor: string, credential: Record<string, any>, remem
  * A usernameless passkey sign in, without the framework, posting with
  * `signInWith`: the hooks only keep its state. The newest request owns the
  * state. Autofill gives up quietly, and is offered again after an explicit
- * attempt that didn't sign in. Call start() once mounted and stop() when
+ * attempt that didn't sign in, and when the page gets focus back after the
+ * browser or an extension turned autofill down on its own (Safari does when
+ * the window isn't focused). Call start() once mounted and stop() when
  * unmounting.
  */
 export function passkeyLoginWith(
@@ -149,6 +151,9 @@ export function passkeyLoginWith(
   let current: AbortController | null = null
   let canAutofill = false
   let stopped = false
+  // The newest request was autofill, and the browser or an extension turned
+  // it down without anything aborting it, so focus coming back offers it again.
+  let rearm = false
 
   function set(changes: Partial<PasskeyLoginState>): void {
     if (!stopped) {
@@ -163,8 +168,17 @@ export function passkeyLoginWith(
   }
 
   function onPageHide(): void {
+    rearm = false
     current?.abort()
     current = null
+  }
+
+  // Only from a focus or visibility event, never from the rejection itself:
+  // a browser that keeps turning autofill down would otherwise loop.
+  function onFocus(): void {
+    if (rearm && typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
+      offerAutofill()
+    }
   }
 
   function onPageShow(event: PageTransitionEvent): void {
@@ -175,6 +189,7 @@ export function passkeyLoginWith(
   }
 
   async function run(conditional: boolean): Promise<void> {
+    rearm = false
     current?.abort()
     const controller = (current = new AbortController())
     const isCurrent = () => !stopped && current === controller
@@ -231,6 +246,8 @@ export function passkeyLoginWith(
         if (!controller.signal.aborted) {
           offerAutofill()
         }
+      } else if (!controller.signal.aborted) {
+        rearm = true
       }
     }
   }
@@ -243,6 +260,11 @@ export function passkeyLoginWith(
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('pagehide', onPageHide)
         window.addEventListener('pageshow', onPageShow)
+        window.addEventListener('focus', onFocus)
+      }
+
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onFocus)
       }
 
       canAutofill = autofill && await supportsAutofill()
@@ -251,12 +273,18 @@ export function passkeyLoginWith(
     signIn: () => run(false),
     stop(): void {
       stopped = true
+      rearm = false
       current?.abort()
       current = null
 
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('pagehide', onPageHide)
         window.removeEventListener('pageshow', onPageShow)
+        window.removeEventListener('focus', onFocus)
+      }
+
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onFocus)
       }
     },
   }
