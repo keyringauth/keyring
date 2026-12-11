@@ -1,0 +1,17 @@
+{
+  "name": "@keyringjs/e2e",
+  "private": true,
+  "description": "Real-browser (Chromium CDP WebAuthn + WebKit) E2E tests for @keyringjs/keyring against live Keyring backends.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test:go": "bin/run-e2e go",
+    "test:rust": "bin/run-e2e rust",
+    "test:php": "bin/run-e2e php",
+    "test:ui": "bin/run-e2e-ui"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.0",
+    "playwright-core": "1.65.2"
+  }
+}

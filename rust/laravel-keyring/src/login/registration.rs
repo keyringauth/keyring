@@ -496,10 +496,8 @@ fn check(
 /// than [`MOST_ANSWER_BYTES`](passkeys::MOST_ANSWER_BYTES), and client data
 /// that's JSON from no other page's frame.
 fn parse(credential: &Value) -> Option<RegisterPublicKeyCredential> {
-    let answer: RegisterPublicKeyCredential = match credential {
-        Value::String(json) => serde_json::from_str(json).ok()?,
-        value => serde_json::from_value(value.clone()).ok()?,
-    };
+    let normalized = passkeys::normalize_credential_json(credential)?;
+    let answer: RegisterPublicKeyCredential = serde_json::from_value(normalized).ok()?;
 
     if answer.type_ != "public-key" || answer.id != URL_SAFE_NO_PAD.encode(&answer.raw_id) {
         return None;

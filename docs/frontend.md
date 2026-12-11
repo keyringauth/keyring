@@ -237,7 +237,13 @@ const { challenge } = defineProps<{ challenge: Challenge }>()
 
 `autocomplete="one-time-code"` lets the browser offer a code it has seen arrive, such as one from an email or a text message, and `inputmode="numeric"` brings up a number pad on phones. Whether a code is offered is up to the browser and the mail app, so the field must work without it. A recovery code has letters, so give the `recovery` factor a field without `inputmode`.
 
-A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. Under React's StrictMode, guard the call with a ref so the prompt opens only once.
+A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. In React, call it in an effect keyed on the factor, the authenticator's ID and `challenge`, and don't guard it with a ref: `useChallenge` aborts the prompt when the effect cleans up, so under StrictMode's mount, cleanup and mount a ref-guarded call would open the prompt, see it aborted and never open it again.
+
+```tsx
+useEffect(() => {
+  void challenge.verifyKey()
+}, [challenge.props.factor, challenge.props.authenticator.id, challenge.props.challenge])
+```
 
 ## Signing In With a Passkey
 
@@ -266,7 +272,7 @@ const { supported, processing, error, signIn } = usePasskeyLogin({ autofill: tru
 | `factor` | The factor key. Defaults to `passkey`. |
 | `remember` | A function returning whether "remember me" is ticked, read when the passkey is used. |
 
-It returns `supported` (whether the browser has WebAuthn), `processing`, `error` and `signIn`. In Vue, the first three are refs. Starting a sign in cancels one already in progress. Closing the prompt isn't an error, and `processing` is also true while a passkey picked from autofill is checked.
+It returns `supported` (whether the browser has WebAuthn), `processing`, `error` and `signIn`. In Vue, the first three are refs. Starting a sign in cancels one already in progress. Closing the prompt isn't an error, and `processing` is also true while a passkey picked from autofill is checked. If a passkey picked from autofill is refused, autofill is offered again, unless the answer was `419` (session expired) or `429` (rate limited). If autofill fails because the page wasn't in view (Safari turns it down while the window isn't focused, and anything failing while the tab is hidden counts), it's offered again once the page is in view and has focus again. Other rejections, such as the user cancelling a sign-in sheet, aren't asked again until the page is loaded afresh. Once `signIn` is called, autofill isn't offered again until the page is loaded afresh (the component remounts, or the browser restores it from its back/forward cache), whether that sign in worked, failed or was cancelled, as with Laravel's `@laravel/passkeys`: password managers such as 1Password can turn an autofill offered again into a sign-in sheet nobody asked for.
 
 If your starter kit's passkey button uses `@laravel/passkeys`, you can keep it. It [signs in through the same two routes](passkeys.md#laravels-passkeys-client) once you give it their paths. Adding a passkey and the challenge page still need the helpers here.
 

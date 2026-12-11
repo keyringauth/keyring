@@ -810,3 +810,99 @@ it('skips unconfirmed, unreadable or empty-handle rows when looking up a user ha
 it('rejects invalid custom webauthn factor keys', function (string $key) {
     expect(fn () => WebAuthn::passkeys()->as($key))->toThrow(InvalidArgumentException::class);
 })->with(['challenge', 'work_passkey', 'WorkKey', '']);
+
+it('keeps a bounded window of usernameless login options so multiple tabs do not clobber each other', function () {
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+
+    $issued = [];
+    for ($i = 0; $i < 6; $i++) {
+        $issued[] = $this->getJson(route('keyring.login.options', 'passkey'))->assertOk()->json('options');
+    }
+
+    // The 1st challenge was evicted once the 6th arrived (window holds 5).
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($issued[0])])
+        ->assertUnprocessable();
+
+    // The 2nd challenge is still valid even after 4 newer ones were issued, and
+    // answering it only spends that entry while keeping the others intact.
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($issued[1])])
+        ->assertOk();
+    $this->assertAuthenticatedAs($this->user);
+
+    // Replaying the spent 2nd challenge is refused.
+    $this->post('/logout');
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($issued[1])])
+        ->assertUnprocessable();
+});
+
+it('still accepts usernameless login options stored in the legacy single-slot session format', function () {
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+
+    $ceremonies = app(Ceremonies::class);
+    $options = $ceremonies->requestOptions([], 'required');
+    $browser = $ceremonies->toBrowser($options);
+
+    $this->withSession([
+        'keyring.webauthn.login.passkey' => [
+            'options' => $ceremonies->toJson($options),
+            'expires_at' => now()->addMinutes(5)->getTimestamp(),
+        ],
+    ]);
+
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($browser)])
+        ->assertOk();
+    $this->assertAuthenticatedAs($this->user);
+});
+
+it('does not overwrite the previous url when login options are fetched without X-Requested-With', function () {
+    $this->get('/login');
+    $before = session()->previousUrl();
+
+    // Plain fetch() sends Accept: application/json without X-Requested-With.
+    $this->get(route('keyring.login.options', 'passkey'), ['Accept' => 'application/json'])
+        ->assertOk();
+
+    expect(session()->previousUrl())->toBe($before);
+});
+
+it('falls back to the username for displayName when the user name is blank', function () {
+    $this->user->forceFill(['name' => ''])->save();
+    provedEveryKey();
+
+    $options = $this->postJson(route('keyring.authenticators.store', 'passkey'), ['password' => 'password'])
+        ->assertOk()
+        ->json('enrollment.options');
+
+    expect($options['user']['displayName'])->toBe($this->user->email);
+});
+
+it('treats a malformed assertion payload that triggers TypeError as a refusal rather than reporting it', function () {
+    Exceptions::fake();
+
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+
+    $options = $this->getJson(route('keyring.login.options', 'passkey'))->assertOk()->json('options');
+    $credential = $key->assert($options);
+    // Non-string response field causes deserialization to raise TypeError in strict PHP.
+    $credential['response']['userHandle'] = ['not', 'a', 'string'];
+
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $credential])
+        ->assertUnprocessable();
+
+    // Valid JSON missing clientDataJSON also fails cleanly without reporting.
+    $this->getJson(route('keyring.login.options', 'passkey'))->assertOk();
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => ['response' => []]])
+        ->assertUnprocessable();
+
+    Exceptions::assertNothingReported();
+});
+
+it('locks the session on the proof-options route', function () {
+    $route = Route::getRoutes()->getByName('keyring.authenticators.proof-options');
+
+    expect($route)->not->toBeNull()
+        ->and($route->locksFor())->not->toBeNull();
+});

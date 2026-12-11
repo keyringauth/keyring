@@ -30,6 +30,8 @@ mod sign_in_link;
 mod sso;
 mod verification;
 
+pub(crate) use lock::BETWEEN_ATTEMPTS;
+
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
 use laravel::http::middleware::LimitBody;
@@ -161,6 +163,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::DELETE, "/user/devices"),
     (Method::POST, "/user/authenticators/{factor}"),
     (Method::POST, "/user/authenticators/{factor}/confirm"),
+    (Method::POST, "/user/authenticators/{factor}/proof-options"),
     (Method::PATCH, "/user/authenticators/{factor}"),
     (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
@@ -1115,6 +1118,7 @@ mod tests {
                 "/user/devices",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}/confirm",
+                "/user/authenticators/{factor}/proof-options",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}",
                 "/user/password",

@@ -6,7 +6,7 @@ import { endOtherSessions, endSession, listSessions } from '../src/sessions'
 import { impersonate, stopImpersonating } from '../src/impersonation'
 import { configureRoutes, routes } from '../src/routes'
 import { confirmWithProvider, linkProvider, signInWithProvider } from '../src/sso'
-import { createCredential, fromBase64Url, getCredential, toBase64Url } from '../src/webauthn'
+import { createCredential, fromBase64Url, getCredential, isAbort, supportsAutofill, supportsWebAuthn, toBase64Url } from '../src/webauthn'
 import { standIn } from './browser'
 
 // A browser without the JSON helpers (parse*FromJSON, toJSON), so the
@@ -491,5 +491,136 @@ describe('signing in with an emailed code', () => {
     }
 
     expect(requests).toEqual([])
+  })
+})
+
+describe('browser & password manager extension resilience', () => {
+  test('supportsAutofill returns false when unavailable or rejecting', async () => {
+    expect(await supportsAutofill()).toBe(false)
+
+    ;(FakeCredential as any).isConditionalMediationAvailable = () => Promise.reject(new Error('blocked'))
+    try {
+      expect(await supportsAutofill()).toBe(false)
+    } finally {
+      delete (FakeCredential as any).isConditionalMediationAvailable
+    }
+
+    const restoreInsecure = standIn({ window: { isSecureContext: false, PublicKeyCredential: FakeCredential } })
+    try {
+      expect(supportsWebAuthn()).toBe(false)
+    } finally {
+      restoreInsecure()
+    }
+  })
+
+  test('strips timeout for conditional autofill and omits mediation for modal prompts', async () => {
+    await getCredential({ challenge: toBase64Url(bytes(1, 2)), timeout: 60000 }, { autofill: true })
+    expect(calls[0].options.mediation).toBe('conditional')
+    expect('timeout' in calls[0].options.publicKey).toBe(false)
+
+    await getCredential({ challenge: toBase64Url(bytes(1, 2)), timeout: 60000 })
+    expect('mediation' in calls[1].options).toBe(false)
+    expect(calls[1].options.publicKey.timeout).toBe(60000)
+  })
+
+  test('serializes synthetic extension credentials even when toJSON or prototype getters throw Illegal invocation', async () => {
+    const throwingProto = {
+      get authenticatorAttachment() {
+        throw new TypeError('Illegal invocation')
+      },
+      toJSON() {
+        throw new TypeError('Illegal invocation')
+      },
+      getClientExtensionResults() {
+        throw new TypeError('Illegal invocation')
+      },
+    }
+    const throwingResponseProto = {
+      getTransports() {
+        throw new TypeError('Illegal invocation')
+      },
+    }
+
+    // 1. Synthetic assertion with Object.create prototype throwing Illegal invocation
+    // and Uint8Array slice views with non-zero byteOffset + attestationObject: undefined.
+    const rawBuf = Uint8Array.from([99, 1, 2, 3, 99]).subarray(1, 4)
+    const syntheticAssertion = Object.assign(Object.create(throwingProto), {
+      id: 'ext-key-1',
+      rawId: rawBuf,
+      type: 'public-key',
+      response: {
+        clientDataJSON: Uint8Array.from([9]),
+        authenticatorData: Uint8Array.from([7]),
+        signature: Uint8Array.from([6]),
+        userHandle: new ArrayBuffer(0),
+        attestationObject: undefined,
+      },
+    })
+
+    // 2. Synthetic registration whose getTransports throws Illegal invocation.
+    const syntheticRegistration = Object.assign(Object.create(throwingProto), {
+      id: 'ext-key-2',
+      rawId: bytes(4, 5),
+      type: 'public-key',
+      response: Object.assign(Object.create(throwingResponseProto), {
+        clientDataJSON: bytes(9),
+        attestationObject: bytes(8),
+      }),
+    })
+
+    const restoreNav = standIn({
+      navigator: {
+        credentials: {
+          get: async () => syntheticAssertion,
+          create: async (opts: any) => {
+            calls.push({ method: 'create', options: opts })
+            return syntheticRegistration
+          },
+        },
+      },
+    })
+
+    try {
+      const asserted = await getCredential({ challenge: 'AQI=' })
+      expect(asserted).toEqual({
+        id: 'ext-key-1',
+        rawId: 'AQID',
+        type: 'public-key',
+        authenticatorAttachment: null,
+        clientExtensionResults: {},
+        response: {
+          clientDataJSON: 'CQ',
+          authenticatorData: 'Bw',
+          signature: 'Bg',
+          userHandle: null,
+        },
+      })
+      expect('attestationObject' in asserted.response).toBe(false)
+
+      const controller = new AbortController()
+      const created = await createCredential({ challenge: 'AQI', user: { id: 'Aw', name: 'a@b.c' } }, { signal: controller.signal })
+      expect(calls[0].options.signal).toBe(controller.signal)
+      expect(created).toEqual({
+        id: 'ext-key-2',
+        rawId: 'BAU',
+        type: 'public-key',
+        authenticatorAttachment: null,
+        clientExtensionResults: {},
+        response: {
+          clientDataJSON: 'CQ',
+          attestationObject: 'CA',
+          transports: [],
+        },
+      })
+    } finally {
+      restoreNav()
+    }
+  })
+
+  test('isAbort recognizes cross-realm extension errors by name and fromBase64Url handles padding', () => {
+    expect(isAbort(Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }))).toBe(true)
+    expect(isAbort({ name: 'AbortError' })).toBe(true)
+    expect(isAbort(null)).toBe(false)
+    expect(new Uint8Array(fromBase64Url(' AQI= '))).toEqual(Uint8Array.from([1, 2]))
   })
 })

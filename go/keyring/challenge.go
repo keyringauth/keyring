@@ -296,12 +296,11 @@ func (k *Keyring[U]) checkAnswerWith(r *web.Request, user *U, current *attempt, 
 		reason, message := ReasonInvalidProof, invalidMessage
 		if current.Exhausted {
 			reason, message = ReasonTooManyCodes, tooManyCodesMessage
-			// Kept, as the PHP package keeps what a failure changed:
-			// out of guesses, the page and every answer after send the
-			// browser back to start again.
-			if err := saveAttempt(r, *current); err != nil {
-				return false, web.Fail(err)
-			}
+		}
+		// Persist any state mutations made during verification (such as
+		// clearing spent WebAuthn options or marking the attempt exhausted).
+		if err := saveAttempt(r, *current); err != nil {
+			return false, web.Fail(err)
 		}
 
 		return false, failedTo(r, refusedTo, k.refusedOn(r, factor, k.errorKeyOf(factor), *done.refused, reason, message))

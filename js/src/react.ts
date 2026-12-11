@@ -51,11 +51,11 @@ export function useChallenge(props: ChallengeProps, factors: Record<string, Fact
     try {
       const credential = await promptForKey(started)
 
-      if (credential && mounted.current && propsRef.current.factor === started.factor && propsRef.current.authenticator.id === started.authenticator.id) {
+      if (credential && mounted.current && propsRef.current.factor === started.factor && propsRef.current.authenticator.id === started.authenticator.id && propsRef.current.challenge === started.challenge) {
         submit({ credential })
       }
     } catch (error) {
-      if (mounted.current && propsRef.current.factor === started.factor && propsRef.current.authenticator.id === started.authenticator.id) {
+      if (mounted.current && propsRef.current.factor === started.factor && propsRef.current.authenticator.id === started.authenticator.id && propsRef.current.challenge === started.challenge) {
         form.setError('credential', errorMessage(error))
       }
     }

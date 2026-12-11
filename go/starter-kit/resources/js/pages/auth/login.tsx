@@ -39,7 +39,7 @@ export default function Login({ canResetPassword, canRegister, status, providers
       {passkey.supported && (
         <>
           <div className="grid gap-2">
-            <Button type="button" variant="outline" className="w-full" disabled={passkey.processing} onClick={() => passkey.signIn()}>
+            <Button type="button" variant="outline" className="w-full" disabled={passkey.processing || form.processing} onClick={() => passkey.signIn()}>
               {passkey.processing ? <Spinner /> : <KeyRound className="h-4 w-4" />}
               {passkey.processing ? 'Signing in...' : 'Sign in with a passkey'}
             </Button>
@@ -59,7 +59,6 @@ export default function Login({ canResetPassword, canRegister, status, providers
               type="email"
               name="email"
               required
-              autoFocus
               autoComplete="username webauthn"
               placeholder="email@example.com"
               value={form.data.email}
@@ -99,7 +98,7 @@ export default function Login({ canResetPassword, canRegister, status, providers
             <Label htmlFor="remember">Remember me</Label>
           </div>
 
-          <Button type="submit" className="mt-4 w-full" disabled={form.processing}>
+          <Button type="submit" className="mt-4 w-full" disabled={form.processing || passkey.processing}>
             {form.processing && <Spinner />}
             Sign in
           </Button>
@@ -110,7 +109,7 @@ export default function Login({ canResetPassword, canRegister, status, providers
             {providers.map(provider => (
               // The browser leaves for the provider, so a plain link.
               <Button key={provider.name} variant="outline" className="w-full" asChild>
-                <a href={`${provider.url}${form.data.remember ? '?remember=1' : ''}`}>Sign in with {provider.label}</a>
+                <a href={`${provider.url}${form.data.remember ? `${provider.url.includes('?') ? '&' : '?'}remember=1` : ''}`}>Sign in with {provider.label}</a>
               </Button>
             ))}
           </div>

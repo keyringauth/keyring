@@ -215,45 +215,163 @@ func (k *Keyring[U]) passkeyOptions(allow []authenticator, required bool) (webau
 	return options, string(kept), err
 }
 
-// keptLoginOptions are a sign in with a passkey alone's options as the
-// session keeps them, with when they stop being good, in Unix seconds.
-type keptLoginOptions struct {
+// maxLoginOptions is how many pending usernameless challenges one browser
+// session keeps at once so multiple open login tabs, React StrictMode
+// double-mounts, or conditional autofill beside an explicit click do not
+// overwrite each other.
+const maxLoginOptions = 5
+
+// keptLoginOption is one pending usernameless passkey challenge in the session.
+type keptLoginOption struct {
 	Options   string `json:"options"`
 	ExpiresAt int64  `json:"expires_at"`
+}
+
+// keptLoginOptions are the usernameless passkey challenges in the session in
+// FIFO insertion order. Top-level Options and ExpiresAt keep the newest entry
+// for rolling upgrades.
+type keptLoginOptions struct {
+	Options    string            `json:"options"`
+	ExpiresAt  int64             `json:"expires_at"`
+	Challenges []keptLoginOption `json:"challenges,omitempty"`
 }
 
 // showPasskeyOptions answers GET /login/passkey/options: a challenge for
 // any of the site's passkeys to sign, which the browser hands to
 // navigator.credentials.get(), as the PHP package's loginOptions(). It
 // always asks the key to verify the user, which is what makes a passkey
-// enough alone, and is kept in the session for LoginOptionsFor (never
-// less than the browser waits), in place of any there was.
+// enough alone, and is kept in a bounded per-session window for
+// LoginOptionsFor (never less than the browser waits).
 func (k *Keyring[U]) showPasskeyOptions(r *web.Request) *web.Response {
 	options, kept, err := k.passkeyOptions(nil, true)
 	if err != nil {
 		return web.Fail(err)
 	}
 
+	now := unixNow(r)
 	lifetime := max(seconds(k.config.WebAuthn.LoginOptionsFor), int64(math.Ceil(float64(options.Timeout)/1000)))
-	r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{Options: kept, ExpiresAt: unixNow(r) + lifetime})
+	expiresAt := now + lifetime
+
+	existing, _ := r.Session().Value[keptLoginOptions](passkeyLoginOptionsKey)
+	challenges := append(storedLoginOptions(existing, now), keptLoginOption{Options: kept, ExpiresAt: expiresAt})
+	if len(challenges) > maxLoginOptions {
+		challenges = challenges[len(challenges)-maxLoginOptions:]
+	}
+
+	r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{
+		Options:    kept,
+		ExpiresAt:  expiresAt,
+		Challenges: challenges,
+	})
 
 	return web.JSON(struct {
 		Options webauthn.RequestOptions `json:"options"`
 	}{options})
 }
 
-// pullLoginOptions takes the options of a sign in with a passkey alone out
-// of the session, if they're still good, and spends them on the server
-// too, as the PHP package's pullLoginOptions(): taking them uses them up
-// whatever comes of the answer. Empty for none, ones that ran out, or ones
+// pullLoginOptions takes the matching options of a sign in with a passkey
+// alone out of the session, if they're still good, and spends them on the
+// server too, as the PHP package's pullLoginOptions(): taking them uses them
+// up whatever comes of the answer. Empty for none, ones that ran out, or ones
 // spent already.
-func pullLoginOptions(r *web.Request) (string, error) {
-	issued, ok := r.Session().Pull[keptLoginOptions](passkeyLoginOptionsKey)
-	if !ok || issued.Options == "" || issued.ExpiresAt < unixNow(r) {
+func pullLoginOptions(r *web.Request, incomingChallenge string) (string, error) {
+	stored, ok := r.Session().Value[keptLoginOptions](passkeyLoginOptionsKey)
+	if !ok {
+		r.Session().Forget(passkeyLoginOptionsKey)
 		return "", nil
 	}
 
-	return spendChallenge(r, issued.Options, issued.ExpiresAt)
+	now := unixNow(r)
+	challenges := storedLoginOptions(stored, now)
+	if len(challenges) == 0 {
+		r.Session().Forget(passkeyLoginOptionsKey)
+		return "", nil
+	}
+
+	idx := len(challenges) - 1
+	if incomingChallenge != "" {
+		idx = slices.IndexFunc(challenges, func(entry keptLoginOption) bool {
+			return optionChallenge(entry.Options) == incomingChallenge
+		})
+		if idx < 0 {
+			return "", nil
+		}
+	}
+
+	entry := challenges[idx]
+	challenges = slices.Delete(challenges, idx, idx+1)
+
+	if len(challenges) == 0 {
+		r.Session().Forget(passkeyLoginOptionsKey)
+	} else {
+		latest := challenges[len(challenges)-1]
+		r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{
+			Options:    latest.Options,
+			ExpiresAt:  latest.ExpiresAt,
+			Challenges: challenges,
+		})
+	}
+
+	return spendChallenge(r, entry.Options, entry.ExpiresAt)
+}
+
+func storedLoginOptions(stored keptLoginOptions, now int64) []keptLoginOption {
+	source := stored.Challenges
+	if len(source) == 0 && stored.Options != "" {
+		source = []keptLoginOption{{Options: stored.Options, ExpiresAt: stored.ExpiresAt}}
+	}
+
+	entries := make([]keptLoginOption, 0, len(source))
+	for _, entry := range source {
+		if entry.Options != "" && entry.ExpiresAt >= now {
+			entries = append(entries, entry)
+		}
+	}
+
+	return entries
+}
+
+func optionChallenge(optionsJSON string) string {
+	var decoded struct {
+		Challenge string `json:"challenge"`
+	}
+	if json.Unmarshal([]byte(optionsJSON), &decoded) != nil {
+		return ""
+	}
+	return decoded.Challenge
+}
+
+func credentialChallenge(credential any) string {
+	if text, ok := credential.(string); ok {
+		var decoded any
+		if json.Unmarshal([]byte(text), &decoded) != nil {
+			return ""
+		}
+		credential = decoded
+	}
+	fields, ok := credential.(map[string]any)
+	if !ok {
+		return ""
+	}
+	response, ok := fields["response"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	raw, ok := response["clientDataJSON"].(string)
+	if !ok || raw == "" {
+		return ""
+	}
+	decoded, ok := webauthn.DecodeNoPadding(raw)
+	if !ok {
+		return ""
+	}
+	var clientData struct {
+		Challenge string `json:"challenge"`
+	}
+	if json.Unmarshal(decoded, &clientData) != nil {
+		return ""
+	}
+	return clientData.Challenge
 }
 
 // spendChallenge returns the options of a challenge nobody has answered
@@ -342,7 +460,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 		}
 		answer, _ := webauthn.ParseAssertion(input["credential"])
 
-		options, err := pullLoginOptions(r)
+		options, err := pullLoginOptions(r, credentialChallenge(input["credential"]))
 		if err != nil || answer == nil {
 			return false, err
 		}

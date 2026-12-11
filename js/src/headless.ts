@@ -247,8 +247,8 @@ export async function submitForm(
  * whole answer, `{ page, props }`, or a status for a page that sends you
  * on, such as `email-verified`. Throws a KeyringRequestError otherwise.
  */
-export function loadPage<P = Record<string, any>>(url: string): Promise<{ page?: string, props?: P } & Record<string, any>> {
-  return json('GET', url)
+export function loadPage<P = Record<string, any>>(url: string, options: { signal?: AbortSignal } = {}): Promise<{ page?: string, props?: P } & Record<string, any>> {
+  return json('GET', url, undefined, options)
 }
 
 /**
@@ -256,8 +256,8 @@ export function loadPage<P = Record<string, any>>(url: string): Promise<{ page?:
  * default. An answer without them, such as a status that sends you on,
  * throws a KeyringRequestError holding it, for destination() to read.
  */
-export async function loadChallenge(purpose: Purpose, option?: Pick<AuthenticatorSummary, 'factor' | 'id'>): Promise<ChallengeProps> {
-  const answer = await loadPage<ChallengeProps>(withQuery(routes.challenge(purpose, option?.factor), { authenticator: option?.id || undefined }))
+export async function loadChallenge(purpose: Purpose, option?: Pick<AuthenticatorSummary, 'factor' | 'id'>, options: { signal?: AbortSignal } = {}): Promise<ChallengeProps> {
+  const answer = await loadPage<ChallengeProps>(withQuery(routes.challenge(purpose, option?.factor), { authenticator: option?.id || undefined }), options)
 
   if (typeof answer?.props !== 'object' || answer.props === null) {
     throw new KeyringRequestError(200, typeof answer?.message === 'string' ? answer.message : 'The answer had no page to show.', {}, answer ?? {})
@@ -284,13 +284,14 @@ export async function signInWith(
   factor: string,
   credential: Record<string, any>,
   remember: boolean,
-  { onError, onFinish, navigate }: { onError: (message: string | null) => void, onFinish: () => void, navigate?: Navigate },
+  { onError, onFinish, navigate }: { onError: (message: string | null, retry?: boolean) => void, onFinish: () => void, navigate?: Navigate },
 ): Promise<void> {
   try {
     const answer = await request('POST', routes.loginWith(factor), { credential, remember })
 
     if (!answer.ok) {
-      onError(Object.values(answer.errors)[0] ?? answer.message)
+      const status = answer.error?.status
+      onError(Object.values(answer.errors)[0] ?? answer.message, status !== 419 && status !== 429)
     }
 
     if (answer.to && navigate) {
@@ -361,9 +362,13 @@ export function challengeFlow(
   const promptForKey = keyPrompt()
   const page = purpose === 'login' ? 'challenge' : 'confirm'
   let loads = 0
+  let loadingController: AbortController | null = null
+  let stopped = false
 
   function set(changes: Partial<ChallengeState>): void {
-    onChange({ ...Object.assign(state, changes) })
+    if (!stopped) {
+      onChange({ ...Object.assign(state, changes) })
+    }
   }
 
   /**
@@ -428,11 +433,13 @@ export function challengeFlow(
 
   async function load(option?: Pick<AuthenticatorSummary, 'factor' | 'id'>, again = true): Promise<void> {
     promptForKey.abort()
+    loadingController?.abort()
+    const controller = (loadingController = new AbortController())
     const load = ++loads
     set({ loading: true, error: null })
 
     try {
-      const props = await loadChallenge(purpose, option)
+      const props = await loadChallenge(purpose, option, { signal: controller.signal })
 
       if (load === loads) {
         set({ props, loading: false })
@@ -489,11 +496,16 @@ export function challengeFlow(
   return {
     /** Loads the props, unless given. Never rejects: what failed is `error`. */
     start(): Promise<void> {
+      stopped = false
+
       return state.props === null ? load() : Promise.resolve()
     },
     /** Drop whatever is still loading. */
     stop(): void {
+      stopped = true
       loads++
+      loadingController?.abort()
+      loadingController = null
       promptForKey.abort()
     },
     reload: () => load(state.props?.authenticator),

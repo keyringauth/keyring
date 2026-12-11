@@ -40,16 +40,17 @@ export function useChallenge(props: ChallengeProps, factors: Record<string, Comp
   async function verifyKey() {
     const startedFactor = props.factor
     const startedId = props.authenticator.id
+    const startedChallenge = props.challenge
     form.clearErrors()
 
     try {
       const credential = await promptForKey(props)
 
-      if (credential && !stopped && props.factor === startedFactor && props.authenticator.id === startedId) {
+      if (credential && !stopped && props.factor === startedFactor && props.authenticator.id === startedId && props.challenge === startedChallenge) {
         submit({ credential })
       }
     } catch (error) {
-      if (!stopped && props.factor === startedFactor && props.authenticator.id === startedId) {
+      if (!stopped && props.factor === startedFactor && props.authenticator.id === startedId && props.challenge === startedChallenge) {
         form.setError('credential', errorMessage(error))
       }
     }

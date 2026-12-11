@@ -324,7 +324,12 @@ where
             let handle = passkeys::user_handle(config, encrypter, user.auth_id().to_i64()?).await?;
             let display = address
                 .as_ref()
-                .and_then(|address| address.name().map(str::to_owned))
+                .and_then(|address| {
+                    address
+                        .name()
+                        .filter(|name| !name.trim().is_empty())
+                        .map(str::to_owned)
+                })
                 .unwrap_or_else(|| email.clone());
             // Every key the user has, unconfirmed ones too, so the browser
             // doesn't make a second one on the same authenticator.

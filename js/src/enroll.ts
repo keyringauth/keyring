@@ -20,8 +20,8 @@ export function isWebAuthn(enrollment: Record<string, any>): boolean {
  * `proveWithKey()`) when it replaces recovery codes or a factor the user
  * has one of while the account is frozen.
  */
-export function beginEnrollment(factor: string, data: Record<string, unknown> = {}) {
-  return json<Enrollment>('POST', routes.enroll(factor), data)
+export function beginEnrollment(factor: string, data: Record<string, unknown> = {}, options: { signal?: AbortSignal } = {}) {
+  return json<Enrollment>('POST', routes.enroll(factor), data, options)
 }
 
 /**
@@ -29,12 +29,12 @@ export function beginEnrollment(factor: string, data: Record<string, unknown> = 
  * When it's refused for the freeze (see `frozenChanges()`), the enrollment
  * is spent: begin again, with a `proof`.
  */
-export async function confirmEnrollment(factor: string, enrollment: Record<string, any>, data: Record<string, unknown> = {}) {
+export async function confirmEnrollment(factor: string, enrollment: Record<string, any>, data: Record<string, unknown> = {}, options: { signal?: AbortSignal } = {}) {
   const payload = isWebAuthn(enrollment)
-    ? { ...data, credential: await createCredential(enrollment.options) }
+    ? { ...data, credential: await createCredential(enrollment.options, options) }
     : data
 
-  return json<{ authenticator: Authenticator, recoveryCodes?: string[], continue?: string }>('POST', routes.confirmEnrollment(factor), payload)
+  return json<{ authenticator: Authenticator, recoveryCodes?: string[], continue?: string }>('POST', routes.confirmEnrollment(factor), payload, options)
 }
 
 /**
@@ -42,11 +42,11 @@ export async function confirmEnrollment(factor: string, enrollment: Record<strin
  * (passkeys, security keys, recovery codes). A `password` and a `proof` go
  * with the beginning only, which the server remembers them for.
  */
-export async function enroll(factor: string, data: Record<string, unknown> = {}) {
-  const { enrollment } = await beginEnrollment(factor, data)
+export async function enroll(factor: string, data: Record<string, unknown> = {}, options: { signal?: AbortSignal } = {}) {
+  const { enrollment } = await beginEnrollment(factor, data, options)
   const { proof: _proof, password: _password, ...rest } = data
 
-  return { enrollment, ...(await confirmEnrollment(factor, enrollment, rest)) }
+  return { enrollment, ...(await confirmEnrollment(factor, enrollment, rest, options)) }
 }
 
 /**
@@ -106,8 +106,8 @@ export function frozenChanges(error: unknown): FrozenChanges | null {
  *     const proof = await proveWithKey('passkey', { action: 'remove', target: id })
  *     await removeAuthenticator(id, undefined, { proof })
  */
-export async function proveWithKey(factor: string, change: ProvableChange): Promise<FreezeProof> {
-  const { options } = await json<{ options: Record<string, any> }>('POST', routes.proofOptions(factor), change)
+export async function proveWithKey(factor: string, change: ProvableChange, options: { signal?: AbortSignal } = {}): Promise<FreezeProof> {
+  const { options: challengeOptions } = await json<{ options: Record<string, any> }>('POST', routes.proofOptions(factor), change, options)
 
-  return { factor, credential: await getCredential(options) }
+  return { factor, credential: await getCredential(challengeOptions, options) }
 }

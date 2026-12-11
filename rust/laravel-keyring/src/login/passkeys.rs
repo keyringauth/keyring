@@ -122,6 +122,11 @@ fn timeout(config: &KeyringConfig) -> Duration {
     config.webauthn.timeout.max(Duration::from_millis(1))
 }
 
+/// How many pending usernameless challenges one browser session keeps at once,
+/// so multiple login tabs, React StrictMode double-mounts, or conditional
+/// autofill beside an explicit click do not overwrite each other.
+const MAX_LOGIN_OPTIONS: usize = 5;
+
 /// Options for a sign in with a passkey alone, kept in the session until
 /// they're answered or run out, as the PHP package's `loginOptions()`. The
 /// key always has to verify the user: that's what makes it enough alone.
@@ -140,40 +145,203 @@ pub(crate) fn login_options(
     #[expect(clippy::cast_possible_truncation, reason = "a whole number of seconds")]
     let expires_at = now.saturating_add(lifetime as i64);
 
+    let mut challenges = stored_login_options(session.get::<Value>(LOGIN_OPTIONS).as_ref(), now);
+    challenges.push((issued.kept.clone(), expires_at));
+    if challenges.len() > MAX_LOGIN_OPTIONS {
+        challenges.drain(..challenges.len() - MAX_LOGIN_OPTIONS);
+    }
+
+    let serialized: Vec<Value> = challenges
+        .into_iter()
+        .map(|(options, exp)| json!({ "options": options, "expires_at": exp }))
+        .collect();
+
     session.put(
         LOGIN_OPTIONS,
-        json!({ "options": issued.kept, "expires_at": expires_at }),
+        json!({
+            "options": issued.kept,
+            "expires_at": expires_at,
+            "challenges": serialized,
+        }),
     );
 
     Ok(issued.browser)
 }
 
-/// Take the options of a sign in with a passkey alone out of the session,
-/// if they're still good, and use them up on the server too, as the PHP
-/// package's `pullLoginOptions()`. Taking them spends them whatever comes
+/// Take the matching options of a sign in with a passkey alone out of the
+/// session, if they're still good, and use them up on the server too, as the
+/// PHP package's `pullLoginOptions()`. Taking them spends them whatever comes
 /// of the answer, and before anyone is looked up.
 pub(crate) async fn pull_login_options(
     session: &Session,
     now: i64,
+    incoming_challenge: Option<&str>,
 ) -> laravel::Result<Option<String>> {
-    let issued = session.get::<Value>(LOGIN_OPTIONS);
-    session.forget(LOGIN_OPTIONS);
-
-    let Some(issued) = issued else {
+    let stored = session.get::<Value>(LOGIN_OPTIONS);
+    let Some(stored) = stored else {
         return Ok(None);
     };
-    let (Some(options), Some(expires_at)) = (
-        issued.get("options").and_then(Value::as_str),
-        issued.get("expires_at").and_then(Value::as_i64),
-    ) else {
-        return Ok(None);
-    };
-
-    if expires_at < now {
+    if !stored.is_object() {
+        session.forget(LOGIN_OPTIONS);
         return Ok(None);
     }
 
-    once(options, expires_at, now).await
+    let mut challenges = stored_login_options(Some(&stored), now);
+    if challenges.is_empty() {
+        session.forget(LOGIN_OPTIONS);
+        return Ok(None);
+    }
+
+    let idx = if let Some(challenge) = incoming_challenge {
+        let Some(pos) = challenges
+            .iter()
+            .rposition(|(options, _)| options_challenge(options).as_deref() == Some(challenge))
+        else {
+            return Ok(None);
+        };
+        pos
+    } else {
+        challenges.len() - 1
+    };
+
+    let entry = challenges.remove(idx);
+
+    if let Some((latest_options, latest_expires)) = challenges.last().cloned() {
+        let serialized: Vec<Value> = challenges
+            .into_iter()
+            .map(|(options, exp)| json!({ "options": options, "expires_at": exp }))
+            .collect();
+        session.put(
+            LOGIN_OPTIONS,
+            json!({
+                "options": latest_options,
+                "expires_at": latest_expires,
+                "challenges": serialized,
+            }),
+        );
+    } else {
+        session.forget(LOGIN_OPTIONS);
+    }
+
+    once(&entry.0, entry.1, now).await
+}
+
+fn stored_login_options(stored: Option<&Value>, now: i64) -> Vec<(String, i64)> {
+    let Some(stored) = stored.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+
+    if let Some(challenges) = stored.get("challenges").and_then(Value::as_array) {
+        return challenges
+            .iter()
+            .filter_map(|entry| {
+                let options = entry.get("options").and_then(Value::as_str)?;
+                let expires_at = entry.get("expires_at").and_then(Value::as_i64)?;
+                (expires_at >= now).then(|| (options.to_owned(), expires_at))
+            })
+            .collect();
+    }
+
+    if let (Some(options), Some(expires_at)) = (
+        stored.get("options").and_then(Value::as_str),
+        stored.get("expires_at").and_then(Value::as_i64),
+    ) && expires_at >= now
+    {
+        return vec![(options.to_owned(), expires_at)];
+    }
+
+    Vec::new()
+}
+
+fn options_challenge(options_json: &str) -> Option<String> {
+    let decoded: Value = serde_json::from_str(options_json).ok()?;
+    decoded
+        .get("challenge")
+        .and_then(Value::as_str)
+        .filter(|challenge| !challenge.is_empty())
+        .map(str::to_owned)
+}
+
+/// The challenge named in an incoming assertion's `clientDataJSON`, without
+/// verifying the signature.
+pub(crate) fn credential_challenge(input: &Value) -> Option<String> {
+    let owned: Value;
+    let object = match input {
+        Value::String(json) => {
+            owned = serde_json::from_str(json).ok()?;
+            owned.as_object()?
+        }
+        Value::Object(map) => map,
+        _ => return None,
+    };
+    let raw = object
+        .get("response")?
+        .as_object()?
+        .get("clientDataJSON")?
+        .as_str()?;
+    let decoded = URL_SAFE_NO_PAD.decode(raw).ok()?;
+    let client_data: Value = serde_json::from_slice(&decoded).ok()?;
+    client_data
+        .get("challenge")
+        .and_then(Value::as_str)
+        .filter(|challenge| !challenge.is_empty())
+        .map(str::to_owned)
+}
+
+/// Normalize real-world browser/extension WebAuthn JSON before handing it to
+/// `webauthn-rs-proto`: default `clientExtensionResults: null` to `{}` and
+/// accept padded/standard base64 on binary fields where PHP and Go do (`rawId`,
+/// `authenticatorData`, `signature`, `userHandle`, `attestationObject`), while
+/// keeping `id` and `clientDataJSON` strictly unpadded base64url.
+pub(crate) fn normalize_credential_json(input: &Value) -> Option<Value> {
+    let mut value = match input {
+        Value::String(json) => serde_json::from_str(json).ok()?,
+        other => other.clone(),
+    };
+    let object = value.as_object_mut()?;
+
+    if matches!(object.get("clientExtensionResults"), Some(Value::Null)) {
+        object.insert("clientExtensionResults".to_owned(), json!({}));
+    }
+
+    normalize_b64_field(object, "rawId", true);
+
+    if let Some(response) = object.get_mut("response").and_then(Value::as_object_mut) {
+        for field in ["authenticatorData", "signature", "userHandle"] {
+            normalize_b64_field(response, field, false);
+        }
+        normalize_b64_field(response, "attestationObject", true);
+    }
+
+    Some(value)
+}
+
+fn normalize_b64_field(map: &mut Map<String, Value>, key: &str, allow_standard: bool) {
+    let Some(Value::String(text)) = map.get_mut(key) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+
+    let mut normalized = text.clone();
+    if allow_standard && normalized.contains(['+', '/']) {
+        normalized = normalized.replace('+', "-").replace('/', "_");
+    }
+
+    if normalized.ends_with('=') {
+        let stripped = normalized.trim_end_matches('=');
+        let pad_len = normalized.len() - stripped.len();
+        if normalized.len().is_multiple_of(4)
+            && pad_len <= 2
+            && !stripped.contains('=')
+            && URL_SAFE_NO_PAD.decode(stripped).is_ok()
+        {
+            normalized = stripped.to_owned();
+        }
+    }
+
+    *text = normalized;
 }
 
 /// The options of a challenge nobody has answered yet, and `None` for one
@@ -223,10 +391,8 @@ impl Answer {
     /// its `rawId`, which isn't empty, base64url without padding, and client data that's JSON,
     /// no larger than [`MOST_ANSWER_BYTES`]. `None` for anything else.
     pub(crate) fn parse(input: &Value) -> Option<Self> {
-        let credential: PublicKeyCredential = match input {
-            Value::String(json) => serde_json::from_str(json).ok()?,
-            value => serde_json::from_value(value.clone()).ok()?,
-        };
+        let normalized = normalize_credential_json(input)?;
+        let credential: PublicKeyCredential = serde_json::from_value(normalized).ok()?;
 
         if credential.type_ != "public-key"
             || credential.raw_id.is_empty()

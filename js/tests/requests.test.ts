@@ -883,6 +883,23 @@ describe('a bearer token', () => {
     await expect(json('GET', '/auth/github/redirect')).rejects.toMatchObject({ status: 200, message: 'Expected a JSON response' })
   })
 
+  test('rethrows AbortError when reading the response body is aborted', async () => {
+    const controller = new AbortController()
+    answer = () => ({
+      ok: true,
+      status: 200,
+      url: 'https://app.example.com/login/passkey/options',
+      redirected: false,
+      headers: new Headers(),
+      json: async () => {
+        controller.abort()
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      },
+    } as unknown as Response)
+
+    await expect(json('GET', '/login/passkey/options', undefined, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   test('bounds tracked token fingerprints per store and still keeps newer tokens', async () => {
     const { kept, store: bearerToken } = store()
     configureRequests({ baseUrl: 'https://api.example.net', bearerToken })

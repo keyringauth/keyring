@@ -274,6 +274,45 @@ jobs:
       # Starts the contract app on a free port, runs the suite, stops it.
       - run: contract/bin/run-php --randomize
 
+  # Real-browser WebAuthn & extension-hardening E2E tests (Chromium CDP virtual
+  # authenticator) exercising both the @keyringjs/keyring bundle against the
+  # live PHP contract app and the Vite-built React 19 + Inertia starter kit UI.
+  e2e:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl
+          coverage: none
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/starter-kit/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: composer install --no-interaction --prefer-dist
+      - run: bun install --frozen-lockfile
+        working-directory: js
+      - run: bun run build
+        working-directory: js
+      - run: bun install --frozen-lockfile
+        working-directory: go/starter-kit
+      - run: bun install --frozen-lockfile
+        working-directory: e2e
+      - run: bun audit
+        working-directory: e2e
+      - run: bunx playwright-core install --with-deps chromium
+        working-directory: e2e
+      - run: e2e/bin/run-e2e php
+      - run: e2e/bin/run-e2e-ui
+
   # The Rust implementation in rust/, in four jobs that run side by side:
   # tested here, formatted and lint-free in rust-lint, built as applications
   # and crates.io get it in rust-checks, and held to the files of the HTTP
