@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v0.7.1 - 2026-12-11
 
 ### Passkeys, Autofill, and Browser Hardening
 

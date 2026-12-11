@@ -14,7 +14,7 @@
 
 This page covers adding the `laravel-keyring` crate to a Laravel for Rust application. The [Quick Start](quick-start.md) has the short version, which starts from the starter kit.
 
-The crate is version 0.7.0 and early. It's on crates.io, and its API will change before 1.0.
+The crate is version 0.7.1 and early. It's on crates.io, and its API will change before 1.0.
 
 ## Requirements
 
