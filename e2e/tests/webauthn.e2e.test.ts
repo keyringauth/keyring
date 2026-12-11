@@ -1406,6 +1406,123 @@ describe('real-browser WebAuthn & extension E2E', () => {
     }
   })
 
+  test('Chromium CDP: deleted-on-server stale passkey still in authenticator is rejected cleanly and password login still works', async () => {
+    const user = await createUser()
+    const context = await chromiumBrowser.newContext()
+    await attachHarnessRoutes(context)
+    const page = await openHarness(context)
+    await attachVirtualAuthenticator(page, { automaticPresenceSimulation: true })
+
+    try {
+      const outcome = await page.evaluate(async ({ email, password }) => {
+        const k = (window as any).__keyring
+        await k.json('POST', '/login', { email, password })
+        const enrolled = await k.enroll('passkey', { name: 'Deleted Key', password })
+        // Remove the passkey on the server while it remains stored in the browser/password manager.
+        await k.removeAuthenticator(enrolled.authenticator.id, password)
+        await k.json('POST', '/logout')
+
+        // Attempting usernameless passkey login with the stale credential must fail cleanly with 422.
+        let staleStatus = 200
+        try {
+          const credential = await k.passkeyCredential('passkey')
+          await k.json('POST', '/login/passkey', { credential })
+        } catch (err: any) {
+          staleStatus = err?.status ?? -1
+        }
+        const afterStale = await fetch('/user/sessions', { headers: { Accept: 'application/json' } })
+
+        // User can still sign in cleanly with their password on the same page.
+        const pwd = await k.json('POST', '/login', { email, password })
+        const afterPwd = await fetch('/user/sessions', { headers: { Accept: 'application/json' } })
+
+        return {
+          staleStatus,
+          authedAfterStale: afterStale.status === 200,
+          pwdStatus: pwd.status,
+          authedAfterPwd: afterPwd.status === 200,
+        }
+      }, user)
+
+      expect(outcome).toEqual({
+        staleStatus: 422,
+        authedAfterStale: false,
+        pwdStatus: 'authenticated',
+        authedAfterPwd: true,
+      })
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('Chromium CDP: cookie-less bearer-token SPA mode enrolls passkey, rotates tokens safely on overlap, and signs in with passkey', async () => {
+    const user = await createUser()
+    const context = await chromiumBrowser.newContext()
+    await attachHarnessRoutes(context)
+    const page = await context.newPage()
+    // Do NOT prime cookies via /login — stay 100% cookie-less in bearer SPA mode!
+    await page.goto(`${baseUrl}/__e2e__/app.html`, { waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(() => Boolean((window as any).__keyring))
+    await attachVirtualAuthenticator(page, { automaticPresenceSimulation: true })
+
+    try {
+      const outcome = await page.evaluate(async ({ email, password }) => {
+        const k = (window as any).__keyring
+        let token: string | null = null
+        k.configureRequests({
+          bearerToken: {
+            get: () => token,
+            set: (next: string) => {
+              token = next
+            },
+          },
+        })
+
+        // Overlapping tokenless GET /login/passkey/options and mutating POST /login:
+        // the authenticated token from POST /login must win over the guest token!
+        const [optsRes, loginRes] = await Promise.all([
+          k.json('GET', '/login/passkey/options'),
+          k.json('POST', '/login', { email, password }),
+        ])
+        const tokenAfterLogin = token
+
+        // Enroll a real CTAP2 passkey over bearer token (no cookies).
+        const enrolled = await k.enroll('passkey', { name: 'Bearer SPA Key', password })
+        await k.json('POST', '/logout')
+
+        // Sign in with ONLY the passkey over bearer token!
+        const credential = await k.passkeyCredential('passkey')
+        const pkLogin = await k.json('POST', '/login/passkey', { credential })
+        const sessions = await k.listSessions()
+
+        return {
+          hasOptionsChallenge: typeof optsRes.options?.challenge === 'string',
+          loginStatus: loginRes.status,
+          hadToken: Boolean(tokenAfterLogin),
+          enrolledName: enrolled.authenticator.name,
+          pkLoginStatus: pkLogin.status,
+          sessionCount: sessions.length,
+        }
+      }, user)
+
+      // No session or XSRF cookies (including HttpOnly) were set in bearer-token SPA mode.
+      const cookies = await context.cookies()
+      const authCookies = cookies.filter(c => /session|xsrf|remember/i.test(c.name))
+      expect(authCookies).toEqual([])
+
+      expect(outcome).toEqual({
+        hasOptionsChallenge: true,
+        loginStatus: 'authenticated',
+        hadToken: true,
+        enrolledName: 'Bearer SPA Key',
+        pkLoginStatus: 'authenticated',
+        sessionCount: 1,
+      })
+    } finally {
+      await context.close()
+    }
+  })
+
   test('WebKit (Safari engine): real @keyringjs/keyring bundle handles support checks, password sign-in cookies/XSRF, and synthetic credential serialization', async () => {
     if (!webkitBrowser) {
       return

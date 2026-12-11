@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { chromium, type Browser, type CDPSession, type Page } from 'playwright-core'
+import { totp } from '../../contract/src/totp'
 
 const uiUrl = process.env.KEYRING_UI_URL
 const logPath = process.env.KEYRING_UI_LOG
@@ -11,13 +12,19 @@ if (!uiUrl || !logPath) {
 
 let browser: Browser
 
-async function attachVirtualAuthenticator(page: Page, automaticPresenceSimulation = true): Promise<{ cdp: CDPSession, authenticatorId: string }> {
-  const cdp = await page.context().newCDPSession(page)
-  await cdp.send('WebAuthn.enable')
+async function attachVirtualAuthenticator(
+  page: Page,
+  automaticPresenceSimulation = true,
+  extra: { cdp?: CDPSession, transport?: 'internal' | 'usb' } = {},
+): Promise<{ cdp: CDPSession, authenticatorId: string }> {
+  const cdp = extra.cdp ?? await page.context().newCDPSession(page)
+  if (!extra.cdp) {
+    await cdp.send('WebAuthn.enable')
+  }
   const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
     options: {
       protocol: 'ctap2',
-      transport: 'internal',
+      transport: extra.transport ?? 'internal',
       hasResidentKey: true,
       hasUserVerification: true,
       isUserVerified: true,
@@ -100,19 +107,21 @@ afterAll(async () => {
   await browser?.close()
 })
 
+// Kept strictly at 5 account registrations so the suite exercises the starter kit's
+// real production 6/min per-IP registration rate limit without disabling throttling.
 describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
-  test('full real UI flow: register, verify email, forced passkey enrollment, recovery codes, passkey-only login, and password + 2FA passkey challenge', async () => {
-    const email = `e2e-${crypto.randomUUID()}@example.test`
+  test('full real UI flow: onboarding, passkey enrollment, conditional autofill, explicit click, and password + 2FA with zero stray passkey POSTs', async () => {
+    const email = `e2e-full-${crypto.randomUUID()}@example.test`
     const password = 'correct-horse-battery-staple'
 
     const context = await browser.newContext()
     const page = await context.newPage()
-    const consoleErrors: string[] = []
-    page.on('pageerror', err => consoleErrors.push(err.message))
+    const pageErrors: string[] = []
+    page.on('pageerror', err => pageErrors.push(err.message))
     const { cdp, authenticatorId } = await attachVirtualAuthenticator(page, true)
 
     try {
-      // 1. Register, sign in, and verify email through the real Inertia pages -> lands on /settings/security.
+      // 1. Register, verify email, land on forced /settings/security enrollment page.
       await registerAndVerifyUser(page, email, password)
       await page.getByText('Add a second factor to carry on').waitFor({ state: 'visible' })
 
@@ -129,8 +138,7 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await page.waitForURL('**/dashboard')
       await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
 
-      // 3. Real Chromium Conditional UI (mediation: 'conditional') autofill on /login!
-      //    With automaticPresenceSimulation=true, visiting /login auto-completes conditional autofill -> /dashboard!
+      // 3. Real Chromium Conditional UI (mediation: 'conditional') autofill on /login -> /dashboard!
       await signOut(page)
       await page.goto(`${uiUrl}/login`, { waitUntil: 'domcontentloaded' })
       await page.waitForURL('**/dashboard', { timeout: 15000 })
@@ -145,9 +153,19 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await page.waitForURL('**/dashboard', { timeout: 15000 })
       await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
 
-      // 5. Password sign-in -> /login/challenge -> SecurityKey React component 2FA passkey -> /dashboard!
+      // 5. Password sign-in while conditional autofill is armed -> zero stray /login/passkey POSTs ->
+      //    /login/challenge -> SecurityKey React component 2FA passkey -> /dashboard!
       await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false })
       await signOut(page)
+
+      let strayPasskeyPosts = 0
+      const trackPasskey = (req: any) => {
+        if (req.method() === 'POST' && new URL(req.url()).pathname === '/login/passkey') {
+          strayPasskeyPosts++
+        }
+      }
+      page.on('request', trackPasskey)
+
       await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
       await page.locator('#email').fill(email)
       await page.locator('#password').fill(password)
@@ -156,14 +174,16 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true })
       await page.waitForURL('**/dashboard', { timeout: 15000 })
       await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
+      page.off('request', trackPasskey)
 
-      expect(consoleErrors).toEqual([])
+      expect(strayPasskeyPosts).toBe(0)
+      expect(pageErrors).toEqual([])
     } finally {
       await context.close()
     }
   })
 
-  test('real /login React page with 1Password-style ignored AbortSignal on conditional UI signs in immediately with zero ghost prompts', async () => {
+  test('AddSignInMethod Escape abort mid-ceremony and real /login 1Password ignored-AbortSignal conditional UI with zero ghost prompts', async () => {
     const email = `e2e-1p-${crypto.randomUUID()}@example.test`
     const password = 'correct-horse-battery-staple'
 
@@ -174,8 +194,41 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
     await attachVirtualAuthenticator(page, true)
 
     try {
-      // Onboard user & enroll a real passkey first.
       await registerAndVerifyUser(page, email, password)
+
+      // 1. Closing AddSignInMethod dialog with Escape mid-createCredential aborts cleanly and allows reopening.
+      await page.evaluate(() => {
+        const realCreate = navigator.credentials.create.bind(navigator.credentials)
+        let calls = 0
+        ;(window as any).__createStarted = 0
+        ;(window as any).__createAborted = 0
+
+        navigator.credentials.create = ((opts: any) => {
+          calls++
+          if (calls === 1) {
+            ;(window as any).__createStarted++
+
+            return new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener('abort', () => {
+                ;(window as any).__createAborted++
+                reject(new DOMException('Aborted on dialog close', 'AbortError'))
+              }, { once: true })
+            })
+          }
+
+          return realCreate(opts)
+        }) as any
+      })
+
+      await page.getByRole('button', { name: 'Add passkey' }).click()
+      await page.locator('#method-name').fill('Aborted Key')
+      await page.locator('#method-password').fill(password)
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await page.waitForFunction(() => (window as any).__createStarted === 1)
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => (window as any).__createAborted === 1)
+
+      // Reopen dialog and complete real CDP passkey enrollment.
       await page.getByRole('button', { name: 'Add passkey' }).click()
       await page.locator('#method-name').fill('1Password Mac')
       await page.locator('#method-password').fill(password)
@@ -183,7 +236,7 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await page.getByText('Your recovery codes').waitFor({ state: 'visible' })
       await signOut(page)
 
-      // Inject 1Password's conditional-UI wrapper before visiting /login.
+      // 2. Inject 1Password's conditional-UI wrapper before visiting /login.
       await page.addInitScript(() => {
         const realGet = navigator.credentials.get.bind(navigator.credentials)
         const recorded: Array<{ mediation: unknown, hasTimeout: boolean }> = []
@@ -200,7 +253,6 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
           })
 
           if (options?.mediation === 'conditional') {
-            // Deliberately ignore options.signal as 1Password does.
             await hold
             throw new DOMException('Extension timeout', 'NotAllowedError')
           }
@@ -210,7 +262,6 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       })
 
       await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
-      // Wait for React usePasskeyLogin({ autofill: true }) to arm conditional UI.
       await page.waitForFunction(() => (window as any).__1p?.recorded?.length >= 1)
 
       const startedAt = Date.now()
@@ -243,60 +294,92 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
     }
   })
 
-  test('closing AddSignInMethod dialog mid-WebAuthn ceremony aborts cleanly and allows reopening', async () => {
-    const email = `e2e-dialog-${crypto.randomUUID()}@example.test`
+  test('passkey management, stale deleted key in authenticator, and two-tab /login CSRF/session rotation race', async () => {
+    const email = `e2e-mgmt-${crypto.randomUUID()}@example.test`
     const password = 'correct-horse-battery-staple'
 
     const context = await browser.newContext()
     const page = await context.newPage()
     const pageErrors: string[] = []
     page.on('pageerror', err => pageErrors.push(err.message))
-    await attachVirtualAuthenticator(page, true)
+    const { cdp, authenticatorId: key1 } = await attachVirtualAuthenticator(page, true, { transport: 'internal' })
 
     try {
       await registerAndVerifyUser(page, email, password)
 
-      // Intercept the first navigator.credentials.create() to stay open until aborted,
-      // then delegate the second call to the real Chromium CDP virtual authenticator.
-      await page.evaluate(() => {
-        const realCreate = navigator.credentials.create.bind(navigator.credentials)
-        let calls = 0
-        ;(window as any).__createStarted = 0
-        ;(window as any).__createAborted = 0
-
-        navigator.credentials.create = ((opts: any) => {
-          calls++
-          if (calls === 1) {
-            ;(window as any).__createStarted++
-
-            return new Promise((_resolve, reject) => {
-              opts?.signal?.addEventListener('abort', () => {
-                ;(window as any).__createAborted++
-                reject(new DOMException('Aborted on dialog close', 'AbortError'))
-              }, { once: true })
-            })
-          }
-
-          return realCreate(opts)
-        }) as any
-      })
-
-      // 1. Open dialog, start passkey enrollment, wait until createCredential is active, then press Escape.
+      // 1. Enroll Passkey 1 (internal).
       await page.getByRole('button', { name: 'Add passkey' }).click()
-      await page.locator('#method-name').fill('Aborted Key')
-      await page.locator('#method-password').fill(password)
-      await page.getByRole('button', { name: 'Continue' }).click()
-
-      await page.waitForFunction(() => (window as any).__createStarted === 1)
-      await page.keyboard.press('Escape')
-      await page.waitForFunction(() => (window as any).__createAborted === 1)
-
-      // 2. Reopen dialog and enroll for real -> succeeds cleanly!
-      await page.getByRole('button', { name: 'Add passkey' }).click()
-      await page.locator('#method-name').fill('Completed Key')
+      await page.locator('#method-name').fill('Old MacBook')
       await page.locator('#method-password').fill(password)
       await page.getByRole('button', { name: 'Continue' }).click()
       await page.getByText('Your recovery codes').waitFor({ state: 'visible' })
+      await page.getByRole('button', { name: "I've saved them" }).click()
+
+      // 2. Pause Key 1 and attach a 2nd USB virtual authenticator to enroll Passkey 2.
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: false })
+      const { authenticatorId: key2 } = await attachVirtualAuthenticator(page, true, { cdp, transport: 'usb' })
+
+      await page.getByRole('button', { name: 'Add passkey' }).click()
+      await page.locator('#method-name').fill('Spare Key')
+      const passInput = page.locator('#method-password')
+      if (await passInput.isVisible()) {
+        await passInput.fill(password)
+      }
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await page.getByText('Spare Key', { exact: true }).waitFor({ state: 'visible' })
+
+      // 3. Rename Passkey 2 and make it the default.
+      await page.getByRole('button', { name: 'Rename Spare Key' }).click()
+      const renameInput = page.locator('[role="dialog"] input[id^="name-"]')
+      await renameInput.fill('Primary YubiKey')
+      await page.getByRole('button', { name: 'Save' }).click()
+      await page.getByText('Primary YubiKey', { exact: true }).waitFor({ state: 'visible' })
+
+      await page.getByRole('button', { name: 'Make default' }).click()
+      await page.getByText('Default', { exact: true }).waitFor({ state: 'visible' })
+
+      // 4. Remove Passkey 1 ("Old MacBook") on the server while keeping it in Key 1's authenticator!
+      await page.getByRole('button', { name: 'Remove Old MacBook' }).click()
+      await page.locator('[role="dialog"] button', { hasText: 'Remove' }).click()
+      await page.getByText('Old MacBook', { exact: true }).waitFor({ state: 'detached' })
+
+      // 5. Sign out -> attempt passkey sign-in ONCE with stale deleted Key 1 -> must fail cleanly on /login!
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key2, enabled: false })
+      await signOut(page)
+      await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
+
+      // Simulate a single user tap on deleted Key 1 (disable presence once POST /login/passkey is sent
+      // so the virtual authenticator doesn't auto-tap again when autofill re-arms after refusal).
+      const stalePost = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/login/passkey')
+      await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: true })
+      await stalePost
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: false })
+
+      await page.getByText('These credentials do not match our records.').waitFor({ state: 'visible', timeout: 15000 })
+      expect(page.url()).toContain('/login')
+
+      // 6. Two-tab /login race: open Tab B on /login while Tab A signs in with active Key 2 ->
+      //    rotates session/CSRF -> Tab B clicks "Sign in with a passkey" and handles cleanly without hanging!
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: false })
+      const tabB = await context.newPage()
+      tabB.on('pageerror', err => pageErrors.push(err.message))
+      await tabB.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
+
+      await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key2, enabled: true })
+      await page.waitForURL('**/dashboard', { timeout: 15000 })
+      await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
+
+      await tabB.getByRole('button', { name: 'Sign in with a passkey' }).click()
+      await tabB.waitForFunction(() => {
+        if (window.location.pathname.includes('/dashboard')) {
+          return true
+        }
+        const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('Sign in with a passkey'))
+
+        return Boolean(btn && !btn.hasAttribute('disabled'))
+      }, { timeout: 15000 })
 
       expect(pageErrors).toEqual([])
     } finally {
@@ -304,8 +387,8 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
     }
   })
 
-  test('submitting password on /login while conditional autofill is armed cross-disables passkey button and fires zero stray passkey POSTs', async () => {
-    const email = `e2e-pwd-${crypto.randomUUID()}@example.test`
+  test('Remember me restores passkey session after session cookie loss, and trusted device skips 2FA on password login', async () => {
+    const email = `e2e-rem-${crypto.randomUUID()}@example.test`
     const password = 'correct-horse-battery-staple'
 
     const context = await browser.newContext()
@@ -317,35 +400,186 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
     try {
       await registerAndVerifyUser(page, email, password)
       await page.getByRole('button', { name: 'Add passkey' }).click()
-      await page.locator('#method-name').fill('Autofill Race Key')
+      await page.locator('#method-name').fill('Remember Key')
       await page.locator('#method-password').fill(password)
       await page.getByRole('button', { name: 'Continue' }).click()
       await page.getByText('Your recovery codes').waitFor({ state: 'visible' })
-      await signOut(page)
 
-      // Keep conditional autofill armed but waiting on user presence while typing password.
+      // 1. Sign out, visit /login, check "Remember me", and sign in with passkey.
       await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false })
+      await signOut(page)
+      await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
+      await page.getByLabel('Remember me').click()
+      await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true })
+      await page.waitForURL('**/dashboard', { timeout: 15000 })
 
-      let strayPasskeyPosts = 0
-      page.on('request', (req) => {
-        if (req.method() === 'POST' && new URL(req.url()).pathname === '/login/passkey') {
-          strayPasskeyPosts++
-        }
-      })
+      // 2. Delete ONLY the session cookie (keeping remember_* cookie, simulating browser restart).
+      const cookiesBefore = await context.cookies()
+      const rememberCookie = cookiesBefore.find(c => c.name.startsWith('remember_'))
+      expect(rememberCookie).toBeDefined()
+      await context.clearCookies({ name: /session/i })
 
+      // Reload /dashboard -> remember cookie seamlessly restores the session!
+      await page.goto(`${uiUrl}/dashboard`, { waitUntil: 'networkidle' })
+      expect(page.url()).toContain('/dashboard')
+      await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
+
+      // 3. Sign out -> password login -> /login/challenge -> check "Don't ask again on this device" -> tap passkey.
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false })
+      await signOut(page)
       await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
       await page.locator('#email').fill(email)
       await page.locator('#password').fill(password)
       await page.getByRole('button', { name: 'Sign in', exact: true }).click()
       await page.waitForURL('**/login/challenge', { timeout: 15000 })
-      // Now tap the passkey on /login/challenge -> lands on /dashboard with ZERO stray /login/passkey POSTs!
+      await page.getByLabel("Don't ask again on this device").click()
       await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true })
+      if (page.url().includes('/login/challenge')) {
+        await page.getByRole('button', { name: 'Use my passkey' }).click().catch(() => {})
+      }
       await page.waitForURL('**/dashboard', { timeout: 15000 })
 
-      expect(strayPasskeyPosts).toBe(0)
+      // 4. Sign out -> password login again -> trusted device skips /login/challenge straight to /dashboard!
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false })
+      await signOut(page)
+      await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
+      await page.locator('#email').fill(email)
+      await page.locator('#password').fill(password)
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await page.waitForURL('**/dashboard', { timeout: 15000 })
+      await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
+
       expect(pageErrors).toEqual([])
     } finally {
       await context.close()
+    }
+  })
+
+  test('TOTP enrollment, "try another way" switch, recovery code login, locked recovery dialog, and cross-browser session revocation', async () => {
+    const email = `e2e-totp-${crypto.randomUUID()}@example.test`
+    const password = 'correct-horse-battery-staple'
+
+    const contextA = await browser.newContext()
+    const contextB = await browser.newContext()
+    const pageA = await contextA.newPage()
+    const pageB = await contextB.newPage()
+    const pageErrors: string[] = []
+    pageA.on('pageerror', err => pageErrors.push(err.message))
+    pageB.on('pageerror', err => pageErrors.push(err.message))
+
+    const { cdp: cdpA, authenticatorId: authA } = await attachVirtualAuthenticator(pageA, true)
+
+    try {
+      await registerAndVerifyUser(pageA, email, password)
+
+      // 1. Enroll Passkey first and read the generated recovery codes from the real DOM.
+      await pageA.getByRole('button', { name: 'Add passkey' }).click()
+      await pageA.locator('#method-name').fill('Primary Passkey')
+      await pageA.locator('#method-password').fill(password)
+      await pageA.getByRole('button', { name: 'Continue' }).click()
+      await pageA.getByText('Your recovery codes').waitFor({ state: 'visible' })
+      const codeItems = pageA.locator('[aria-label="Recovery codes"] [role="listitem"]')
+      await codeItems.first().waitFor({ state: 'visible' })
+      const recoveryCodes = await codeItems.allTextContents()
+      expect(recoveryCodes.length).toBeGreaterThanOrEqual(8)
+      await pageA.getByRole('button', { name: "I've saved them" }).click()
+
+      // 2. Enroll Authenticator app (TOTP) through the real QR/setup-key dialog + CodeInput.
+      await pageA.getByRole('button', { name: 'Add authenticator app' }).click()
+      await pageA.locator('#method-name').fill('1Password TOTP')
+      const totpPassInput = pageA.locator('#method-password')
+      if (await totpPassInput.isVisible()) {
+        await totpPassInput.fill(password)
+      }
+      await pageA.getByRole('button', { name: 'Continue' }).click()
+      const secret = await pageA.getByRole('textbox', { name: 'Setup key' }).inputValue()
+      expect(secret.length).toBeGreaterThan(8)
+      await pageA.getByRole('button', { name: 'Continue' }).click()
+
+      // Enroll using the previous 30s window step (accepted within ±1 skew) so Context B can
+      // legitimately authenticate with the current 30s step without hitting TOTP replay protection!
+      const code = await totp(secret, Date.now() / 1000 - 30)
+      const otpInput = pageA.getByLabel('Authenticator app code')
+      await otpInput.click()
+      await pageA.keyboard.type(code)
+      await pageA.getByRole('button', { name: 'Confirm' }).click()
+      await pageA.getByText('1Password TOTP', { exact: true }).waitFor({ state: 'visible' })
+
+      // 3. Sign out -> password login -> /login/challenge -> "try another way" -> switch to TOTP, then Recovery codes!
+      await cdpA.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: authA, enabled: false })
+      await signOut(pageA)
+      await pageA.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
+      await pageA.locator('#email').fill(email)
+      await pageA.locator('#password').fill(password)
+      await pageA.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await pageA.waitForURL('**/login/challenge', { timeout: 15000 })
+
+      await pageA.getByRole('button', { name: 'try another way' }).click()
+      await pageA.getByRole('button', { name: /1Password TOTP/ }).click()
+      await pageA.getByLabel('Authenticator app code').waitFor({ state: 'visible' })
+
+      await pageA.getByRole('button', { name: 'try another way' }).click()
+      await pageA.getByRole('button', { name: /Recovery codes/ }).click()
+      await pageA.getByLabel('Recovery code').fill(recoveryCodes[0]!)
+      await pageA.getByRole('button', { name: 'Continue' }).click()
+      await pageA.waitForURL('**/dashboard', { timeout: 15000 })
+
+      // 4. Visit /settings/security -> warning shown -> regenerate recovery codes in locked dialog!
+      await pageA.goto(`${uiUrl}/settings/security`, { waitUntil: 'networkidle' })
+      await pageA.getByText("You've used a recovery code. Make a new set below.").waitFor({ state: 'visible' })
+
+      await pageA.getByRole('button', { name: 'New codes' }).click()
+      await pageA.getByRole('button', { name: 'Make new codes' }).click()
+      await pageA.getByText('Save your recovery codes').waitFor({ state: 'visible' })
+
+      // Locked dialog must NOT close on Escape so users don't lose newly generated codes!
+      await pageA.keyboard.press('Escape')
+      expect(await pageA.getByText('Save your recovery codes').isVisible()).toBe(true)
+
+      await pageA.getByRole('button', { name: "I've saved them" }).click()
+      await pageA.getByText('Save your recovery codes').waitFor({ state: 'detached' })
+      await pageA.getByText("You've used a recovery code. Make a new set below.").waitFor({ state: 'detached' })
+
+      // 5. Cross-browser session revocation: Context B signs in via password + TOTP on /login/challenge ->
+      //    Context A completes /confirm passkey step-up, revokes Context B in /settings/sessions -> Context B bounced to /login!
+      await pageB.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
+      await pageB.locator('#email').fill(email)
+      await pageB.locator('#password').fill(password)
+      await pageB.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await pageB.waitForURL('**/login/challenge', { timeout: 15000 })
+      await pageB.getByRole('button', { name: 'try another way' }).click()
+      await pageB.getByRole('button', { name: /1Password TOTP/ }).click()
+      const loginTotp = pageB.getByLabel('Authenticator app code')
+      await loginTotp.waitFor({ state: 'visible' })
+      await loginTotp.click()
+      await pageB.keyboard.type(await totp(secret, Date.now() / 1000))
+      await pageB.getByRole('button', { name: 'Continue' }).click()
+      await pageB.waitForURL('**/dashboard', { timeout: 15000 })
+      await pageB.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
+
+      // Context A replaced the recovery code it signed in with, so visiting /settings/sessions
+      // triggers a real /confirm passkey step-up -> complete it with Passkey A -> lands on /settings/sessions!
+      await pageA.goto(`${uiUrl}/settings/sessions`, { waitUntil: 'networkidle' })
+      expect(pageA.url()).toContain('/confirm')
+      await cdpA.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: authA, enabled: true })
+      if (pageA.url().includes('/confirm')) {
+        await pageA.getByRole('button', { name: 'Use my passkey' }).click().catch(() => {})
+      }
+      await pageA.waitForURL('**/settings/sessions', { timeout: 15000 })
+
+      const endOtherBtn = pageA.getByRole('button', { name: 'End', exact: true })
+      await endOtherBtn.waitFor({ state: 'visible' })
+      await endOtherBtn.click()
+      await endOtherBtn.waitFor({ state: 'detached' })
+
+      await pageB.goto(`${uiUrl}/dashboard`, { waitUntil: 'networkidle' })
+      expect(pageB.url()).toContain('/login')
+
+      expect(pageErrors).toEqual([])
+    } finally {
+      await contextA.close()
+      await contextB.close()
     }
   })
 })
