@@ -136,9 +136,12 @@ export KEYRING_UI_EMAIL_URL=$url KEYRING_UI_EMAIL_LOG=$log
 serve passwordless REQUIRE_SECOND_FACTOR=false PASSWORD_SIGN_IN=false EMAIL_SIGN_IN=true LAST_LOGIN_METHOD=false
 export KEYRING_UI_PASSWORDLESS_URL=$url KEYRING_UI_PASSWORDLESS_LOG=$log
 
+serve freeze REQUIRE_SECOND_FACTOR=true PASSWORD_SIGN_IN=true EMAIL_SIGN_IN=false LAST_LOGIN_METHOD=false
+export KEYRING_UI_FREEZE_URL=$url KEYRING_UI_FREEZE_LOG=$log KEYRING_UI_FREEZE_DB=$tmp/freeze.sqlite
+
 cd "$root/e2e"
 if ! bun test --timeout=45000 tests/starter-kit.e2e.test.ts "$@"; then
-    for name in default email passwordless; do
+    for name in default email passwordless freeze; do
         echo
         echo "The $target starter kit's log ($name):"
         tail -n 120 "$tmp/$name.log"
