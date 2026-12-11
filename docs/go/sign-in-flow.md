@@ -759,7 +759,7 @@ The paths and names are the same in every port. The routes go in the web group, 
 
 The registration routes exist only when `Features.Registration` is on. `POST /register` is limited to `Limits.GuestForms` (six a minute per address).
 
-The routes that spend session state take the session lock (`keyring.BlockSession`), so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 10 seconds for it. A request that waits the full 10 seconds gets a `500`, not a `423`.
+The routes that spend session state take the session lock (`keyring.BlockSession`), so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 11 seconds for it, a second past the hold, as the database cache store rounds a lock's expiry up to `DB_TIME_PRECISION`. A request that waits the full 11 seconds gets a `500`, not a `423`.
 
 > [!NOTE]
 > Your default cache store must support locks.

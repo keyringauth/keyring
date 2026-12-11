@@ -260,6 +260,6 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 - **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Rust can't destroy another browser's session.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
 - **Ed25519 passkeys** can't be verified, so a user with only one can't sign in here.
-- **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
+- **Lock timeouts.** A request that waits the full 11 seconds for the session lock gets a `500`, not a `423`.
 
 See [Differences From PHP](differences.md) for everything else.
