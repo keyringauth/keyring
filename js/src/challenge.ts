@@ -151,9 +151,13 @@ export function passkeyLoginWith(
   let current: AbortController | null = null
   let canAutofill = false
   let stopped = false
-  // The newest request was autofill, and the browser or an extension turned
-  // it down without anything aborting it, so focus coming back offers it again.
+  // The newest request was autofill, and it failed without anything aborting
+  // it: the browser or an extension turned it down, or fetching the options
+  // failed. Focus coming back offers it again (and so fetches new options).
   let rearm = false
+  // Focus came back while the newest request was still waiting, so if it now
+  // fails on its own, there's no focus event left to offer it again.
+  let regained = false
 
   function set(changes: Partial<PasskeyLoginState>): void {
     if (!stopped) {
@@ -169,14 +173,23 @@ export function passkeyLoginWith(
 
   function onPageHide(): void {
     rearm = false
+    regained = false
     current?.abort()
     current = null
   }
 
-  // Only from a focus or visibility event, never from the rejection itself:
-  // a browser that keeps turning autofill down would otherwise loop.
+  // Autofill is offered again at most once per focus or visibility event, so a
+  // browser that keeps turning it down can't make it loop. Not while any
+  // ceremony on the page is open, as asking would abort it: the next focus
+  // tries again.
   function onFocus(): void {
-    if (rearm && typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return
+    }
+
+    if (!rearm) {
+      regained = true
+    } else if (activeAbort === null) {
       offerAutofill()
     }
   }
@@ -190,6 +203,7 @@ export function passkeyLoginWith(
 
   async function run(conditional: boolean): Promise<void> {
     rearm = false
+    regained = false
     current?.abort()
     const controller = (current = new AbortController())
     const isCurrent = () => !stopped && current === controller
@@ -247,7 +261,14 @@ export function passkeyLoginWith(
           offerAutofill()
         }
       } else if (!controller.signal.aborted) {
-        rearm = true
+        // Focus already came back while this request waited: offer it once
+        // now (run() clears regained, so failing again waits for an event).
+        // The lock is free: a ceremony taking it would have aborted this one.
+        if (regained) {
+          offerAutofill()
+        } else {
+          rearm = true
+        }
       }
     }
   }
@@ -274,6 +295,7 @@ export function passkeyLoginWith(
     stop(): void {
       stopped = true
       rearm = false
+      regained = false
       current?.abort()
       current = null
 

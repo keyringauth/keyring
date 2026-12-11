@@ -456,23 +456,154 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     const states: Array<{ processing: boolean, error: string | null }> = []
     const login = await rejectedAutofill(states)
 
-    fire('focus')
+    // Returning to a window fires focus and visibilitychange together: one request.
     fire('focus')
     fire('visibilitychange')
+    fire('focus')
     await tick()
 
     expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
     expect(browser.prompts[1].signal?.aborted).toBe(false)
     expect(states.every(state => state.error === null)).toBe(true)
+    login.stop()
+  })
 
-    // Turned down again: nothing until the next focus, and then once more.
+  test('waits for the next focus after a re-armed request is turned down again', async () => {
+    const login = await rejectedAutofill()
+
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+
+    // Turned down again with no new event: nothing, however often it happens.
     browser.prompts[1].reject(new DOMException('', 'NotAllowedError'))
+    await tick()
     await tick()
     expect(browser.prompts).toHaveLength(2)
 
     fire('focus')
     await tick()
     expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true, true])
+    login.stop()
+  })
+
+  test('offers autofill once when it is turned down after focus already came back', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    // The user comes back before the extension gets round to rejecting.
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    browser.prompts[0].reject(new DOMException('', 'NotAllowedError'))
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
+    expect(browser.prompts[1].signal?.aborted).toBe(false)
+
+    // That one fails straight away too: no event since, so no loop.
+    browser.prompts[1].reject(new DOMException('', 'NotAllowedError'))
+    await tick()
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(3)
+    login.stop()
+  })
+
+  test('does not abort another ceremony on the page when focus comes back', async () => {
+    const login = await rejectedAutofill()
+    const prompt = keyPrompt()
+
+    const key = prompt(challenge)
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+
+    fire('focus')
+    fire('visibilitychange')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+    expect(browser.prompts[1].signal?.aborted).toBe(false)
+
+    browser.prompts[1].resolve({ id: 'key' })
+    expect(await key).toEqual({ id: 'key' })
+    await tick()
+
+    // The next focus, with the page's ceremony done, offers autofill again.
+    fire('focus')
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true])
+    login.stop()
+  })
+
+  test('does not abort another instance\'s explicit prompt when focus comes back', async () => {
+    const other = passkeyLogin({}, () => {})
+    const login = await rejectedAutofill()
+
+    other.signIn()
+    await tick()
+    fire('focus')
+    await tick()
+
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false])
+    expect(browser.prompts[1].signal?.aborted).toBe(false)
+    login.stop()
+    other.stop()
+  })
+
+  test('does not offer autofill again after another ceremony took it over', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    // A key prompt elsewhere on the page aborts the waiting autofill.
+    const prompt = keyPrompt()
+    const key = prompt(challenge)
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+    expect(browser.prompts[0].signal?.aborted).toBe(true)
+
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+    expect(browser.prompts[1].signal?.aborted).toBe(false)
+
+    browser.prompts[1].resolve({ id: 'key' })
+    await key
+    await tick()
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+    login.stop()
+  })
+
+  test('forgets a turned down autofill when the page is hidden', async () => {
+    const login = await rejectedAutofill()
+
+    fire('pagehide')
+    fire('focus')
+    await tick()
+
+    expect(browser.prompts).toHaveLength(1)
+    login.stop()
+  })
+
+  test('forgets a turned down autofill when stopped, even if started again', async () => {
+    const login = await rejectedAutofill()
+    const requested = browser.requested.length
+
+    // A remount: focus comes back while support is checked again.
+    login.stop()
+    const started = login.start()
+    fire('focus')
+    await started
+    await tick()
+
+    expect(browser.requested).toHaveLength(requested + 1)
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
     login.stop()
   })
 
