@@ -96,6 +96,39 @@ func (k *Keyring[U]) ssoRedirectURI(ctx context.Context, provider string) string
 	return k.linkRoot(ctx) + path
 }
 
+// ConfiguredProvider is an identity provider from [SSO.Providers], built
+// and checked, as the Rust crate's sso::ConfiguredProvider: what a
+// settings page needs to offer a link button.
+type ConfiguredProvider struct {
+	Name                     string       `json:"name"`
+	Label                    string       `json:"label"`
+	SupportsReauthentication bool         `json:"supportsReauthentication"`
+	Freshness                SSOFreshness `json:"freshness"`
+}
+
+// SSOProviders are every configured identity provider, in config order, as
+// the Rust crate's sso::providers(): one that can't be built is reported
+// and left out, so it doesn't take a page down with it.
+func (k *Keyring[U]) SSOProviders(ctx context.Context) []ConfiguredProvider {
+	providers := []ConfiguredProvider{}
+	for _, name := range k.config.SSO.names() {
+		built, err := k.config.SSO.provider(name)
+		if err != nil {
+			reportSSO(ctx, err)
+
+			continue
+		}
+		providers = append(providers, ConfiguredProvider{
+			Name:                     built.Name(),
+			Label:                    built.Label(),
+			SupportsReauthentication: built.SupportsReauthentication(),
+			Freshness:                built.freshness,
+		})
+	}
+
+	return providers
+}
+
 // ssoProviders are the providers the login page offers, in order: each
 // one's name, what its button says, and where it sends a user to sign in,
 // as the PHP package's SingleSignOn::providers(). One that can't be built

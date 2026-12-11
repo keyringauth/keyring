@@ -1376,3 +1376,85 @@ async fn a_reset_stopped_early_doesnt_prove_an_address_the_account_moved_to_sinc
 
     Ok(())
 }
+
+/// An app using `auth_pages` with Laravel for Rust's own `Authenticate`
+/// and `RequireVerifiedEmail` middleware.
+fn members_with_auth_pages() -> Application {
+    use laravel::auth::{Authenticate, RequireVerifiedEmail};
+
+    async fn secret() -> &'static str {
+        "secret"
+    }
+
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(KeyringServiceProvider::<Members>::new().verify_emails());
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.registration.reveal_taken = true;
+            keyring.registration.verified_before_sign_in = false;
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, config| {
+            auth.session::<Members>();
+            laravel_keyring::http::auth_pages::<Member>(auth, config.section::<KeyringConfig>());
+        })
+        .with_migrations(support::migrations())
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route
+                    .middleware(Authenticate)
+                    .middleware(RequireVerifiedEmail)
+                    .group(|route| {
+                        route.get("/members/secret", secret);
+                    });
+            });
+        })
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = members_with_auth_pages)]
+async fn auth_pages_wires_login_and_verification_notice_for_laravels_middleware(
+    app: Application,
+) -> laravel::Result<()> {
+    // Guest goes to Keyring's /login, or gets 401 for JSON.
+    app.get("/members/secret")
+        .await
+        .assert_redirect_to("/login");
+    app.get("/members/secret")
+        .header("accept", "application/json")
+        .await
+        .assert_status(401);
+
+    // Unverified user goes to Keyring's /email/verify, or gets 403 for JSON.
+    let id = user(EMAIL).await?;
+    let unverified = Members.find(&id).await?.expect("the member");
+    app.get("/members/secret")
+        .acting_as(&unverified)
+        .await
+        .assert_redirect_to("/email/verify");
+    app.get("/members/secret")
+        .acting_as(&unverified)
+        .header("accept", "application/json")
+        .await
+        .assert_status(403);
+
+    // Verified user reaches the route.
+    Members.mark_email_as_verified(&unverified).await?;
+    let verified = Members.find(&id).await?.expect("the verified member");
+    app.get("/members/secret")
+        .acting_as(&verified)
+        .await
+        .assert_ok()
+        .assert_see("secret");
+
+    Ok(())
+}
