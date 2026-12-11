@@ -330,10 +330,10 @@ func (p *oidc) SupportsReauthentication() bool {
 // for Google, which documents no way to ask for a new sign in.
 func (p *oidc) Freshness() SSOFreshness {
 	if p.kind == "google" {
-		return p.configuredFreshness(Never)
+		return p.configuredFreshness(SSONever)
 	}
 
-	return p.configuredFreshness(Reauthenticate)
+	return p.configuredFreshness(SSOReauthenticate)
 }
 
 func (p *oidc) discoveryURL() string {
@@ -494,7 +494,7 @@ func (p *oidc) AuthorizationURL(ctx context.Context, request AuthorizationReques
 	if request.LoginHint != nil {
 		parameters = append(parameters, SSOParameter{"login_hint", *request.LoginHint})
 	}
-	if request.MaxAge != nil || p.Freshness() == Reauthenticate {
+	if request.MaxAge != nil || p.Freshness() == SSOReauthenticate {
 		takes, err := p.takesClaimsParameter(ctx)
 		if err != nil {
 			return "", err
@@ -949,7 +949,7 @@ func (p *github) SupportsReauthentication() bool {
 }
 
 func (p *github) Freshness() SSOFreshness {
-	return p.configuredFreshness(Never)
+	return p.configuredFreshness(SSONever)
 }
 
 func (p *github) AuthorizationURL(_ context.Context, request AuthorizationRequest) (string, error) {

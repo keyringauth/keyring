@@ -49,7 +49,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 	okta := keyring.OIDCProvider("okta", "https://example.okta.com", os.Getenv("OKTA_CLIENT_ID"), os.Getenv("OKTA_CLIENT_SECRET"))
 	okta.Label = "Okta"
-	okta.Freshness = keyring.RoundTrip
+	okta.Freshness = keyring.SSORoundTrip
 
 	cfg.SSO.Providers = []keyring.SSOProvider{
 		keyring.GoogleProvider("google", os.Getenv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_SECRET")),
@@ -121,7 +121,7 @@ Each `SSOProvider` has the PHP package's options as fields:
 | `Label` | The button's text, the PHP package's `name`. `""` is the driver's own: for `oidc`, the name as Laravel's `Str::headline()` writes it, so `my_idp` is `My Idp` and `AzureAD` is `Azure A D`. |
 | `Scopes` | Replaces the driver's. Nil keeps the driver's. |
 | `Parameters` | More to send the user with, in order, as `[]keyring.SSOParameter`, such as `{Name: "prompt", Value: "select_account"}`. Keyring's own can't be set. |
-| `Freshness` | `keyring.Reauthenticate`, `RoundTrip` or `Never`, or `""` for the driver's own, which has to be one of the three too. |
+| `Freshness` | `keyring.SSOReauthenticate`, `keyring.SSORoundTrip` or `keyring.SSONever`, or `""` for the driver's own, which has to be one of the three too. |
 | `TokenEndpointAuthMethod` | `client_secret_basic` (the default), `client_secret_post` or `none`. |
 | `PrivateEndpoints` | Lets an OpenID Connect provider's endpoints be on a private address. Only for an issuer you run or trust. |
 | `Options` | Anything else a driver of your own reads. Keyring's drivers read none of it. |
@@ -343,7 +343,7 @@ Keyring only fetches HTTPS endpoints, or plain HTTP to an issuer on this machine
 A driver of your own, as `Keyring::sso()->extend()` registers one, implements `keyring.IdentityProvider`:
 
 - `Name()` returns the name it's configured under, and `Label()` the button's text.
-- `SupportsReauthentication()` says whether it can be asked for a new sign in, and `Freshness()` how much a sign in through it counts by default. A plain OAuth 2.0 driver answers `false` and `keyring.Never`.
+- `SupportsReauthentication()` says whether it can be asked for a new sign in, and `Freshness()` how much a sign in through it counts by default. A plain OAuth 2.0 driver answers `false` and `keyring.SSONever`.
 - `AuthorizationURL(ctx, request)` builds the URL from the `AuthorizationRequest` Keyring made and keeps in the session: its `State`, `CodeChallenge()` and `RedirectURI`.
 - `Identify(ctx, request, query)` turns the callback's query string, a `keyring.CallbackQuery`, into an `*Identity`, or fails with a `*keyring.SSOFailed` from `keyring.NewSSOFailed`.
 

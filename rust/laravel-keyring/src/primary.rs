@@ -233,6 +233,7 @@ impl std::fmt::Debug for Authenticator {
 /// What [`Authenticator::consume`] hands its callback and writes back: the
 /// parts of a row that something single use is kept in.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Stored {
     /// Its secret, decrypted. Encrypted again as it's written.
     pub secret: Option<String>,

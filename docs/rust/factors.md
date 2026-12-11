@@ -119,12 +119,11 @@ This factor emails an eight-digit code to the user's current address. It's opt i
 use std::time::Duration;
 use laravel_keyring::config::EmailCodes;
 
-keyring.email_codes = Some(EmailCodes {
-    length: 6,
-    expire_after: Duration::from_secs(5 * 60),
-    max_guesses: 3,
-    ..EmailCodes::as_extra_step()
-});
+let mut email_codes = EmailCodes::as_extra_step();
+email_codes.length = 6;
+email_codes.expire_after = Duration::from_secs(5 * 60);
+email_codes.max_guesses = 3;
+keyring.email_codes = Some(email_codes);
 ```
 
 The defaults are eight digits, ten minutes and five wrong guesses. Under six digits, or over ten minutes (OWASP ASVS 5.0.0, requirements 6.5.4 and 6.5.5), stops the application booting.

@@ -259,15 +259,14 @@ fn main() -> ExitCode {
             // "contract", as the PHP app has it.
             keyring.features.sso = true;
             if let Some(idp) = idp.clone() {
-                keyring.sso.providers.push(SsoProvider {
-                    label: Some("Contract".to_owned()),
-                    ..SsoProvider::oidc(
-                        "contract",
-                        idp,
-                        "keyring-contract",
-                        Some("contract-secret".to_owned()),
-                    )
-                });
+                let mut provider = SsoProvider::oidc(
+                    "contract",
+                    idp,
+                    "keyring-contract",
+                    Some("contract-secret".to_owned()),
+                );
+                provider.label = Some("Contract".to_owned());
+                keyring.sso.providers.push(provider);
             }
 
             config

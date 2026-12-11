@@ -123,6 +123,7 @@ impl std::fmt::Debug for VerificationLink {
 /// account, while registration hides who has one: Keyring's
 /// `AlreadyRegistered`. Sent to the address typed, with no user.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AlreadyRegistered {
     /// The sign-in page.
     pub login_url: String,
@@ -148,6 +149,7 @@ impl AlreadyRegistered {
 /// To the new address of an email change: the link that confirms it's
 /// theirs, Keyring's `ConfirmEmailChange`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ConfirmEmailChange {
     /// The link that confirms the change.
     pub url: String,
@@ -185,6 +187,7 @@ impl std::fmt::Debug for ConfirmEmailChange {
 /// To the current address of an email change: the address is being
 /// changed, with the link that undoes it, Keyring's `EmailChangeNotice`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EmailChangeNotice {
     /// The new address, most of its name hidden, such as `t•••@new.test`.
     pub email: String,
@@ -235,6 +238,7 @@ impl std::fmt::Debug for EmailChangeNotice {
 /// in place of a link to confirm it, Keyring's `EmailAddressInUse`: nothing
 /// tells whoever asked that it's taken.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct EmailAddressInUse {
     /// The greeting for the address, such as "Hello there,", from
     /// [`greet_using`](crate::config::Notifications::greet_using), which is

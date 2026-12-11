@@ -240,13 +240,13 @@ func (k *Keyring[U]) beginEnrollment(r *web.Request, user *U, factor string, inp
 // beginTotp begins adding an authenticator app, as the PHP package's
 // Totp::beginEnrollment(): a new secret of 32 base32 characters, the
 // otpauth:// URL Google2FA writes for it (the issuer, the user's username,
-// six digits every 30 seconds, the digest Factors.TotpAlgorithm names) and
+// six digits every 30 seconds, the digest Factors.TOTPAlgorithm names) and
 // its QR code. The secret, the digest and the name the user gave now are
 // kept for the confirm.
 func (k *Keyring[U]) beginTotp(r *web.Request, user *U, input map[string]any) (begun, error) {
 	secret := totp.NewSecret()
-	algorithm := string(k.config.Factors.TotpAlgorithm)
-	issuer := k.config.Factors.TotpIssuer
+	algorithm := string(k.config.Factors.TOTPAlgorithm)
+	issuer := k.config.Factors.TOTPIssuer
 	if issuer == "" {
 		issuer = config.From(r).App.Name
 	}
@@ -453,7 +453,7 @@ func (k *Keyring[U]) confirmTotp(r *web.Request, kept enrollment, input map[stri
 		return nil, nil
 	}
 	code := normalizeCode(stringField(input, "code"))
-	step, ok := totp.Match(key, algorithm, code, totp.Timestep(date.Now(r)), k.config.Factors.TotpWindow, 0)
+	step, ok := totp.Match(key, algorithm, code, totp.Timestep(date.Now(r)), k.config.Factors.TOTPWindow, 0)
 	if !ok {
 		return nil, nil
 	}

@@ -157,14 +157,14 @@ func (k *Keyring[U]) ssoFreshness(link authenticator, identity *Identity) SSOFre
 // anything else, at an unknown time, so it never counts as recent.
 func (k *Keyring[U]) ssoProvedBy(ctx context.Context, link authenticator, identity *Identity) verification {
 	switch k.ssoFreshness(link, identity) {
-	case Reauthenticate:
+	case SSOReauthenticate:
 		at := unknownProvedAt
 		if identity.AuthTime != nil {
 			at = *identity.AuthTime
 		}
 
 		return ssoProved(ctx, link, identity, &at)
-	case RoundTrip:
+	case SSORoundTrip:
 		return ssoProved(ctx, link, identity, nil)
 	}
 	unknown := unknownProvedAt
@@ -299,7 +299,7 @@ func verifySSO[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, 
 	}
 
 	proved := ssoProved(r, shown, identity, nil)
-	if freshness := k.ssoFreshness(shown, identity); freshness != Reauthenticate && freshness != RoundTrip {
+	if freshness := k.ssoFreshness(shown, identity); freshness != SSOReauthenticate && freshness != SSORoundTrip {
 		unknown := unknownProvedAt
 		proved.AuthenticatedAt = &unknown
 	}
@@ -326,7 +326,7 @@ func (k *Keyring[U]) ssoConfirmedBy(identity *Identity, user *U, link authentica
 	return request.Purpose == ssoConfirm &&
 		request.Data["user"] == strconv.FormatInt(idOf(user), 10) &&
 		request.Data["authenticator"] == link.ID &&
-		(k.ssoFreshness(link, identity) != Reauthenticate || asked)
+		(k.ssoFreshness(link, identity) != SSOReauthenticate || asked)
 }
 
 // ssoStartedBy reports whether the request was started by this user, who

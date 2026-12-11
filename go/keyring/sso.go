@@ -172,21 +172,21 @@ func (p SSOProvider) GoString() string {
 type SSOFreshness string
 
 const (
-	// Reauthenticate counts a sign in from the auth_time the provider
+	// SSOReauthenticate counts a sign in from the auth_time the provider
 	// sends, never when it has none, and has a confirm sign in again there
 	// (max_age=0, prompt=login), needing an auth_time from after it.
-	Reauthenticate SSOFreshness = "reauthenticate"
-	// RoundTrip counts a sign in, and a confirm, as proved when the user
+	SSOReauthenticate SSOFreshness = "reauthenticate"
+	// SSORoundTrip counts a sign in, and a confirm, as proved when the user
 	// comes back, however old their session there is.
-	RoundTrip SSOFreshness = "round_trip"
-	// Never counts no sign in as fresh, and no confirm either, which is a
+	SSORoundTrip SSOFreshness = "round_trip"
+	// SSONever counts no sign in as fresh, and no confirm either, which is a
 	// plain round trip that counts toward the session's level alone.
-	Never SSOFreshness = "never"
+	SSONever SSOFreshness = "never"
 )
 
 // known reports whether it's one of the three freshnesses there are.
 func (f SSOFreshness) known() bool {
-	return f == Reauthenticate || f == RoundTrip || f == Never
+	return f == SSOReauthenticate || f == SSORoundTrip || f == SSONever
 }
 
 // strictestFreshness is the one that counts for least, as the PHP
@@ -200,20 +200,20 @@ func strictestFreshness(modes ...SSOFreshness) SSOFreshness {
 		switch {
 		case mode == "":
 		case !mode.known():
-			return Never
+			return SSONever
 		default:
 			known = append(known, mode)
 		}
 	}
 
 	switch {
-	case len(known) == 0 || slices.Contains(known, Never):
-		return Never
-	case slices.Contains(known, Reauthenticate):
-		return Reauthenticate
+	case len(known) == 0 || slices.Contains(known, SSONever):
+		return SSONever
+	case slices.Contains(known, SSOReauthenticate):
+		return SSOReauthenticate
 	}
 
-	return RoundTrip
+	return SSORoundTrip
 }
 
 // SSOFailure is why a sign in through an identity provider didn't come
@@ -611,7 +611,7 @@ func (s SSO) provider(name string) (*ssoProvider, error) {
 	}
 	// A provider that can't be asked for a new sign in would have every
 	// confirm through it fail, and no sign in through it count.
-	if freshness == Reauthenticate && !built.SupportsReauthentication() {
+	if freshness == SSOReauthenticate && !built.SupportsReauthentication() {
 		return nil, fmt.Errorf("keyring: identity provider [%s] can't be asked for a new sign in, so its \"freshness\" can't be reauthenticate", name)
 	}
 

@@ -51,6 +51,7 @@ use crate::user::IntegerId;
 /// Where risk is assessed, as the PHP package's `Checkpoint`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Checkpoint {
     /// While signing in, once the first factor is right: every signal that
     /// lists it can run.
@@ -117,6 +118,7 @@ impl Finding {
 /// The findings of one assessment, as the PHP package's `Risk`: their
 /// scores add up, to at most 100, to a level.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Risk {
     pub score: u32,
     pub level: Level,
@@ -169,6 +171,7 @@ impl Risk {
 /// Action::step_up().require_password_change();
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Action {
     pub step_up: bool,
     pub reauthenticate: bool,

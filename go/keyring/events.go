@@ -563,7 +563,7 @@ type ImpersonationStarted[U any] struct {
 type ImpersonationEnded[U any] struct {
 	Impersonator *U
 	User         *U
-	Reason       string
+	Reason       ImpersonationEndReason
 	Returned     bool
 	Handle       string
 }

@@ -9,7 +9,7 @@ import type { AuthenticatorSummary, ChallengeProps } from './types.js'
  * applies, and nothing here needs Inertia. The app's own router moves
  * between pages, through the `navigate` callback it passes in.
  */
-export { challengeFields, errorMessage, keyCredential, keyPrompt, type PasskeyLoginState } from './challenge.js'
+export { challengeFields, errorMessage, keyCredential, keyPrompt, type PasskeyLoginOptions, type PasskeyLoginState } from './challenge.js'
 export { passkeyCredential } from './login.js'
 export { isLastLoginMethod, lastLoginMethod, type LastLoginMethodOptions } from './last-login-method.js'
 export { isAbort } from './webauthn.js'

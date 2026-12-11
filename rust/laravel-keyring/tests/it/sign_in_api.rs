@@ -54,11 +54,10 @@ impl IdentityProvider for Acme {
     ) -> laravel::Result<Identity> {
         let subject = query.get("sub").and_then(Value::as_str).unwrap_or_default();
 
-        Ok(Identity {
-            email: Some(NEW.to_owned()),
-            email_verified: true,
-            ..Identity::new(request, "acme", ISSUER, subject)
-        })
+        let mut identity = Identity::new(request, "acme", ISSUER, subject);
+        identity.email = Some(NEW.to_owned());
+        identity.email_verified = true;
+        Ok(identity)
     }
 }
 
@@ -206,19 +205,15 @@ async fn partner_sso(
     session: Session,
     request: Request,
 ) -> laravel::Result<Response> {
-    let made_up = AuthorizationRequest {
-        provider: "acme".to_owned(),
-        purpose: "sign-up".to_owned(),
-        redirect_uri: sso::redirect_uri("/sign-up/acme/callback"),
-        state: "state".to_owned(),
-        nonce: "nonce".to_owned(),
-        code_verifier: "verifier".to_owned(),
-        expires_at: i64::MAX,
-        data: Map::new(),
-        max_age: None,
-        created_at: 0,
-        login_hint: None,
-    };
+    let mut made_up = AuthorizationRequest::new(
+        "acme",
+        "sign-up",
+        sso::redirect_uri("/sign-up/acme/callback"),
+    );
+    made_up.state = "state".to_owned();
+    made_up.nonce = "nonce".to_owned();
+    made_up.code_verifier = "verifier".to_owned();
+    made_up.expires_at = i64::MAX;
     let identity = Identity::new(&made_up, "acme", ISSUER, "taylor");
 
     sign_in::attempt(
@@ -565,19 +560,7 @@ async fn a_stored_emailed_code_doesnt_stop_the_link(_app: Application) -> larave
     .insert()
     .await?;
     let user = Users.find(&id).await?.expect("the user");
-    let request = AuthorizationRequest {
-        provider: "acme".into(),
-        purpose: "sign-up".into(),
-        redirect_uri: String::new(),
-        state: String::new(),
-        nonce: String::new(),
-        code_verifier: String::new(),
-        expires_at: 0,
-        data: Map::new(),
-        max_age: None,
-        created_at: 0,
-        login_hint: None,
-    };
+    let request = AuthorizationRequest::new("acme", "sign-up", "");
 
     sso::link_new_account(&user, &Identity::new(&request, "acme", ISSUER, "taylor")).await?;
     assert_eq!(links().await?, 1);
@@ -643,19 +626,7 @@ async fn refuses_whoever_isnt_new() -> laravel::Result<()> {
 /// Linking the provider's account as `subject` to the user is refused as a
 /// user who isn't new.
 async fn assert_refused(user: &User, subject: &str) {
-    let request = AuthorizationRequest {
-        provider: "acme".into(),
-        purpose: "sign-up".into(),
-        redirect_uri: String::new(),
-        state: String::new(),
-        nonce: String::new(),
-        code_verifier: String::new(),
-        expires_at: 0,
-        data: Map::new(),
-        max_age: None,
-        created_at: 0,
-        login_hint: None,
-    };
+    let request = AuthorizationRequest::new("acme", "sign-up", "");
     let identity = Identity::new(&request, "acme", ISSUER, subject);
 
     let refused = sso::link_new_account(user, &identity).await;

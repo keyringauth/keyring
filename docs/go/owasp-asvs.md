@@ -93,7 +93,7 @@ The rows are the PHP page's, with these differences:
 | 6.2.8 The password is verified exactly as received | Deviates, as in the PHP package: every password is put in NFC form before it's hashed or checked. Your actions get the form's passwords already normalised. |
 | 6.3.3 Multi-factor authentication is required | Needs setup: `RequireEnrollment`, as above. |
 | 6.3.5 Users are notified of suspicious authentication attempts | Partly: the emails for a failed second factor, a recovery code used and a locked account aren't sent yet. The log entries are written, and "was this you?" alerts show at the next sign in. |
-| 6.5.5 Code lifetimes | Deviates, as in the PHP package: set `Factors.TotpWindow` to `0` to meet it exactly. |
+| 6.5.5 Code lifetimes | Deviates, as in the PHP package: set `Factors.TOTPWindow` to `0` to meet it exactly. |
 
 ### V7 Session Management
 

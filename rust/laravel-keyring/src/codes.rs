@@ -164,6 +164,7 @@ pub trait SendsCodes<U>: Send + Sync + 'static {
 /// The sign in or step-up a code is sent for, as the PHP package's
 /// `Attempt` is given to `deliverFor()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Attempt {
     /// 40 random characters, which every copy of the session that holds it
     /// shares.
@@ -187,6 +188,7 @@ impl From<&crate::login::attempts::Attempt> for Attempt {
 /// Where a code is going: the authenticator it's for, as its factor's
 /// [`SendsCodes::deliver`] gets it.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Recipient {
     /// The authenticator's ID, or `None` while it's being added.
     pub id: Option<String>,

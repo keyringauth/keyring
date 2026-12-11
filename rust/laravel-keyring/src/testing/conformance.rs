@@ -143,6 +143,7 @@ pub enum Outcome {
 
 /// How each check went.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ConformanceReport {
     pub outcomes: Vec<(Check, Outcome)>,
 }

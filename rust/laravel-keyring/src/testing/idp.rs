@@ -30,6 +30,7 @@ enum Driver {
 
 /// What a [`FakeIdentityProvider`]'s keys sign ID tokens with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SigningAlgorithm {
     /// P-256.
     #[default]

@@ -35,14 +35,14 @@ func TestAFreshnessThatIsntKnownCountsAsNever(t *testing.T) {
 		modes []SSOFreshness
 		want  SSOFreshness
 	}{
-		{nil, Never},
-		{[]SSOFreshness{""}, Never},
-		{[]SSOFreshness{"", RoundTrip}, RoundTrip},
-		{[]SSOFreshness{RoundTrip, Reauthenticate}, Reauthenticate},
-		{[]SSOFreshness{Reauthenticate, Never}, Never},
-		{[]SSOFreshness{"roundtrip"}, Never},
-		{[]SSOFreshness{RoundTrip, "roundtrip"}, Never},
-		{[]SSOFreshness{"ROUND_TRIP", ""}, Never},
+		{nil, SSONever},
+		{[]SSOFreshness{""}, SSONever},
+		{[]SSOFreshness{"", SSORoundTrip}, SSORoundTrip},
+		{[]SSOFreshness{SSORoundTrip, SSOReauthenticate}, SSOReauthenticate},
+		{[]SSOFreshness{SSOReauthenticate, SSONever}, SSONever},
+		{[]SSOFreshness{"roundtrip"}, SSONever},
+		{[]SSOFreshness{SSORoundTrip, "roundtrip"}, SSONever},
+		{[]SSOFreshness{"ROUND_TRIP", ""}, SSONever},
 	} {
 		if got := strictestFreshness(c.modes...); got != c.want {
 			t.Errorf("strictestFreshness(%q) = %q, want %q", c.modes, got, c.want)

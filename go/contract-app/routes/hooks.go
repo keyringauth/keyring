@@ -16,6 +16,7 @@ func Hooks(route *routing.Router, _ *config.Config) {
 		route.Post("/users", hooks.CreateUser)
 		route.Post("/totp", hooks.AddTotp)
 		route.Post("/email-code", hooks.AddEmailCode)
+		route.Post("/unregistered-factor", hooks.AddUnregisteredFactor)
 		route.Post("/recovery-codes", hooks.AddRecoveryCodes)
 		route.Post("/passkeys", hooks.AddPasskey)
 		route.Post("/security-log", hooks.SecurityLog)

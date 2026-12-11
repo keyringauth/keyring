@@ -139,7 +139,7 @@ func (k *Keyring[U]) ssoReauthenticate(r *web.Request) *web.Response {
 		"attempt":       current.ID,
 		"authenticator": link.ID,
 	}}
-	if link.freshness == Reauthenticate {
+	if link.freshness == SSOReauthenticate {
 		now := int64(0)
 		start.MaxAge = &now
 	}

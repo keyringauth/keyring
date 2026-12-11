@@ -533,7 +533,7 @@ func TestBearerRequestsCantStartImpersonating(t *testing.T) {
 	b.post("/impersonate/"+itoa(taylor), map[string]any{}).AssertForbidden().AssertExactJSON(map[string]any{
 		"status": "impersonation-refused", "message": "You can't sign in as that user.",
 	})
-	if refused := metaOfType(t, client, admin, "impersonation_refused"); len(refused) != 1 || refused[0]["reason"] != keyring.RefusalBearer {
+	if refused := metaOfType(t, client, admin, "impersonation_refused"); len(refused) != 1 || refused[0]["reason"] != string(keyring.RefusalBearer) {
 		t.Errorf("the admin's log has %v", refused)
 	}
 }
@@ -560,7 +560,7 @@ func TestBearerRequestsAreRefusedBeforeAnyStepUp(t *testing.T) {
 	})
 	b.post("/own/impersonate/"+itoa(taylor), map[string]any{}).AssertForbidden().AssertExactJSON(map[string]any{"refused": keyring.RefusalBearer})
 	refused := metaOfType(t, client, admin, "impersonation_refused")
-	if len(refused) != 2 || refused[0]["reason"] != keyring.RefusalBearer || refused[1]["reason"] != keyring.RefusalBearer {
+	if len(refused) != 2 || refused[0]["reason"] != string(keyring.RefusalBearer) || refused[1]["reason"] != string(keyring.RefusalBearer) {
 		t.Errorf("the admin's log has %v", refused)
 	}
 }
@@ -576,7 +576,7 @@ func TestBearerRequestsAreRefusedBeforeASecondFactorIsAskedFor(t *testing.T) {
 	b := newBearer(t, client, "Admin's app")
 	b.signIn("admin@example.test", false).AssertOK()
 	b.post("/impersonate/"+itoa(taylor), map[string]any{}).AssertForbidden().AssertJSONPath("status", "impersonation-refused")
-	if refused := metaOfType(t, client, admin, "impersonation_refused"); len(refused) != 1 || refused[0]["reason"] != keyring.RefusalBearer {
+	if refused := metaOfType(t, client, admin, "impersonation_refused"); len(refused) != 1 || refused[0]["reason"] != string(keyring.RefusalBearer) {
 		t.Errorf("the admin's log has %v", refused)
 	}
 }

@@ -55,48 +55,65 @@ import (
 // go back, the PHP package's Impersonation::KEY.
 const impersonationKey = "keyring.impersonation"
 
-// The reasons Keyring refuses a start, as the PHP package's
-// ImpersonationRefusal: what [Keyring.ImpersonationRefusal] and
-// [ImpersonationRefusedError].Reason say, and impersonation_refused's
+// ImpersonationRefusal is why Keyring refused to start an impersonation, as
+// the PHP package's ImpersonationRefusal: what [Keyring.ImpersonationRefusal]
+// and [ImpersonationRefusedError].Reason say, and impersonation_refused's
 // meta.reason logs. Keyring's routes answer every one of them the same, so
 // the answer never says why.
+type ImpersonationRefusal string
+
 const (
 	// RefusalDisabled is Features.Impersonation off.
-	RefusalDisabled = "disabled"
+	RefusalDisabled ImpersonationRefusal = "disabled"
 	// RefusalNoCallback is the feature on, but nobody given a say in who
 	// may ([Keyring.AllowImpersonationWhen]).
-	RefusalNoCallback = "no_callback"
+	RefusalNoCallback ImpersonationRefusal = "no_callback"
 	// RefusalSelf is the impersonator asking to sign in as themselves.
-	RefusalSelf = "self"
+	RefusalSelf ImpersonationRefusal = "self"
 	// RefusalNotAllowed is the application's answer not being yes, or the
 	// user being someone who may not sign in.
-	RefusalNotAllowed = "not_allowed"
+	RefusalNotAllowed ImpersonationRefusal = "not_allowed"
 	// RefusalNotFound is an ID nobody has. It's only logged: it's
 	// answered, and returned, as RefusalNotAllowed, so the answer doesn't
 	// say which IDs have an account.
-	RefusalNotFound = "not_found"
+	RefusalNotFound ImpersonationRefusal = "not_found"
 	// RefusalImpersonating is a session that's impersonating someone
 	// already: it's one at a time.
-	RefusalImpersonating = "impersonating"
+	RefusalImpersonating ImpersonationRefusal = "impersonating"
 	// RefusalUnregistered is a session with no record of Keyring's, so
 	// there would be nothing to come back to.
-	RefusalUnregistered = "unregistered"
+	RefusalUnregistered ImpersonationRefusal = "unregistered"
 	// RefusalBearer is an impersonator signed in with a bearer token
 	// ([Features.BearerTokens]): going back relies on the browser's
 	// cookies, so impersonation is kept to cookie sessions.
-	RefusalBearer = "bearer"
+	RefusalBearer ImpersonationRefusal = "bearer"
 )
 
-// The reasons an impersonation ends, as the PHP package's
-// ImpersonationEndReason.
+// ImpersonationEndReason is why an impersonation ended, as the PHP package's
+// ImpersonationEndReason: what [ImpersonationEnded].Reason carries and
+// impersonation_ended's meta.reason logs.
+type ImpersonationEndReason string
+
 const (
-	endedStopped                  = "stopped"
-	endedExpired                  = "expired"
-	endedRevoked                  = "revoked"
-	endedImpersonatorSessionEnded = "impersonator_session_ended"
-	endedLost                     = "lost"
-	endedSignedOut                = "signed_out"
-	endedFailed                   = "failed"
+	// ImpersonationEndedStopped is the impersonator stopping it on purpose.
+	ImpersonationEndedStopped ImpersonationEndReason = "stopped"
+	// ImpersonationEndedExpired is the impersonation's lifetime running out.
+	ImpersonationEndedExpired ImpersonationEndReason = "expired"
+	// ImpersonationEndedRevoked is the impersonated session being revoked or
+	// the right to impersonate being withdrawn.
+	ImpersonationEndedRevoked ImpersonationEndReason = "revoked"
+	// ImpersonationEndedImpersonatorSessionEnded is the impersonator's own
+	// parked session ending before they could return to it.
+	ImpersonationEndedImpersonatorSessionEnded ImpersonationEndReason = "impersonator_session_ended"
+	// ImpersonationEndedLost is an impersonation that could not be matched
+	// back to the parked session or was already ended by another request.
+	ImpersonationEndedLost ImpersonationEndReason = "lost"
+	// ImpersonationEndedSignedOut is the browser signing out while
+	// impersonating.
+	ImpersonationEndedSignedOut ImpersonationEndReason = "signed_out"
+	// ImpersonationEndedFailed is a start that failed before handing over
+	// the browser (only logged; ImpersonationEnded is not dispatched).
+	ImpersonationEndedFailed ImpersonationEndReason = "failed"
 )
 
 // reasonImpersonationEnded is the record of an impersonated session that
@@ -105,8 +122,8 @@ const reasonImpersonationEnded endReason = "impersonation_ended"
 
 // returnsBack reports whether an impersonation that ends for reason goes
 // back to the impersonator's session, when that's still good.
-func returnsBack(reason string) bool {
-	return reason == endedStopped || reason == endedExpired || reason == endedRevoked
+func returnsBack(reason ImpersonationEndReason) bool {
+	return reason == ImpersonationEndedStopped || reason == ImpersonationEndedExpired || reason == ImpersonationEndedRevoked
 }
 
 // The statuses' messages, as the PHP package's lang/en/status.php has them.
@@ -214,7 +231,7 @@ func (k *Keyring[U]) AllowsImpersonation(r *web.Request, impersonator, user *U) 
 // never says why; this is for the application's own code, an admin page
 // saying why the button is off, say. A callback that panics is the error,
 // as the PHP package's callback that throws is thrown on.
-func (k *Keyring[U]) ImpersonationRefusal(r *web.Request, impersonator, user *U) (refusal string, err error) {
+func (k *Keyring[U]) ImpersonationRefusal(r *web.Request, impersonator, user *U) (refusal ImpersonationRefusal, err error) {
 	switch {
 	case !k.config.Features.Impersonation:
 		return RefusalDisabled, nil
@@ -279,7 +296,7 @@ func refuseImpersonating(r *web.Request) *web.Response {
 // and its answer, are the same whatever the reason, so web.Fail(err) never
 // tells the browser why.
 type ImpersonationRefusedError struct {
-	Reason string
+	Reason ImpersonationRefusal
 }
 
 // Error is the message every refusal answers with.
@@ -395,7 +412,7 @@ func (k *Keyring[U]) stopImpersonating(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	reason, err := k.endImpersonation(r, parked, current, auth.User[U](r), endedStopped)
+	reason, err := k.endImpersonation(r, parked, current, auth.User[U](r), ImpersonationEndedStopped)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -449,7 +466,7 @@ func (k *Keyring[U]) impersonationURL(r *web.Request, configured string) string 
 // impersonation-ended status, and a JSON client gets a 409 saying so. With
 // nobody to go back to, the browser was signed out, and is answered as any
 // session that ended, a page that also serves guests asked for again.
-func (k *Keyring[U]) impersonationEndedAnswer(r *web.Request, reason, intended string) *web.Response {
+func (k *Keyring[U]) impersonationEndedAnswer(r *web.Request, reason ImpersonationEndReason, intended string) *web.Response {
 	if !returnsBack(reason) {
 		return k.signedOutAnswer(r, intended)
 	}
@@ -569,7 +586,7 @@ func impersonationPassword[U any](ctx context.Context, user *U) (*string, error)
 // the impersonator's account (whoever is impersonating, when someone is),
 // as impersonation_refused, and returned as an [ImpersonationRefusedError].
 func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) error {
-	refusal := ""
+	var refusal ImpersonationRefusal
 	if parkedOf(r) != nil {
 		refusal = RefusalImpersonating
 	} else {
@@ -816,11 +833,11 @@ func (k *Keyring[U]) switchTo(r *web.Request, user *U) error {
 // refuseImpersonation logs a refused start on the impersonator's account,
 // and returns it as answered, or as reason when that's "": what's refused
 // is answered the same however it was logged.
-func (k *Keyring[U]) refuseImpersonation(r *web.Request, impersonator *U, id, reason, answered string) error {
+func (k *Keyring[U]) refuseImpersonation(r *web.Request, impersonator *U, id string, reason, answered ImpersonationRefusal) error {
 	if len(id) > 64 {
 		id = limited(id, 64)
 	}
-	k.RecordRefusal(r, Entry[U]{Type: "impersonation_refused", User: impersonator, Meta: Meta{{"reason", reason}, {"user", id}}}, "", 0)
+	k.RecordRefusal(r, Entry[U]{Type: "impersonation_refused", User: impersonator, Meta: Meta{{"reason", string(reason)}, {"user", id}}}, "", 0)
 	if answered == "" {
 		answered = reason
 	}
@@ -832,7 +849,7 @@ func (k *Keyring[U]) refuseImpersonation(r *web.Request, impersonator *U, id, re
 // refusal was for impersonation not being set up, which the answer
 // doesn't say: a forgotten AllowImpersonationWhen looks like being turned
 // down.
-func (k *Keyring[U]) warnIfNotSetUp(ctx context.Context, refusal string) {
+func (k *Keyring[U]) warnIfNotSetUp(ctx context.Context, refusal ImpersonationRefusal) {
 	missing := ""
 	switch refusal {
 	case RefusalDisabled:
@@ -880,7 +897,7 @@ func (k *Keyring[U]) logImpersonationStart(r *web.Request, impersonator, user *U
 // stayed the impersonator's. ImpersonationEnded doesn't fire, as
 // ImpersonationStarted never did.
 func (k *Keyring[U]) logImpersonationFailed(r *web.Request, impersonator, user *U) {
-	meta := append(impersonationMeta(impersonator, user), MetaField{"reason", endedFailed}, MetaField{"returned", true})
+	meta := append(impersonationMeta(impersonator, user), MetaField{"reason", string(ImpersonationEndedFailed)}, MetaField{"returned", true})
 	k.Record(r, Entry[U]{Type: "impersonation_ended", User: impersonator, Meta: append(meta, MetaField{"role", "impersonator"})})
 	k.Record(r, Entry[U]{Type: "impersonation_ended", User: user, Meta: append(meta, MetaField{"role", "impersonated"})})
 }
@@ -889,7 +906,7 @@ func (k *Keyring[U]) logImpersonationFailed(r *web.Request, impersonator, user *
 // it started, but for one that can no longer be loaded: then on the
 // other's alone.
 func (k *Keyring[U]) loggedImpersonationEnd(ctx context.Context, e ImpersonationEnded[U]) error {
-	meta := append(impersonationMeta(e.Impersonator, e.User), MetaField{"reason", e.Reason}, MetaField{"returned", e.Returned})
+	meta := append(impersonationMeta(e.Impersonator, e.User), MetaField{"reason", string(e.Reason)}, MetaField{"returned", e.Returned})
 	if e.Impersonator != nil {
 		k.Record(ctx, Entry[U]{Type: "impersonation_ended", User: e.Impersonator, Meta: append(meta, MetaField{"role", "impersonator"})})
 	}
@@ -929,7 +946,7 @@ type returning[U any] struct {
 // Only one request ends an impersonation, however many of the browser's
 // find it over at once: the one that claims its end. The rest are signed
 // out quietly, as lost, with nothing announced, logged or moved.
-func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonation, current *sessionRecord, user *U, reason string) (string, error) {
+func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonation, current *sessionRecord, user *U, reason ImpersonationEndReason) (ImpersonationEndReason, error) {
 	var target *U
 	var err error
 	switch {
@@ -989,19 +1006,19 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 		}
 	}
 	if back == nil && returnsBack(reason) {
-		reason = endedLost
+		reason = ImpersonationEndedLost
 		if ours {
-			reason = endedImpersonatorSessionEnded
+			reason = ImpersonationEndedImpersonatorSessionEnded
 		}
 	}
 	if back != nil && parked.Parked.touched(k.config, unixNow(r)).loweredToAAL1().lapse(k.config, unixNow(r)) != "" {
-		back, reason = nil, endedImpersonatorSessionEnded
+		back, reason = nil, ImpersonationEndedImpersonatorSessionEnded
 	}
 	// A sign out signs the browser out, whatever ended the impersonation on
 	// its way: it never goes back.
 	signingOut := k.signsOut(r)
 	if back != nil && signingOut {
-		back, reason = nil, endedSignedOut
+		back, reason = nil, ImpersonationEndedSignedOut
 	}
 
 	now := unixNow(r)
@@ -1036,14 +1053,14 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 		// session it went back to ends too.
 		if signingOut && own != "" {
 			if err := k.endWhereItWent(r, own, impersonator); err != nil {
-				return endedLost, err
+				return ImpersonationEndedLost, err
 			}
 		}
 		if !signingOut && impersonationEndClaimedJustNow(r, handle) {
 			noteImpersonationLeft(r)
 		}
 
-		return endedLost, nil
+		return ImpersonationEndedLost, nil
 	}
 
 	// Nobody is going back to it, so it ends with the browser. A registry
@@ -1304,7 +1321,7 @@ func (k *Keyring[U]) impersonationSignedOut(r *web.Request, parked *parkedImpers
 		parked.Announced = true
 	}
 	announce := !parked.Announced && (impersonator != nil || user != nil)
-	ended := ImpersonationEnded[U]{Impersonator: impersonator, User: user, Reason: endedSignedOut, Handle: parked.Handle}
+	ended := ImpersonationEnded[U]{Impersonator: impersonator, User: user, Reason: ImpersonationEndedSignedOut, Handle: parked.Handle}
 
 	if err := k.endParked(r, parked.Session, impersonator); err != nil {
 		if impersonator != nil {
@@ -1349,13 +1366,13 @@ func (k *Keyring[U]) impersonationSignedOut(r *web.Request, parked *parkedImpers
 // impersonate whom is asked again each time, so an impersonator who loses
 // the right, or a user the application protects since, ends it on the next
 // request.
-func (k *Keyring[U]) impersonationEnding(r *web.Request, parked *parkedImpersonation, record *sessionRecord, user *U) (string, error) {
+func (k *Keyring[U]) impersonationEnding(r *web.Request, parked *parkedImpersonation, record *sessionRecord, user *U) (ImpersonationEndReason, error) {
 	idle := idleOf(k.config)
 	now := unixNow(r)
 	if parked == nil || record == nil || record.ImpersonatorSession == nil || *record.ImpersonatorSession != parked.Session ||
 		!record.belongsTo(accountOf(k.config, user)) || record.ReplacedBy != nil || record.RevokedAt != nil && !record.timedOut(idle) ||
 		!k.allowsSignIn(r, user) {
-		return endedRevoked, nil
+		return ImpersonationEndedRevoked, nil
 	}
 
 	impersonator, err := k.loadAs(r, parked.Impersonator, parked.Type)
@@ -1370,18 +1387,18 @@ func (k *Keyring[U]) impersonationEnding(r *web.Request, parked *parkedImpersona
 			laravel.Report(r, err)
 		}
 		if refusal != "" || err != nil {
-			return endedRevoked, nil
+			return ImpersonationEndedRevoked, nil
 		}
 	}
 	if now >= parked.ExpiresAt || record.RevokedAt != nil || record.ExpiresAt <= now || record.idledOut(now, idle) {
-		return endedExpired, nil
+		return ImpersonationEndedExpired, nil
 	}
 	back, err := k.returnable(r, parked, impersonator)
 	if err != nil {
 		return "", err
 	}
 	if back == nil {
-		return endedImpersonatorSessionEnded, nil
+		return ImpersonationEndedImpersonatorSessionEnded, nil
 	}
 
 	return "", nil
@@ -1628,7 +1645,7 @@ func (k *Keyring[U]) StopImpersonating(r *web.Request) (*U, error) {
 	if err != nil {
 		return nil, err
 	}
-	reason, err := k.endImpersonation(r, parked, current, auth.User[U](r), endedStopped)
+	reason, err := k.endImpersonation(r, parked, current, auth.User[U](r), ImpersonationEndedStopped)
 	if err != nil || !returnsBack(reason) {
 		return nil, err
 	}

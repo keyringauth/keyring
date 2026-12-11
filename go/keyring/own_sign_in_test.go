@@ -134,7 +134,7 @@ func signUpApp(t testing.TB, configure ...func(cfg *keyring.Config)) (*laravelte
 func TestANewAccountIsSignedInWithWhatCreatingItProved(t *testing.T) {
 	// The provider's sign ins never count as fresh, as the Rust crate's
 	// test has it, so only the sign up itself can.
-	client, p := signUpApp(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.Never })
+	client, p := signUpApp(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.SSONever })
 	b := browser(client, "Browser 1")
 
 	signUpAt(t, p, b, account{subject: "taylor", email: "taylor@example.test"}, "").AssertOK().

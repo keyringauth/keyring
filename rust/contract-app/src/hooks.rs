@@ -16,6 +16,7 @@ pub fn routes(route: &mut Router) {
         route.post("/users", create_user);
         route.post("/totp", add_totp);
         route.post("/email-code", add_email_code);
+        route.post("/unregistered-factor", add_unregistered_factor);
         route.post("/recovery-codes", add_recovery_codes);
         route.post("/passkeys", add_passkey);
         route.post("/security-log", security_log);
@@ -283,6 +284,51 @@ async fn add_email_code(request: Request) -> laravel::Result<Response> {
                 confirmed_at, created_at, updated_at)
         VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {is_default}, {confirmed_at}, {now},
             {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(Response::new(Json(json!({ "id": row }))).with_status(StatusCode::CREATED))
+}
+
+/// `POST /_keyring-test/unregistered-factor`: an authenticator of a factor
+/// this contract app doesn't register ("legacy"), as another app sharing
+/// the database might store.
+async fn add_unregistered_factor(request: Request) -> laravel::Result<Response> {
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(response) => return Ok(response),
+    };
+    let input: Map<String, Value> = request.parse().unwrap_or_default();
+    let unconfirmed = match input.get("unconfirmed") {
+        None => false,
+        Some(Value::Bool(unconfirmed)) => *unconfirmed,
+        Some(_) => {
+            return Err(InvalidInput::new()
+                .with(
+                    "unconfirmed",
+                    "The unconfirmed field must be true or false.",
+                )
+                .into());
+        }
+    };
+
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let credential_id = format!("legacy-{row}");
+    let kind = laravel::config()
+        .section::<KeyringConfig>()
+        .authenticatable_type
+        .clone();
+    let is_default = false;
+    let now = added_at(&request)?;
+    let confirmed_at = (!unconfirmed).then(|| now.clone());
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id,
+                is_default, confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'legacy', 'Legacy key', {credential_id}, {is_default},
+            {confirmed_at}, {now}, {now})"
     )
     .insert()
     .await?;

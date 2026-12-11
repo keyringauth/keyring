@@ -28,6 +28,7 @@ const COUNT: usize = 8;
 /// A new set of recovery codes: the codes to show the user once, and the
 /// secret to store for them, which the caller encrypts as it stores it.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RecoveryCodes {
     pub codes: Vec<String>,
     pub secret: String,

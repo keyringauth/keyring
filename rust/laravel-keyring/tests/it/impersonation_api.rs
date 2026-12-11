@@ -142,6 +142,7 @@ async fn start(auth: Auth<User>, session: Session, request: Request) -> laravel:
     match impersonate(&auth, &session, &request, &user).await {
         Ok(ImpersonationStart::Started) => Ok(Json(json!({ "started": user.id })).into_response()),
         Ok(ImpersonationStart::StepUp(answer)) => Ok(answer),
+        Ok(other) => unreachable!("unexpected ImpersonationStart: {other:?}"),
         Err(error) => match error.downcast_ref::<ImpersonationRefused>() {
             Some(refused) => Ok(
                 Response::new(Json(json!({ "refused": refused.reason().key() })))

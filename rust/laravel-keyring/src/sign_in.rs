@@ -30,6 +30,7 @@ use crate::user::IntegerId;
 /// sign in can.
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
+#[non_exhaustive]
 pub enum SignInWith {
     /// The username and password the request sent, with `remember` (and
     /// `trust`), read as `POST /login` reads them, the PHP package's

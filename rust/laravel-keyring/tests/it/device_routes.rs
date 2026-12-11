@@ -393,14 +393,10 @@ async fn the_new_device_email_carries_the_this_wasnt_me_link(
 /// The path and query of the "this wasn't me" link for the only device.
 async fn report_link() -> laravel::Result<String> {
     let device = device_ids().await?.pop().unwrap();
-    let url = laravel_keyring::events::NewDeviceSignedIn {
-        user: (),
-        device: laravel_keyring::events::Device {
-            id: device,
-            name: None,
-            location: None,
-        },
-    }
+    let url = laravel_keyring::events::NewDeviceSignedIn::new(
+        (),
+        laravel_keyring::events::Device::new(device),
+    )
     .revoke_url(None)?;
 
     Ok(url

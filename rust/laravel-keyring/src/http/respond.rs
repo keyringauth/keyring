@@ -525,6 +525,7 @@ pub(crate) fn previous_url(request: &Request, session: &Session) -> Option<Strin
 /// `MissingPage`: there's no view of its name, and nothing else was given
 /// for it with [`Pages`](crate::config::Pages).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MissingPage {
     /// The page, such as `login`.
     pub page: String,

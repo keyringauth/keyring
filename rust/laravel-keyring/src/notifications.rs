@@ -50,6 +50,7 @@ pub use self::greeting::{Notifiable, greeting};
 /// Every kind of security notice, as the PHP package's notification types
 /// name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum NoticeKind {
     NewDevice,
     PasswordChanged,
@@ -96,6 +97,7 @@ impl NoticeKind {
 /// browsers sent (a key's name, a user agent), cut to one line of at most
 /// 500 characters, so escape them wherever you show them.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SecurityNotice {
     pub kind: NoticeKind,
     /// `at` as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC.
@@ -131,6 +133,26 @@ pub struct SecurityNotice {
 }
 
 impl SecurityNotice {
+    /// A security notice of `kind` at `at` in `timezone`, with every other
+    /// field unset.
+    pub fn new(kind: NoticeKind, at: Timestamp, timezone: TimeZone) -> Self {
+        Self {
+            kind,
+            when: at.strftime(NOTICE_TIME).to_string(),
+            at,
+            timezone,
+            device: None,
+            ip: None,
+            name: None,
+            remaining: None,
+            reasons: None,
+            url: None,
+            contact: None,
+            location: None,
+            greeting: None,
+        }
+    }
+
     /// Where the request came from, as the email says it: "near Leeds,
     /// United Kingdom", or "United Kingdom" when the country is all the
     /// locator knew, or `None`. An IP address only places someone roughly,
@@ -391,6 +413,7 @@ impl<U: ReceivesMail> ToMail<U> for SecurityNotice {
 /// promises they will: it's their guess, not a standard. It isn't in the
 /// subject, which mail providers and apps keep in their logs.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct VerificationCode {
     /// The code, which nothing should log.
     pub code: String,
@@ -439,6 +462,21 @@ impl std::fmt::Debug for VerificationCode {
 }
 
 impl VerificationCode {
+    /// A verification code email holding `code`, good for `minutes` whole
+    /// minutes, with every other field at its default.
+    pub fn new(code: impl Into<String>, minutes: u64) -> Self {
+        Self {
+            code: code.into(),
+            minutes,
+            enrolling: false,
+            signing_in: false,
+            without_password: false,
+            contact: None,
+            url: None,
+            greeting: None,
+        }
+    }
+
     /// The email's first line, with the code beside the word "code".
     pub fn intro(&self) -> String {
         format!("Your verification code is {}", self.code)

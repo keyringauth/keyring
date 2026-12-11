@@ -132,11 +132,11 @@ type Config struct {
 	// 15 minutes. Register refuses less than a second while
 	// Features.ManageAuthenticators is on.
 	EnrollmentsFor time.Duration
-	// SkipFreezeWithTotp lets an authenticator app the account has had for
+	// SkipFreezeWithTOTP lets an authenticator app the account has had for
 	// EstablishedAfter prove a change while its sign-in methods are frozen,
 	// as the PHP package's authenticator_changes.skip_with_totp, besides a
 	// passkey. Off: a code can be phished as it's typed.
-	SkipFreezeWithTotp bool
+	SkipFreezeWithTOTP bool
 	// PasswordChangeURL is where a user held until they choose a new
 	// password ([Keyring.RequirePasswordChange]) is sent from every other
 	// page until they have, as the PHP package's password_change_url: a
@@ -319,22 +319,22 @@ type Impersonation struct {
 // at a time: assigning the whole struct leaves the others at zero, which
 // Register refuses for RecoveryCodes.
 type Factors struct {
-	// TotpWindow is how many 30 second steps either side of now an
+	// TOTPWindow is how many 30 second steps either side of now an
 	// authenticator app's code may be from: 1 takes the step before and
 	// the step after as well, for a clock that's a little off, so a code
 	// works for up to 90 seconds; 0 takes only the current step's, as OWASP
 	// ASVS 5.0.0 (6.5.5) asks. Register refuses anything else: a wider one
 	// keeps every code working for minutes.
-	TotpWindow int
-	// TotpIssuer is the name an authenticator app shows beside a new
+	TOTPWindow int
+	// TOTPIssuer is the name an authenticator app shows beside a new
 	// account's codes, the PHP package's Totp issuer: empty is APP_NAME.
-	TotpIssuer string
-	// TotpAlgorithm is the digest a new authenticator app makes its codes
+	TOTPIssuer string
+	// TOTPAlgorithm is the digest a new authenticator app makes its codes
 	// with, as the PHP package's Totp algorithm: SHA-1, the one every app
 	// makes, and several ignore a request for anything else. An app keeps
 	// the one it was set up with whatever this says later. Register
 	// refuses one that isn't RFC 6238's.
-	TotpAlgorithm totp.Algorithm
+	TOTPAlgorithm totp.Algorithm
 	// RecoveryCodes is how many codes a new set of recovery codes has
 	// (see [Keyring.GenerateRecoveryCodes]). Register refuses fewer than
 	// one.
@@ -938,8 +938,8 @@ func configFromEnv(env *config.Env) Config {
 			ResetThrottle: time.Minute,
 		},
 		Factors: Factors{
-			TotpWindow:    1,
-			TotpAlgorithm: totp.SHA1,
+			TOTPWindow:    1,
+			TOTPAlgorithm: totp.SHA1,
 			RecoveryCodes: 8,
 			Password:      true,
 			Passkeys:      true,
@@ -1173,11 +1173,11 @@ func (c Config) check() error {
 	if c.Timebox < 0 {
 		refuse("Timebox is %s: set it to zero for none, or longer", c.Timebox)
 	}
-	if c.Factors.TotpWindow < 0 || c.Factors.TotpWindow > totp.MaxWindow {
-		refuse("Factors.TotpWindow is %d. Keyring accepts 0 (a code works for its own 30 seconds, as requirement 6.5.5 of OWASP ASVS 5.0.0 asks) or 1 (one step either side, for clocks that are a little off): a wider one keeps every code working for minutes", c.Factors.TotpWindow)
+	if c.Factors.TOTPWindow < 0 || c.Factors.TOTPWindow > totp.MaxWindow {
+		refuse("Factors.TOTPWindow is %d. Keyring accepts 0 (a code works for its own 30 seconds, as requirement 6.5.5 of OWASP ASVS 5.0.0 asks) or 1 (one step either side, for clocks that are a little off): a wider one keeps every code working for minutes", c.Factors.TOTPWindow)
 	}
-	if _, ok := totp.ParseAlgorithm(string(c.Factors.TotpAlgorithm)); !ok {
-		refuse("Factors.TotpAlgorithm is %q, but authenticator apps make their codes with sha1, sha256 or sha512", c.Factors.TotpAlgorithm)
+	if _, ok := totp.ParseAlgorithm(string(c.Factors.TOTPAlgorithm)); !ok {
+		refuse("Factors.TOTPAlgorithm is %q, but authenticator apps make their codes with sha1, sha256 or sha512", c.Factors.TOTPAlgorithm)
 	}
 	if c.Features.ManageAuthenticators && c.EnrollmentsFor < time.Second {
 		refuse("EnrollmentsFor is %s, which would end every sign-in method being added as it began: set how long one waits for its confirm, such as 15 minutes", c.EnrollmentsFor)
