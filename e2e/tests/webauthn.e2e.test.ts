@@ -720,7 +720,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
     }
   })
 
-  test('Chromium CDP: dismissed/cancelled passkey prompt leaves no error and re-arms autofill for retry', async () => {
+  test('Chromium CDP: dismissed/cancelled passkey prompt leaves no error, does not re-offer autofill, and the button works again', async () => {
     const user = await createUser()
     const context = await chromiumBrowser.newContext()
     await attachHarnessRoutes(context)
@@ -775,11 +775,11 @@ describe('real-browser WebAuthn & extension E2E', () => {
           await new Promise(r => setTimeout(r, 20))
         }
 
-        // First click: user dismisses the prompt.
+        // First click: user dismisses the prompt. Autofill isn't offered again
+        // after the button (as in Laravel's passkeys package), so give it a
+        // moment to prove it stays off.
         await login.signIn()
-        for (let i = 0; i < 40 && conditionalAttempts < 2; i++) {
-          await new Promise(r => setTimeout(r, 20))
-        }
+        await new Promise(r => setTimeout(r, 300))
         const afterCancel = {
           lastState: states[states.length - 1],
           conditionalAttempts,
@@ -804,7 +804,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
       })
 
       expect(outcome.afterCancel.lastState).toEqual({ processing: false, error: null })
-      expect(outcome.afterCancel.conditionalAttempts).toBe(2)
+      expect(outcome.afterCancel.conditionalAttempts).toBe(1)
       expect(outcome.afterCancel.destinationsCount).toBe(0)
       expect(outcome.modalAttempts).toBe(2)
       expect(outcome.destinationStatus).toBe('authenticated')

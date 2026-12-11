@@ -51,10 +51,11 @@ export function signInWith(factor: string, credential: Record<string, any>, reme
 /**
  * A usernameless passkey sign in, without the framework: the Vue and React
  * hooks only keep its state. The newest request owns the state. Autofill
- * gives up quietly, and is offered again after an explicit attempt that
- * didn't sign in, and when the page gets focus back after it failed because
- * the page wasn't being looked at. Call start() once mounted and stop() when
- * unmounting.
+ * gives up quietly, and is offered again after a passkey picked from it is
+ * refused, and when the page gets focus back after it failed because the
+ * page wasn't being looked at. Once the button is used, it isn't offered
+ * again until start() or a bfcache restore, as in Laravel's passkeys
+ * package. Call start() once mounted and stop() when unmounting.
  */
 export function passkeyLogin(options: PasskeyLoginOptions, onChange: (state: PasskeyLoginState) => void) {
   return passkeyLoginWith(signInWith, options, onChange)

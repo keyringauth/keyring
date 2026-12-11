@@ -87,14 +87,15 @@ function hasFocus(): boolean {
  * again once they're back can work. WebKit (Safari) turns down autofill in a
  * document without focus with a NotAllowedError whose message, "The document
  * is not focused.", isn't translated, so the message tells it apart from a
- * user cancelling a prompt. Anything that fails while the page is hidden,
- * such as fetching the options while offline, counts too. Any other failure
- * (a cancelled sheet, an extension refusing while the page is in view) isn't
- * asked again on focus: a password manager that turns autofill into a modal
- * sheet would otherwise show that sheet every time the user came back.
+ * user cancelling a prompt (Chromium's says the document "does not have
+ * focus"). Anything that fails while the page is hidden, such as fetching the
+ * options while offline, counts too. Any other failure (a cancelled sheet, an
+ * extension refusing while the page is in view and focused) isn't asked
+ * again on focus: a password manager that turns autofill into a modal sheet
+ * would otherwise show that sheet every time the user came back.
  */
 function unattended(error: unknown): boolean {
-  if (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'NotAllowedError' && /not focused/i.test(errorMessage(error))) {
+  if (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'NotAllowedError' && /not focused|not have focus/i.test(errorMessage(error))) {
     return true
   }
 
@@ -144,8 +145,18 @@ export function keyPrompt(): KeyPrompt {
   return prompt
 }
 
+/**
+ * An error's message: an Error's, or the string `message` of a plain object
+ * (as some extensions reject with), or else the value as a string.
+ */
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  if (error instanceof Error) {
+    return error.message
+  }
+
+  const message = typeof error === 'object' && error !== null ? (error as { message?: unknown }).message : undefined
+
+  return typeof message === 'string' ? message : String(error)
 }
 
 export interface PasskeyLoginState {
@@ -169,11 +180,14 @@ export type SignInWith = (factor: string, credential: Record<string, any>, remem
 /**
  * A usernameless passkey sign in, without the framework, posting with
  * `signInWith`: the hooks only keep its state. The newest request owns the
- * state. Autofill gives up quietly, and is offered again after an explicit
- * attempt that didn't sign in, and when the page gets focus back after
- * autofill failed because the page wasn't being looked at (Safari turns it
- * down when the window isn't focused). Call start() once mounted and stop()
- * when unmounting.
+ * state. Autofill gives up quietly. It's offered again after a passkey picked
+ * from it is refused, and when the page gets focus back after it failed
+ * because the page wasn't being looked at (Safari turns it down when the
+ * window isn't focused). Once the explicit button is used, as with Laravel's
+ * passkeys package, it isn't offered again until start() (a remount) or a
+ * bfcache restore: password managers such as 1Password can turn a re-offered
+ * autofill into an unasked-for sign-in sheet. Call start() once mounted and
+ * stop() when unmounting.
  */
 export function passkeyLoginWith(
   signInWith: SignInWith,
@@ -184,6 +198,9 @@ export function passkeyLoginWith(
   let current: AbortController | null = null
   let canAutofill = false
   let stopped = false
+  // The explicit button was used since the page was (re)started, so autofill
+  // isn't offered again until it's started afresh.
+  let explicitUsed = false
   // The newest request was autofill, and it failed on its own because the
   // page wasn't being looked at (see unattended()), other than options
   // refused with a 419 or 429, which asking again wouldn't help. Focus coming
@@ -201,7 +218,7 @@ export function passkeyLoginWith(
   }
 
   function offerAutofill(): void {
-    if (canAutofill && !stopped) {
+    if (canAutofill && !stopped && !explicitUsed) {
       run(true)
     }
   }
@@ -237,6 +254,8 @@ export function passkeyLoginWith(
 
   function onPageShow(event: PageTransitionEvent): void {
     if (event.persisted && !stopped) {
+      // Coming back from the bfcache is a fresh visit to the page.
+      explicitUsed = false
       set({ processing: false })
       offerAutofill()
     }
@@ -250,6 +269,7 @@ export function passkeyLoginWith(
     const isCurrent = () => !stopped && current === controller
 
     if (!conditional) {
+      explicitUsed = true
       set({ processing: true, error: null })
     }
 
@@ -292,15 +312,10 @@ export function passkeyLoginWith(
 
       set({ processing: false })
 
-      // Only an explicit "Sign in with a passkey" shows an error, and
-      // afterwards the email field offers passkeys again (unless another
-      // WebAuthn ceremony on the page aborted this one to take over).
+      // Only an explicit "Sign in with a passkey" shows an error. Autofill
+      // isn't offered again after it (see explicitUsed).
       if (!conditional) {
         set({ error: isAbort(caught) ? null : errorMessage(caught) })
-
-        if (!controller.signal.aborted) {
-          offerAutofill()
-        }
       } else if (!controller.signal.aborted && !refusedOptions(caught) && unattended(caught)) {
         // Focus already came back while this request waited and the page
         // still has it: offer it once now (run() clears regained, so failing
@@ -318,6 +333,7 @@ export function passkeyLoginWith(
   return {
     async start(): Promise<void> {
       stopped = false
+      explicitUsed = false
       set({ processing: false, error: null })
 
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

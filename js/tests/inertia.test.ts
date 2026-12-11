@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { isAbort, keyPrompt, passkeyCredential, passkeyLogin } from '../src/inertia'
+import { errorMessage, isAbort, keyPrompt, passkeyCredential, passkeyLogin } from '../src/inertia'
 import { cancelled, fakeBrowser, tick } from './hooks'
 
 // The browser and Inertia's router, as the stand-ins in hooks.ts.
@@ -22,6 +22,16 @@ describe('isAbort', () => {
     expect(isAbort(cancelled())).toBe(true)
     expect(isAbort(new DOMException('', 'InvalidStateError'))).toBe(false)
     expect(isAbort(new Error('nope'))).toBe(false)
+  })
+})
+
+describe('errorMessage', () => {
+  test('reads an Error\'s message, a plain object\'s string message, or the value itself', () => {
+    expect(errorMessage(new Error('Broke'))).toBe('Broke')
+    expect(errorMessage({ name: 'NotAllowedError', message: 'The document is not focused.' })).toBe('The document is not focused.')
+    expect(errorMessage({ message: 42 })).toBe('[object Object]')
+    expect(errorMessage('plain')).toBe('plain')
+    expect(errorMessage(null)).toBe('null')
   })
 })
 
@@ -125,7 +135,7 @@ describe('passkeyLogin', () => {
     expect(await Promise.race([settled, tick().then(() => 'still waiting')])).toBe('AbortError')
   })
 
-  test('offers autofill again after an explicit attempt is cancelled', async () => {
+  test('does not offer autofill again after the button is used, until started again', async () => {
     const states: Array<{ processing: boolean, error: string | null }> = []
     const login = passkeyLogin({ autofill: true }, state => states.push(state))
 
@@ -133,15 +143,62 @@ describe('passkeyLogin', () => {
     await tick()
     expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true])
 
+    // Cancelled: no error, and no autofill (1Password can turn it into a sheet).
     login.signIn()
     await tick()
     expect(browser.prompts[0].signal?.aborted).toBe(true)
 
     browser.prompts[1].reject(cancelled())
     await tick()
-
-    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true])
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false])
     expect(states.at(-1)).toEqual({ processing: false, error: null })
+
+    // A real failure shows its error, and still no autofill.
+    login.signIn()
+    await tick()
+    browser.prompts[2].reject(new DOMException('Bad key', 'InvalidStateError'))
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, false])
+    expect(states.at(-1)).toEqual({ processing: false, error: 'Bad key' })
+
+    // A remount is a fresh page.
+    login.stop()
+    await login.start()
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, false, true])
+    login.stop()
+  })
+
+  test('offers autofill again on a bfcache restore after the button was used', async () => {
+    const listeners = new Map<string, Set<(event: any) => void>>()
+    const origAdd = window.addEventListener
+    const origRemove = window.removeEventListener
+    window.addEventListener = ((type: string, fn: any) => {
+      listeners.set(type, (listeners.get(type) ?? new Set()).add(fn))
+    }) as any
+    window.removeEventListener = ((type: string, fn: any) => {
+      listeners.get(type)?.delete(fn)
+    }) as any
+
+    const login = passkeyLogin({ autofill: true }, () => {})
+    try {
+      await login.start()
+      await tick()
+      login.signIn()
+      await tick()
+      browser.prompts[1].reject(cancelled())
+      await tick()
+      expect(browser.prompts).toHaveLength(2)
+
+      listeners.get('pagehide')?.forEach(fn => fn({}))
+      listeners.get('pageshow')?.forEach(fn => fn({ persisted: true }))
+      await tick()
+      expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true])
+    } finally {
+      login.stop()
+      window.addEventListener = origAdd
+      window.removeEventListener = origRemove
+    }
   })
 
   test('waits for the browser to let go of autofill before the button asks', async () => {
@@ -188,7 +245,7 @@ describe('passkeyLogin', () => {
     login.stop()
   })
 
-  test('shows the server error and offers autofill again when a passkey is refused', async () => {
+  test('shows the server error, without autofill again, when a passkey from the button is refused', async () => {
     const states: Array<{ processing: boolean, error: string | null }> = []
     const login = passkeyLogin({ autofill: true }, state => states.push(state))
     await login.start()
@@ -204,7 +261,26 @@ describe('passkeyLogin', () => {
     await tick()
 
     expect(states.at(-1)).toEqual({ processing: false, error: 'That passkey is not recognised.' })
-    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true])
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false])
+    login.stop()
+  })
+
+  test('shows the server error and offers autofill again when a passkey from autofill is refused', async () => {
+    const states: Array<{ processing: boolean, error: string | null }> = []
+    const login = passkeyLogin({ autofill: true }, state => states.push(state))
+    await login.start()
+    await tick()
+
+    browser.prompts[0].resolve({ id: 'stale' })
+    await tick()
+
+    browser.visits[0].options.onError({ credential: 'That passkey is not recognised.' })
+    browser.visits[0].options.onFinish()
+    await tick()
+
+    expect(states.at(-1)).toEqual({ processing: false, error: 'That passkey is not recognised.' })
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
+    login.stop()
   })
 
   test('keeps quiet when autofill fails on its own', async () => {
@@ -351,7 +427,7 @@ describe('passkeyLogin', () => {
     await login.start()
     await tick()
 
-    // 419 session expired: shows clear message and does NOT re-arm autofill.
+    // 419 session expired: shows a clear message.
     login.signIn()
     await tick()
     browser.prompts[1].resolve({ id: 'p1' })
@@ -362,7 +438,7 @@ describe('passkeyLogin', () => {
     expect(states.at(-1)?.error).toContain('session expired')
     expect(browser.prompts).toHaveLength(2)
 
-    // 429 rate limited: shows clear message and does NOT re-arm autofill.
+    // 429 rate limited: shows a clear message.
     login.signIn()
     await tick()
     browser.prompts[2].resolve({ id: 'p2' })
@@ -373,7 +449,7 @@ describe('passkeyLogin', () => {
     expect(states.at(-1)?.error).toContain('Too many')
     expect(browser.prompts).toHaveLength(3)
 
-    // 500 server error: shows generic message and re-arms autofill.
+    // 500 server error: shows the generic message; no autofill after the button.
     login.signIn()
     await tick()
     browser.prompts[3].resolve({ id: 'p3' })
@@ -382,11 +458,11 @@ describe('passkeyLogin', () => {
     browser.visits[2].options.onFinish()
     await tick()
     expect(states.at(-1)?.error).toBe('Sign-in failed. Please try again.')
-    expect(browser.prompts).toHaveLength(5)
+    expect(browser.prompts).toHaveLength(4)
 
     login.signIn()
     await tick()
-    browser.prompts[5].resolve({ id: 'p4' })
+    browser.prompts[4].resolve({ id: 'p4' })
     await tick()
     browser.visits[3].options.onNetworkError()
     browser.visits[3].options.onFinish()
@@ -395,7 +471,7 @@ describe('passkeyLogin', () => {
 
     login.signIn()
     await tick()
-    browser.prompts[7].resolve({ id: 'p5' })
+    browser.prompts[5].resolve({ id: 'p5' })
     await tick()
     browser.visits[4].options.onError({ credential: ['Array error.'] })
     browser.visits[4].options.onCancel()
@@ -732,29 +808,79 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     login.stop()
   })
 
-  test('recognises WebKit\'s not focused rejection whatever its case, and only as a NotAllowedError', async () => {
-    const login = passkeyLogin({ autofill: true }, () => {})
-    await login.start()
-    await tick()
+  test('recognises Safari\'s and Chromium\'s not focused rejections whatever their case, only as a NotAllowedError', async () => {
+    const cases: Array<[unknown, boolean]> = [
+      [new DOMException('Not focused', 'InvalidStateError'), false],
+      [new DOMException('THE DOCUMENT IS NOT FOCUSED.', 'NotAllowedError'), true],
+      [new DOMException('The document does not have focus.', 'NotAllowedError'), true],
+      // An extension rejecting with a plain object rather than a DOMException.
+      [{ name: 'NotAllowedError', message: 'The document is not focused.' }, true],
+      [{ name: 'NotAllowedError', message: 42 }, false],
+    ]
 
-    browser.prompts[0].reject(new DOMException('Not focused', 'InvalidStateError'))
-    await tick()
-    fire('focus')
-    await tick()
-    expect(browser.prompts).toHaveLength(1)
+    for (const [error, rearms] of cases) {
+      const before = browser.prompts.length
+      const login = passkeyLogin({ autofill: true }, () => {})
+      await login.start()
+      await tick()
 
-    // A failed explicit attempt offers autofill again, as before.
+      browser.prompts[before].reject(error)
+      await tick()
+      fire('focus')
+      await tick()
+
+      expect([error, browser.prompts.length - before]).toEqual([error, rearms ? 2 : 1])
+      login.stop()
+    }
+  })
+
+  test('does not bring autofill back on focus once the button was used', async () => {
+    const login = await rejectedAutofill()
+
     login.signIn()
     await tick()
     browser.prompts[1].reject(cancelled())
     await tick()
-    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true])
 
-    browser.prompts[2].reject(new DOMException('THE DOCUMENT IS NOT FOCUSED.', 'NotAllowedError'))
+    leave()
+    comeBack()
     await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false])
+    login.stop()
+  })
+
+  test('does not offer autofill again after another ceremony took it over while the tab was hidden', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    leave()
+    const prompt = keyPrompt()
+    const key = prompt(challenge)
+    await tick()
+    expect(browser.prompts[0].signal?.aborted).toBe(true)
+
+    browser.prompts[1].resolve({ id: 'key' })
+    await key
+    await tick()
+    comeBack()
+    await tick()
+
+    expect(browser.prompts).toHaveLength(2)
+    login.stop()
+  })
+
+  test('takes the page as focused where it can\'t ask', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    delete (document as any).hasFocus
     fire('focus')
+    browser.prompts[0].reject(notFocused())
     await tick()
-    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true, true])
+
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
     login.stop()
   })
 

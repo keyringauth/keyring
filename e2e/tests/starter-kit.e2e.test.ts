@@ -349,7 +349,7 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
 
       // Simulate a single user tap on deleted Key 1 (disable presence once POST /login/passkey is sent
-      // so the virtual authenticator doesn't auto-tap again when autofill re-arms after refusal).
+      // so the virtual authenticator doesn't auto-tap any later prompt).
       const stalePost = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/login/passkey')
       await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
       await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: true })
