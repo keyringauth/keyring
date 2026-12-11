@@ -266,8 +266,10 @@ func keyedHash(key []byte, purpose, value string) (string, error) {
 const holdOwnerFor = 10 * time.Second
 
 // waitForOwner is how long another change waits for the owner's lock, as
-// long as the session lock's.
-var waitForOwner = 10 * time.Second
+// long as the session lock's (waitForSession): a second past the lock's
+// time, which its expiry rounded up to the database's time precision can
+// run over.
+var waitForOwner = holdOwnerFor + time.Second
 
 // actionLeeway is how long before the owner's lock lapses an application's
 // password action run under it (a change's or a reset's) has to be done:
@@ -351,43 +353,39 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 	}
 
 	lock := cache.Lock(ctx, name, holdOwnerFor)
+	if err := takeLock(ctx, lock, name, waitForOwner); err != nil {
+		// Laravel answers its own lock timeout with a 423, which a Keyring
+		// client reads as a step-up the request needs.
+		if timeout, ok := errors.AsType[*cache.LockTimeoutError](err); ok {
+			return fmt.Errorf("keyring: the lock on the user's sessions wasn't free within %s: %s", waitForOwner, timeout.Name)
+		}
+
+		return err
+	}
 
 	var ended []endedRecord
-	var changed error
-	ran := false
-	err := lock.BlockRun(ctx, waitForOwner, func(ctx context.Context) error {
-		ran = true
+	changed := func() error {
+		// Once the change has run, its own result stands, as the session
+		// lock's route does (sessionLock): what it changed is done, and a
+		// lock that wasn't let go expires. Taken for the change failing, a
+		// sign in would answer 500 with its record left open, and a move
+		// would end the session it had just moved.
+		defer func() {
+			if _, err := lock.Release(ctx); err != nil {
+				laravel.Report(ctx, fmt.Errorf("keyring: couldn't let go of the lock on the user's sessions: %w", err))
+			}
+		}()
 		// Taken a moment before this, so it lapses a moment sooner than
 		// this says: well inside the leeway a password action leaves
 		// (actionLeeway).
 		held := &heldLock{own: &ended, lapses: date.Now(ctx).Add(holdOwnerFor)}
 		defer held.release()
-		changed = change(context.WithValue(ctx, heldOwnerLock{name}, held), &ended)
 
-		return nil
-	})
+		return change(context.WithValue(ctx, heldOwnerLock{name}, held), &ended)
+	}()
 	announce(ctx, ended)
 
-	// Once the change has run, its own result stands, as the session
-	// lock's route does (sessionLock): what it changed is done, and a lock
-	// that wasn't let go expires. Taken for the change failing, a sign in
-	// would answer 500 with its record left open, and a move would end the
-	// session it had just moved.
-	if ran {
-		if err != nil {
-			laravel.Report(ctx, fmt.Errorf("keyring: couldn't let go of the lock on the user's sessions: %w", err))
-		}
-
-		return changed
-	}
-
-	// Laravel answers its own lock timeout with a 423, which a Keyring
-	// client reads as a step-up the request needs.
-	if timeout, ok := errors.AsType[*cache.LockTimeoutError](err); ok {
-		return fmt.Errorf("keyring: the lock on the user's sessions wasn't free within %s: %s", waitForOwner, timeout.Name)
-	}
-
-	return err
+	return changed
 }
 
 // heldOwnerLock is the context key holding marks the owner's lock with, by

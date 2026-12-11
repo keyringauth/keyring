@@ -197,6 +197,149 @@ func TestARouteThatRanKeepsItsAnswerWhenTheSessionLockCantBeLetGo(t *testing.T) 
 	client.AssertReported(errReleaseFailed)
 }
 
+// errAnswerLost is the failure of lostLockAnswer's store.
+var errAnswerLost = errors.New("the cache took the lock but lost its answer")
+
+// cancelRequestKey carries the request's own cancel func, for
+// lostLockAnswer to end the request with as it takes the session lock.
+type cancelRequestKey struct{}
+
+// lostLockAnswer is the memory store, but taking a session lock takes it
+// and then fails, as modernc.org/sqlite reports context.Canceled for an
+// insert that committed as the request's context ended. A request carrying
+// a cancel func under cancelRequestKey is cancelled first, and the lock
+// fails only when the store was handed the cancelled context. While failing
+// is set, every try for a session lock fails, whether it took the lock or
+// not.
+type lostLockAnswer struct {
+	*cache.MemoryStore
+	failing *atomic.Bool
+}
+
+func (s lostLockAnswer) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	if !strings.Contains(name, "session:") {
+		return s.MemoryStore.AcquireLock(ctx, name, owner, ttl)
+	}
+	if cancel, cancels := ctx.Value(cancelRequestKey{}).(context.CancelFunc); cancels {
+		cancel()
+	}
+	held, err := s.MemoryStore.AcquireLock(ctx, name, owner, ttl)
+	if err != nil {
+		return held, err
+	}
+	if s.failing != nil && s.failing.Load() {
+		return held, errAnswerLost
+	}
+
+	return held, ctx.Err()
+}
+
+// blocking is a route that blocks the session and notes it ran.
+func blocking(ran *atomic.Bool) func(route *routing.Router) {
+	return func(route *routing.Router) {
+		route.Post("/blocking", func(r *web.Request) *web.Response {
+			ran.Store(true)
+
+			return web.NoContent()
+		}).Middleware(keyring.BlockSession{})
+	}
+}
+
+// failing is a flag for lostLockAnswer, set or not.
+func failing(set bool) *atomic.Bool {
+	var flag atomic.Bool
+	flag.Store(set)
+
+	return &flag
+}
+
+func TestAClientThatGoesAwayAsTheSessionLockIsTakenDoesntLeaveItHeld(t *testing.T) {
+	keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
+	var ran atomic.Bool
+	client := newApp(t, quick(), webRoutes(blocking(&ran)), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Cache = lostLockAnswer{MemoryStore: cache.NewMemoryStore()}
+	}))
+	b := browser(client, "Browser 1")
+	b.GetJSON("/login").AssertOK()
+
+	// The browser goes away as its request takes the lock: the page it
+	// asked from navigated away.
+	b.WithContext(func(ctx context.Context) context.Context {
+		ctx, cancel := context.WithCancel(ctx)
+
+		return context.WithValue(ctx, cancelRequestKey{}, cancel)
+	}).PostJSON("/blocking", nil)
+
+	// Its next request takes the lock, rather than waiting out one nothing
+	// will let go of and failing.
+	b.PostJSON("/blocking", nil).AssertNoContent()
+}
+
+func TestASessionLockTheStoreFailedToConfirmIsLetGo(t *testing.T) {
+	keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
+	var ran atomic.Bool
+	client := newApp(t, quick(), webRoutes(blocking(&ran)), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Cache = lostLockAnswer{MemoryStore: cache.NewMemoryStore(), failing: failing(true)}
+	}))
+	b := browser(client, "Browser 1")
+	id := sessionIDAt(t, b.GetJSON("/login").AssertOK())
+
+	b.PostJSON("/blocking", nil).AssertStatus(500)
+	if ran.Load() {
+		t.Error("the route ran though the lock wasn't confirmed")
+	}
+	client.AssertReported(errAnswerLost)
+	// The lock the store took is let go, so the session's next request
+	// needn't wait for it to expire.
+	if held, _ := cache.Lock(client.Context(), "session:"+id, time.Minute).IsLocked(client.Context()); held {
+		t.Error("the session lock is still held")
+	}
+}
+
+func TestAFailedTryLeavesAnotherRequestsSessionLockAlone(t *testing.T) {
+	keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
+	var ran atomic.Bool
+	fails := failing(false)
+	client := newApp(t, quick(), webRoutes(blocking(&ran)), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Cache = lostLockAnswer{MemoryStore: cache.NewMemoryStore(), failing: fails}
+	}))
+	b := browser(client, "Browser 1")
+	id := sessionIDAt(t, b.GetJSON("/login").AssertOK())
+	holdSessionLock(t, client, id)
+	fails.Store(true)
+
+	b.PostJSON("/blocking", nil).AssertStatus(500)
+	if ran.Load() {
+		t.Error("the route ran alongside the request holding the lock")
+	}
+	// The failed try let go of its own lock only, which it never held.
+	if held, _ := cache.Lock(client.Context(), "session:"+id, time.Minute).IsLocked(client.Context()); !held {
+		t.Error("the other request's session lock was let go")
+	}
+}
+
+func TestAClientThatGoesAwayWhileWaitingForTheSessionLockStopsWaiting(t *testing.T) {
+	keyring.WaitForSessionForTest(t.Cleanup, 5*time.Second)
+	var ran atomic.Bool
+	client := newApp(t, quick(), webRoutes(blocking(&ran)))
+	b := browser(client, "Browser 1")
+	holdSessionLock(t, client, sessionIDAt(t, b.GetJSON("/login").AssertOK()))
+
+	started := time.Now()
+	b.WithContext(func(ctx context.Context) context.Context {
+		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		t.Cleanup(cancel)
+
+		return ctx
+	}).PostJSON("/blocking", nil)
+	if waited := time.Since(started); waited >= 2*time.Second {
+		t.Errorf("the request waited %s for the session lock once its client had gone", waited)
+	}
+	if ran.Load() {
+		t.Error("the route ran for a client that had gone")
+	}
+}
+
 func TestARouteThatBlocksTheSessionFailsWhereNothingTakesTheLock(t *testing.T) {
 	var ran atomic.Bool
 	client := newApp(t, quick(), apiRoutes(func(route *routing.Router) {
@@ -250,4 +393,43 @@ func TestAChangeToTheUsersSessionsStandsWhenTheirLockCantBeLetGo(t *testing.T) {
 		t.Errorf("the open records are %v, want the one the confirm moved the session to", open)
 	}
 	client.AssertReported(errReleaseFailed)
+}
+
+// lostOwnerLockAnswer is the memory store, but the first time it takes the
+// lock on a user's sessions it fails after taking it, as lostLockAnswer
+// does for the session lock.
+type lostOwnerLockAnswer struct {
+	*cache.MemoryStore
+	lost *atomic.Bool
+}
+
+func (s lostOwnerLockAnswer) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	held, err := s.MemoryStore.AcquireLock(ctx, name, owner, ttl)
+	if err == nil && strings.Contains(name, "keyring:sessions:") && s.lost.CompareAndSwap(false, true) {
+		return held, errAnswerLost
+	}
+
+	return held, err
+}
+
+func TestALockOnTheUsersSessionsTheStoreFailedToConfirmIsLetGo(t *testing.T) {
+	keyring.WaitForOwnerForTest(t.Cleanup, 300*time.Millisecond)
+	var lost atomic.Bool
+	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Cache = lostOwnerLockAnswer{MemoryStore: cache.NewMemoryStore(), lost: &lost}
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertStatus(500)
+	if !lost.Load() {
+		t.Fatal("the sign in didn't take the lock on the user's sessions")
+	}
+
+	// The lock the store took is let go, so the next sign in needn't wait
+	// for it to expire.
+	started := time.Now()
+	signIn(browser(client, "Browser 2"), "taylor@example.test", password).AssertOK()
+	if waited := time.Since(started); waited >= 300*time.Millisecond {
+		t.Errorf("the next sign in waited %s for the lock on the user's sessions", waited)
+	}
 }
