@@ -275,8 +275,8 @@ jobs:
       - run: contract/bin/run-php --randomize
 
   # Real-browser WebAuthn & extension-hardening E2E tests (Chromium CDP virtual
-  # authenticator) exercising the built @keyringjs/keyring bundle against the
-  # live PHP contract app.
+  # authenticator) exercising both the @keyringjs/keyring bundle against the
+  # live PHP contract app and the Vite-built React 19 + Inertia starter kit UI.
   e2e:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -289,6 +289,10 @@ jobs:
           php-version: '8.5'
           extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl
           coverage: none
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/starter-kit/go.sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -296,6 +300,10 @@ jobs:
       - run: composer install --no-interaction --prefer-dist
       - run: bun install --frozen-lockfile
         working-directory: js
+      - run: bun run build
+        working-directory: js
+      - run: bun install --frozen-lockfile
+        working-directory: go/starter-kit
       - run: bun install --frozen-lockfile
         working-directory: e2e
       - run: bun audit
@@ -303,6 +311,7 @@ jobs:
       - run: bunx playwright-core install --with-deps chromium
         working-directory: e2e
       - run: e2e/bin/run-e2e php
+      - run: e2e/bin/run-e2e-ui
 
   # The Rust implementation in rust/, in four jobs that run side by side:
   # tested here, formatted and lint-free in rust-lint, built as applications

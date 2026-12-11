@@ -84,7 +84,12 @@ if [ -z "$ready" ]; then
 fi
 
 cd "$root/e2e"
-if ! bun test --timeout=45000 "${@:2}"; then
+if [ "$#" -gt 1 ]; then
+    args=("${@:2}")
+else
+    args=(tests/webauthn.e2e.test.ts)
+fi
+if ! bun test --timeout=45000 "${args[@]}"; then
     echo
     echo "The $target contract app's log:"
     tail -n 100 "$log"

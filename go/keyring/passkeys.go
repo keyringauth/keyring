@@ -225,6 +225,7 @@ const maxLoginOptions = 5
 type keptLoginOption struct {
 	Options   string `json:"options"`
 	ExpiresAt int64  `json:"expires_at"`
+	Seq       int64  `json:"seq,omitempty"`
 }
 
 // keptLoginOptions are the usernameless passkey challenges in the session.
@@ -254,17 +255,24 @@ func (k *Keyring[U]) showPasskeyOptions(r *web.Request) *web.Response {
 	existing, _ := r.Session().Value[keptLoginOptions](passkeyLoginOptionsKey)
 	challenges := storedLoginOptions(existing, now)
 	if options.Challenge != "" {
-		challenges[options.Challenge] = keptLoginOption{Options: kept, ExpiresAt: expiresAt}
+		var nextSeq int64
+		for _, entry := range challenges {
+			if entry.Seq > nextSeq {
+				nextSeq = entry.Seq
+			}
+		}
+		nextSeq++
+		challenges[options.Challenge] = keptLoginOption{Options: kept, ExpiresAt: expiresAt, Seq: nextSeq}
 		for len(challenges) > maxLoginOptions {
 			oldestKey := ""
-			var oldestExp int64
+			var oldest keptLoginOption
 			for key, entry := range challenges {
 				if key == options.Challenge {
 					continue
 				}
-				if oldestKey == "" || entry.ExpiresAt < oldestExp {
+				if oldestKey == "" || entry.ExpiresAt < oldest.ExpiresAt || (entry.ExpiresAt == oldest.ExpiresAt && entry.Seq < oldest.Seq) {
 					oldestKey = key
-					oldestExp = entry.ExpiresAt
+					oldest = entry
 				}
 			}
 			if oldestKey == "" {
@@ -318,11 +326,11 @@ func pullLoginOptions(r *web.Request, incomingChallenge string) (string, error) 
 		latestKey := optionChallenge(stored.Options)
 		if _, found := challenges[latestKey]; !found {
 			latestKey = ""
-			var latestExp int64
+			var latest keptLoginOption
 			for key, candidate := range challenges {
-				if latestKey == "" || candidate.ExpiresAt > latestExp {
+				if latestKey == "" || candidate.ExpiresAt > latest.ExpiresAt || (candidate.ExpiresAt == latest.ExpiresAt && candidate.Seq > latest.Seq) {
 					latestKey = key
-					latestExp = candidate.ExpiresAt
+					latest = candidate
 				}
 			}
 		}
@@ -335,7 +343,7 @@ func pullLoginOptions(r *web.Request, incomingChallenge string) (string, error) 
 	} else {
 		var latest keptLoginOption
 		for _, candidate := range challenges {
-			if latest.Options == "" || candidate.ExpiresAt > latest.ExpiresAt {
+			if latest.Options == "" || candidate.ExpiresAt > latest.ExpiresAt || (candidate.ExpiresAt == latest.ExpiresAt && candidate.Seq > latest.Seq) {
 				latest = candidate
 			}
 		}

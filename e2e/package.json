@@ -7,7 +7,8 @@
   "scripts": {
     "test:go": "bin/run-e2e go",
     "test:rust": "bin/run-e2e rust",
-    "test:php": "bin/run-e2e php"
+    "test:php": "bin/run-e2e php",
+    "test:ui": "bin/run-e2e-ui"
   },
   "devDependencies": {
     "@types/bun": "^1.4.0",

@@ -147,12 +147,21 @@ pub(crate) fn login_options(
 
     let mut challenges = stored_login_options(session.get::<Value>(LOGIN_OPTIONS).as_ref(), now);
     if let Some(challenge) = issued.browser.get("challenge").and_then(Value::as_str) {
-        challenges.insert(challenge.to_owned(), (issued.kept.clone(), expires_at));
+        let next_seq = challenges
+            .values()
+            .map(|(_, _, seq)| *seq)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        challenges.insert(
+            challenge.to_owned(),
+            (issued.kept.clone(), expires_at, next_seq),
+        );
         while challenges.len() > MAX_LOGIN_OPTIONS {
             if let Some(oldest) = challenges
                 .iter()
                 .filter(|(key, _)| key.as_str() != challenge)
-                .min_by_key(|(_, (_, exp))| *exp)
+                .min_by_key(|(_, (_, exp, seq))| (*exp, *seq))
                 .map(|(key, _)| key.clone())
             {
                 challenges.remove(&oldest);
@@ -164,8 +173,11 @@ pub(crate) fn login_options(
 
     let serialized: Map<String, Value> = challenges
         .into_iter()
-        .map(|(challenge, (options, exp))| {
-            (challenge, json!({ "options": options, "expires_at": exp }))
+        .map(|(challenge, (options, exp, seq))| {
+            (
+                challenge,
+                json!({ "options": options, "expires_at": exp, "seq": seq }),
+            )
         })
         .collect();
 
@@ -221,7 +233,7 @@ pub(crate) async fn pull_login_options(
             .or_else(|| {
                 challenges
                     .iter()
-                    .max_by_key(|(_, (_, exp))| *exp)
+                    .max_by_key(|(_, (_, exp, seq))| (*exp, *seq))
                     .map(|(key, _)| key.clone())
             });
         let Some(latest_key) = latest_key else {
@@ -238,15 +250,18 @@ pub(crate) async fn pull_login_options(
     if challenges.is_empty() {
         session.forget(LOGIN_OPTIONS);
     } else {
-        let (latest_options, latest_expires) = challenges
+        let (latest_options, latest_expires, _) = challenges
             .values()
-            .max_by_key(|(_, exp)| *exp)
+            .max_by_key(|(_, exp, seq)| (*exp, *seq))
             .cloned()
             .unwrap_or_default();
         let serialized: Map<String, Value> = challenges
             .into_iter()
-            .map(|(challenge, (options, exp))| {
-                (challenge, json!({ "options": options, "expires_at": exp }))
+            .map(|(challenge, (options, exp, seq))| {
+                (
+                    challenge,
+                    json!({ "options": options, "expires_at": exp, "seq": seq }),
+                )
             })
             .collect();
         session.put(
@@ -265,7 +280,7 @@ pub(crate) async fn pull_login_options(
 fn stored_login_options(
     stored: Option<&Value>,
     now: i64,
-) -> std::collections::BTreeMap<String, (String, i64)> {
+) -> std::collections::BTreeMap<String, (String, i64, i64)> {
     let mut entries = std::collections::BTreeMap::new();
     let Some(stored) = stored.and_then(Value::as_object) else {
         return entries;
@@ -282,8 +297,9 @@ fn stored_login_options(
             ) else {
                 continue;
             };
+            let seq = entry.get("seq").and_then(Value::as_i64).unwrap_or(0);
             if expires_at >= now {
-                entries.insert(challenge.clone(), (options.to_owned(), expires_at));
+                entries.insert(challenge.clone(), (options.to_owned(), expires_at, seq));
             }
         }
 
@@ -296,7 +312,7 @@ fn stored_login_options(
     ) && expires_at >= now
         && let Some(challenge) = options_challenge(options)
     {
-        entries.insert(challenge, (options.to_owned(), expires_at));
+        entries.insert(challenge, (options.to_owned(), expires_at, 0));
     }
 
     entries
