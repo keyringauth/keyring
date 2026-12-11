@@ -238,6 +238,7 @@ describe('passkeyLogin', () => {
     expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false])
     expect(browser.prompts[1].signal?.aborted).toBe(false)
     expect(states.at(-1)).toEqual({ processing: true, error: null })
+    login.stop()
   })
 
   test('does not stall or fire a ghost modal when an extension ignores AbortSignal on conditional autofill', async () => {
@@ -280,6 +281,7 @@ describe('passkeyLogin', () => {
       expect(browser.visits).toHaveLength(1)
       expect(browser.visits[0].data.credential).toEqual({ id: 'explicit-passkey' })
     } finally {
+      resolveHanging?.(null)
       login.stop()
       navigator.credentials.get = originalGet
     }
@@ -303,6 +305,8 @@ describe('passkeyLogin', () => {
 
       expect(browser.visits).toHaveLength(0)
     } finally {
+      resolveHanging?.(null)
+      login.stop()
       navigator.credentials.get = originalGet
     }
   })
