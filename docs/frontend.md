@@ -237,7 +237,13 @@ const { challenge } = defineProps<{ challenge: Challenge }>()
 
 `autocomplete="one-time-code"` lets the browser offer a code it has seen arrive, such as one from an email or a text message, and `inputmode="numeric"` brings up a number pad on phones. Whether a code is offered is up to the browser and the mail app, so the field must work without it. A recovery code has letters, so give the `recovery` factor a field without `inputmode`.
 
-A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. Under React's StrictMode, guard the call with a ref so the prompt opens only once.
+A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. In React, call it in an effect keyed on the factor, the authenticator's ID and `challenge`, and don't guard it with a ref: `useChallenge` aborts the prompt when the effect cleans up, so under StrictMode's mount, cleanup and mount a ref-guarded call would open the prompt, see it aborted and never open it again.
+
+```tsx
+useEffect(() => {
+  void challenge.verifyKey()
+}, [challenge.props.factor, challenge.props.authenticator.id, challenge.props.challenge])
+```
 
 ## Signing In With a Passkey
 
