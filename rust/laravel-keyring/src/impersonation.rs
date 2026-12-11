@@ -339,6 +339,7 @@ pub fn active(session: &Session) -> bool {
 /// as the PHP package's `Keyring::impersonation()`. `None` when nobody is
 /// being impersonated. It's read from the session, so asking costs no query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Banner {
     pub impersonator: Impersonator,
     #[serde(rename = "startedAt")]
@@ -352,6 +353,7 @@ pub struct Banner {
 
 /// Who is impersonating, as a [`Banner`] names them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Impersonator {
     pub id: String,
     pub name: Option<String>,
@@ -634,6 +636,7 @@ where
 
 /// What [`impersonate()`] did.
 #[must_use]
+#[non_exhaustive]
 pub enum ImpersonationStart {
     /// The browser is signed in as the user now.
     Started,

@@ -61,8 +61,8 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		}},
 		{"SecurityLog.Refusals", "SecurityLog.Refusals", func(cfg *keyring.Config) { cfg.SecurityLog.Refusals = -1 }},
 		{"SecurityLog.RefusalsPer", "SecurityLog.RefusalsPer", func(cfg *keyring.Config) { cfg.SecurityLog.RefusalsPer = 0 }},
-		{"Factors.TotpWindow wider than one", "Factors.TotpWindow", func(cfg *keyring.Config) { cfg.Factors.TotpWindow = 2 }},
-		{"Factors.TotpWindow negative", "Factors.TotpWindow", func(cfg *keyring.Config) { cfg.Factors.TotpWindow = -1 }},
+		{"Factors.TOTPWindow wider than one", "Factors.TOTPWindow", func(cfg *keyring.Config) { cfg.Factors.TOTPWindow = 2 }},
+		{"Factors.TOTPWindow negative", "Factors.TOTPWindow", func(cfg *keyring.Config) { cfg.Factors.TOTPWindow = -1 }},
 		{"Factors.RecoveryCodes", "Factors.RecoveryCodes", func(cfg *keyring.Config) { cfg.Factors.RecoveryCodes = 0 }},
 		{"Limits.Forms", "Limits.Forms", func(cfg *keyring.Config) { cfg.Limits.Forms = -1 }},
 		{"Limits.GuestForms", "Limits.GuestForms", func(cfg *keyring.Config) { cfg.Limits.GuestForms = -1 }},
@@ -108,7 +108,7 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.Limits.RememberNamesFor, cfg.EstablishedAfter, cfg.Devices.TrustFor = 0, 0, 0
 		cfg.SecurityLog.Refusals, cfg.SecurityLog.RefusalsPer = 0, 0
 		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 0, 0
-		cfg.Factors.TotpWindow = 0
+		cfg.Factors.TOTPWindow = 0
 		cfg.Limits.Forms, cfg.Limits.GuestForms, cfg.Limits.Pages = 0, 0, 0
 		cfg.Limits.Notices, cfg.Limits.NoticesPer = 0, 0
 		// Only read with a code factor on.

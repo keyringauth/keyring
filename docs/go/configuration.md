@@ -189,14 +189,14 @@ See [Single Sign-On](sso.md).
 |---|---|---|
 | `ChangesMiddleware` | `RequireFreshVerification[U]{}`, 15 minutes | What Keyring's routes that change how the user signs in run (sessions, devices, authenticators, the password and the email address), the PHP package's `changes_middleware`. `nil` lets those routes through on any signed-in session. List others in its place, such as `RequireFreshVerification[models.User]{Within: 5 * time.Minute}`. It doesn't change `RequireFreshVerification` on your routes. |
 | `EstablishedAfter` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. Zero turns the freeze off. |
-| `SkipFreezeWithTotp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
+| `SkipFreezeWithTOTP` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `EnrollmentsFor` | 15 minutes | How long an enrollment can be confirmed for. |
 | `EnrollmentURL` | Empty | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`. |
 | `EnrollmentExcept` | Empty | Route names of your own a user who still has to enroll may reach past `RequireEnrollment`. A `*` matches anything. |
 | `AuthenticatorsURL` | Empty | Your page for sign-in methods, for the emails that link to it. A path goes after `APP_URL` (or the root `LinkRoot` gives), never the request's host, and a full URL is used as it is. |
-| `Factors.TotpWindow` | 1 | How many 30 second steps either side of now an authenticator app's code may be from. Only 0 or 1. |
-| `Factors.TotpIssuer` | `APP_NAME` | The name an authenticator app shows beside a new account's codes. |
-| `Factors.TotpAlgorithm` | `totp.SHA1` | The digest a new authenticator app makes its codes with. |
+| `Factors.TOTPWindow` | 1 | How many 30 second steps either side of now an authenticator app's code may be from. Only 0 or 1. |
+| `Factors.TOTPIssuer` | `APP_NAME` | The name an authenticator app shows beside a new account's codes. |
+| `Factors.TOTPAlgorithm` | `totp.SHA1` | The digest a new authenticator app makes its codes with. |
 | `Factors.RecoveryCodes` | 8 | How many codes a new set has. |
 | `Factors.Password` | `true` | Whether users sign in with a password. Off, nobody's password counts, and its routes are a `404`. See [Apps Without Passwords](authenticators.md#apps-without-passwords). |
 | `Factors.EmailCodes` | `nil` | Emailed codes, as a step after the password, `keyring.EmailCodesAsExtraStep()`, or as a way to sign in, `keyring.EmailCodesAsSignIn()`. See [Email Codes](factors.md#email-codes) and [Signing In With an Emailed Code](factors.md#signing-in-with-an-emailed-code). |

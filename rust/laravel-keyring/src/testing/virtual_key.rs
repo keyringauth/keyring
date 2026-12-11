@@ -131,6 +131,7 @@ enum Attestation {
 
 /// The format a key a [`VirtualManufacturer`] made attests in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum AttestationFormat {
     /// FIDO2 keys': the statement names its algorithm, and the key reports
     /// its model's AAGUID.

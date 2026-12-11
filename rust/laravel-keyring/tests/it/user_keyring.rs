@@ -130,20 +130,11 @@ fn signing_in_by_email() -> Application {
 
 /// A verification of `factor`, in `category`, proved at 1000.
 fn proved(factor: &str, category: &'static str) -> Verification {
-    Verification {
-        factor: factor.to_owned(),
-        authenticator: None,
-        user_verified: false,
-        at: 1_000,
-        categories: vec![category],
-        authenticated_at: None,
-        provider_amr: Vec::new(),
-        provider_acr: None,
-        phishing_resistant: false,
-        device_bound: false,
-        attested: false,
-        signs_in: factor == "email-code",
-    }
+    let mut verification = Verification::new(factor);
+    verification.at = 1_000;
+    verification.categories = vec![category];
+    verification.signs_in = factor == "email-code";
+    verification
 }
 
 // The emailed code that signs in stands in for the one factor a user with a

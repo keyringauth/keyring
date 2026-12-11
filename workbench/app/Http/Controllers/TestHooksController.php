@@ -101,6 +101,27 @@ class TestHooksController
     }
 
     /**
+     * An authenticator of a factor this contract app doesn't register
+     * ("legacy"), as another app sharing the database might store.
+     */
+    public function unregisteredFactor(Request $request): JsonResponse
+    {
+        $request->validate(['unconfirmed' => ['sometimes', 'boolean']]);
+        $user = $this->owner($request);
+        $authenticator = $this->add($user, [
+            'factor' => 'legacy',
+            'name' => 'Legacy key',
+            'credential_id' => 'legacy-'.Str::ulid()->toBase32(),
+        ]);
+
+        if ($request->boolean('unconfirmed')) {
+            $authenticator->forceFill(['confirmed_at' => null])->save();
+        }
+
+        return new JsonResponse(['id' => $authenticator->id], 201);
+    }
+
+    /**
      * A fresh set of recovery codes.
      */
     public function recoveryCodes(Request $request): JsonResponse

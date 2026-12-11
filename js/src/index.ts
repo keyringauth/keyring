@@ -1,5 +1,14 @@
 export * from './webauthn.js'
-export * from './http.js'
+export {
+  BEARER_TOKEN_HEADER,
+  KeyringRequestError,
+  configureRequests,
+  json,
+  type BearerTokenStore,
+  type Fetcher,
+  type RefusalReason,
+  type RequestOptions,
+} from './http.js'
 export * from './routes.js'
 export * from './types.js'
 export * from './enroll.js'

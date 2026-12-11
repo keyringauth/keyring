@@ -19,7 +19,7 @@ import (
 // Making one change while the account is frozen, for an owner who proves a
 // sign-in method the account has had for EstablishedAfter, and since before
 // this session signed in, as the PHP package's FreezeSkips: a passkey, or
-// an authenticator app where SkipFreezeWithTotp allows it. Never recovery
+// an authenticator app where SkipFreezeWithTOTP allows it. Never recovery
 // codes or the password: whoever holds the session may have those.
 //
 // The proof comes in the request that makes the change, as proof, and only
@@ -76,11 +76,11 @@ func forgetFreezeProofs(r *web.Request) {
 
 // mayProve reports whether the authenticator can prove a change, as the PHP
 // package's mayProve(): a passkey, whose answers are bound to this site,
-// or an authenticator app where SkipFreezeWithTotp says so. A code from an
+// or an authenticator app where SkipFreezeWithTOTP says so. A code from an
 // app can be phished as it's typed. No other code ever can, nor can a link
 // to an identity provider, whose proof only comes back with a callback.
 func (k *Keyring[U]) mayProve(a authenticator) bool {
-	return a.Factor == "passkey" || a.Factor == "totp" && k.config.SkipFreezeWithTotp
+	return a.Factor == "passkey" || a.Factor == "totp" && k.config.SkipFreezeWithTOTP
 }
 
 // provers are the authenticators that can prove a change in this session,

@@ -1601,6 +1601,7 @@ where
 /// props.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SignInMethods {
     /// The user's authenticators, the password left out, each as the
     /// authenticator routes present it (`factor`, `id`, `name`,

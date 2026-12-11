@@ -1,0 +1,2580 @@
+{
+  ".": {
+    "Authenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "factor": "string",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "AuthenticatorSummary": {
+      "kind": "interface",
+      "members": {
+        "factor": "string",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "BEARER_TOKEN_HEADER": {
+      "kind": "value",
+      "type": "\"Keyring-Session-Token\""
+    },
+    "BearerTokenStore": {
+      "kind": "interface",
+      "members": {
+        "get": "() => string | Promise<string | null> | null",
+        "set": "(token: string) => void | Promise<void>"
+      }
+    },
+    "beginEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+    },
+    "ChallengeProps": {
+      "kind": "interface",
+      "members": {
+        "alternatives": "AuthenticatorSummary[]",
+        "authenticator": "AuthenticatorSummary",
+        "canTrustDevice": "boolean",
+        "challenge": "Record<string, any>",
+        "expiresAt": "string",
+        "factor": "string",
+        "purpose": "Purpose"
+      }
+    },
+    "configureRequests": {
+      "kind": "function",
+      "type": "(given: RequestOptions) => void"
+    },
+    "configureRoutes": {
+      "kind": "function",
+      "type": "({ prefix: path, ...overrides }: Partial<{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }> & { prefix?: string | undefined; }) => void"
+    },
+    "confirmEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+    },
+    "confirmWithProvider": {
+      "kind": "function",
+      "type": "(authenticator: string) => Promise<void>"
+    },
+    "createCredential": {
+      "kind": "function",
+      "type": "(options: Json) => Promise<Json>"
+    },
+    "EmailSignIn": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string | null",
+        "length": "number",
+        "sent": "boolean"
+      }
+    },
+    "endOtherSessions": {
+      "kind": "function",
+      "type": "() => Promise<any>"
+    },
+    "endSession": {
+      "kind": "function",
+      "type": "(id: string) => Promise<any>"
+    },
+    "enroll": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+    },
+    "Enrollment": {
+      "kind": "interface",
+      "members": {
+        "enrollment": "Record<string, any>",
+        "factor": "string"
+      }
+    },
+    "Fetcher": {
+      "kind": "type",
+      "type": "(url: string, init: RequestInit & { headers: Record<string, string>; }) => Promise<Response>"
+    },
+    "followSignInLink": {
+      "kind": "function",
+      "type": "(props: SignInLinkProps) => Promise<SignInAnswer>"
+    },
+    "FreezeProof": {
+      "kind": "interface",
+      "members": {
+        "authenticator?": "string | undefined",
+        "code?": "string | undefined",
+        "credential?": "Record<string, any> | undefined",
+        "factor": "string",
+        "[index: string]": "unknown"
+      }
+    },
+    "fromBase64Url": {
+      "kind": "function",
+      "type": "(value: string) => ArrayBuffer"
+    },
+    "frozenChanges": {
+      "kind": "function",
+      "type": "(error: unknown) => FrozenChanges | null"
+    },
+    "FrozenChanges": {
+      "kind": "interface",
+      "members": {
+        "reason": "\"new-authenticator\" | \"recent-change\" | (string & {})",
+        "skip": "string[]",
+        "until": "string"
+      }
+    },
+    "getCredential": {
+      "kind": "function",
+      "type": "(options: Json, { autofill, signal }?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "IdentityProvider": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "name": "string",
+        "url": "string"
+      }
+    },
+    "impersonate": {
+      "kind": "function",
+      "type": "(user: string | number) => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "Impersonation": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string",
+        "impersonator": "{ id: string; name: string | null; }",
+        "startedAt": "string",
+        "stopUrl": "string | null"
+      }
+    },
+    "isAbort": {
+      "kind": "function",
+      "type": "(error: unknown) => boolean"
+    },
+    "isLastLoginMethod": {
+      "kind": "function",
+      "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
+    },
+    "isWebAuthn": {
+      "kind": "function",
+      "type": "(enrollment: Record<string, any>) => boolean"
+    },
+    "json": {
+      "kind": "function",
+      "type": "<T = any>(method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\", url: string, body?: unknown, options?: { signal?: AbortSignal | undefined; }) => Promise<T>"
+    },
+    "KeyringRequestError": {
+      "kind": "class",
+      "members": {
+        "cause?": "unknown",
+        "data": "any",
+        "errors": "Record<string, string[]>",
+        "message": "string",
+        "name": "string",
+        "reason": "RefusalReason | null",
+        "stack?": "string | undefined",
+        "status": "number"
+      }
+    },
+    "lastLoginMethod": {
+      "kind": "function",
+      "type": "(options?: LastLoginMethodOptions) => string | null"
+    },
+    "LastLoginMethodOptions": {
+      "kind": "interface",
+      "members": {
+        "cookie?": "string | string[] | undefined"
+      }
+    },
+    "linkProvider": {
+      "kind": "function",
+      "type": "(provider: string, { password }?: { password?: string | undefined; }) => Promise<void>"
+    },
+    "listSessions": {
+      "kind": "function",
+      "type": "() => Promise<Session[]>"
+    },
+    "LoginProps": {
+      "kind": "interface",
+      "members": {
+        "canRegister": "boolean",
+        "canResetPassword": "boolean",
+        "canSignInWithPassword": "boolean",
+        "emailSignIn": "EmailSignIn | null",
+        "lastLoginMethod?": "string | null | undefined",
+        "providers": "IdentityProvider[]",
+        "status": "string | null"
+      }
+    },
+    "makeDefault": {
+      "kind": "function",
+      "type": "(id: string) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "passkeyCredential": {
+      "kind": "function",
+      "type": "(factor: string, options?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Record<string, any>>"
+    },
+    "ProvableChange": {
+      "kind": "type",
+      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+    },
+    "proveWithKey": {
+      "kind": "function",
+      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+    },
+    "Purpose": {
+      "kind": "type",
+      "type": "\"login\" | \"confirm\""
+    },
+    "RefusalReason": {
+      "kind": "type",
+      "type": "(string & {}) | \"invalid_credentials\" | \"invalid_proof\" | \"too_many_codes\" | \"expired\" | \"throttled\" | \"account_locked\" | \"factor_locked\" | \"unavailable\""
+    },
+    "removeAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, password?: string | undefined, { signOutOthers, proof }?: { signOutOthers?: boolean | undefined; proof?: FreezeProof | undefined; }) => Promise<any>"
+    },
+    "renameAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, name: string, { proof }?: { proof?: FreezeProof | undefined; }) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "RequestOptions": {
+      "kind": "interface",
+      "members": {
+        "baseUrl?": "string | null | undefined",
+        "bearerToken?": "BearerTokenStore | null | undefined",
+        "credentials?": "RequestCredentials | undefined",
+        "csrfCookie?": "string | null | undefined",
+        "fetch?": "Fetcher | undefined",
+        "tokenOrigins?": "string[] | null | undefined"
+      }
+    },
+    "requestSignInCode": {
+      "kind": "function",
+      "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "routes": {
+      "kind": "value",
+      "type": "{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }"
+    },
+    "Session": {
+      "kind": "interface",
+      "members": {
+        "current": "boolean",
+        "device": "string | null",
+        "expiresAt": "string",
+        "id": "string",
+        "impersonated": "boolean",
+        "impersonator": "{ name: string | null; } | null",
+        "ip": "string | null",
+        "lastActiveAt": "string",
+        "name": "string | null",
+        "remembered": "boolean",
+        "signedInAt": "string"
+      }
+    },
+    "SignInAnswer": {
+      "kind": "interface",
+      "members": {
+        "alerts?": "Record<string, any>[] | undefined",
+        "page?": "string | undefined",
+        "redirect": "string",
+        "status": "\"challenge\" | (string & {}) | \"authenticated\""
+      }
+    },
+    "SignInLinkProps": {
+      "kind": "interface",
+      "members": {
+        "code": "string | null",
+        "expiresAt": "string | null",
+        "sameBrowser": "boolean",
+        "url": "string | null"
+      }
+    },
+    "signInWithCode": {
+      "kind": "function",
+      "type": "(code: string, options?: { remember?: boolean | undefined; trust?: boolean | undefined; }) => Promise<SignInAnswer>"
+    },
+    "signInWithProvider": {
+      "kind": "function",
+      "type": "(provider: string, { remember }?: { remember?: boolean | undefined; }) => Promise<void>"
+    },
+    "SsoAuthenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "email": "string | null",
+        "factor": "\"sso\"",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "provider": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "SsoChallenge": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "SsoEnrollment": {
+      "kind": "interface",
+      "members": {
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "stopImpersonating": {
+      "kind": "function",
+      "type": "() => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "supportsAutofill": {
+      "kind": "function",
+      "type": "() => Promise<boolean>"
+    },
+    "supportsWebAuthn": {
+      "kind": "function",
+      "type": "() => boolean"
+    },
+    "toBase64Url": {
+      "kind": "function",
+      "type": "(buffer: ArrayBuffer) => string"
+    }
+  },
+  "./headless": {
+    "Answer": {
+      "kind": "interface",
+      "members": {
+        "data": "T",
+        "error": "KeyringRequestError | null",
+        "errors": "Record<string, string>",
+        "message": "string | null",
+        "ok": "boolean",
+        "reason": "RefusalReason | null",
+        "to": "Destination | null"
+      }
+    },
+    "challengeFields": {
+      "kind": "value",
+      "type": "() => { code: string; password: string; trust: boolean; }"
+    },
+    "challengeFlow": {
+      "kind": "function",
+      "type": "(purpose: Purpose, options: ChallengeOptions, form: () => ChallengeForm, onChange: (state: ChallengeState) => void) => { start(): Promise<void>; stop(): void; reload: () => Promise<void>; submit: (data?: Record<string, unknown>) => Promise<void>; verifyKey(): Promise<void>; switchTo(option: AuthenticatorSummary): Promise<void>; send(): Promise<void>; }"
+    },
+    "ChallengeForm": {
+      "kind": "interface",
+      "members": {
+        "clearErrors": "() => void",
+        "reset": "(...fields: string[]) => void",
+        "setError": "(field: string, message: string) => void",
+        "submit": "(method: Method, url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>"
+      }
+    },
+    "ChallengeOptions": {
+      "kind": "interface",
+      "members": {
+        "navigate?": "Navigate | undefined",
+        "props?": "ChallengeProps | undefined"
+      }
+    },
+    "ChallengeState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "loading": "boolean",
+        "props": "ChallengeProps | null"
+      }
+    },
+    "destination": {
+      "kind": "function",
+      "type": "(value: unknown) => Destination | null"
+    },
+    "Destination": {
+      "kind": "interface",
+      "members": {
+        "answer": "Record<string, any>",
+        "httpStatus": "number | null",
+        "page": "string | null",
+        "redirect": "string | null",
+        "status": "string | null"
+      }
+    },
+    "errorMessage": {
+      "kind": "function",
+      "type": "(error: unknown) => string"
+    },
+    "fieldErrors": {
+      "kind": "function",
+      "type": "(errors: Record<string, string | string[]> | undefined) => Record<string, string>"
+    },
+    "FormState": {
+      "kind": "interface",
+      "members": {
+        "setErrors": "(errors: Record<string, string>) => void",
+        "setFormError?": "((message: string | null) => void) | undefined",
+        "setProcessing": "(processing: boolean) => void"
+      }
+    },
+    "HeadlessPasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "navigate?": "Navigate | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "isAbort": {
+      "kind": "function",
+      "type": "(error: unknown) => boolean"
+    },
+    "isLastLoginMethod": {
+      "kind": "function",
+      "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
+    },
+    "keyCredential": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, signal?: AbortSignal | undefined) => Promise<Record<string, any>>"
+    },
+    "keyPrompt": {
+      "kind": "function",
+      "type": "() => KeyPrompt"
+    },
+    "lastLoginMethod": {
+      "kind": "function",
+      "type": "(options?: LastLoginMethodOptions) => string | null"
+    },
+    "LastLoginMethodOptions": {
+      "kind": "interface",
+      "members": {
+        "cookie?": "string | string[] | undefined"
+      }
+    },
+    "loadChallenge": {
+      "kind": "function",
+      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined) => Promise<ChallengeProps>"
+    },
+    "loadPage": {
+      "kind": "function",
+      "type": "<P = Record<string, any>>(url: string) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
+    },
+    "Navigate": {
+      "kind": "type",
+      "type": "(to: Destination) => unknown"
+    },
+    "passkeyCredential": {
+      "kind": "function",
+      "type": "(factor: string, options?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Record<string, any>>"
+    },
+    "passkeyLogin": {
+      "kind": "function",
+      "type": "({ navigate, ...options }: HeadlessPasskeyLoginOptions, onChange: (state: PasskeyLoginState) => void) => { start(): Promise<void>; signIn: () => Promise<void>; stop(): void; }"
+    },
+    "PasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "PasskeyLoginState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "processing": "boolean"
+      }
+    },
+    "RefusalReason": {
+      "kind": "type",
+      "type": "(string & {}) | \"invalid_credentials\" | \"invalid_proof\" | \"too_many_codes\" | \"expired\" | \"throttled\" | \"account_locked\" | \"factor_locked\" | \"unavailable\""
+    },
+    "request": {
+      "kind": "function",
+      "type": "<T = Record<string, any>>(method: Method, url: string, body?: unknown) => Promise<Answer<T>>"
+    },
+    "sendCode": {
+      "kind": "function",
+      "type": "(props: ChallengeProps) => Promise<Answer<Record<string, any>>>"
+    },
+    "signInWith": {
+      "kind": "function",
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
+    },
+    "submitForm": {
+      "kind": "function",
+      "type": "(method: Method, url: string, data: Record<string, any>, { navigate, transform, formError, onSuccess, onError, onFinish }: SubmitOptions, form: FormState) => Promise<Answer<Record<string, any>>>"
+    },
+    "SubmitOptions": {
+      "kind": "interface",
+      "members": {
+        "formError?": "boolean | undefined",
+        "navigate?": "Navigate | undefined",
+        "onError?": "((errors: Record<string, string>, answer: Answer<Record<string, any>>) => void) | undefined",
+        "onFinish?": "(() => void) | undefined",
+        "onSuccess?": "((answer: Answer<Record<string, any>>) => void) | undefined",
+        "transform?": "((data: Record<string, any>) => unknown) | undefined"
+      }
+    },
+    "switchTo": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, option: AuthenticatorSummary) => Promise<ChallengeProps>"
+    }
+  },
+  "./inertia": {
+    "challengeFields": {
+      "kind": "value",
+      "type": "() => { code: string; password: string; trust: boolean; }"
+    },
+    "errorMessage": {
+      "kind": "function",
+      "type": "(error: unknown) => string"
+    },
+    "isAbort": {
+      "kind": "function",
+      "type": "(error: unknown) => boolean"
+    },
+    "isLastLoginMethod": {
+      "kind": "function",
+      "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
+    },
+    "keyCredential": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, signal?: AbortSignal | undefined) => Promise<Record<string, any>>"
+    },
+    "keyPrompt": {
+      "kind": "function",
+      "type": "() => KeyPrompt"
+    },
+    "lastLoginMethod": {
+      "kind": "function",
+      "type": "(options?: LastLoginMethodOptions) => string | null"
+    },
+    "LastLoginMethodOptions": {
+      "kind": "interface",
+      "members": {
+        "cookie?": "string | string[] | undefined"
+      }
+    },
+    "passkeyCredential": {
+      "kind": "function",
+      "type": "(factor: string, options?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Record<string, any>>"
+    },
+    "passkeyLogin": {
+      "kind": "function",
+      "type": "(options: PasskeyLoginOptions, onChange: (state: PasskeyLoginState) => void) => { start(): Promise<void>; signIn: () => Promise<void>; stop(): void; }"
+    },
+    "PasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "PasskeyLoginState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "processing": "boolean"
+      }
+    },
+    "sendCode": {
+      "kind": "function",
+      "type": "(props: ChallengeProps) => void"
+    },
+    "signInWith": {
+      "kind": "function",
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void; onFinish: () => void; }) => void"
+    },
+    "switchTo": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, option: AuthenticatorSummary) => void"
+    }
+  },
+  "./react": {
+    "Authenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "factor": "string",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "AuthenticatorSummary": {
+      "kind": "interface",
+      "members": {
+        "factor": "string",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "BEARER_TOKEN_HEADER": {
+      "kind": "value",
+      "type": "\"Keyring-Session-Token\""
+    },
+    "BearerTokenStore": {
+      "kind": "interface",
+      "members": {
+        "get": "() => string | Promise<string | null> | null",
+        "set": "(token: string) => void | Promise<void>"
+      }
+    },
+    "beginEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+    },
+    "Challenge": {
+      "kind": "type",
+      "type": "{ form: InertiaFormProps<Record<string, any>>; props: ChallengeProps; Component: FactorComponent | undefined; submit: (data?: Record<string, unknown>) => void; verifyKey: () => Promise<void>; switchTo: (option: AuthenticatorSummary) => void; send: () => void; }"
+    },
+    "challengeFields": {
+      "kind": "value",
+      "type": "() => { code: string; password: string; trust: boolean; }"
+    },
+    "ChallengeProps": {
+      "kind": "interface",
+      "members": {
+        "alternatives": "AuthenticatorSummary[]",
+        "authenticator": "AuthenticatorSummary",
+        "canTrustDevice": "boolean",
+        "challenge": "Record<string, any>",
+        "expiresAt": "string",
+        "factor": "string",
+        "purpose": "Purpose"
+      }
+    },
+    "configureRequests": {
+      "kind": "function",
+      "type": "(given: RequestOptions) => void"
+    },
+    "configureRoutes": {
+      "kind": "function",
+      "type": "({ prefix: path, ...overrides }: Partial<{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }> & { prefix?: string | undefined; }) => void"
+    },
+    "confirmEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+    },
+    "confirmWithProvider": {
+      "kind": "function",
+      "type": "(authenticator: string) => Promise<void>"
+    },
+    "createCredential": {
+      "kind": "function",
+      "type": "(options: Json) => Promise<Json>"
+    },
+    "EmailSignIn": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string | null",
+        "length": "number",
+        "sent": "boolean"
+      }
+    },
+    "endOtherSessions": {
+      "kind": "function",
+      "type": "() => Promise<any>"
+    },
+    "endSession": {
+      "kind": "function",
+      "type": "(id: string) => Promise<any>"
+    },
+    "enroll": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+    },
+    "Enrollment": {
+      "kind": "interface",
+      "members": {
+        "enrollment": "Record<string, any>",
+        "factor": "string"
+      }
+    },
+    "errorMessage": {
+      "kind": "function",
+      "type": "(error: unknown) => string"
+    },
+    "FactorComponent": {
+      "kind": "type",
+      "type": "ComponentClass<{ challenge: { form: InertiaFormProps<Record<string, any>>; props: ChallengeProps; Component: FactorComponent | undefined; submit: (data?: Record<string, unknown>) => void; verifyKey: () => Promise<void>; switchTo: (option: AuthenticatorSummary) => void; send: () => void; }; }, any> | FunctionComponent<{ challenge: { form: InertiaFormProps<Record<string, any>>; props: ChallengeProps; Component: FactorComponent | undefined; submit: (data?: Record<string, unknown>) => void; verifyKey: () => Promise<void>; switchTo: (option: AuthenticatorSummary) => void; send: () => void; }; }>"
+    },
+    "Fetcher": {
+      "kind": "type",
+      "type": "(url: string, init: RequestInit & { headers: Record<string, string>; }) => Promise<Response>"
+    },
+    "followSignInLink": {
+      "kind": "function",
+      "type": "(props: SignInLinkProps) => Promise<SignInAnswer>"
+    },
+    "FreezeProof": {
+      "kind": "interface",
+      "members": {
+        "authenticator?": "string | undefined",
+        "code?": "string | undefined",
+        "credential?": "Record<string, any> | undefined",
+        "factor": "string",
+        "[index: string]": "unknown"
+      }
+    },
+    "fromBase64Url": {
+      "kind": "function",
+      "type": "(value: string) => ArrayBuffer"
+    },
+    "frozenChanges": {
+      "kind": "function",
+      "type": "(error: unknown) => FrozenChanges | null"
+    },
+    "FrozenChanges": {
+      "kind": "interface",
+      "members": {
+        "reason": "\"new-authenticator\" | \"recent-change\" | (string & {})",
+        "skip": "string[]",
+        "until": "string"
+      }
+    },
+    "getCredential": {
+      "kind": "function",
+      "type": "(options: Json, { autofill, signal }?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "IdentityProvider": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "name": "string",
+        "url": "string"
+      }
+    },
+    "impersonate": {
+      "kind": "function",
+      "type": "(user: string | number) => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "Impersonation": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string",
+        "impersonator": "{ id: string; name: string | null; }",
+        "startedAt": "string",
+        "stopUrl": "string | null"
+      }
+    },
+    "isAbort": {
+      "kind": "function",
+      "type": "(error: unknown) => boolean"
+    },
+    "isLastLoginMethod": {
+      "kind": "function",
+      "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
+    },
+    "isWebAuthn": {
+      "kind": "function",
+      "type": "(enrollment: Record<string, any>) => boolean"
+    },
+    "json": {
+      "kind": "function",
+      "type": "<T = any>(method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\", url: string, body?: unknown, options?: { signal?: AbortSignal | undefined; }) => Promise<T>"
+    },
+    "keyCredential": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, signal?: AbortSignal | undefined) => Promise<Record<string, any>>"
+    },
+    "keyPrompt": {
+      "kind": "function",
+      "type": "() => KeyPrompt"
+    },
+    "KeyringRequestError": {
+      "kind": "class",
+      "members": {
+        "cause?": "unknown",
+        "data": "any",
+        "errors": "Record<string, string[]>",
+        "message": "string",
+        "name": "string",
+        "reason": "RefusalReason | null",
+        "stack?": "string | undefined",
+        "status": "number"
+      }
+    },
+    "lastLoginMethod": {
+      "kind": "function",
+      "type": "(options?: LastLoginMethodOptions) => string | null"
+    },
+    "LastLoginMethodOptions": {
+      "kind": "interface",
+      "members": {
+        "cookie?": "string | string[] | undefined"
+      }
+    },
+    "linkProvider": {
+      "kind": "function",
+      "type": "(provider: string, { password }?: { password?: string | undefined; }) => Promise<void>"
+    },
+    "listSessions": {
+      "kind": "function",
+      "type": "() => Promise<Session[]>"
+    },
+    "LoginProps": {
+      "kind": "interface",
+      "members": {
+        "canRegister": "boolean",
+        "canResetPassword": "boolean",
+        "canSignInWithPassword": "boolean",
+        "emailSignIn": "EmailSignIn | null",
+        "lastLoginMethod?": "string | null | undefined",
+        "providers": "IdentityProvider[]",
+        "status": "string | null"
+      }
+    },
+    "makeDefault": {
+      "kind": "function",
+      "type": "(id: string) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "passkeyCredential": {
+      "kind": "function",
+      "type": "(factor: string, options?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Record<string, any>>"
+    },
+    "passkeyLogin": {
+      "kind": "function",
+      "type": "(options: PasskeyLoginOptions, onChange: (state: PasskeyLoginState) => void) => { start(): Promise<void>; signIn: () => Promise<void>; stop(): void; }"
+    },
+    "PasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "PasskeyLoginState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "processing": "boolean"
+      }
+    },
+    "ProvableChange": {
+      "kind": "type",
+      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+    },
+    "proveWithKey": {
+      "kind": "function",
+      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+    },
+    "Purpose": {
+      "kind": "type",
+      "type": "\"login\" | \"confirm\""
+    },
+    "RefusalReason": {
+      "kind": "type",
+      "type": "(string & {}) | \"invalid_credentials\" | \"invalid_proof\" | \"too_many_codes\" | \"expired\" | \"throttled\" | \"account_locked\" | \"factor_locked\" | \"unavailable\""
+    },
+    "removeAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, password?: string | undefined, { signOutOthers, proof }?: { signOutOthers?: boolean | undefined; proof?: FreezeProof | undefined; }) => Promise<any>"
+    },
+    "renameAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, name: string, { proof }?: { proof?: FreezeProof | undefined; }) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "RequestOptions": {
+      "kind": "interface",
+      "members": {
+        "baseUrl?": "string | null | undefined",
+        "bearerToken?": "BearerTokenStore | null | undefined",
+        "credentials?": "RequestCredentials | undefined",
+        "csrfCookie?": "string | null | undefined",
+        "fetch?": "Fetcher | undefined",
+        "tokenOrigins?": "string[] | null | undefined"
+      }
+    },
+    "requestSignInCode": {
+      "kind": "function",
+      "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "routes": {
+      "kind": "value",
+      "type": "{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }"
+    },
+    "sendCode": {
+      "kind": "function",
+      "type": "(props: ChallengeProps) => void"
+    },
+    "Session": {
+      "kind": "interface",
+      "members": {
+        "current": "boolean",
+        "device": "string | null",
+        "expiresAt": "string",
+        "id": "string",
+        "impersonated": "boolean",
+        "impersonator": "{ name: string | null; } | null",
+        "ip": "string | null",
+        "lastActiveAt": "string",
+        "name": "string | null",
+        "remembered": "boolean",
+        "signedInAt": "string"
+      }
+    },
+    "SignInAnswer": {
+      "kind": "interface",
+      "members": {
+        "alerts?": "Record<string, any>[] | undefined",
+        "page?": "string | undefined",
+        "redirect": "string",
+        "status": "\"challenge\" | (string & {}) | \"authenticated\""
+      }
+    },
+    "SignInLinkProps": {
+      "kind": "interface",
+      "members": {
+        "code": "string | null",
+        "expiresAt": "string | null",
+        "sameBrowser": "boolean",
+        "url": "string | null"
+      }
+    },
+    "signInWith": {
+      "kind": "function",
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void; onFinish: () => void; }) => void"
+    },
+    "signInWithCode": {
+      "kind": "function",
+      "type": "(code: string, options?: { remember?: boolean | undefined; trust?: boolean | undefined; }) => Promise<SignInAnswer>"
+    },
+    "signInWithProvider": {
+      "kind": "function",
+      "type": "(provider: string, { remember }?: { remember?: boolean | undefined; }) => Promise<void>"
+    },
+    "SsoAuthenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "email": "string | null",
+        "factor": "\"sso\"",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "provider": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "SsoChallenge": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "SsoEnrollment": {
+      "kind": "interface",
+      "members": {
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "stopImpersonating": {
+      "kind": "function",
+      "type": "() => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "supportsAutofill": {
+      "kind": "function",
+      "type": "() => Promise<boolean>"
+    },
+    "supportsWebAuthn": {
+      "kind": "function",
+      "type": "() => boolean"
+    },
+    "switchTo": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, option: AuthenticatorSummary) => void"
+    },
+    "toBase64Url": {
+      "kind": "function",
+      "type": "(buffer: ArrayBuffer) => string"
+    },
+    "useChallenge": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, factors: Record<string, FactorComponent>) => { form: InertiaFormProps<Record<string, any>>; props: ChallengeProps; Component: FactorComponent | undefined; submit: (data?: Record<string, unknown>) => void; verifyKey: () => Promise<void>; switchTo: (option: AuthenticatorSummary) => void; send: () => void; }"
+    },
+    "usePasskeyLogin": {
+      "kind": "function",
+      "type": "({ autofill, factor, remember }?: PasskeyLoginOptions) => { signIn: () => Promise<void> | undefined; error: string | null; processing: boolean; supported: boolean; }"
+    }
+  },
+  "./react-headless": {
+    "Answer": {
+      "kind": "interface",
+      "members": {
+        "data": "T",
+        "error": "KeyringRequestError | null",
+        "errors": "Record<string, string>",
+        "message": "string | null",
+        "ok": "boolean",
+        "reason": "RefusalReason | null",
+        "to": "Destination | null"
+      }
+    },
+    "Authenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "factor": "string",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "AuthenticatorSummary": {
+      "kind": "interface",
+      "members": {
+        "factor": "string",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "BEARER_TOKEN_HEADER": {
+      "kind": "value",
+      "type": "\"Keyring-Session-Token\""
+    },
+    "BearerTokenStore": {
+      "kind": "interface",
+      "members": {
+        "get": "() => string | Promise<string | null> | null",
+        "set": "(token: string) => void | Promise<void>"
+      }
+    },
+    "beginEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+    },
+    "Challenge": {
+      "kind": "interface",
+      "members": {
+        "Component": "FactorComponent | undefined",
+        "error": "string | null",
+        "form": "{ data: Fields; setData: (key: string | Partial<Fields>, value?: unknown) => void; errors: Record<string, string>; hasErrors: boolean; error: string | null; setFormError: Dispatch<SetStateAction<string | null>>; processing: boolean; setError: (key: string | Record<string, string>, message?: string | undefined) => void; clearErrors: (...fields: string[]) => void; reset: (...fields: string[]) => void; submit: (method: Method, url: string, options?: SubmitOptions) => Promise<Answer<Record<string, any>>>; get: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; post: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; put: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; patch: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; delete: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; }",
+        "loading": "boolean",
+        "props": "ChallengeProps",
+        "reload": "() => Promise<void>",
+        "send": "() => Promise<void>",
+        "submit": "(data?: Record<string, unknown> | undefined) => Promise<void>",
+        "switchTo": "(option: AuthenticatorSummary) => Promise<void>",
+        "verifyKey": "() => Promise<void>"
+      }
+    },
+    "challengeFields": {
+      "kind": "value",
+      "type": "() => { code: string; password: string; trust: boolean; }"
+    },
+    "challengeFlow": {
+      "kind": "function",
+      "type": "(purpose: Purpose, options: ChallengeOptions, form: () => ChallengeForm, onChange: (state: ChallengeState) => void) => { start(): Promise<void>; stop(): void; reload: () => Promise<void>; submit: (data?: Record<string, unknown>) => Promise<void>; verifyKey(): Promise<void>; switchTo(option: AuthenticatorSummary): Promise<void>; send(): Promise<void>; }"
+    },
+    "ChallengeForm": {
+      "kind": "interface",
+      "members": {
+        "clearErrors": "() => void",
+        "reset": "(...fields: string[]) => void",
+        "setError": "(field: string, message: string) => void",
+        "submit": "(method: Method, url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>"
+      }
+    },
+    "ChallengeOptions": {
+      "kind": "interface",
+      "members": {
+        "navigate?": "Navigate | undefined",
+        "props?": "ChallengeProps | undefined"
+      }
+    },
+    "ChallengeProps": {
+      "kind": "interface",
+      "members": {
+        "alternatives": "AuthenticatorSummary[]",
+        "authenticator": "AuthenticatorSummary",
+        "canTrustDevice": "boolean",
+        "challenge": "Record<string, any>",
+        "expiresAt": "string",
+        "factor": "string",
+        "purpose": "Purpose"
+      }
+    },
+    "ChallengeState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "loading": "boolean",
+        "props": "ChallengeProps | null"
+      }
+    },
+    "configureRequests": {
+      "kind": "function",
+      "type": "(given: RequestOptions) => void"
+    },
+    "configureRoutes": {
+      "kind": "function",
+      "type": "({ prefix: path, ...overrides }: Partial<{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }> & { prefix?: string | undefined; }) => void"
+    },
+    "confirmEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+    },
+    "confirmWithProvider": {
+      "kind": "function",
+      "type": "(authenticator: string) => Promise<void>"
+    },
+    "createCredential": {
+      "kind": "function",
+      "type": "(options: Json) => Promise<Json>"
+    },
+    "destination": {
+      "kind": "function",
+      "type": "(value: unknown) => Destination | null"
+    },
+    "Destination": {
+      "kind": "interface",
+      "members": {
+        "answer": "Record<string, any>",
+        "httpStatus": "number | null",
+        "page": "string | null",
+        "redirect": "string | null",
+        "status": "string | null"
+      }
+    },
+    "EmailSignIn": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string | null",
+        "length": "number",
+        "sent": "boolean"
+      }
+    },
+    "endOtherSessions": {
+      "kind": "function",
+      "type": "() => Promise<any>"
+    },
+    "endSession": {
+      "kind": "function",
+      "type": "(id: string) => Promise<any>"
+    },
+    "enroll": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+    },
+    "Enrollment": {
+      "kind": "interface",
+      "members": {
+        "enrollment": "Record<string, any>",
+        "factor": "string"
+      }
+    },
+    "errorMessage": {
+      "kind": "function",
+      "type": "(error: unknown) => string"
+    },
+    "FactorComponent": {
+      "kind": "type",
+      "type": "ComponentClass<{ challenge: Challenge; }, any> | FunctionComponent<{ challenge: Challenge; }>"
+    },
+    "Fetcher": {
+      "kind": "type",
+      "type": "(url: string, init: RequestInit & { headers: Record<string, string>; }) => Promise<Response>"
+    },
+    "fieldErrors": {
+      "kind": "function",
+      "type": "(errors: Record<string, string | string[]> | undefined) => Record<string, string>"
+    },
+    "followSignInLink": {
+      "kind": "function",
+      "type": "(props: SignInLinkProps) => Promise<SignInAnswer>"
+    },
+    "Form": {
+      "kind": "type",
+      "type": "{ data: T; setData: (key: keyof T | Partial<T>, value?: unknown) => void; errors: Record<string, string>; hasErrors: boolean; error: string | null; setFormError: Dispatch<SetStateAction<string | null>>; processing: boolean; setError: (key: string | Record<string, string>, message?: string | undefined) => void; clearErrors: (...fields: string[]) => void; reset: (...fields: (keyof T & string)[]) => void; submit: (method: Method, url: string, options?: SubmitOptions) => Promise<Answer<Record<string, any>>>; get: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; post: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; put: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; patch: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; delete: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; }"
+    },
+    "FormState": {
+      "kind": "interface",
+      "members": {
+        "setErrors": "(errors: Record<string, string>) => void",
+        "setFormError?": "((message: string | null) => void) | undefined",
+        "setProcessing": "(processing: boolean) => void"
+      }
+    },
+    "FreezeProof": {
+      "kind": "interface",
+      "members": {
+        "authenticator?": "string | undefined",
+        "code?": "string | undefined",
+        "credential?": "Record<string, any> | undefined",
+        "factor": "string",
+        "[index: string]": "unknown"
+      }
+    },
+    "fromBase64Url": {
+      "kind": "function",
+      "type": "(value: string) => ArrayBuffer"
+    },
+    "frozenChanges": {
+      "kind": "function",
+      "type": "(error: unknown) => FrozenChanges | null"
+    },
+    "FrozenChanges": {
+      "kind": "interface",
+      "members": {
+        "reason": "\"new-authenticator\" | \"recent-change\" | (string & {})",
+        "skip": "string[]",
+        "until": "string"
+      }
+    },
+    "getCredential": {
+      "kind": "function",
+      "type": "(options: Json, { autofill, signal }?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "HeadlessPasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "navigate?": "Navigate | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "IdentityProvider": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "name": "string",
+        "url": "string"
+      }
+    },
+    "impersonate": {
+      "kind": "function",
+      "type": "(user: string | number) => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "Impersonation": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string",
+        "impersonator": "{ id: string; name: string | null; }",
+        "startedAt": "string",
+        "stopUrl": "string | null"
+      }
+    },
+    "isAbort": {
+      "kind": "function",
+      "type": "(error: unknown) => boolean"
+    },
+    "isLastLoginMethod": {
+      "kind": "function",
+      "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
+    },
+    "isWebAuthn": {
+      "kind": "function",
+      "type": "(enrollment: Record<string, any>) => boolean"
+    },
+    "json": {
+      "kind": "function",
+      "type": "<T = any>(method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\", url: string, body?: unknown, options?: { signal?: AbortSignal | undefined; }) => Promise<T>"
+    },
+    "keyCredential": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, signal?: AbortSignal | undefined) => Promise<Record<string, any>>"
+    },
+    "keyPrompt": {
+      "kind": "function",
+      "type": "() => KeyPrompt"
+    },
+    "KeyringRequestError": {
+      "kind": "class",
+      "members": {
+        "cause?": "unknown",
+        "data": "any",
+        "errors": "Record<string, string[]>",
+        "message": "string",
+        "name": "string",
+        "reason": "RefusalReason | null",
+        "stack?": "string | undefined",
+        "status": "number"
+      }
+    },
+    "lastLoginMethod": {
+      "kind": "function",
+      "type": "(options?: LastLoginMethodOptions) => string | null"
+    },
+    "LastLoginMethodOptions": {
+      "kind": "interface",
+      "members": {
+        "cookie?": "string | string[] | undefined"
+      }
+    },
+    "linkProvider": {
+      "kind": "function",
+      "type": "(provider: string, { password }?: { password?: string | undefined; }) => Promise<void>"
+    },
+    "listSessions": {
+      "kind": "function",
+      "type": "() => Promise<Session[]>"
+    },
+    "loadChallenge": {
+      "kind": "function",
+      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined) => Promise<ChallengeProps>"
+    },
+    "loadPage": {
+      "kind": "function",
+      "type": "<P = Record<string, any>>(url: string) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
+    },
+    "LoginProps": {
+      "kind": "interface",
+      "members": {
+        "canRegister": "boolean",
+        "canResetPassword": "boolean",
+        "canSignInWithPassword": "boolean",
+        "emailSignIn": "EmailSignIn | null",
+        "lastLoginMethod?": "string | null | undefined",
+        "providers": "IdentityProvider[]",
+        "status": "string | null"
+      }
+    },
+    "makeDefault": {
+      "kind": "function",
+      "type": "(id: string) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "Navigate": {
+      "kind": "type",
+      "type": "(to: Destination) => unknown"
+    },
+    "passkeyCredential": {
+      "kind": "function",
+      "type": "(factor: string, options?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Record<string, any>>"
+    },
+    "passkeyLogin": {
+      "kind": "function",
+      "type": "({ navigate, ...options }: HeadlessPasskeyLoginOptions, onChange: (state: PasskeyLoginState) => void) => { start(): Promise<void>; signIn: () => Promise<void>; stop(): void; }"
+    },
+    "PasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "PasskeyLoginState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "processing": "boolean"
+      }
+    },
+    "PendingChallenge": {
+      "kind": "type",
+      "type": "Omit<Challenge, \"props\" | \"Component\"> & { props: null; Component: undefined; }"
+    },
+    "ProvableChange": {
+      "kind": "type",
+      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+    },
+    "proveWithKey": {
+      "kind": "function",
+      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+    },
+    "Purpose": {
+      "kind": "type",
+      "type": "\"login\" | \"confirm\""
+    },
+    "RefusalReason": {
+      "kind": "type",
+      "type": "(string & {}) | \"invalid_credentials\" | \"invalid_proof\" | \"too_many_codes\" | \"expired\" | \"throttled\" | \"account_locked\" | \"factor_locked\" | \"unavailable\""
+    },
+    "removeAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, password?: string | undefined, { signOutOthers, proof }?: { signOutOthers?: boolean | undefined; proof?: FreezeProof | undefined; }) => Promise<any>"
+    },
+    "renameAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, name: string, { proof }?: { proof?: FreezeProof | undefined; }) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "request": {
+      "kind": "function",
+      "type": "<T = Record<string, any>>(method: Method, url: string, body?: unknown) => Promise<Answer<T>>"
+    },
+    "RequestOptions": {
+      "kind": "interface",
+      "members": {
+        "baseUrl?": "string | null | undefined",
+        "bearerToken?": "BearerTokenStore | null | undefined",
+        "credentials?": "RequestCredentials | undefined",
+        "csrfCookie?": "string | null | undefined",
+        "fetch?": "Fetcher | undefined",
+        "tokenOrigins?": "string[] | null | undefined"
+      }
+    },
+    "requestSignInCode": {
+      "kind": "function",
+      "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "routes": {
+      "kind": "value",
+      "type": "{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }"
+    },
+    "sendCode": {
+      "kind": "function",
+      "type": "(props: ChallengeProps) => Promise<Answer<Record<string, any>>>"
+    },
+    "Session": {
+      "kind": "interface",
+      "members": {
+        "current": "boolean",
+        "device": "string | null",
+        "expiresAt": "string",
+        "id": "string",
+        "impersonated": "boolean",
+        "impersonator": "{ name: string | null; } | null",
+        "ip": "string | null",
+        "lastActiveAt": "string",
+        "name": "string | null",
+        "remembered": "boolean",
+        "signedInAt": "string"
+      }
+    },
+    "SignInAnswer": {
+      "kind": "interface",
+      "members": {
+        "alerts?": "Record<string, any>[] | undefined",
+        "page?": "string | undefined",
+        "redirect": "string",
+        "status": "\"challenge\" | (string & {}) | \"authenticated\""
+      }
+    },
+    "SignInLinkProps": {
+      "kind": "interface",
+      "members": {
+        "code": "string | null",
+        "expiresAt": "string | null",
+        "sameBrowser": "boolean",
+        "url": "string | null"
+      }
+    },
+    "signInWith": {
+      "kind": "function",
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
+    },
+    "signInWithCode": {
+      "kind": "function",
+      "type": "(code: string, options?: { remember?: boolean | undefined; trust?: boolean | undefined; }) => Promise<SignInAnswer>"
+    },
+    "signInWithProvider": {
+      "kind": "function",
+      "type": "(provider: string, { remember }?: { remember?: boolean | undefined; }) => Promise<void>"
+    },
+    "SsoAuthenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "email": "string | null",
+        "factor": "\"sso\"",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "provider": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "SsoChallenge": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "SsoEnrollment": {
+      "kind": "interface",
+      "members": {
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "stopImpersonating": {
+      "kind": "function",
+      "type": "() => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "submitForm": {
+      "kind": "function",
+      "type": "(method: Method, url: string, data: Record<string, any>, { navigate, transform, formError, onSuccess, onError, onFinish }: SubmitOptions, form: FormState) => Promise<Answer<Record<string, any>>>"
+    },
+    "SubmitOptions": {
+      "kind": "interface",
+      "members": {
+        "formError?": "boolean | undefined",
+        "navigate?": "Navigate | undefined",
+        "onError?": "((errors: Record<string, string>, answer: Answer<Record<string, any>>) => void) | undefined",
+        "onFinish?": "(() => void) | undefined",
+        "onSuccess?": "((answer: Answer<Record<string, any>>) => void) | undefined",
+        "transform?": "((data: Record<string, any>) => unknown) | undefined"
+      }
+    },
+    "supportsAutofill": {
+      "kind": "function",
+      "type": "() => Promise<boolean>"
+    },
+    "supportsWebAuthn": {
+      "kind": "function",
+      "type": "() => boolean"
+    },
+    "switchTo": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, option: AuthenticatorSummary) => Promise<ChallengeProps>"
+    },
+    "toBase64Url": {
+      "kind": "function",
+      "type": "(buffer: ArrayBuffer) => string"
+    },
+    "useChallenge": {
+      "kind": "function",
+      "type": "(purpose: Purpose, factors: Record<string, FactorComponent>, options?: ChallengeOptions) => Challenge | PendingChallenge"
+    },
+    "useForm": {
+      "kind": "function",
+      "type": "<T extends Fields>(initial: T, { navigate }?: { navigate?: Navigate | undefined; }) => { data: T; setData: (key: keyof T | Partial<T>, value?: unknown) => void; errors: Record<string, string>; hasErrors: boolean; error: string | null; setFormError: Dispatch<SetStateAction<string | null>>; processing: boolean; setError: (key: string | Record<string, string>, message?: string | undefined) => void; clearErrors: (...fields: string[]) => void; reset: (...fields: (keyof T & string)[]) => void; submit: (method: Method, url: string, options?: SubmitOptions) => Promise<Answer<Record<string, any>>>; get: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; post: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; put: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; patch: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; delete: (url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>; }"
+    },
+    "usePasskeyLogin": {
+      "kind": "function",
+      "type": "({ autofill, factor, remember, navigate }?: HeadlessPasskeyLoginOptions) => { signIn: () => Promise<void> | undefined; error: string | null; processing: boolean; supported: boolean; }"
+    }
+  },
+  "./vue": {
+    "Authenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "factor": "string",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "AuthenticatorSummary": {
+      "kind": "interface",
+      "members": {
+        "factor": "string",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "BEARER_TOKEN_HEADER": {
+      "kind": "value",
+      "type": "\"Keyring-Session-Token\""
+    },
+    "BearerTokenStore": {
+      "kind": "interface",
+      "members": {
+        "get": "() => string | Promise<string | null> | null",
+        "set": "(token: string) => void | Promise<void>"
+      }
+    },
+    "beginEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+    },
+    "Challenge": {
+      "kind": "type",
+      "type": "{ form: { [x: string]: any; isDirty: boolean; errors: FormDataErrors<Record<string, any>>; hasErrors: boolean; processing: boolean; progress: { progress: number | undefined; loaded: number; total: number | undefined; percentage?: number | undefined; } | null; wasSuccessful: boolean; recentlySuccessful: boolean; data: () => Record<string, any>; transform: (callback: UseFormTransformCallback<Record<string, any>>) => InertiaForm<Record<string, any>>; defaults: { (): InertiaForm<Record<string, any>>; <T extends string>(field: T, value: FormDataValues<Record<string, any>, T>): InertiaForm<Record<string, any>>; (fields: Partial<Record<string, any>>): InertiaForm<Record<string, any>>; }; reset: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; clearErrors: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; resetAndClearErrors: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; setError: { <K extends string>(field: K, value: string): InertiaForm<Record<string, any>>; (errors: FormDataErrors<Record<string, any>>): InertiaForm<Record<string, any>>; }; submit: (...args: UseFormSubmitArguments) => void; get: (url: string, options?: UseFormSubmitOptions | undefined) => void; post: (url: string, options?: UseFormSubmitOptions | undefined) => void; put: (url: string, options?: UseFormSubmitOptions | undefined) => void; patch: (url: string, options?: UseFormSubmitOptions | undefined) => void; delete: (url: string, options?: UseFormSubmitOptions | undefined) => void; query: (url: string, options?: UseFormSubmitOptions | undefined) => void; cancel: () => void; dontRemember: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; optimistic: <TProps>(callback: OptimisticCallback<TProps>) => InertiaForm<Record<string, any>>; withPrecognition: (...args: UseFormWithPrecognitionArguments) => InertiaPrecognitiveForm<Record<string, any>>; }; props: { alternatives: { factor: string; hint?: string | undefined; id: string | null; name: string; remaining?: number | undefined; replace?: boolean | undefined; }[]; authenticator: { factor: string; hint?: string | undefined; id: string | null; name: string; remaining?: number | undefined; replace?: boolean | undefined; }; canTrustDevice: boolean; challenge: Record<string, any>; expiresAt: string; factor: string; purpose: Purpose; }; component: Component | undefined; submit: (data?: Record<string, unknown>) => void; verifyKey: () => Promise<void>; switchTo: (option: AuthenticatorSummary) => void; send: () => void; }"
+    },
+    "challengeFields": {
+      "kind": "value",
+      "type": "() => { code: string; password: string; trust: boolean; }"
+    },
+    "ChallengeProps": {
+      "kind": "interface",
+      "members": {
+        "alternatives": "AuthenticatorSummary[]",
+        "authenticator": "AuthenticatorSummary",
+        "canTrustDevice": "boolean",
+        "challenge": "Record<string, any>",
+        "expiresAt": "string",
+        "factor": "string",
+        "purpose": "Purpose"
+      }
+    },
+    "configureRequests": {
+      "kind": "function",
+      "type": "(given: RequestOptions) => void"
+    },
+    "configureRoutes": {
+      "kind": "function",
+      "type": "({ prefix: path, ...overrides }: Partial<{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }> & { prefix?: string | undefined; }) => void"
+    },
+    "confirmEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+    },
+    "confirmWithProvider": {
+      "kind": "function",
+      "type": "(authenticator: string) => Promise<void>"
+    },
+    "createCredential": {
+      "kind": "function",
+      "type": "(options: Json) => Promise<Json>"
+    },
+    "EmailSignIn": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string | null",
+        "length": "number",
+        "sent": "boolean"
+      }
+    },
+    "endOtherSessions": {
+      "kind": "function",
+      "type": "() => Promise<any>"
+    },
+    "endSession": {
+      "kind": "function",
+      "type": "(id: string) => Promise<any>"
+    },
+    "enroll": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+    },
+    "Enrollment": {
+      "kind": "interface",
+      "members": {
+        "enrollment": "Record<string, any>",
+        "factor": "string"
+      }
+    },
+    "errorMessage": {
+      "kind": "function",
+      "type": "(error: unknown) => string"
+    },
+    "Fetcher": {
+      "kind": "type",
+      "type": "(url: string, init: RequestInit & { headers: Record<string, string>; }) => Promise<Response>"
+    },
+    "followSignInLink": {
+      "kind": "function",
+      "type": "(props: SignInLinkProps) => Promise<SignInAnswer>"
+    },
+    "FreezeProof": {
+      "kind": "interface",
+      "members": {
+        "authenticator?": "string | undefined",
+        "code?": "string | undefined",
+        "credential?": "Record<string, any> | undefined",
+        "factor": "string",
+        "[index: string]": "unknown"
+      }
+    },
+    "fromBase64Url": {
+      "kind": "function",
+      "type": "(value: string) => ArrayBuffer"
+    },
+    "frozenChanges": {
+      "kind": "function",
+      "type": "(error: unknown) => FrozenChanges | null"
+    },
+    "FrozenChanges": {
+      "kind": "interface",
+      "members": {
+        "reason": "\"new-authenticator\" | \"recent-change\" | (string & {})",
+        "skip": "string[]",
+        "until": "string"
+      }
+    },
+    "getCredential": {
+      "kind": "function",
+      "type": "(options: Json, { autofill, signal }?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "IdentityProvider": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "name": "string",
+        "url": "string"
+      }
+    },
+    "impersonate": {
+      "kind": "function",
+      "type": "(user: string | number) => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "Impersonation": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string",
+        "impersonator": "{ id: string; name: string | null; }",
+        "startedAt": "string",
+        "stopUrl": "string | null"
+      }
+    },
+    "isAbort": {
+      "kind": "function",
+      "type": "(error: unknown) => boolean"
+    },
+    "isLastLoginMethod": {
+      "kind": "function",
+      "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
+    },
+    "isWebAuthn": {
+      "kind": "function",
+      "type": "(enrollment: Record<string, any>) => boolean"
+    },
+    "json": {
+      "kind": "function",
+      "type": "<T = any>(method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\", url: string, body?: unknown, options?: { signal?: AbortSignal | undefined; }) => Promise<T>"
+    },
+    "keyCredential": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, signal?: AbortSignal | undefined) => Promise<Record<string, any>>"
+    },
+    "keyPrompt": {
+      "kind": "function",
+      "type": "() => KeyPrompt"
+    },
+    "KeyringRequestError": {
+      "kind": "class",
+      "members": {
+        "cause?": "unknown",
+        "data": "any",
+        "errors": "Record<string, string[]>",
+        "message": "string",
+        "name": "string",
+        "reason": "RefusalReason | null",
+        "stack?": "string | undefined",
+        "status": "number"
+      }
+    },
+    "lastLoginMethod": {
+      "kind": "function",
+      "type": "(options?: LastLoginMethodOptions) => string | null"
+    },
+    "LastLoginMethodOptions": {
+      "kind": "interface",
+      "members": {
+        "cookie?": "string | string[] | undefined"
+      }
+    },
+    "linkProvider": {
+      "kind": "function",
+      "type": "(provider: string, { password }?: { password?: string | undefined; }) => Promise<void>"
+    },
+    "listSessions": {
+      "kind": "function",
+      "type": "() => Promise<Session[]>"
+    },
+    "LoginProps": {
+      "kind": "interface",
+      "members": {
+        "canRegister": "boolean",
+        "canResetPassword": "boolean",
+        "canSignInWithPassword": "boolean",
+        "emailSignIn": "EmailSignIn | null",
+        "lastLoginMethod?": "string | null | undefined",
+        "providers": "IdentityProvider[]",
+        "status": "string | null"
+      }
+    },
+    "makeDefault": {
+      "kind": "function",
+      "type": "(id: string) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "passkeyCredential": {
+      "kind": "function",
+      "type": "(factor: string, options?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Record<string, any>>"
+    },
+    "passkeyLogin": {
+      "kind": "function",
+      "type": "(options: PasskeyLoginOptions, onChange: (state: PasskeyLoginState) => void) => { start(): Promise<void>; signIn: () => Promise<void>; stop(): void; }"
+    },
+    "PasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "PasskeyLoginState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "processing": "boolean"
+      }
+    },
+    "ProvableChange": {
+      "kind": "type",
+      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+    },
+    "proveWithKey": {
+      "kind": "function",
+      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+    },
+    "Purpose": {
+      "kind": "type",
+      "type": "\"login\" | \"confirm\""
+    },
+    "RefusalReason": {
+      "kind": "type",
+      "type": "(string & {}) | \"invalid_credentials\" | \"invalid_proof\" | \"too_many_codes\" | \"expired\" | \"throttled\" | \"account_locked\" | \"factor_locked\" | \"unavailable\""
+    },
+    "removeAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, password?: string | undefined, { signOutOthers, proof }?: { signOutOthers?: boolean | undefined; proof?: FreezeProof | undefined; }) => Promise<any>"
+    },
+    "renameAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, name: string, { proof }?: { proof?: FreezeProof | undefined; }) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "RequestOptions": {
+      "kind": "interface",
+      "members": {
+        "baseUrl?": "string | null | undefined",
+        "bearerToken?": "BearerTokenStore | null | undefined",
+        "credentials?": "RequestCredentials | undefined",
+        "csrfCookie?": "string | null | undefined",
+        "fetch?": "Fetcher | undefined",
+        "tokenOrigins?": "string[] | null | undefined"
+      }
+    },
+    "requestSignInCode": {
+      "kind": "function",
+      "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "routes": {
+      "kind": "value",
+      "type": "{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }"
+    },
+    "sendCode": {
+      "kind": "function",
+      "type": "(props: ChallengeProps) => void"
+    },
+    "Session": {
+      "kind": "interface",
+      "members": {
+        "current": "boolean",
+        "device": "string | null",
+        "expiresAt": "string",
+        "id": "string",
+        "impersonated": "boolean",
+        "impersonator": "{ name: string | null; } | null",
+        "ip": "string | null",
+        "lastActiveAt": "string",
+        "name": "string | null",
+        "remembered": "boolean",
+        "signedInAt": "string"
+      }
+    },
+    "SignInAnswer": {
+      "kind": "interface",
+      "members": {
+        "alerts?": "Record<string, any>[] | undefined",
+        "page?": "string | undefined",
+        "redirect": "string",
+        "status": "\"challenge\" | (string & {}) | \"authenticated\""
+      }
+    },
+    "SignInLinkProps": {
+      "kind": "interface",
+      "members": {
+        "code": "string | null",
+        "expiresAt": "string | null",
+        "sameBrowser": "boolean",
+        "url": "string | null"
+      }
+    },
+    "signInWith": {
+      "kind": "function",
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void; onFinish: () => void; }) => void"
+    },
+    "signInWithCode": {
+      "kind": "function",
+      "type": "(code: string, options?: { remember?: boolean | undefined; trust?: boolean | undefined; }) => Promise<SignInAnswer>"
+    },
+    "signInWithProvider": {
+      "kind": "function",
+      "type": "(provider: string, { remember }?: { remember?: boolean | undefined; }) => Promise<void>"
+    },
+    "SsoAuthenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "email": "string | null",
+        "factor": "\"sso\"",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "provider": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "SsoChallenge": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "SsoEnrollment": {
+      "kind": "interface",
+      "members": {
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "stopImpersonating": {
+      "kind": "function",
+      "type": "() => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "supportsAutofill": {
+      "kind": "function",
+      "type": "() => Promise<boolean>"
+    },
+    "supportsWebAuthn": {
+      "kind": "function",
+      "type": "() => boolean"
+    },
+    "switchTo": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, option: AuthenticatorSummary) => void"
+    },
+    "toBase64Url": {
+      "kind": "function",
+      "type": "(buffer: ArrayBuffer) => string"
+    },
+    "useChallenge": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, factors: Record<string, Component>) => { form: { [x: string]: any; isDirty: boolean; errors: FormDataErrors<Record<string, any>>; hasErrors: boolean; processing: boolean; progress: { progress: number | undefined; loaded: number; total: number | undefined; percentage?: number | undefined; } | null; wasSuccessful: boolean; recentlySuccessful: boolean; data: () => Record<string, any>; transform: (callback: UseFormTransformCallback<Record<string, any>>) => InertiaForm<Record<string, any>>; defaults: { (): InertiaForm<Record<string, any>>; <T extends string>(field: T, value: FormDataValues<Record<string, any>, T>): InertiaForm<Record<string, any>>; (fields: Partial<Record<string, any>>): InertiaForm<Record<string, any>>; }; reset: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; clearErrors: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; resetAndClearErrors: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; setError: { <K extends string>(field: K, value: string): InertiaForm<Record<string, any>>; (errors: FormDataErrors<Record<string, any>>): InertiaForm<Record<string, any>>; }; submit: (...args: UseFormSubmitArguments) => void; get: (url: string, options?: UseFormSubmitOptions | undefined) => void; post: (url: string, options?: UseFormSubmitOptions | undefined) => void; put: (url: string, options?: UseFormSubmitOptions | undefined) => void; patch: (url: string, options?: UseFormSubmitOptions | undefined) => void; delete: (url: string, options?: UseFormSubmitOptions | undefined) => void; query: (url: string, options?: UseFormSubmitOptions | undefined) => void; cancel: () => void; dontRemember: <K extends string>(...fields: K[]) => InertiaForm<Record<string, any>>; optimistic: <TProps>(callback: OptimisticCallback<TProps>) => InertiaForm<Record<string, any>>; withPrecognition: (...args: UseFormWithPrecognitionArguments) => InertiaPrecognitiveForm<Record<string, any>>; }; props: { alternatives: { factor: string; hint?: string | undefined; id: string | null; name: string; remaining?: number | undefined; replace?: boolean | undefined; }[]; authenticator: { factor: string; hint?: string | undefined; id: string | null; name: string; remaining?: number | undefined; replace?: boolean | undefined; }; canTrustDevice: boolean; challenge: Record<string, any>; expiresAt: string; factor: string; purpose: Purpose; }; component: Component | undefined; submit: (data?: Record<string, unknown>) => void; verifyKey: () => Promise<void>; switchTo: (option: AuthenticatorSummary) => void; send: () => void; }"
+    },
+    "usePasskeyLogin": {
+      "kind": "function",
+      "type": "(options?: PasskeyLoginOptions) => { supported: Ref<boolean, boolean>; processing: Ref<boolean, boolean>; error: Ref<string | null, string | null>; signIn: () => Promise<void>; }"
+    }
+  },
+  "./vue-headless": {
+    "Answer": {
+      "kind": "interface",
+      "members": {
+        "data": "T",
+        "error": "KeyringRequestError | null",
+        "errors": "Record<string, string>",
+        "message": "string | null",
+        "ok": "boolean",
+        "reason": "RefusalReason | null",
+        "to": "Destination | null"
+      }
+    },
+    "Authenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "factor": "string",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "AuthenticatorSummary": {
+      "kind": "interface",
+      "members": {
+        "factor": "string",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "name": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "BEARER_TOKEN_HEADER": {
+      "kind": "value",
+      "type": "\"Keyring-Session-Token\""
+    },
+    "BearerTokenStore": {
+      "kind": "interface",
+      "members": {
+        "get": "() => string | Promise<string | null> | null",
+        "set": "(token: string) => void | Promise<void>"
+      }
+    },
+    "beginEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+    },
+    "Challenge": {
+      "kind": "interface",
+      "members": {
+        "component": "Component | undefined",
+        "error": "string | null",
+        "form": "Form<Fields>",
+        "loading": "boolean",
+        "props": "ChallengeProps",
+        "reload": "() => Promise<void>",
+        "send": "() => Promise<void>",
+        "submit": "(data?: Record<string, unknown> | undefined) => Promise<void>",
+        "switchTo": "(option: AuthenticatorSummary) => Promise<void>",
+        "verifyKey": "() => Promise<void>"
+      }
+    },
+    "challengeFields": {
+      "kind": "value",
+      "type": "() => { code: string; password: string; trust: boolean; }"
+    },
+    "challengeFlow": {
+      "kind": "function",
+      "type": "(purpose: Purpose, options: ChallengeOptions, form: () => ChallengeForm, onChange: (state: ChallengeState) => void) => { start(): Promise<void>; stop(): void; reload: () => Promise<void>; submit: (data?: Record<string, unknown>) => Promise<void>; verifyKey(): Promise<void>; switchTo(option: AuthenticatorSummary): Promise<void>; send(): Promise<void>; }"
+    },
+    "ChallengeForm": {
+      "kind": "interface",
+      "members": {
+        "clearErrors": "() => void",
+        "reset": "(...fields: string[]) => void",
+        "setError": "(field: string, message: string) => void",
+        "submit": "(method: Method, url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>"
+      }
+    },
+    "ChallengeOptions": {
+      "kind": "interface",
+      "members": {
+        "navigate?": "Navigate | undefined",
+        "props?": "ChallengeProps | undefined"
+      }
+    },
+    "ChallengeProps": {
+      "kind": "interface",
+      "members": {
+        "alternatives": "AuthenticatorSummary[]",
+        "authenticator": "AuthenticatorSummary",
+        "canTrustDevice": "boolean",
+        "challenge": "Record<string, any>",
+        "expiresAt": "string",
+        "factor": "string",
+        "purpose": "Purpose"
+      }
+    },
+    "ChallengeState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "loading": "boolean",
+        "props": "ChallengeProps | null"
+      }
+    },
+    "configureRequests": {
+      "kind": "function",
+      "type": "(given: RequestOptions) => void"
+    },
+    "configureRoutes": {
+      "kind": "function",
+      "type": "({ prefix: path, ...overrides }: Partial<{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }> & { prefix?: string | undefined; }) => void"
+    },
+    "confirmEnrollment": {
+      "kind": "function",
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+    },
+    "confirmWithProvider": {
+      "kind": "function",
+      "type": "(authenticator: string) => Promise<void>"
+    },
+    "createCredential": {
+      "kind": "function",
+      "type": "(options: Json) => Promise<Json>"
+    },
+    "destination": {
+      "kind": "function",
+      "type": "(value: unknown) => Destination | null"
+    },
+    "Destination": {
+      "kind": "interface",
+      "members": {
+        "answer": "Record<string, any>",
+        "httpStatus": "number | null",
+        "page": "string | null",
+        "redirect": "string | null",
+        "status": "string | null"
+      }
+    },
+    "EmailSignIn": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string | null",
+        "length": "number",
+        "sent": "boolean"
+      }
+    },
+    "endOtherSessions": {
+      "kind": "function",
+      "type": "() => Promise<any>"
+    },
+    "endSession": {
+      "kind": "function",
+      "type": "(id: string) => Promise<any>"
+    },
+    "enroll": {
+      "kind": "function",
+      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+    },
+    "Enrollment": {
+      "kind": "interface",
+      "members": {
+        "enrollment": "Record<string, any>",
+        "factor": "string"
+      }
+    },
+    "errorMessage": {
+      "kind": "function",
+      "type": "(error: unknown) => string"
+    },
+    "Fetcher": {
+      "kind": "type",
+      "type": "(url: string, init: RequestInit & { headers: Record<string, string>; }) => Promise<Response>"
+    },
+    "fieldErrors": {
+      "kind": "function",
+      "type": "(errors: Record<string, string | string[]> | undefined) => Record<string, string>"
+    },
+    "followSignInLink": {
+      "kind": "function",
+      "type": "(props: SignInLinkProps) => Promise<SignInAnswer>"
+    },
+    "Form": {
+      "kind": "type",
+      "type": "T & FormMethods<T>"
+    },
+    "FormMethods": {
+      "kind": "interface",
+      "members": {
+        "clearErrors": "(...fields: string[]) => void",
+        "data": "() => T",
+        "delete": "(url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>",
+        "error": "string | null",
+        "errors": "Record<string, string>",
+        "get": "(url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>",
+        "hasErrors": "boolean",
+        "patch": "(url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>",
+        "post": "(url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>",
+        "processing": "boolean",
+        "put": "(url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>",
+        "reset": "(...fields: (keyof T & string)[]) => void",
+        "setError": "(key: string | Record<string, string>, message?: string | undefined) => void",
+        "submit": "(method: Method, url: string, options?: SubmitOptions | undefined) => Promise<Answer<Record<string, any>>>"
+      }
+    },
+    "FormState": {
+      "kind": "interface",
+      "members": {
+        "setErrors": "(errors: Record<string, string>) => void",
+        "setFormError?": "((message: string | null) => void) | undefined",
+        "setProcessing": "(processing: boolean) => void"
+      }
+    },
+    "FreezeProof": {
+      "kind": "interface",
+      "members": {
+        "authenticator?": "string | undefined",
+        "code?": "string | undefined",
+        "credential?": "Record<string, any> | undefined",
+        "factor": "string",
+        "[index: string]": "unknown"
+      }
+    },
+    "fromBase64Url": {
+      "kind": "function",
+      "type": "(value: string) => ArrayBuffer"
+    },
+    "frozenChanges": {
+      "kind": "function",
+      "type": "(error: unknown) => FrozenChanges | null"
+    },
+    "FrozenChanges": {
+      "kind": "interface",
+      "members": {
+        "reason": "\"new-authenticator\" | \"recent-change\" | (string & {})",
+        "skip": "string[]",
+        "until": "string"
+      }
+    },
+    "getCredential": {
+      "kind": "function",
+      "type": "(options: Json, { autofill, signal }?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "HeadlessPasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "navigate?": "Navigate | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "IdentityProvider": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "name": "string",
+        "url": "string"
+      }
+    },
+    "impersonate": {
+      "kind": "function",
+      "type": "(user: string | number) => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "Impersonation": {
+      "kind": "interface",
+      "members": {
+        "expiresAt": "string",
+        "impersonator": "{ id: string; name: string | null; }",
+        "startedAt": "string",
+        "stopUrl": "string | null"
+      }
+    },
+    "isAbort": {
+      "kind": "function",
+      "type": "(error: unknown) => boolean"
+    },
+    "isLastLoginMethod": {
+      "kind": "function",
+      "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
+    },
+    "isWebAuthn": {
+      "kind": "function",
+      "type": "(enrollment: Record<string, any>) => boolean"
+    },
+    "json": {
+      "kind": "function",
+      "type": "<T = any>(method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\", url: string, body?: unknown, options?: { signal?: AbortSignal | undefined; }) => Promise<T>"
+    },
+    "keyCredential": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, signal?: AbortSignal | undefined) => Promise<Record<string, any>>"
+    },
+    "keyPrompt": {
+      "kind": "function",
+      "type": "() => KeyPrompt"
+    },
+    "KeyringRequestError": {
+      "kind": "class",
+      "members": {
+        "cause?": "unknown",
+        "data": "any",
+        "errors": "Record<string, string[]>",
+        "message": "string",
+        "name": "string",
+        "reason": "RefusalReason | null",
+        "stack?": "string | undefined",
+        "status": "number"
+      }
+    },
+    "lastLoginMethod": {
+      "kind": "function",
+      "type": "(options?: LastLoginMethodOptions) => string | null"
+    },
+    "LastLoginMethodOptions": {
+      "kind": "interface",
+      "members": {
+        "cookie?": "string | string[] | undefined"
+      }
+    },
+    "linkProvider": {
+      "kind": "function",
+      "type": "(provider: string, { password }?: { password?: string | undefined; }) => Promise<void>"
+    },
+    "listSessions": {
+      "kind": "function",
+      "type": "() => Promise<Session[]>"
+    },
+    "loadChallenge": {
+      "kind": "function",
+      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined) => Promise<ChallengeProps>"
+    },
+    "loadPage": {
+      "kind": "function",
+      "type": "<P = Record<string, any>>(url: string) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
+    },
+    "LoginProps": {
+      "kind": "interface",
+      "members": {
+        "canRegister": "boolean",
+        "canResetPassword": "boolean",
+        "canSignInWithPassword": "boolean",
+        "emailSignIn": "EmailSignIn | null",
+        "lastLoginMethod?": "string | null | undefined",
+        "providers": "IdentityProvider[]",
+        "status": "string | null"
+      }
+    },
+    "makeDefault": {
+      "kind": "function",
+      "type": "(id: string) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "Navigate": {
+      "kind": "type",
+      "type": "(to: Destination) => unknown"
+    },
+    "passkeyCredential": {
+      "kind": "function",
+      "type": "(factor: string, options?: { autofill?: boolean | undefined; signal?: AbortSignal | undefined; }) => Promise<Record<string, any>>"
+    },
+    "passkeyLogin": {
+      "kind": "function",
+      "type": "({ navigate, ...options }: HeadlessPasskeyLoginOptions, onChange: (state: PasskeyLoginState) => void) => { start(): Promise<void>; signIn: () => Promise<void>; stop(): void; }"
+    },
+    "PasskeyLoginOptions": {
+      "kind": "interface",
+      "members": {
+        "autofill?": "boolean | undefined",
+        "factor?": "string | undefined",
+        "remember?": "(() => boolean) | undefined"
+      }
+    },
+    "PasskeyLoginState": {
+      "kind": "interface",
+      "members": {
+        "error": "string | null",
+        "processing": "boolean"
+      }
+    },
+    "PendingChallenge": {
+      "kind": "type",
+      "type": "Omit<Challenge, \"props\" | \"component\"> & { props: null; component: undefined; }"
+    },
+    "ProvableChange": {
+      "kind": "type",
+      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+    },
+    "proveWithKey": {
+      "kind": "function",
+      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+    },
+    "Purpose": {
+      "kind": "type",
+      "type": "\"login\" | \"confirm\""
+    },
+    "RefusalReason": {
+      "kind": "type",
+      "type": "(string & {}) | \"invalid_credentials\" | \"invalid_proof\" | \"too_many_codes\" | \"expired\" | \"throttled\" | \"account_locked\" | \"factor_locked\" | \"unavailable\""
+    },
+    "removeAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, password?: string | undefined, { signOutOthers, proof }?: { signOutOthers?: boolean | undefined; proof?: FreezeProof | undefined; }) => Promise<any>"
+    },
+    "renameAuthenticator": {
+      "kind": "function",
+      "type": "(id: string, name: string, { proof }?: { proof?: FreezeProof | undefined; }) => Promise<{ authenticator: Authenticator; }>"
+    },
+    "request": {
+      "kind": "function",
+      "type": "<T = Record<string, any>>(method: Method, url: string, body?: unknown) => Promise<Answer<T>>"
+    },
+    "RequestOptions": {
+      "kind": "interface",
+      "members": {
+        "baseUrl?": "string | null | undefined",
+        "bearerToken?": "BearerTokenStore | null | undefined",
+        "credentials?": "RequestCredentials | undefined",
+        "csrfCookie?": "string | null | undefined",
+        "fetch?": "Fetcher | undefined",
+        "tokenOrigins?": "string[] | null | undefined"
+      }
+    },
+    "requestSignInCode": {
+      "kind": "function",
+      "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "routes": {
+      "kind": "value",
+      "type": "{ login: string; loginOptions: (factor: string) => string; loginWith: (factor: string) => string; emailSignInSend: () => string; emailSignIn: () => string; challenge: (purpose: Purpose, factor?: string | undefined) => string; verify: (purpose: Purpose, factor: string) => string; send: (purpose: Purpose, factor: string) => string; challengeBase: (purpose: Purpose) => string; enroll: (factor: string) => string; confirmEnrollment: (factor: string) => string; authenticator: (id: string) => string; proofOptions: (factor: string) => string; sessions: () => string; session: (id: string) => string; ssoRedirect: (provider: string) => string; ssoCallback: (provider: string) => string; ssoConfirm: (authenticator?: string | undefined) => string; impersonate: (user: string) => string; stopImpersonating: () => string; }"
+    },
+    "sendCode": {
+      "kind": "function",
+      "type": "(props: ChallengeProps) => Promise<Answer<Record<string, any>>>"
+    },
+    "Session": {
+      "kind": "interface",
+      "members": {
+        "current": "boolean",
+        "device": "string | null",
+        "expiresAt": "string",
+        "id": "string",
+        "impersonated": "boolean",
+        "impersonator": "{ name: string | null; } | null",
+        "ip": "string | null",
+        "lastActiveAt": "string",
+        "name": "string | null",
+        "remembered": "boolean",
+        "signedInAt": "string"
+      }
+    },
+    "SignInAnswer": {
+      "kind": "interface",
+      "members": {
+        "alerts?": "Record<string, any>[] | undefined",
+        "page?": "string | undefined",
+        "redirect": "string",
+        "status": "\"challenge\" | (string & {}) | \"authenticated\""
+      }
+    },
+    "SignInLinkProps": {
+      "kind": "interface",
+      "members": {
+        "code": "string | null",
+        "expiresAt": "string | null",
+        "sameBrowser": "boolean",
+        "url": "string | null"
+      }
+    },
+    "signInWith": {
+      "kind": "function",
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
+    },
+    "signInWithCode": {
+      "kind": "function",
+      "type": "(code: string, options?: { remember?: boolean | undefined; trust?: boolean | undefined; }) => Promise<SignInAnswer>"
+    },
+    "signInWithProvider": {
+      "kind": "function",
+      "type": "(provider: string, { remember }?: { remember?: boolean | undefined; }) => Promise<void>"
+    },
+    "SsoAuthenticator": {
+      "kind": "interface",
+      "members": {
+        "createdAt": "string | null",
+        "email": "string | null",
+        "factor": "\"sso\"",
+        "frozen?": "boolean | undefined",
+        "hint?": "string | undefined",
+        "id": "string | null",
+        "isDefault?": "boolean | undefined",
+        "lastUsedAt": "string | null",
+        "name": "string",
+        "provider": "string",
+        "remaining?": "number | undefined",
+        "replace?": "boolean | undefined"
+      }
+    },
+    "SsoChallenge": {
+      "kind": "interface",
+      "members": {
+        "label": "string",
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "SsoEnrollment": {
+      "kind": "interface",
+      "members": {
+        "provider": "string",
+        "url": "string"
+      }
+    },
+    "stopImpersonating": {
+      "kind": "function",
+      "type": "() => Promise<{ status: string; redirect?: string | undefined; }>"
+    },
+    "submitForm": {
+      "kind": "function",
+      "type": "(method: Method, url: string, data: Record<string, any>, { navigate, transform, formError, onSuccess, onError, onFinish }: SubmitOptions, form: FormState) => Promise<Answer<Record<string, any>>>"
+    },
+    "SubmitOptions": {
+      "kind": "interface",
+      "members": {
+        "formError?": "boolean | undefined",
+        "navigate?": "Navigate | undefined",
+        "onError?": "((errors: Record<string, string>, answer: Answer<Record<string, any>>) => void) | undefined",
+        "onFinish?": "(() => void) | undefined",
+        "onSuccess?": "((answer: Answer<Record<string, any>>) => void) | undefined",
+        "transform?": "((data: Record<string, any>) => unknown) | undefined"
+      }
+    },
+    "supportsAutofill": {
+      "kind": "function",
+      "type": "() => Promise<boolean>"
+    },
+    "supportsWebAuthn": {
+      "kind": "function",
+      "type": "() => boolean"
+    },
+    "switchTo": {
+      "kind": "function",
+      "type": "(props: ChallengeProps, option: AuthenticatorSummary) => Promise<ChallengeProps>"
+    },
+    "toBase64Url": {
+      "kind": "function",
+      "type": "(buffer: ArrayBuffer) => string"
+    },
+    "useChallenge": {
+      "kind": "function",
+      "type": "(purpose: Purpose, factors: Record<string, Component>, options?: ChallengeOptions) => Challenge | PendingChallenge"
+    },
+    "useForm": {
+      "kind": "function",
+      "type": "<T extends Fields>(initial: T, { navigate }?: { navigate?: Navigate | undefined; }) => Form<T>"
+    },
+    "usePasskeyLogin": {
+      "kind": "function",
+      "type": "(options?: HeadlessPasskeyLoginOptions) => { supported: Ref<boolean, boolean>; processing: Ref<boolean, boolean>; error: Ref<string | null, string | null>; signIn: () => Promise<void>; }"
+    }
+  }
+}

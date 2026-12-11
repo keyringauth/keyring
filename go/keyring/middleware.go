@@ -238,7 +238,7 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 			}
 			current = found
 		}
-		reason, err := k.endImpersonation(r, parked, current, nil, endedRevoked)
+		reason, err := k.endImpersonation(r, parked, current, nil, ImpersonationEndedRevoked)
 		if err != nil {
 			return web.Fail(err)
 		}

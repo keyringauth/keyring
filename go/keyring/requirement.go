@@ -546,7 +546,7 @@ func (a authenticator) wouldProve(now int64) verification {
 	// A link whose sign ins are never fresh, or whose provider isn't
 	// configured, proves a time nobody knows, as the PHP package's
 	// SingleSignOn::wouldProve(): it counts toward the level alone.
-	if a.Factor == "sso" && (a.freshness == "" || a.freshness == Never) {
+	if a.Factor == "sso" && (a.freshness == "" || a.freshness == SSONever) {
 		unknown := unknownProvedAt
 		v.AuthenticatedAt = &unknown
 	}

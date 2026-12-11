@@ -116,11 +116,10 @@ pub const AUTH_METHODS: &[&str] = &["client_secret_basic", "client_secret_post",
 ///         };
 ///         let email = user.get("email").and_then(Value::as_str).map(str::to_owned);
 ///
-///         Ok(Identity {
-///             email_verified: email.is_some() && user.get("verified") == Some(&Value::Bool(true)),
-///             email,
-///             ..Identity::new(request, self.name(), "https://discord.com", id)
-///         })
+///         let mut identity = Identity::new(request, self.name(), "https://discord.com", id);
+///         identity.email_verified = email.is_some() && user.get("verified") == Some(&Value::Bool(true));
+///         identity.email = email;
+///         Ok(identity)
 ///     }
 /// }
 /// ```

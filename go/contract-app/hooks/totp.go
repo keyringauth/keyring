@@ -112,6 +112,38 @@ func AddEmailCode(r *web.Request) *web.Response {
 	return web.JSON(map[string]any{"id": id}).WithStatus(http.StatusCreated)
 }
 
+// AddUnregisteredFactor answers POST /_keyring-test/unregistered-factor: an
+// authenticator of a factor this contract app doesn't register ("legacy"), as
+// another app sharing the database might store.
+func AddUnregisteredFactor(r *web.Request) *web.Response {
+	input, err := r.Validate[EmailCode]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	user, res := owner(r, *input.Email)
+	if res != nil {
+		return res
+	}
+
+	id := strings.ToLower(str.ULID())
+	values := db.Values{
+		"id":            id,
+		"factor":        "legacy",
+		"name":          "Legacy key",
+		"credential_id": "legacy-" + id,
+	}
+	if input.Unconfirmed != nil && *input.Unconfirmed {
+		values["confirmed_at"] = nil
+	}
+	err = add(r, user, input.AddedDaysAgo, values)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]any{"id": id}).WithStatus(http.StatusCreated)
+}
+
 // AddRecoveryCodes answers POST /_keyring-test/recovery-codes: a new set
 // of recovery codes, as the PHP app's hook adds one, made by Keyring as the
 // PHP package's RecoveryCodes::generate() makes them, its secret encrypted

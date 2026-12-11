@@ -6,30 +6,24 @@ use laravel_keyring::{Assurance, Category, Requirement, Verification};
 
 /// A verification of `factor` as Keyring makes one: proved at 1000.
 fn proved(factor: &str) -> Verification {
-    Verification {
-        factor: factor.to_owned(),
-        authenticator: None,
-        user_verified: false,
-        at: 1_000,
-        categories: Vec::new(),
-        authenticated_at: None,
-        provider_amr: Vec::new(),
-        provider_acr: None,
-        phishing_resistant: matches!(factor, "passkey" | "security-key"),
-        device_bound: false,
-        attested: false,
-        signs_in: false,
-    }
+    let mut verification = Verification::new(factor);
+    verification.at = 1_000;
+    verification.phishing_resistant = matches!(factor, "passkey" | "security-key");
+    verification
+}
+
+fn with_categories(factor: &str, categories: Vec<&'static str>) -> Verification {
+    let mut verification = proved(factor);
+    verification.categories = categories;
+    verification
 }
 
 /// An emailed code that signed in (`EmailCodes::as_sign_in()`): an address
 /// proved, and no factor.
 fn signed_in_by_email() -> Verification {
-    Verification {
-        categories: vec!["address"],
-        signs_in: true,
-        ..proved("email-code")
-    }
+    let mut verification = with_categories("email-code", vec!["address"]);
+    verification.signs_in = true;
+    verification
 }
 
 #[test]
@@ -40,10 +34,7 @@ fn an_email_sign_in_alone_is_the_one_factor_aal1_asks() {
 
 #[test]
 fn beside_a_factor_an_email_sign_in_adds_nothing() {
-    let totp = Verification {
-        categories: vec!["possession"],
-        ..proved("totp")
-    };
+    let totp = with_categories("totp", vec!["possession"]);
 
     assert!(!Requirement::aal2().is_met_by(&[signed_in_by_email(), totp.clone()]));
     assert!(Requirement::aal1().is_met_by(&[signed_in_by_email(), totp]));
@@ -57,14 +48,8 @@ fn an_email_sign_in_progresses_only_where_it_would_be_the_one_factor() {
 
 #[test]
 fn an_email_sign_in_never_stands_in_for_a_factor_the_user_has_besides_a_password() {
-    let totp = Verification {
-        categories: vec!["possession"],
-        ..proved("totp")
-    };
-    let password = Verification {
-        categories: vec!["knowledge"],
-        ..proved("password")
-    };
+    let totp = with_categories("totp", vec!["possession"]);
+    let password = with_categories("password", vec!["knowledge"]);
 
     for policy in [
         Requirement::factors(2).if_enrolled(),
@@ -97,25 +82,20 @@ fn an_email_sign_in_never_stands_in_for_a_factor_the_user_has_besides_a_password
 
 /// A passkey that verified the user: something they have and are.
 fn passkey_verified() -> Verification {
-    Verification {
-        user_verified: true,
-        ..proved("passkey")
-    }
+    let mut verification = proved("passkey");
+    verification.user_verified = true;
+    verification
 }
 
 fn device_bound_key() -> Verification {
-    Verification {
-        device_bound: true,
-        ..passkey_verified()
-    }
+    let mut verification = passkey_verified();
+    verification.device_bound = true;
+    verification
 }
 
 #[test]
 fn an_email_sign_in_with_a_user_verified_passkey_is_aal2_and_with_an_app_aal1() {
-    let totp = Verification {
-        categories: vec!["possession"],
-        ..proved("totp")
-    };
+    let totp = with_categories("totp", vec!["possession"]);
 
     assert_eq!(Assurance::of(&[signed_in_by_email()]), Assurance::Aal1);
     assert_eq!(
@@ -132,17 +112,14 @@ fn an_email_sign_in_with_a_user_verified_passkey_is_aal2_and_with_an_app_aal1() 
 fn a_verification_counts_for_the_categories_it_names() {
     // As the PHP package's `Verification::$categories`: what was recorded,
     // and the factor's own only when it names none.
-    let recorded_as_knowledge = Verification {
-        categories: vec!["knowledge"],
-        ..proved("totp")
-    };
+    let recorded_as_knowledge = with_categories("totp", vec!["knowledge"]);
 
     assert!(Requirement::aal2().is_met_by(&[proved("password"), proved("totp")]));
     assert!(!Requirement::aal2().is_met_by(&[proved("password"), recorded_as_knowledge]));
-    assert!(Requirement::aal2().is_met_by(&[Verification {
-        categories: vec!["possession", "inherence"],
-        ..proved("my-factor")
-    }]));
+    assert!(Requirement::aal2().is_met_by(&[with_categories(
+        "my-factor",
+        vec!["possession", "inherence"]
+    )]));
 }
 
 #[test]
@@ -276,10 +253,9 @@ fn without_downgrades_asks_for_the_key_and_takes_what_no_downgrade_named() {
 #[test]
 fn freshly_proved_counts_nothing_that_cant_say_when() {
     // A sign in at a provider that never said when the user signed in.
-    let unknown = [Verification {
-        authenticated_at: Some(Verification::UNKNOWN),
-        ..proved("sso")
-    }];
+    let mut sso = proved("sso");
+    sso.authenticated_at = Some(Verification::UNKNOWN);
+    let unknown = [sso];
 
     assert!(Requirement::aal1().is_met_by(&unknown));
     assert!(!Requirement::aal1().freshly_proved().is_met_by(&unknown));
@@ -342,13 +318,9 @@ fn assurance_of_is_the_highest_level_reached() {
         Assurance::of(&[proved("password"), proved("email-code")]),
         Assurance::Aal1
     );
-    assert_eq!(
-        Assurance::of(&[Verification {
-            attested: true,
-            ..device_bound_key()
-        }]),
-        Assurance::Aal3
-    );
+    let mut attested_key = device_bound_key();
+    attested_key.attested = true;
+    assert_eq!(Assurance::of(&[attested_key]), Assurance::Aal3);
 }
 
 #[test]

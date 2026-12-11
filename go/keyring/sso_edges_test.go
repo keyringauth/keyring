@@ -38,7 +38,7 @@ import (
 // ins count as a round trip.
 func quickToo(cfg *keyring.Config) {
 	quick := keyring.OIDCProvider("quick", idpIssuer, idpClient, idpSecret)
-	quick.Label, quick.Freshness = "Quick", keyring.RoundTrip
+	quick.Label, quick.Freshness = "Quick", keyring.SSORoundTrip
 	cfg.SSO.Providers = append(cfg.SSO.Providers, quick)
 }
 
@@ -300,7 +300,7 @@ func TestALinkToAProviderThatsDownIsAnsweredAsAFailure(t *testing.T) {
 		cfg.Features.ManageAuthenticators = true
 		cfg.SSO.Providers = []keyring.SSOProvider{{Name: "corp", Driver: "corp"}}
 		cfg.SSO.Extend("corp", func(keyring.SSOProvider) (keyring.IdentityProvider, error) {
-			return downCorp{corp{name: "corp", freshness: keyring.Never}}, nil
+			return downCorp{corp{name: "corp", freshness: keyring.SSONever}}, nil
 		})
 	}))
 	createUser(t, client, "taylor@example.test")

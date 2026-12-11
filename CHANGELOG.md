@@ -1,5 +1,15 @@
 # Release Notes
 
+## Unreleased
+
+### Pre-v1.0 API Hardening & Testing
+
+- Added a cross-feature and shared-database HTTP contract suite (`contract/tests/cross-feature.test.ts`, running over both cookie and bearer transports across PHP, Rust, and Go) covering kitchen-sink accounts with password, SSO, TOTP, recovery codes, passkeys, and confirmed/unconfirmed email-code rows together: sign-in, WebAuthn `excludeCredentials`, SSO+TOTP step-up with session rotation, fresh-enrollment freeze and scoped passkey freeze-skip proofs, email-change plus revert cascades, AAL2 removal recovery-code cascades and `email-code` reactivation, and fail-closed handling of unregistered factor rows written by another app sharing the database.
+- Added public API snapshot tests for `@keyringjs/keyring` (`js/tests/public-api.test.ts` + `js/tests/fixtures/public-api.json`) and `keyringauth.com/go` (`go/keyring/public_api_test.go` + `go/keyring/testdata/public-api.txt`), matching PHP's `tests/Feature/PublicApiTest.php` (`UPDATE_PUBLIC_API=1`).
+- In Rust (`laravel-keyring`), marked public extensible enums (`sso::Driver`, `sso::SsoFailure`, `sso::SsoFreshness`, `notifications::NoticeKind`, `events::ImpersonationEndReason`, `sign_in::SignInWith`, `impersonation::ImpersonationStart`, `risk::Checkpoint`, `testing::SigningAlgorithm`, `testing::AttestationFormat`), event and DTO structs, embedded `KeyringConfig` sub-structs, and constructor-backed input structs (`sso::SsoProvider`, `sso::Identity`, `risk::Action`, `config::EmailCodes`) `#[non_exhaustive]` ahead of v1.0, and added `Verification::new()`, `VerificationCode::new()`, `SecurityNotice::new()`, `AuthorizationRequest::new()`, `events::Device::new()`, and `events::NewDeviceSignedIn::new()` constructors.
+- In Go (`keyringauth.com/go`), moved the internal `geo` package to `internal/geo`, introduced typed `ImpersonationRefusal` and `ImpersonationEndReason` string types (with exported `ImpersonationEnded*` constants), renamed `SkipFreezeWithTotp`/`TotpWindow`/`TotpIssuer`/`TotpAlgorithm` to `SkipFreezeWithTOTP`/`TOTPWindow`/`TOTPIssuer`/`TOTPAlgorithm`, and prefixed `SSOFreshness` constants to `SSOReauthenticate`, `SSORoundTrip`, and `SSONever` to match `SSOFailure`.
+- In JavaScript (`@keyringjs/keyring`), stopped re-exporting internal `isTrustedPath` from the root entry point, opened `FrozenChanges.reason` and `SignInAnswer.status` string unions with `| (string & {})`, added optional `isDefault?: boolean` and `frozen?: boolean` to `Authenticator`, re-exported `PasskeyLoginOptions` from `@keyringjs/keyring/headless`, and reused `HeadlessPasskeyLoginOptions` in `vue-headless` and `react-headless`.
+
 ## v0.7.0 - 2026-12-10
 
 ### Signing In

@@ -10,7 +10,6 @@ use laravel::Application;
 use laravel::http::{Json, Request};
 use laravel::session::Session;
 use laravel::testing::prelude::*;
-use laravel_keyring::config::LevelTimeouts;
 use laravel_keyring::{Assurance, SessionAssurance, Verification};
 use serde_json::Value;
 
@@ -21,10 +20,8 @@ const EMAIL: &str = "taylor@example.test";
 /// AAL2 counts what was proved in the last ten minutes.
 fn app() -> Application {
     let app = support::configure(|keyring| {
-        keyring.sessions.levels.aal2 = LevelTimeouts {
-            idle: None,
-            absolute: Some(Duration::from_secs(10 * 60)),
-        };
+        keyring.sessions.levels.aal2.idle = None;
+        keyring.sessions.levels.aal2.absolute = Some(Duration::from_secs(10 * 60));
     })
     .with_routing(|routing, _| {
         routing.web(|route| {

@@ -561,16 +561,12 @@ async fn sending_without_naming_one_of_two_is_a_404(app: Application) -> laravel
 
 #[tokio::test]
 async fn emailed_codes_too_short_or_too_long_lived_stop_the_application_booting() {
-    for email in [
-        EmailCodes {
-            length: 5,
-            ..EmailCodes::as_extra_step()
-        },
-        EmailCodes {
-            expire_after: Duration::from_secs(601),
-            ..EmailCodes::as_extra_step()
-        },
-    ] {
+    let mut too_short = EmailCodes::as_extra_step();
+    too_short.length = 5;
+    let mut too_long = EmailCodes::as_extra_step();
+    too_long.expire_after = Duration::from_secs(601);
+
+    for email in [too_short, too_long] {
         let app = support::configure(move |keyring| keyring.email_codes = Some(email)).create();
 
         let error = app.boot().await.expect_err("these can't boot");

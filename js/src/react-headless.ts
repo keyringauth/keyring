@@ -1,6 +1,5 @@
 import { useEffect, useInsertionEffect, useRef, useState, type ComponentType } from 'react'
-import type { PasskeyLoginOptions, PasskeyLoginState } from './challenge.js'
-import { challengeFields, challengeFlow, passkeyLogin, submitForm, type Answer, type ChallengeOptions, type ChallengeState, type Navigate, type SubmitOptions } from './headless.js'
+import { challengeFields, challengeFlow, passkeyLogin, submitForm, type Answer, type ChallengeOptions, type ChallengeState, type HeadlessPasskeyLoginOptions, type Navigate, type PasskeyLoginState, type SubmitOptions } from './headless.js'
 import type { Purpose } from './routes.js'
 import type { AuthenticatorSummary, ChallengeProps } from './types.js'
 import { supportsWebAuthn } from './webauthn.js'
@@ -156,7 +155,7 @@ export function useChallenge(purpose: Purpose, factors: Record<string, FactorCom
  * with `navigate`. With `autofill`, passkeys are offered in the email
  * field's autofill (give it autoComplete="username webauthn").
  */
-export function usePasskeyLogin({ autofill = false, factor = 'passkey', remember = () => false, navigate }: PasskeyLoginOptions & { navigate?: Navigate } = {}) {
+export function usePasskeyLogin({ autofill = false, factor = 'passkey', remember = () => false, navigate }: HeadlessPasskeyLoginOptions = {}) {
   const [supported, setSupported] = useState(false)
   const [state, setState] = useState<PasskeyLoginState>({ processing: false, error: null })
   const login = useRef<ReturnType<typeof passkeyLogin> | null>(null)

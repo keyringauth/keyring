@@ -17,7 +17,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/web"
 
-	"keyringauth.com/go/geo"
+	"keyringauth.com/go/internal/geo"
 )
 
 // Locations, as the PHP package's LocatesIps, HeaderLocator and Location

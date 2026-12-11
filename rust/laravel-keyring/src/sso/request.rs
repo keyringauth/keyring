@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 /// provider at most that many seconds before `created_at`, and `login_hint`
 /// says which account to use there.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AuthorizationRequest {
     pub provider: String,
     pub purpose: String,
@@ -39,6 +40,29 @@ pub struct AuthorizationRequest {
 }
 
 impl AuthorizationRequest {
+    /// An authorization request with the given provider, purpose, and
+    /// redirect URI and every other field at its default, for custom drivers
+    /// and tests.
+    pub fn new(
+        provider: impl Into<String>,
+        purpose: impl Into<String>,
+        redirect_uri: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            purpose: purpose.into(),
+            redirect_uri: redirect_uri.into(),
+            state: String::new(),
+            nonce: String::new(),
+            code_verifier: String::new(),
+            expires_at: 0,
+            data: Map::new(),
+            max_age: None,
+            created_at: 0,
+            login_hint: None,
+        }
+    }
+
     /// A new request, valid for `request_for`. Each secret is 32 random
     /// bytes, base64url encoded: 43 characters, the shortest code verifier
     /// RFC 7636 allows.

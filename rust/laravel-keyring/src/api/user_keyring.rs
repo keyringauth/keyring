@@ -14,6 +14,7 @@ use crate::user::IntegerId;
 /// One of the user's confirmed sign-in methods, as [`UserKeyring`] lists
 /// them: the PHP package's `Authenticator` model without its secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct KeyringAuthenticator {
     /// The row's ID, or `None` for one with no row of its own, the
     /// password.

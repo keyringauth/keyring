@@ -1080,7 +1080,7 @@ func TestAnAppProvesAChangeOnlyWhereTheApplicationSays(t *testing.T) {
 		// One application at a time: each test's database is a
 		// transaction of its own.
 		t.Run(strconv.FormatBool(skip), func(t *testing.T) {
-			client := managing(t, func(cfg *keyring.Config) { cfg.SkipFreezeWithTotp = skip })
+			client := managing(t, func(cfg *keyring.Config) { cfg.SkipFreezeWithTOTP = skip })
 			id := createUser(t, client, "taylor@example.test")
 			app := addAppAgo(t, client, id, 8)
 			// A second app, added now: the account is frozen.
@@ -1178,7 +1178,7 @@ func TestAPageSavedForAKeyStaysSavedWhileOnlyAnAppIsAdded(t *testing.T) {
 func TestSettingsManagingNeedsAreCheckedAtBoot(t *testing.T) {
 	for name, configure := range map[string]func(cfg *keyring.Config){
 		"EnrollmentsFor":        func(cfg *keyring.Config) { cfg.Features.ManageAuthenticators, cfg.EnrollmentsFor = true, 0 },
-		"Factors.TotpAlgorithm": func(cfg *keyring.Config) { cfg.Factors.TotpAlgorithm = "md5" },
+		"Factors.TOTPAlgorithm": func(cfg *keyring.Config) { cfg.Factors.TOTPAlgorithm = "md5" },
 		"Features.Registration": func(cfg *keyring.Config) {
 			cfg.Features.ManageAuthenticators, cfg.Features.Registration, cfg.Registration.RevealTaken = true, true, true
 		},
@@ -1195,8 +1195,8 @@ func TestSettingsManagingNeedsAreCheckedAtBoot(t *testing.T) {
 
 func TestATotpAddedWithAnotherDigestKeepsIt(t *testing.T) {
 	client := managing(t, func(cfg *keyring.Config) {
-		cfg.Factors.TotpAlgorithm = totp.SHA256
-		cfg.Factors.TotpIssuer = "Acme & Co"
+		cfg.Factors.TOTPAlgorithm = totp.SHA256
+		cfg.Factors.TOTPIssuer = "Acme & Co"
 	})
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)

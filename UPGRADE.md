@@ -2,7 +2,29 @@
 
 This guide lists anything you need to change when updating from one release to the next.
 
-What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
+What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). Public API snapshot tests (`tests/Feature/PublicApiTest.php`, `js/tests/public-api.test.ts`, and `go/keyring/public_api_test.go`) fail when a config default, export, route, middleware alias, method, contract, event or email type is renamed or removed, so one can't change without an entry here.
+
+## Unreleased
+
+### Rust `#[non_exhaustive]` Types
+
+Ahead of v1.0, extensible public enums, event payloads, DTOs, `KeyringConfig` sub-structs, and constructor-backed input structs (`sso::SsoProvider`, `sso::Identity`, `risk::Action`, `config::EmailCodes`) in `laravel-keyring` are now marked `#[non_exhaustive]`:
+
+- Add a wildcard arm (`_ => ...`) to any external `match` over `sso::Driver`, `sso::SsoFailure`, `sso::SsoFreshness`, `notifications::NoticeKind`, `events::ImpersonationEndReason`, `sign_in::SignInWith`, `impersonation::ImpersonationStart`, `risk::Checkpoint`, `testing::SigningAlgorithm`, or `testing::AttestationFormat`.
+- Replace struct-literal updates (`SsoProvider { label: ..., ..SsoProvider::oidc(...) }`, `Identity { email: ..., ..Identity::new(...) }`, `EmailCodes { length: 6, ..EmailCodes::as_extra_step() }`) with field mutation on the constructed value (`let mut p = SsoProvider::oidc(...); p.label = ...;`), and use `Verification::new()`, `VerificationCode::new()`, `SecurityNotice::new()`, `AuthorizationRequest::new()`, `events::Device::new()`, or `events::NewDeviceSignedIn::new()` where tests or custom drivers previously used struct literals.
+
+### Go API Hygiene
+
+- **`keyringauth.com/go/geo` moved to `keyringauth.com/go/internal/geo`**: the Haversine distance helper was internal to Keyring's location risk signals and is no longer an exported subpackage.
+- **`TOTP` acronym casing**: `Config.SkipFreezeWithTotp`, `Factors.TotpWindow`, `Factors.TotpIssuer`, and `Factors.TotpAlgorithm` are renamed to `Config.SkipFreezeWithTOTP`, `Factors.TOTPWindow`, `Factors.TOTPIssuer`, and `Factors.TOTPAlgorithm`.
+- **Prefixed `SSOFreshness` constants**: `keyring.Reauthenticate`, `keyring.RoundTrip`, and `keyring.Never` are renamed to `keyring.SSOReauthenticate`, `keyring.SSORoundTrip`, and `keyring.SSONever`, matching `SSOFailure`.
+- **Typed impersonation reasons**: `Keyring.ImpersonationRefusal()` and `ImpersonationRefusedError.Reason` now use `type ImpersonationRefusal string` (with typed `Refusal*` constants), and `ImpersonationEnded[U].Reason` now uses `type ImpersonationEndReason string` (with exported `ImpersonationEnded*` constants). Comparisons against untyped string literals (`reason == "self"`, `ended.Reason == "stopped"`) continue to compile; comparisons against `any` values decoded from JSON maps require `string(keyring.RefusalBearer)`.
+
+### JavaScript (`@keyringjs/keyring`) Exports and Open String Unions
+
+- Internal helper `isTrustedPath` is no longer exported from `@keyringjs/keyring`.
+- `FrozenChanges.reason` and `SignInAnswer.status` now include `| (string & {})` so newer server values remain assignable without breaking TypeScript callers. Add a default branch if you switch exhaustively on either field.
+- `Authenticator` now includes optional `isDefault?: boolean` and `frozen?: boolean` properties, and `@keyringjs/keyring/headless` now re-exports `PasskeyLoginOptions`.
 
 ## From 0.6.1 to 0.7.0
 

@@ -80,6 +80,7 @@ pub const LEEWAY: i64 = 60;
 /// verification, as the PHP package's `SsoFreshness`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum SsoFreshness {
     /// The provider says when the user signed in there (`auth_time`), and
     /// can be asked to have them sign in again (`max_age=0`,
@@ -114,6 +115,7 @@ impl SsoFreshness {
 /// Why a sign in through a provider didn't come back with someone, as the
 /// PHP package's `SsoFailure`. Only `Denied` is the user's own doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SsoFailure {
     /// The user declined, or closed the consent page (`access_denied`).
     Denied,
@@ -221,6 +223,7 @@ impl std::error::Error for LinkRefused {}
 /// does. `email_verified` is only true when the provider vouches for the
 /// address itself.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Identity {
     /// The request its state named, already taken from the session.
     pub request: AuthorizationRequest,
@@ -494,6 +497,7 @@ pub async fn complete(
 /// it counts toward a fresh verification (its config's `freshness`, with
 /// the driver's as the default). Send a user there with [`start`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConfiguredProvider {
     pub name: String,
     pub label: String,

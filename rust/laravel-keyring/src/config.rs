@@ -427,6 +427,7 @@ impl std::fmt::Debug for Responses {
 /// has to write its actions first. Managing authenticators and devices
 /// start off, as in the PHP package's config.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Features {
     /// `GET` and `POST /register`, through the application's
     /// [`CreatesNewUsers`](crate::CreatesNewUsers): `Features::registration()`.
@@ -496,6 +497,7 @@ pub struct Features {
 /// The cookie that remembers how each browser last signed in, as the PHP
 /// package's `last_login_method` section has it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LastLoginMethod {
     /// The cookie's name. `None` names it `last_login_method` over plain
     /// HTTP, and prefixes it over HTTPS as the device cookie is:
@@ -525,6 +527,7 @@ impl Default for LastLoginMethod {
 /// Signing in as another user, as the PHP package's `impersonation`
 /// section has it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Impersonation {
     /// How long an impersonation lasts before it ends by itself and the
     /// browser goes back: an hour. `sessions.absolute` caps it.
@@ -575,6 +578,7 @@ impl Default for Impersonation {
 
 /// How registration answers, as the PHP package's `registration` section.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Registration {
     /// Say when an address is taken, and sign new users in straight away,
     /// rather than answer the same for every address: `reveal_taken`.
@@ -603,6 +607,7 @@ impl Default for Registration {
 /// side sends works on the other. The application's migrations create the
 /// table, as a Laravel app's do.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Passwords {
     /// How long a link works, as `auth.passwords.users.expire`: an hour.
     pub expire: Duration,
@@ -658,6 +663,7 @@ impl KeyringConfig {
 /// Changing the email address, as the PHP package's `email_changes`
 /// section has it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EmailChanges {
     /// How long the new address (and the current one, when it has to) can
     /// confirm a change: 24 hours.
@@ -681,6 +687,7 @@ pub struct EmailChanges {
 /// Changes to an account's sign-in methods, as the PHP package's
 /// `authenticator_changes` section has them.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AuthenticatorChanges {
     /// How long an account has to have had an authenticator before it's
     /// established: until then it doesn't raise what's asked of the user,
@@ -698,6 +705,7 @@ pub struct AuthenticatorChanges {
 /// The security log, as the PHP package's `security_log` section and
 /// `Features::securityLog()` have it.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SecurityLog {
     /// Whether entries are written to `keyring_events`, as
     /// `Features::securityLog()` turns it on. Off, each entry is a line in
@@ -1068,6 +1076,7 @@ impl std::fmt::Debug for Devices {
 /// Risk signals, as the PHP package's `risk` section and
 /// `Keyring::risk()`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RiskSettings {
     /// The scores at which risk reaches each level.
     pub levels: RiskLevels,
@@ -1086,6 +1095,7 @@ pub struct RiskSettings {
 /// The scores at which risk reaches each [`Level`](crate::risk::Level), as
 /// the PHP package's `risk.levels`: 30, 60 and 90.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RiskLevels {
     pub medium: u32,
     pub high: u32,
@@ -1105,6 +1115,7 @@ impl Default for RiskLevels {
 /// How passkeys are checked, as the PHP package's `webauthn` section and
 /// its `WebAuthn::passkeys()` factor have them.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WebAuthn {
     /// The relying party ID passkeys are made for: a host, such as
     /// `example.com`. `None` takes `APP_URL`'s host, and `localhost` when
@@ -1334,6 +1345,7 @@ impl KeyringConfig {
 /// # }
 /// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Factors {
     /// The password, the PHP package's `Password`. Off, `POST /login`,
     /// `PUT` and `DELETE /user/password` and the reset routes answer `404`,
@@ -1438,14 +1450,14 @@ impl Default for RecoveryCodes {
 /// use laravel_keyring::config::EmailCodes;
 ///
 /// laravel::Application::configure().with_config(|config, _| {
-///     config.section_mut::<laravel_keyring::KeyringConfig>().email_codes = Some(EmailCodes {
-///         length: 6,
-///         ..EmailCodes::as_extra_step()
-///     });
+///     let mut email_codes = EmailCodes::as_extra_step();
+///     email_codes.length = 6;
+///     config.section_mut::<laravel_keyring::KeyringConfig>().email_codes = Some(email_codes);
 /// })
 /// # }
 /// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EmailCodes {
     /// Digits in each code, 6 or more.
     pub length: u32,
@@ -1564,6 +1576,7 @@ impl WebAuthn {
 /// of the failures in a row the rest may only make `consecutive_elsewhere`,
 /// so someone guessing elsewhere can't use the whole cap up for the owner.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Limits {
     /// Sign-in attempts a minute for one account, and for one username as
     /// typed. Every attempt counts.
@@ -1797,6 +1810,7 @@ impl Sessions {
 
 /// The clocks of the levels above AAL1.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Levels {
     pub aal2: LevelTimeouts,
     pub aal3: LevelTimeouts,
@@ -1804,6 +1818,7 @@ pub struct Levels {
 
 /// How long one level lasts.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LevelTimeouts {
     /// Unused this long, the level lapses. `None` takes the session's.
     pub idle: Option<Duration>,

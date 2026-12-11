@@ -29,20 +29,20 @@ What each provider needs registered with it, its issuer and its freshness are th
 
 | Provider | How | `Freshness` |
 |---|---|---|
-| [GitLab](#gitlab) | `oidc` | `Never` |
-| [Slack](#slack) | `oidc` | `Never` |
-| [Twitch](#twitch) | `oidc` | `Never` |
-| [Okta](#okta) | `oidc` | `Reauthenticate` (the default) |
-| [Auth0](#auth0) | `oidc` | `Reauthenticate` (the default) |
-| [Keycloak](#keycloak) | `oidc` | `Reauthenticate` (the default) |
-| [Amazon Cognito](#amazon-cognito) | `oidc` | `Reauthenticate` with managed login, `Never` with the classic hosted UI |
-| [Salesforce](#salesforce) | `oidc` | `Never` |
-| [Discord](#discord), [Bitbucket](#bitbucket), [Facebook](#facebook), [LinkedIn](#linkedin) | a driver | `Never` |
+| [GitLab](#gitlab) | `oidc` | `SSONever` |
+| [Slack](#slack) | `oidc` | `SSONever` |
+| [Twitch](#twitch) | `oidc` | `SSONever` |
+| [Okta](#okta) | `oidc` | `SSOReauthenticate` (the default) |
+| [Auth0](#auth0) | `oidc` | `SSOReauthenticate` (the default) |
+| [Keycloak](#keycloak) | `oidc` | `SSOReauthenticate` (the default) |
+| [Amazon Cognito](#amazon-cognito) | `oidc` | `SSOReauthenticate` with managed login, `SSONever` with the classic hosted UI |
+| [Salesforce](#salesforce) | `oidc` | `SSONever` |
+| [Discord](#discord), [Bitbucket](#bitbucket), [Facebook](#facebook), [LinkedIn](#linkedin) | a driver | `SSONever` |
 | [Apple](#sign-in-with-apple) | not supported | |
 
 ## Picking a Freshness
 
-A provider's [`Freshness`](sso.md#freshness) says how much a sign in or confirm through it counts toward a fresh verification. `keyring.OIDCProvider` defaults to `Reauthenticate`, which only works with a provider that sends `auth_time` and makes the user sign in again when asked. The [PHP docs](../sso-providers.md#picking-a-freshness) explain how to choose, and how to check the choice, and hold here. A provider that doesn't do both should use `Freshness: keyring.Never`.
+A provider's [`Freshness`](sso.md#freshness) says how much a sign in or confirm through it counts toward a fresh verification. `keyring.OIDCProvider` defaults to `SSOReauthenticate`, which only works with a provider that sends `auth_time` and makes the user sign in again when asked. The [PHP docs](../sso-providers.md#picking-a-freshness) explain how to choose, and how to check the choice, and hold here. A provider that doesn't do both should use `Freshness: keyring.SSONever`.
 
 ## OpenID Connect Providers
 
@@ -55,40 +55,40 @@ Add an application in GitLab's settings, with the callback URL as its redirect U
 ```go
 gitlab := keyring.OIDCProvider("gitlab", "https://gitlab.com", os.Getenv("GITLAB_CLIENT_ID"), os.Getenv("GITLAB_CLIENT_SECRET"))
 gitlab.Label = "GitLab"
-gitlab.Freshness = keyring.Never
+gitlab.Freshness = keyring.SSONever
 
 cfg.SSO.Providers = append(cfg.SSO.Providers, gitlab)
 ```
 
-For a self-managed instance, the issuer is the instance's URL. Keep `Never`: GitLab's `auth_time` is when the user last signed in on any device. See the [PHP docs](../sso-providers.md#gitlab).
+For a self-managed instance, the issuer is the instance's URL. Keep `SSONever`: GitLab's `auth_time` is when the user last signed in on any device. See the [PHP docs](../sso-providers.md#gitlab).
 
 ### Slack
 
-The same shape, with the issuer `https://slack.com` and `Never`. Slack's settings and scopes are in the [PHP docs](../sso-providers.md#slack).
+The same shape, with the issuer `https://slack.com` and `SSONever`. Slack's settings and scopes are in the [PHP docs](../sso-providers.md#slack).
 
 ### Twitch
 
-The same shape, with the issuer `https://id.twitch.tv/oauth2` and `Never`. Twitch's claims and scopes are in the [PHP docs](../sso-providers.md#twitch).
+The same shape, with the issuer `https://id.twitch.tv/oauth2` and `SSONever`. Twitch's claims and scopes are in the [PHP docs](../sso-providers.md#twitch).
 
 ### Okta
 
-The same shape, with your Okta issuer, such as `https://example.okta.com` or an authorization server's issuer, and the default `Reauthenticate`. See the [PHP docs](../sso-providers.md#okta) for the issuer to pick, and the note on brokers in [Picking a Freshness](#picking-a-freshness).
+The same shape, with your Okta issuer, such as `https://example.okta.com` or an authorization server's issuer, and the default `SSOReauthenticate`. See the [PHP docs](../sso-providers.md#okta) for the issuer to pick, and the note on brokers in [Picking a Freshness](#picking-a-freshness).
 
 ### Auth0
 
-The same shape, with your tenant's issuer, such as `https://example.us.auth0.com/` with its trailing slash, and the default `Reauthenticate`. See the [PHP docs](../sso-providers.md#auth0).
+The same shape, with your tenant's issuer, such as `https://example.us.auth0.com/` with its trailing slash, and the default `SSOReauthenticate`. See the [PHP docs](../sso-providers.md#auth0).
 
 ### Keycloak
 
-The same shape, with the realm's issuer, such as `https://keycloak.example.com/realms/acme`, and the default `Reauthenticate`. A Keycloak on this machine may use plain HTTP, such as one in Docker on `http://localhost:8080`. See the [PHP docs](../sso-providers.md#keycloak).
+The same shape, with the realm's issuer, such as `https://keycloak.example.com/realms/acme`, and the default `SSOReauthenticate`. A Keycloak on this machine may use plain HTTP, such as one in Docker on `http://localhost:8080`. See the [PHP docs](../sso-providers.md#keycloak).
 
 ### Amazon Cognito
 
-The same shape, with the user pool's issuer, `https://cognito-idp.{region}.amazonaws.com/{pool-id}`: `Reauthenticate` with managed login, `Never` with the classic hosted UI. See the [PHP docs](../sso-providers.md#amazon-cognito).
+The same shape, with the user pool's issuer, `https://cognito-idp.{region}.amazonaws.com/{pool-id}`: `SSOReauthenticate` with managed login, `SSONever` with the classic hosted UI. See the [PHP docs](../sso-providers.md#amazon-cognito).
 
 ### Salesforce
 
-The same shape, with `https://login.salesforce.com` (or your My Domain) as the issuer and `Never`. See the [PHP docs](../sso-providers.md#salesforce).
+The same shape, with `https://login.salesforce.com` (or your My Domain) as the issuer and `SSONever`. See the [PHP docs](../sso-providers.md#salesforce).
 
 ## OAuth 2.0 Providers
 
@@ -174,7 +174,7 @@ func (d *Discord) SupportsReauthentication() bool {
 }
 
 func (d *Discord) Freshness() keyring.SSOFreshness {
-	return keyring.Never
+	return keyring.SSONever
 }
 
 func (d *Discord) AuthorizationURL(_ context.Context, request keyring.AuthorizationRequest) (string, error) {
@@ -298,7 +298,7 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 5. Use the account's permanent ID as the `Subject`: one that never changes and is never reused.
 6. Pick one issuer for the provider, such as its website, and never change it.
 7. Set `EmailVerified` to `true` only when the provider's API says the address is verified, as a boolean.
-8. Answer `false` from `SupportsReauthentication()` and `keyring.Never` from `Freshness()`.
+8. Answer `false` from `SupportsReauthentication()` and `keyring.SSONever` from `Freshness()`.
 9. Test it with Laravel for Go's HTTP client fake (`httpclienttest`), answering the token endpoint and the API with the bodies from the provider's docs.
 
 `CallbackQuery` is the callback's query string, so the provider has to send the user back with a `GET`.
