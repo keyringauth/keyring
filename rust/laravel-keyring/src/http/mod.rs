@@ -477,7 +477,9 @@ where
 /// ```
 ///
 /// Its route, `/email/verify/{id}/{hash}`, is there while
-/// `features.email_verification` is on.
+/// `features.email_verification` is on. Call [`auth_pages`] instead to also
+/// mark Keyring's login and verification notice pages for Laravel for Rust's
+/// `Authenticate` and `RequireVerifiedEmail` middleware.
 pub fn verification_page<U>(auth: &mut laravel::auth::AuthConfig)
 where
     U: Authenticatable,
@@ -488,6 +490,51 @@ where
         verification::page_for_link::<U>,
         concat!(file!(), ":", line!()),
     );
+}
+
+/// Mark Keyring's pages for Laravel for Rust's authentication middleware:
+/// `/login` for `Authenticate`, and, while `features.email_verification` is
+/// on, `/email/verify` for `RequireVerifiedEmail` and
+/// `/email/verify/{id}/{hash}` for `MustVerifyEmail`. A service provider
+/// can't mark pages, so the application calls this in `with_auth`, beside
+/// the session guard:
+///
+/// ```no_run
+/// # #[derive(Clone, laravel::auth::MustVerifyEmail)]
+/// # struct User { id: i64, email: String, email_verified_at: Option<laravel::time::Timestamp> }
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { self.id }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # fn configure(builder: laravel::foundation::ApplicationBuilder) -> laravel::foundation::ApplicationBuilder {
+/// use laravel_keyring::KeyringConfig;
+///
+/// builder.with_auth(|auth, config| {
+///     laravel_keyring::http::auth_pages::<User>(auth, config.section::<KeyringConfig>());
+/// })
+/// # }
+/// ```
+pub fn auth_pages<U>(auth: &mut laravel::auth::AuthConfig, config: &KeyringConfig)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    auth.__page(
+        laravel::auth::__PageKind::Login,
+        create::<U>,
+        concat!(file!(), ":", line!()),
+    );
+
+    if config.features.email_verification {
+        auth.__page(
+            laravel::auth::__PageKind::VerificationNotice,
+            verification::notice::<U>,
+            concat!(file!(), ":", line!()),
+        );
+        verification_page::<U>(auth);
+    }
 }
 
 pub(crate) fn config() -> KeyringConfig {

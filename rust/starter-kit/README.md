@@ -85,7 +85,7 @@ The app's own routes are in `src/routes.rs`:
 | `/settings/sessions` | `settings/sessions`, which loads `GET /user/sessions` and `GET /user/devices` |
 | `/settings/appearance` | `settings/appearance`, light, dark or the system's |
 
-The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()`, `confirmEnrollment()`, `renameAuthenticator()` and the rest), which make JSON requests. When one needs a fresh verification, Keyring answers `423` and the page goes to the confirm page, which comes back once it's done.
+The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()`, `confirmEnrollment()`, `renameAuthenticator()`, `proveWithKey()`, `linkProvider()` and the rest), which make JSON requests. While the account's sign-in methods are frozen, renaming or removing an established method or replacing recovery codes offers an established passkey or security key (or authenticator app when `skip_with_totp` is on) to confirm the change immediately; when single sign-on is configured, each provider is offered to link from the same page. When a request needs a fresh verification, Keyring answers `423` and the page goes to the confirm page, which comes back once it's done.
 
 ### Layouts and Appearance
 

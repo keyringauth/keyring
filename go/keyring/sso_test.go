@@ -588,3 +588,26 @@ func TestTheCallbacksState(t *testing.T) {
 		b.GetJSON(strings.Replace(callback, "/auth/idp/", "/auth/other/", 1)).AssertNotFound()
 	})
 }
+
+func TestSSOProvidersReturnsBuildableProvidersInOrder(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Factors.SingleSignOn = true
+		cfg.SSO.Providers = []keyring.SSOProvider{
+			keyring.GoogleProvider("google", "google-client", "google-secret"),
+			// Missing ClientID: cannot be built, reported and left out.
+			keyring.GitHubProvider("broken", "", "github-secret"),
+			keyring.GitHubProvider("github", "github-client", "github-secret"),
+		}
+	}))
+
+	providers := keyring.From[user](client.Context()).SSOProviders(client.Context())
+	if len(providers) != 2 {
+		t.Fatalf("got %d providers (%+v), want 2", len(providers), providers)
+	}
+	if providers[0].Name != "google" || providers[0].Label != "Google" || providers[0].Freshness != keyring.Never {
+		t.Errorf("first provider: %+v", providers[0])
+	}
+	if providers[1].Name != "github" || providers[1].Label != "GitHub" || providers[1].SupportsReauthentication {
+		t.Errorf("second provider: %+v", providers[1])
+	}
+}

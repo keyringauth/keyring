@@ -1,7 +1,8 @@
-import { makeDefault, removeAuthenticator, renameAuthenticator, type Authenticator } from '@keyringjs/keyring/react'
+import { makeDefault, removeAuthenticator, renameAuthenticator, type Authenticator, type FrozenChanges } from '@keyringjs/keyring/react'
 import { Pencil, ShieldCheck, Trash } from 'lucide-react'
 import { usePage } from '@inertiajs/react'
 import { useState, type FormEvent } from 'react'
+import FreezeProof from '@/components/freeze-proof'
 import InputError from '@/components/input-error'
 import PasswordInput from '@/components/password-input'
 import { Badge } from '@/components/ui/badge'
@@ -14,8 +15,10 @@ import { attempt, factorIcon, factorNames, refresh, type Errors } from '@/keyrin
 import { formatDate } from '@/lib/utils'
 
 export interface ManagedAuthenticator extends Authenticator {
+  provider?: string | null
+  email?: string | null
   isDefault: boolean
-  /** Whether the freeze holds it just now: it can't be removed or renamed until it lifts. */
+  /** Whether the freeze holds it just now: changing it takes an established key until the freeze lifts. */
   frozen: boolean
 }
 
@@ -24,7 +27,7 @@ export default function SignInMethods({ authenticators }: { authenticators: Mana
   return (
     <div className="overflow-hidden rounded-lg border border-border">
       {authenticators.length > 0
-        ? authenticators.map(authenticator => <Method key={authenticator.id} authenticator={authenticator} />)
+        ? authenticators.map(authenticator => <Method key={authenticator.id} authenticator={authenticator} authenticators={authenticators} />)
         : <EmptyState />}
     </div>
   )
@@ -44,12 +47,13 @@ function EmptyState() {
   )
 }
 
-function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
+function Method({ authenticator, authenticators }: { authenticator: ManagedAuthenticator, authenticators: ManagedAuthenticator[] }) {
   const [dialog, setDialog] = useState<'rename' | 'remove' | null>(null)
   const [name, setName] = useState(authenticator.name)
   const { passwords } = usePage().props
   const [password, setPassword] = useState('')
   const [errors, setErrors] = useState<Errors>({})
+  const [frozen, setFrozen] = useState<FrozenChanges | null>(null)
   const [busy, setBusy] = useState(false)
   const id = authenticator.id!
   const recovery = authenticator.factor === 'recovery'
@@ -57,9 +61,15 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
 
   async function run(request: () => Promise<unknown>, done: () => void) {
     setBusy(true)
-    const { result, errors } = await attempt(request)
+    const { result, errors, frozen: nextFrozen } = await attempt(request)
     setBusy(false)
     setErrors(errors ?? {})
+
+    if (nextFrozen) {
+      setFrozen(nextFrozen)
+    } else if (!errors?.proof) {
+      setFrozen(null)
+    }
 
     if (result !== undefined) {
       done()
@@ -69,6 +79,7 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
 
   function open(which: 'rename' | 'remove' | null) {
     setErrors({})
+    setFrozen(null)
     setPassword('')
     setName(authenticator.name)
     setDialog(which)
@@ -87,7 +98,7 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
   }
 
   // What went wrong that isn't about a field the open dialog shows.
-  const general = errors.authenticator ?? errors.default ?? (errors.name || errors.password ? null : errors.message)
+  const general = errors.authenticator ?? errors.default ?? (errors.name || errors.password || (frozen && errors.proof) ? null : errors.message)
 
   return (
     <div className="space-y-2 border-b p-4 last:border-b-0">
@@ -105,10 +116,12 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
                 </span>
               )}
               {authenticator.isDefault && <Badge variant="secondary">Default</Badge>}
+              {authenticator.frozen && <Badge variant="outline">Frozen</Badge>}
             </div>
             <p className="text-sm text-muted-foreground">
               {recovery && `${authenticator.remaining} left / `}
               {authenticator.hint && `${authenticator.hint} / `}
+              {authenticator.email && !authenticator.name.includes(authenticator.email) && `${authenticator.email} / `}
               Added {formatDate(authenticator.createdAt)}
               <span className="mx-1 text-muted-foreground/50">/</span>
               Last used {formatDate(authenticator.lastUsedAt)}
@@ -129,7 +142,7 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
             </Button>
           )}
           {!recovery && (
-            <Button variant="ghost" size="sm" disabled={busy || authenticator.frozen} onClick={() => open('rename')}>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => open('rename')}>
               <Pencil className="h-4 w-4" />
               <span className="sr-only">Rename {authenticator.name}</span>
             </Button>
@@ -138,7 +151,7 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
             variant="ghost"
             size="sm"
             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-            disabled={busy || authenticator.frozen}
+            disabled={busy}
             onClick={() => open('remove')}
           >
             <Trash className="h-4 w-4" />
@@ -149,7 +162,7 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
 
       {dialog === null && <InputError message={general} />}
 
-      <Dialog open={dialog === 'rename'} onOpenChange={isOpen => !isOpen && setDialog(null)}>
+      <Dialog open={dialog === 'rename'} onOpenChange={isOpen => !isOpen && open(null)}>
         <DialogContent>
           <form onSubmit={rename} className="space-y-6">
             <div className="space-y-2">
@@ -172,10 +185,21 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
               </Button>
             </DialogFooter>
           </form>
+          {frozen && frozen.skip.length > 0 && (
+            <FreezeProof
+              frozen={frozen}
+              change={{ action: 'rename', target: id, name }}
+              authenticators={authenticators}
+              error={errors.proof}
+              busy={busy}
+              disabled={!name.trim()}
+              onProve={proof => run(() => renameAuthenticator(id, name, { proof }), () => open(null))}
+            />
+          )}
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dialog === 'remove'} onOpenChange={isOpen => !isOpen && setDialog(null)}>
+      <Dialog open={dialog === 'remove'} onOpenChange={isOpen => !isOpen && open(null)}>
         <DialogContent>
           <form onSubmit={remove} className="space-y-6">
             <div className="space-y-2">
@@ -209,6 +233,16 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
               </Button>
             </DialogFooter>
           </form>
+          {frozen && frozen.skip.length > 0 && (
+            <FreezeProof
+              frozen={frozen}
+              change={{ action: 'remove', target: id }}
+              authenticators={authenticators}
+              error={errors.proof}
+              busy={busy}
+              onProve={proof => run(() => removeAuthenticator(id, password || undefined, { proof }), () => open(null))}
+            />
+          )}
         </DialogContent>
       </Dialog>
     </div>

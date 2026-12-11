@@ -1,10 +1,12 @@
-import { beginEnrollment, confirmEnrollment, isWebAuthn, type Authenticator } from '@keyringjs/keyring/react'
+import { beginEnrollment, confirmEnrollment, isWebAuthn, linkProvider, type Authenticator, type FreezeProof as FreezeProofValue, type FrozenChanges } from '@keyringjs/keyring/react'
 import { Check, Copy, Plus, ScanLine, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import CodeInput, { TOTP_LENGTH } from '@/components/code-input'
+import FreezeProof from '@/components/freeze-proof'
 import InputError from '@/components/input-error'
 import PasswordInput from '@/components/password-input'
 import RecoveryCodeList from '@/components/recovery-codes'
+import type { ManagedAuthenticator } from '@/components/sign-in-methods'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -18,6 +20,12 @@ export interface Added {
   authenticator?: Authenticator
   recoveryCodes?: string[]
   continue?: string
+}
+
+/** A configured identity provider that can be linked from security settings. */
+export interface LinkableProvider {
+  name: string
+  label: string
 }
 
 const descriptions: Record<string, string> = {
@@ -37,45 +45,134 @@ function title(factor: string): string {
  * as the Laravel starter kit's two-factor setup: one step for a passkey or
  * a security key, two for an authenticator app or emailed codes (scan,
  * then type a code), and recovery codes shown before they're saved.
- * `passwordToAdd` names the factors that take the current password.
+ * Configured identity providers are linked with `linkProvider()`, asking
+ * for the password first when `passwordToAdd` includes `sso`.
  */
-export default function AddSignInMethod({ enrollable, passwordToAdd, onAdded }: { enrollable: string[], passwordToAdd: string[], onAdded: (added: Added) => void }) {
+export default function AddSignInMethod({
+  enrollable,
+  passwordToAdd,
+  providers = [],
+  authenticators = [],
+  onAdded,
+}: {
+  enrollable: string[]
+  passwordToAdd: string[]
+  providers?: LinkableProvider[]
+  authenticators?: ManagedAuthenticator[]
+  onAdded: (added: Added) => void
+}) {
   const [factor, setFactor] = useState<string | null>(null)
+  const [providerToLink, setProviderToLink] = useState<{ provider: LinkableProvider, passwordError?: string } | null>(null)
+  const [linking, setLinking] = useState<string | null>(null)
+  const [linkError, setLinkError] = useState<string | null>(null)
   // New recovery codes are on screen, so the dialog stays until they're confirmed or cancelled.
   const [locked, setLocked] = useState(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const factors = enrollable.filter(key => key !== 'sso')
+  const linkableProviders = enrollable.includes('sso') ? providers : []
+  const SsoIcon = factorIcon('sso')
+
+  async function startLink(provider: LinkableProvider) {
+    if (linking !== null) {
+      return
+    }
+    setLinkError(null)
+    if (passwordToAdd.includes('sso')) {
+      setProviderToLink({ provider })
+      return
+    }
+
+    setLinking(provider.name)
+    const { errors } = await attempt(() => linkProvider(provider.name))
+    if (!mounted.current) {
+      return
+    }
+    setLinking(null)
+
+    if (errors?.password) {
+      setProviderToLink({ provider, passwordError: errors.password })
+      return
+    }
+
+    if (errors) {
+      setLinkError(errors.provider ?? errors.message ?? null)
+    }
+  }
 
   return (
     <>
-      {factors.length === 0 ? (
+      {factors.length === 0 && linkableProviders.length === 0 ? (
         <p className="text-sm text-muted-foreground">Nothing else to add.</p>
       ) : (
-        <div className="overflow-hidden rounded-lg border border-border">
-          {factors.map(key => {
-            const Icon = factorIcon(key)
+        <div className="space-y-3">
+          <div className="overflow-hidden rounded-lg border border-border">
+            {factors.map((key) => {
+              const Icon = factorIcon(key)
 
-            return (
-              <div key={key} className="flex items-center justify-between gap-4 border-b p-4 last:border-b-0">
-                <div className="flex min-w-0 items-center gap-4">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted">
-                    <Icon className="h-5 w-5 text-muted-foreground" />
+              return (
+                <div key={key} className="flex items-center justify-between gap-4 border-b p-4 last:border-b-0">
+                  <div className="flex min-w-0 items-center gap-4">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted">
+                      <Icon className="h-5 w-5 text-muted-foreground" />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <p className="font-medium tracking-tight">{factorNames[key] ?? key}</p>
+                      <p className="text-sm text-muted-foreground">{descriptions[key]}</p>
+                    </div>
                   </div>
-                  <div className="min-w-0 space-y-1">
-                    <p className="font-medium tracking-tight">{factorNames[key] ?? key}</p>
-                    <p className="text-sm text-muted-foreground">{descriptions[key]}</p>
-                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={key === 'recovery' ? undefined : `Add ${(factorNames[key] ?? key).toLowerCase()}`}
+                    onClick={() => {
+                      setLocked(false)
+                      setFactor(key)
+                    }}
+                  >
+                    <Plus />
+                    {key === 'recovery' ? 'New codes' : 'Add'}
+                  </Button>
                 </div>
-                <Button variant="outline" size="sm" aria-label={key === 'recovery' ? undefined : `Add ${(factorNames[key] ?? key).toLowerCase()}`} onClick={() => {
-                  setLocked(false)
-                  setFactor(key)
-                }}>
-                  <Plus />
-                  {key === 'recovery' ? 'New codes' : 'Add'}
-                </Button>
-              </div>
-            )
-          })}
+              )
+            })}
+            {linkableProviders.map((provider) => {
+              const active = linking === provider.name
+
+              return (
+                <div key={`sso:${provider.name}`} className="flex items-center justify-between gap-4 border-b p-4 last:border-b-0">
+                  <div className="flex min-w-0 items-center gap-4">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted">
+                      <SsoIcon className="h-5 w-5 text-muted-foreground" />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <p className="font-medium tracking-tight">{provider.label}</p>
+                      <p className="text-sm text-muted-foreground">Sign in with your {provider.label} account.</p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={linking !== null}
+                    aria-label={`Link ${provider.label}`}
+                    onClick={() => void startLink(provider)}
+                  >
+                    {active ? <Spinner /> : <Plus />}
+                    Link
+                  </Button>
+                </div>
+              )
+            })}
+          </div>
+          <InputError message={linkError} />
         </div>
       )}
 
@@ -91,6 +188,7 @@ export default function AddSignInMethod({ enrollable, passwordToAdd, onAdded }: 
               key={factor}
               factor={factor}
               needsPassword={passwordToAdd.includes(factor)}
+              authenticators={authenticators}
               onLock={setLocked}
               onCancel={() => {
                 setLocked(false)
@@ -102,6 +200,18 @@ export default function AddSignInMethod({ enrollable, passwordToAdd, onAdded }: 
                 onAdded(added)
                 refresh(['methods'])
               }}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={providerToLink !== null} onOpenChange={isOpen => !isOpen && setProviderToLink(null)}>
+        <DialogContent className="sm:max-w-md">
+          {providerToLink && (
+            <LinkProviderPassword
+              key={providerToLink.provider.name}
+              provider={providerToLink.provider}
+              initialPasswordError={providerToLink.passwordError}
             />
           )}
         </DialogContent>
@@ -137,7 +247,82 @@ function Header({ icon, title, description }: { icon: LucideIcon, title: string,
   )
 }
 
-function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: string, needsPassword: boolean, onLock: (locked: boolean) => void, onCancel: () => void, onDone: (added: Added) => void }) {
+/** Password confirmation before leaving for an identity provider, when the account has no established second factor yet. */
+function LinkProviderPassword({ provider, initialPasswordError }: { provider: LinkableProvider, initialPasswordError?: string }) {
+  const [password, setPassword] = useState('')
+  const [errors, setErrors] = useState<Errors>(() => (initialPasswordError ? { password: initialPasswordError } : {} as Errors))
+  const [busy, setBusy] = useState(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy) {
+      return
+    }
+    setBusy(true)
+    const { errors } = await attempt(() => linkProvider(provider.name, { password }))
+    if (!mounted.current) {
+      return
+    }
+    setBusy(false)
+    setErrors(errors ?? {})
+  }
+
+  return (
+    <>
+      <Header
+        icon={factorIcon('sso')}
+        title={`Link ${provider.label}`}
+        description={`Confirm your password to link your ${provider.label} account.`}
+      />
+
+      <form onSubmit={submit} className="space-y-6">
+        <div className="grid gap-2">
+          <Label htmlFor="sso-link-password">Your current password</Label>
+          <PasswordInput
+            id="sso-link-password"
+            required
+            autoFocus
+            autoComplete="current-password"
+            placeholder="Password"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+          />
+          <InputError message={errors.password} />
+        </div>
+        <InputError message={errors.provider ?? (errors.password ? null : errors.message)} />
+        <Button type="submit" className="w-full" disabled={busy}>
+          {busy && <Spinner />}
+          Continue to {provider.label}
+        </Button>
+      </form>
+    </>
+  )
+}
+
+function Enroll({
+  factor,
+  needsPassword,
+  authenticators,
+  onLock,
+  onCancel,
+  onDone,
+}: {
+  factor: string
+  needsPassword: boolean
+  authenticators: ManagedAuthenticator[]
+  onLock: (locked: boolean) => void
+  onCancel: () => void
+  onDone: (added: Added) => void
+}) {
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
@@ -145,6 +330,7 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
   // An authenticator app's QR code first, then its code.
   const [scanned, setScanned] = useState(false)
   const [errors, setErrors] = useState<Errors>({})
+  const [frozen, setFrozen] = useState<FrozenChanges | null>(null)
   const [busy, setBusy] = useState(false)
   const named = factor !== 'recovery'
   // Beginning can finish after the dialog has closed, and must not lock the next one.
@@ -160,22 +346,28 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
     }
   }, [])
 
-  async function begin(event: FormEvent) {
-    event.preventDefault()
+  async function start(proof?: FreezeProofValue) {
     if (busy) {
       return
     }
     abort.current?.abort()
     const controller = (abort.current = new AbortController())
     setBusy(true)
-    const { result, errors } = await attempt(() => beginEnrollment(factor, {
+    const { result, errors, frozen: nextFrozen } = await attempt(() => beginEnrollment(factor, {
       ...(password && { password }),
       ...(name && { name }),
+      ...(proof && { proof }),
     }, { signal: controller.signal }))
     if (!mounted.current) {
       return
     }
     setErrors(errors ?? {})
+
+    if (nextFrozen) {
+      setFrozen(nextFrozen)
+    } else if (!errors?.proof) {
+      setFrozen(null)
+    }
 
     if (!result) {
       setBusy(false)
@@ -197,11 +389,16 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
     }
   }
 
+  function begin(event: FormEvent) {
+    event.preventDefault()
+    void start()
+  }
+
   async function confirm(started: Record<string, any>) {
     abort.current?.abort()
     const controller = (abort.current = new AbortController())
     setBusy(true)
-    const { result, errors } = await attempt(() => confirmEnrollment(factor, started, {
+    const { result, errors, frozen: nextFrozen } = await attempt(() => confirmEnrollment(factor, started, {
       // Emailed codes come as "2124 0585", and are pasted that way.
       ...(code && { code: code.replace(/\s+/g, '') }),
       ...(named && name && { name }),
@@ -211,6 +408,15 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
     }
     setBusy(false)
     setErrors(errors ?? {})
+
+    // A confirm never takes a proof: if the account froze since beginning,
+    // go back to step 1 with the freeze proof offered.
+    if (nextFrozen) {
+      setEnrollment(null)
+      onLock(false)
+      setFrozen(nextFrozen)
+      return
+    }
 
     if (result) {
       // New recovery codes were shown before they were confirmed, so only
@@ -255,12 +461,23 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
               <InputError message={errors.password} />
             </div>
           )}
-          <InputError message={errors.credential ?? errors.authenticator ?? errors.code ?? (errors.password || errors.name ? null : errors.message)} />
+          <InputError message={errors.credential ?? errors.authenticator ?? errors.code ?? (errors.password || errors.name || (frozen && errors.proof) ? null : errors.message)} />
           <Button type="submit" className="w-full" disabled={busy}>
             {busy && <Spinner />}
             {factor === 'recovery' ? 'Make new codes' : 'Continue'}
           </Button>
         </form>
+
+        {frozen && frozen.skip.length > 0 && (
+          <FreezeProof
+            frozen={frozen}
+            change={{ action: 'replace', target: factor }}
+            authenticators={authenticators}
+            error={errors.proof}
+            busy={busy}
+            onProve={proof => start(proof)}
+          />
+        )}
       </>
     )
   }

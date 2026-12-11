@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { chromium, type Browser, type CDPSession, type Page, type Route } from 'playwright-core'
@@ -25,6 +26,8 @@ const kit = server('KEYRING_UI')
 const emailKit = server('KEYRING_UI_EMAIL')
 // Emailed sign-in codes with no password.
 const passwordlessKit = server('KEYRING_UI_PASSWORDLESS')
+// Default settings in its own database, for account-freeze bypass tests.
+const freezeKit = server('KEYRING_UI_FREEZE')
 const uiUrl = kit.url
 
 let browser: Browser
@@ -192,7 +195,7 @@ async function registerAndVerifyUser(page: Page, email: string, password: string
   await emailInput.fill(email)
   await page.locator('#password').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.waitForURL(app === kit ? '**/settings/security' : '**/dashboard')
+  await page.waitForURL(app === kit || app === freezeKit ? '**/settings/security' : '**/dashboard')
 }
 
 async function signOut(page: Page): Promise<void> {
@@ -834,6 +837,143 @@ describe('Starter Kit login page with emailed sign-in codes', () => {
       expect(pageErrors).toEqual([])
     } finally {
       await context.close()
+    }
+  })
+})
+
+describe('Starter Kit account freeze', () => {
+  test('confirm rename, recovery-code replacement, and removal with an established passkey', async () => {
+    const dbPath = process.env.KEYRING_UI_FREEZE_DB
+    if (!dbPath) {
+      throw new Error('KEYRING_UI_FREEZE_DB must be set (run via e2e/bin/run-e2e-ui).')
+    }
+
+    const password = 'correct-horse-battery-staple'
+
+    /**
+     * Register a fresh user, enroll an "Established Key" passkey, backdate it
+     * (and its recovery codes) 10 days in SQLite, optionally insert a
+     * `recent-change` freeze row, and sign back in with that passkey so it
+     * predates the session and can confirm frozen changes.
+     */
+    async function setupEstablishedPasskeyUser(freezeViaSignInChanges: boolean) {
+      const email = `e2e-freeze-${crypto.randomUUID()}@example.test`
+      const context = await browser.newContext()
+      const page = await context.newPage()
+      const pageErrors: string[] = []
+      page.on('pageerror', err => pageErrors.push(err.message))
+      const { cdp, authenticatorId: key1 } = await attachVirtualAuthenticator(page, true)
+
+      await registerAndVerifyUser(page, email, password, freezeKit)
+      await page.getByRole('button', { name: 'Add passkey' }).click()
+      await page.locator('#method-name').fill('Established Key')
+      await page.locator('#method-password').fill(password)
+      await page.getByRole('button', { name: 'Continue' }).click()
+      await page.getByText('Your recovery codes').waitFor({ state: 'visible' })
+      await page.getByRole('button', { name: "I've saved them" }).click()
+      await page.getByText('Established Key', { exact: true }).waitFor({ state: 'visible' })
+
+      const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19)
+      const now = new Date().toISOString().replace('T', ' ').slice(0, 19)
+      const db = new Database(dbPath)
+      try {
+        const user = db.query('SELECT id FROM users WHERE email = ?').get(email) as { id: number } | null
+        if (!user) {
+          throw new Error(`User ${email} not found in ${dbPath}`)
+        }
+        const row = db.query('SELECT authenticatable_type FROM keyring_authenticators WHERE authenticatable_id = ? LIMIT 1')
+          .get(user.id) as { authenticatable_type: string } | null
+        db.query('UPDATE keyring_authenticators SET created_at = ?, confirmed_at = ?, updated_at = ? WHERE authenticatable_id = ?')
+          .run(tenDaysAgo, tenDaysAgo, tenDaysAgo, user.id)
+        if (freezeViaSignInChanges && row) {
+          const changeId = crypto.randomUUID().replaceAll('-', '').slice(0, 26)
+          db.query(
+            'INSERT INTO keyring_sign_in_changes (id, authenticatable_type, authenticatable_id, changed_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+          ).run(changeId, row.authenticatable_type, user.id, now, now, now)
+        }
+      } finally {
+        db.close()
+      }
+
+      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: false })
+      await signOut(page)
+      await page.goto(`${freezeKit.url}/login`, { waitUntil: 'networkidle' })
+      await clickWithPresence(page, cdp, key1, 'Sign in with a passkey')
+      await page.waitForURL('**/dashboard', { timeout: 15000 })
+      await page.goto(`${freezeKit.url}/settings/security`, { waitUntil: 'networkidle' })
+
+      return { context, page, cdp, key1, pageErrors }
+    }
+
+    // 1. Real UI new-authenticator freeze + frozen Rename via "Confirm with your passkey".
+    {
+      const { context, page, cdp, key1, pageErrors } = await setupEstablishedPasskeyUser(false)
+      try {
+        await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: false })
+        const { authenticatorId: key2 } = await attachVirtualAuthenticator(page, true, { cdp, transport: 'usb' })
+        await page.getByRole('button', { name: 'Add passkey' }).click()
+        await page.locator('#method-name').fill('New Key')
+        await page.getByRole('button', { name: 'Continue' }).click()
+        await page.getByText('New Key', { exact: true }).waitFor({ state: 'visible' })
+
+        await page.getByText('Changes are paused').waitFor({ state: 'visible' })
+        await page.getByText('Frozen', { exact: true }).first().waitFor({ state: 'visible' })
+
+        await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key2, enabled: false })
+        await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: true })
+
+        await page.getByRole('button', { name: 'Rename Established Key' }).click()
+        await page.locator('[role="dialog"] input[id^="name-"]').fill('Confirmed Key')
+        await page.locator('[role="dialog"]').getByRole('button', { name: 'Save' }).click()
+        await page.locator('[role="dialog"]').getByText('Confirm with an established sign-in method').waitFor({ state: 'visible' })
+        await page.locator('[role="dialog"]').getByRole('button', { name: 'Confirm with your passkey' }).click()
+        await page.getByText('Confirmed Key', { exact: true }).waitFor({ state: 'visible' })
+
+        expect(pageErrors).toEqual([])
+      } finally {
+        await context.close()
+      }
+    }
+
+    // 2. Frozen Recovery-code replacement via "Confirm with your passkey".
+    {
+      const { context, page, cdp, key1, pageErrors } = await setupEstablishedPasskeyUser(true)
+      try {
+        await page.getByText('Changes are paused').waitFor({ state: 'visible' })
+        await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: true })
+
+        await page.getByRole('button', { name: 'New codes' }).click()
+        await page.locator('[role="dialog"]').getByRole('button', { name: 'Make new codes' }).click()
+        await page.locator('[role="dialog"]').getByText('Confirm with an established sign-in method').waitFor({ state: 'visible' })
+        await page.locator('[role="dialog"]').getByRole('button', { name: 'Confirm with your passkey' }).click()
+        await page.locator('[role="dialog"]').getByText('Save your recovery codes').waitFor({ state: 'visible' })
+        await page.locator('[role="dialog"]').getByRole('button', { name: "I've saved them" }).click()
+        await page.locator('[role="dialog"]').waitFor({ state: 'detached' })
+
+        expect(pageErrors).toEqual([])
+      } finally {
+        await context.close()
+      }
+    }
+
+    // 3. Frozen Removal (with password for the last second factor) via "Confirm with your passkey".
+    {
+      const { context, page, cdp, key1, pageErrors } = await setupEstablishedPasskeyUser(true)
+      try {
+        await page.getByText('Changes are paused').waitFor({ state: 'visible' })
+        await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: true })
+
+        await page.getByRole('button', { name: 'Remove Established Key' }).click()
+        await page.locator('[role="dialog"] input[type="password"]').fill(password)
+        await page.locator('[role="dialog"]').getByRole('button', { name: 'Remove' }).click()
+        await page.locator('[role="dialog"]').getByText('Confirm with an established sign-in method').waitFor({ state: 'visible' })
+        await page.locator('[role="dialog"]').getByRole('button', { name: 'Confirm with your passkey' }).click()
+        await page.getByText('Established Key', { exact: true }).waitFor({ state: 'detached' })
+
+        expect(pageErrors).toEqual([])
+      } finally {
+        await context.close()
+      }
     }
   })
 })

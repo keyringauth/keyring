@@ -718,3 +718,111 @@ async fn an_admin_impersonating_a_user_cant_change_their_profile(
 
     Ok(())
 }
+
+/// With single sign-on turned on and providers configured (one broken and
+/// left out).
+fn with_sso() -> Application {
+    use laravel_keyring::sso::SsoProvider;
+
+    configured(false)
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
+            keyring.features.sso = true;
+            keyring.sso.providers = vec![
+                SsoProvider::google("google", "google-client", Some("google-secret".to_owned())),
+                SsoProvider::github("broken", "", Some("github-secret".to_owned())),
+                SsoProvider::github("github", "github-client", Some("github-secret".to_owned())),
+            ];
+        })
+        .create()
+}
+
+#[laravel::test(app = optional_second_factor)]
+async fn security_settings_lists_no_sso_providers_by_default(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = user("verified@example.com", true).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post(
+            "/login",
+            json!({ "email": user.email, "password": "correct horse battery staple" }),
+        )
+        .await
+        .assert_ok();
+
+    let mut request = app.get("/settings/security").header("x-inertia", "true");
+    for (name, value) in &browser.jar {
+        request = request.cookie(name, value);
+    }
+    let first = request.await;
+    let version = first.header("x-inertia-version").map(str::to_owned);
+    let response = match version {
+        Some(version) => {
+            let mut next = app
+                .get("/settings/security")
+                .header("x-inertia", "true")
+                .header("x-inertia-version", version);
+            for (name, value) in &browser.jar {
+                next = next.cookie(name, value);
+            }
+            next.await
+        }
+        None => first,
+    };
+
+    response
+        .assert_ok()
+        .assert_json_path("component", "settings/security")
+        .assert_json_path("props.providers", json!([]));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_sso)]
+async fn security_settings_lists_configured_sso_providers_when_enabled(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = user("sso@example.com", true).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post(
+            "/login",
+            json!({ "email": user.email, "password": "correct horse battery staple" }),
+        )
+        .await
+        .assert_ok();
+
+    let mut request = app.get("/settings/security").header("x-inertia", "true");
+    for (name, value) in &browser.jar {
+        request = request.cookie(name, value);
+    }
+    let first = request.await;
+    let version = first.header("x-inertia-version").map(str::to_owned);
+    let response = match version {
+        Some(version) => {
+            let mut next = app
+                .get("/settings/security")
+                .header("x-inertia", "true")
+                .header("x-inertia-version", version);
+            for (name, value) in &browser.jar {
+                next = next.cookie(name, value);
+            }
+            next.await
+        }
+        None => first,
+    };
+
+    response
+        .assert_ok()
+        .assert_json_path("component", "settings/security")
+        .assert_json_path(
+            "props.providers",
+            json!([
+                { "name": "google", "label": "Google" },
+                { "name": "github", "label": "GitHub" },
+            ]),
+        );
+
+    Ok(())
+}

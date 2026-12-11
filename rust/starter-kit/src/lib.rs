@@ -174,11 +174,12 @@ pub fn configure_with(
         .with_services(|app| {
             app.singleton(|_| async { Ok(Users) });
         })
-        .with_auth(|auth, _| {
+        .with_auth(|auth, config| {
             auth.session::<Users>();
-            // The verification link's page, which Laravel for Rust needs marked
-            // for a user type that derives `MustVerifyEmail`.
-            laravel_keyring::http::verification_page::<User>(auth);
+            // Keyring's login and email verification pages, so Laravel for
+            // Rust's `Authenticate` and `RequireVerifiedEmail` middleware
+            // send guests to `/login` and unverified users to `/email/verify`.
+            laravel_keyring::http::auth_pages::<User>(auth, config.section::<KeyringConfig>());
         })
         .with_migrations(migrations())
         .with_middleware(|middleware, config| {

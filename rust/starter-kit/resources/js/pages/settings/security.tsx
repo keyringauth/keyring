@@ -1,7 +1,8 @@
 import { Head, Link, usePage } from '@inertiajs/react'
 import { ArrowRight, LockKeyhole, ShieldExclamationPoint, Snowflake } from 'lucide-react'
 import { useState } from 'react'
-import AddSignInMethod, { type Added } from '@/components/add-sign-in-method'
+import AddSignInMethod, { type Added, type LinkableProvider } from '@/components/add-sign-in-method'
+import AlertError from '@/components/alert-error'
 import Heading from '@/components/heading'
 import RecoveryCodeList from '@/components/recovery-codes'
 import SignInMethods, { type ManagedAuthenticator } from '@/components/sign-in-methods'
@@ -20,6 +21,8 @@ interface Props {
     frozen: { reason: string, until: string, message: string } | null
     hasSecondFactor: boolean
   }
+  /** Configured identity providers when single sign-on can be linked. */
+  providers?: LinkableProvider[]
 }
 
 /**
@@ -28,9 +31,10 @@ interface Props {
  * status) lands here, and once they've added one, Keyring's answer carries
  * the page they were going to as `continue`.
  */
-export default function Security({ methods }: Props) {
-  const { status, passwords } = usePage().props
+export default function Security({ methods, providers = [] }: Props) {
+  const { status, passwords, errors: pageErrors } = usePage().props
   const [added, setAdded] = useState<Added | null>(null)
+  const callbackErrors = [pageErrors.provider, pageErrors.password].filter(Boolean)
   // Offered once any codes shown are saved, while the account has a second
   // factor: emailed codes aren't one, and once the only one is removed the
   // page it leads to sends the user back here.
@@ -64,6 +68,10 @@ export default function Security({ methods }: Props) {
         </Alert>
       ) : (
         <StatusMessage />
+      )}
+
+      {callbackErrors.length > 0 && (
+        <AlertError errors={callbackErrors} title="Couldn't link that account" />
       )}
 
       {added?.recoveryCodes && (
@@ -100,7 +108,9 @@ export default function Security({ methods }: Props) {
           <Alert>
             <Snowflake />
             <AlertTitle>Changes are paused</AlertTitle>
-            <AlertDescription>{methods.frozen.message} (until {formatDate(methods.frozen.until)})</AlertDescription>
+            <AlertDescription>
+              {methods.frozen.message} (until {formatDate(methods.frozen.until)}). If you have an established passkey or security key from before you signed in, you can still confirm a change with it.
+            </AlertDescription>
           </Alert>
         )}
         <SignInMethods authenticators={methods.authenticators} />
@@ -108,7 +118,13 @@ export default function Security({ methods }: Props) {
 
       <div className="space-y-6">
         <Heading variant="small" title="Add a sign-in method" description="Passkeys, security keys, authenticator apps and more" />
-        <AddSignInMethod enrollable={methods.enrollable} passwordToAdd={methods.passwordToAdd} onAdded={setAdded} />
+        <AddSignInMethod
+          enrollable={methods.enrollable}
+          passwordToAdd={methods.passwordToAdd}
+          providers={providers}
+          authenticators={methods.authenticators}
+          onAdded={setAdded}
+        />
       </div>
     </>
   )

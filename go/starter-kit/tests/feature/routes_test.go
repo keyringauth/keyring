@@ -248,3 +248,36 @@ func TestAStatusOfTheAppsOwnOrKeyringsIsSharedWithItsMessage(t *testing.T) {
 		AssertProp("keyringResult", nil).
 		AssertProp("keyringAlerts", []any{})
 }
+
+func TestSecuritySettingsListsConfiguredSSOProvidersWhenEnabled(t *testing.T) {
+	// Default: no SSO providers configured, so `providers` is empty.
+	client := tests.New(t, optionalSecondFactor)
+	user := tests.User(t, client, "verified@example.com", true)
+	b := client.NewBrowser()
+	b.PostJSON("/login", map[string]any{"email": user.Email, "password": tests.Password}).AssertOK()
+	b.Get("/settings/security").
+		AssertOK().
+		AssertInertia("settings/security").
+		AssertProp("providers", []any{})
+
+	// With SSO enabled and providers configured: buildable ones are listed
+	// in order, and unbuildable ones are skipped.
+	ssoClient := tests.New(t, optionalSecondFactor, tests.WithKeyring(func(cfg *keyring.Config) {
+		cfg.Factors.SingleSignOn = true
+		cfg.SSO.Providers = []keyring.SSOProvider{
+			keyring.GoogleProvider("google", "google-client", "google-secret"),
+			keyring.GitHubProvider("broken", "", "github-secret"),
+			keyring.GitHubProvider("github", "github-client", "github-secret"),
+		}
+	}))
+	ssoUser := tests.User(t, ssoClient, "sso@example.com", true)
+	sb := ssoClient.NewBrowser()
+	sb.PostJSON("/login", map[string]any{"email": ssoUser.Email, "password": tests.Password}).AssertOK()
+	sb.Get("/settings/security").
+		AssertOK().
+		AssertInertia("settings/security").
+		AssertProp("providers", []any{
+			map[string]any{"name": "google", "label": "Google"},
+			map[string]any{"name": "github", "label": "GitHub"},
+		})
+}

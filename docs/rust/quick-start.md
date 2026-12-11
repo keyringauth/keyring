@@ -57,9 +57,9 @@ laravel::Application::configure()
     .with_services(|app| {
         app.singleton(|_| async { Ok(Users) });
     })
-    .with_auth(|auth, _| {
+    .with_auth(|auth, config| {
         auth.session::<Users>();
-        laravel_keyring::http::verification_page::<User>(auth);
+        laravel_keyring::http::auth_pages::<User>(auth, config.section::<KeyringConfig>());
     })
     .with_config(|config, _| {
         let features = &mut config.section_mut::<KeyringConfig>().features;
