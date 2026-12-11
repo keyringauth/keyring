@@ -239,4 +239,151 @@ describe('passkeyLogin', () => {
     expect(browser.prompts[1].signal?.aborted).toBe(false)
     expect(states.at(-1)).toEqual({ processing: true, error: null })
   })
+
+  test('does not stall or fire a ghost modal when an extension ignores AbortSignal on conditional autofill', async () => {
+    const states: Array<{ processing: boolean, error: string | null }> = []
+    const login = passkeyLogin({ autofill: true }, state => states.push(state))
+
+    // Simulate a 1Password-like extension whose conditional prompt ignores abort.
+    const originalGet = navigator.credentials.get
+    let resolveHanging!: (value: any) => void
+    let callCount = 0
+    navigator.credentials.get = (async (options: any) => {
+      callCount++
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          resolveHanging = resolve
+        })
+      }
+
+      return originalGet(options)
+    }) as any
+
+    try {
+      await login.start()
+      await tick()
+      expect(callCount).toBe(1)
+
+      // Clicking the explicit button proceeds after the brief settle grace window
+      // instead of hanging until the extension times out 30s later.
+      login.signIn()
+      await wait(180)
+      expect(callCount).toBe(2)
+
+      // When the ignored conditional prompt eventually resolves, it is dropped cleanly.
+      resolveHanging(new (PublicKeyCredential as any)({ id: 'stale-extension' }))
+      await tick()
+      expect(browser.visits).toHaveLength(0)
+
+      browser.prompts[0].resolve({ id: 'explicit-passkey' })
+      await tick()
+      expect(browser.visits).toHaveLength(1)
+      expect(browser.visits[0].data.credential).toEqual({ id: 'explicit-passkey' })
+    } finally {
+      login.stop()
+      navigator.credentials.get = originalGet
+    }
+  })
+
+  test('does not submit if an un-aborted extension resolves after stop()', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    const originalGet = navigator.credentials.get
+    let resolveHanging!: (value: any) => void
+    navigator.credentials.get = (() => new Promise((resolve) => {
+      resolveHanging = resolve
+    })) as any
+
+    try {
+      await login.start()
+      await tick()
+      login.stop()
+
+      resolveHanging(new (PublicKeyCredential as any)({ id: 'after-stop' }))
+      await tick()
+
+      expect(browser.visits).toHaveLength(0)
+    } finally {
+      navigator.credentials.get = originalGet
+    }
+  })
+
+  test('handles pagehide and bfcache pageshow persistence', async () => {
+    const listeners = new Map<string, Set<(event: any) => void>>()
+    const origAdd = window.addEventListener
+    const origRemove = window.removeEventListener
+    window.addEventListener = ((type: string, fn: any) => {
+      if (!listeners.has(type)) {
+        listeners.set(type, new Set())
+      }
+      listeners.get(type)!.add(fn)
+    }) as any
+    window.removeEventListener = ((type: string, fn: any) => {
+      listeners.get(type)?.delete(fn)
+    }) as any
+
+    const login = passkeyLogin({ autofill: true }, () => {})
+    try {
+      await login.start()
+      await tick()
+      expect(browser.prompts).toHaveLength(1)
+
+      listeners.get('pagehide')?.forEach(fn => fn({}))
+      expect(browser.prompts[0].signal?.aborted).toBe(true)
+
+      listeners.get('pageshow')?.forEach(fn => fn({ persisted: true }))
+      await tick()
+      expect(browser.prompts).toHaveLength(2)
+      expect(browser.prompts[1].autofill).toBe(true)
+    } finally {
+      login.stop()
+      window.addEventListener = origAdd
+      window.removeEventListener = origRemove
+    }
+  })
+
+  test('handles Inertia HTTP exceptions (419/500), network errors, array errors, and cancels', async () => {
+    const states: Array<{ processing: boolean, error: string | null }> = []
+    const login = passkeyLogin({ autofill: true }, state => states.push(state))
+    await login.start()
+    await tick()
+
+    login.signIn()
+    await tick()
+    browser.prompts[1].resolve({ id: 'p1' })
+    await tick()
+    expect(browser.visits[0].options.onHttpException({ status: 419 })).toBe(false)
+    browser.visits[0].options.onFinish()
+    await tick()
+    expect(states.at(-1)?.error).toContain('session expired')
+
+    login.signIn()
+    await tick()
+    browser.prompts[3].resolve({ id: 'p2' })
+    await tick()
+    expect(browser.visits[1].options.onHttpException({ status: 500 })).toBe(false)
+    browser.visits[1].options.onFinish()
+    await tick()
+    expect(states.at(-1)?.error).toBe('Sign-in failed. Please try again.')
+
+    login.signIn()
+    await tick()
+    browser.prompts[5].resolve({ id: 'p3' })
+    await tick()
+    browser.visits[2].options.onNetworkError()
+    browser.visits[2].options.onFinish()
+    await tick()
+    expect(states.at(-1)?.error).toContain('Could not reach')
+
+    login.signIn()
+    await tick()
+    browser.prompts[7].resolve({ id: 'p4' })
+    await tick()
+    browser.visits[3].options.onError({ credential: ['Array error.'] })
+    browser.visits[3].options.onCancel()
+    browser.visits[3].options.onFinish()
+    await tick()
+    expect(states.at(-1)?.error).toBeNull()
+
+    login.stop()
+  })
 })

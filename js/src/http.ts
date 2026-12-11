@@ -219,7 +219,9 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   let token = target.trusted && settings.bearerToken === null ? xsrf() : null
 
   if (token === null && method !== 'GET' && settings.csrfCookie !== null && settings.bearerToken === null && target.trusted && typeof document !== 'undefined') {
+    options.signal?.throwIfAborted()
     await csrfCookie()
+    options.signal?.throwIfAborted()
     token = xsrf()
 
     // Laravel set it, but for a domain this page isn't on, so posting now
@@ -254,7 +256,11 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   } else {
     try {
       data = await response.json()
-    } catch {
+    } catch (error) {
+      if (options.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+        throw error
+      }
+
       if (!response.ok) {
         data = {}
       } else {

@@ -56,7 +56,7 @@ func (k *Keyring[U]) authenticatorRoutes(route *routing.Router) {
 	route.Prefix("/user/authenticators").Group(func(route *routing.Router) {
 		route.Post("/{factor}", k.beginAdding).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.store")
 		route.Post("/{factor}/confirm", k.confirmAdding).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.confirm")
-		route.Post("/{factor}/proof-options", k.showProofOptions).Middleware(limitForms[U]{}).Name("keyring.authenticators.proof-options")
+		route.Post("/{factor}/proof-options", k.showProofOptions).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.proof-options")
 		route.Patch("/{authenticator}", k.changeAuthenticator).Middleware(BlockSession{}).Name("keyring.authenticators.update")
 		route.Delete("/{authenticator}", k.removeOne).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.destroy")
 	})

@@ -26,7 +26,17 @@ export function sendCode(props: ChallengeProps): void {
 /** Sign in with a credential from passkeyCredential(). */
 export function signInWith(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void, onFinish: () => void }): void {
   router.post(routes.loginWith(factor), { credential, remember }, {
-    onError: errors => callbacks.onError(Object.values(errors)[0] ?? null),
+    onError: (errors) => {
+      const first = Object.values(errors)[0]
+      callbacks.onError(Array.isArray(first) ? first[0] ?? null : first ?? null)
+    },
+    onHttpException: (response) => {
+      callbacks.onError(response.status === 419 ? 'Your session expired. Refresh the page and try again.' : 'Sign-in failed. Please try again.')
+
+      return false
+    },
+    onNetworkError: () => callbacks.onError('Could not reach the server. Please try again.'),
+    onCancel: () => callbacks.onError(null),
     // Inertia calls this after onError too.
     onFinish: callbacks.onFinish,
   })

@@ -141,7 +141,7 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
             Route::prefix('/user/authenticators')->name('keyring.authenticators.')->group(function () {
                 Route::post('/{factor}', [AuthenticatorController::class, 'store'])->block()->name('store');
                 Route::post('/{factor}/confirm', [AuthenticatorController::class, 'confirm'])->middleware('keyring.throttle')->block()->name('confirm');
-                Route::post('/{factor}/proof-options', [AuthenticatorController::class, 'proofOptions'])->middleware('keyring.throttle')->name('proof-options');
+                Route::post('/{factor}/proof-options', [AuthenticatorController::class, 'proofOptions'])->middleware('keyring.throttle')->block()->name('proof-options');
                 Route::patch('/{authenticator}', [AuthenticatorController::class, 'update'])->block()->name('update');
                 Route::delete('/{authenticator}', [AuthenticatorController::class, 'destroy'])->middleware('keyring.throttle')->block()->name('destroy');
             });

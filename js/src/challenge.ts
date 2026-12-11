@@ -17,33 +17,63 @@ export function keyCredential(props: ChallengeProps, signal?: AbortSignal): Prom
 }
 
 /**
+ * Maximum milliseconds a newer WebAuthn ceremony waits for an aborted one to
+ * settle. Native browsers reject an aborted ceremony in a few milliseconds;
+ * some extensions (such as 1Password) ignore AbortSignal on conditional
+ * requests, so capping the wait avoids stalling a click and firing a ghost
+ * modal prompt 30s later once the extension times out.
+ */
+const ABORT_SETTLE_MS = 150
+
+let activeAbort: AbortController | null = null
+let activeOpen: Promise<void> | null = null
+
+function waitBriefly(promise: Promise<void>): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ABORT_SETTLE_MS)
+
+    promise.finally(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+/**
  * Browsers allow one WebAuthn request at a time, and take a moment to let go
  * of one that was aborted: until then a new one is refused ("A request is
- * already pending"). So a request made while another is still open waits for
- * it to settle first, and gives up if a newer one replaced it meanwhile. With
- * none open it's made straight away, still inside the click that asked.
+ * already pending"). Shared across the page so remounts (React StrictMode)
+ * and transitions from login autofill to a 2FA challenge abort the prior
+ * ceremony instead of colliding. Wait is bounded so an extension that ignores
+ * AbortSignal cannot hang a new click indefinitely.
  */
-function oneAtATime(): <T>(signal: AbortSignal, request: () => Promise<T>) => Promise<T> {
-  let open: Promise<void> | null = null
-
-  return (signal, request) => {
-    const start = async () => {
-      signal.throwIfAborted()
-
-      return request()
-    }
-
-    const next = open === null ? start() : open.then(start)
-    const settled: Promise<void> = next.then(() => {}, () => {}).then(() => {
-      if (open === settled) {
-        open = null
-      }
-    })
-
-    open = settled
-
-    return next
+function runExclusive<T>(controller: AbortController, request: () => Promise<T>): Promise<T> {
+  if (activeAbort && activeAbort !== controller) {
+    activeAbort.abort()
   }
+
+  const previous = activeOpen
+  activeAbort = controller
+
+  const start = async () => {
+    controller.signal.throwIfAborted()
+
+    return request()
+  }
+
+  const next = previous === null ? start() : waitBriefly(previous).then(start)
+  const settled: Promise<void> = next.then(() => {}, () => {}).then(() => {
+    if (activeOpen === settled) {
+      activeOpen = null
+    }
+    if (activeAbort === controller) {
+      activeAbort = null
+    }
+  })
+
+  activeOpen = settled
+
+  return next
 }
 
 export type KeyPrompt = ((props: ChallengeProps) => Promise<Record<string, any> | null>) & { abort: () => void }
@@ -55,14 +85,15 @@ export type KeyPrompt = ((props: ChallengeProps) => Promise<Record<string, any> 
  */
 export function keyPrompt(): KeyPrompt {
   let current: AbortController | null = null
-  const queue = oneAtATime()
 
   const prompt = (async (props: ChallengeProps) => {
     current?.abort()
     const controller = (current = new AbortController())
 
     try {
-      return await queue(controller.signal, () => keyCredential(props, controller.signal))
+      const credential = await runExclusive(controller, () => keyCredential(props, controller.signal))
+
+      return current === controller ? credential : null
     } catch (error) {
       if (current !== controller || isAbort(error)) {
         return null
@@ -117,7 +148,6 @@ export function passkeyLoginWith(
   let current: AbortController | null = null
   let canAutofill = false
   let stopped = false
-  const queue = oneAtATime()
 
   function set(changes: Partial<PasskeyLoginState>): void {
     if (!stopped) {
@@ -131,20 +161,32 @@ export function passkeyLoginWith(
     }
   }
 
+  function onPageHide(): void {
+    current?.abort()
+    current = null
+  }
+
+  function onPageShow(event: PageTransitionEvent): void {
+    if (event.persisted && !stopped) {
+      set({ processing: false })
+      offerAutofill()
+    }
+  }
+
   async function run(conditional: boolean): Promise<void> {
     current?.abort()
     const controller = (current = new AbortController())
-    const isCurrent = () => current === controller
+    const isCurrent = () => !stopped && current === controller
 
     if (!conditional) {
       set({ processing: true, error: null })
     }
 
     try {
-      const credential = await queue(controller.signal, () => passkeyCredential(factor, { autofill: conditional, signal: controller.signal }))
+      const credential = await runExclusive(controller, () => passkeyCredential(factor, { autofill: conditional, signal: controller.signal }))
 
-      // The browser can still hand over a passkey just as a newer request
-      // takes over; that one owns the state now.
+      // The browser (or an extension ignoring AbortSignal) can still hand over
+      // a passkey after a newer request took over or after stop().
       if (!isCurrent()) {
         return
       }
@@ -180,17 +222,28 @@ export function passkeyLoginWith(
       set({ processing: false })
 
       // Only an explicit "Sign in with a passkey" shows an error, and
-      // afterwards the email field offers passkeys again.
+      // afterwards the email field offers passkeys again (unless another
+      // WebAuthn ceremony on the page aborted this one to take over).
       if (!conditional) {
         set({ error: isAbort(caught) ? null : errorMessage(caught) })
-        offerAutofill()
+
+        if (!controller.signal.aborted) {
+          offerAutofill()
+        }
       }
     }
   }
 
   return {
     async start(): Promise<void> {
+      stopped = false
       set({ processing: false, error: null })
+
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', onPageHide)
+        window.addEventListener('pageshow', onPageShow)
+      }
+
       canAutofill = autofill && await supportsAutofill()
       offerAutofill()
     },
@@ -198,6 +251,12 @@ export function passkeyLoginWith(
     stop(): void {
       stopped = true
       current?.abort()
+      current = null
+
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pagehide', onPageHide)
+        window.removeEventListener('pageshow', onPageShow)
+      }
     },
   }
 }

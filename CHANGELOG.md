@@ -1,5 +1,23 @@
 # Release Notes
 
+## Unreleased
+
+### Passkeys, Autofill, and Browser Hardening
+
+- **Multi-challenge usernameless login window (`PHP`, `Rust`, `Go`):** `GET /login/passkey/options` now retains a bounded per-session window of up to 5 unexpired challenges keyed by `clientDataJSON.challenge`, instead of overwriting a single session slot. Multiple open `/login` tabs, React StrictMode double-mounts, and a conditional autofill ceremony running alongside an explicit passkey click no longer clobber each other's challenges while preserving single-use spending, expiry, and rolling-upgrade compatibility with existing single-slot sessions.
+- **Session locking & ceremony hardening (`PHP`, `Rust`, `Go`):**
+  - Added session locking to `POST /user/authenticators/{factor}/proof-options` across PHP (`->block()`), Rust (`BLOCKING`), and Go (`BlockSession{}`).
+  - In PHP, `GET /login/{factor}/options` marks plain `fetch()` requests as AJAX so Laravel's `StartSession` never overwrites `_previous.url` with the JSON options endpoint; blank `name` attributes fall back to the username for WebAuthn `user.displayName`; and `Ceremonies::isRejection()` catches `\TypeError` on malformed payloads without reporting unhandled exceptions.
+  - In Rust, WebAuthn registration and assertion JSON payloads are normalized before parsing so padded or standard-base64 binary fields (`rawId`, `authenticatorData`, `signature`, `userHandle`, `attestationObject`) and `clientExtensionResults: null` from password-manager extensions verify cleanly, and blank display names fall back to the account username.
+  - In Go, `Challenge` persists the updated attempt on every refusal so spent WebAuthn challenge options are always saved out of the session.
+- **Password manager extension & browser resilience in `@keyringjs/keyring`:**
+  - Conditional autofill (`autofill: true`) now omits `publicKey.timeout` so password managers such as 1Password do not time out after ~30s and fall through to a surprise native OS prompt, and modal prompts omit the `mediation` key entirely when unset.
+  - Serialized all WebAuthn ceremonies through a module-shared exclusive lock with a bounded abort-settle grace window (`150ms`), preventing extensions that ignore `AbortSignal` on conditional UI from stalling explicit passkey clicks or triggering delayed ghost prompts; added `pagehide` / persisted `pageshow` bfcache recovery and ensured `stop()` / `start()` resets cleanly under React StrictMode.
+  - Hardened `toJson()`, `supportsWebAuthn()`, `supportsAutofill()`, `isAbort()`, `toBase64Url()`, and `fromBase64Url()` against synthetic extension credentials whose prototype `toJSON()` or getters throw `TypeError: Illegal invocation`, cross-realm `AbortError`/`NotAllowedError`, `Uint8Array` views, padded base64url, and rejecting `isConditionalMediationAvailable()` promises.
+  - Added optional `{ signal?: AbortSignal }` support to `createCredential()`, `beginEnrollment()`, `confirmEnrollment()`, `enroll()`, `proveWithKey()`, `loadPage()`, and `loadChallenge()`; fixed `http.ts` so aborted JSON reads rethrow `AbortError` instead of `KeyringRequestError`; fixed Inertia `signInWith()` to handle `string[]` errors, `onHttpException`, `onNetworkError`, and `onCancel`; and updated `useChallenge` in React and Vue to key key-prompt resets on `challenge` identity as well as `factor` and `authenticator.id`.
+- **Starter kits (`Rust`, `Go`):** Removed `autoFocus` from `autocomplete="username webauthn"` on `/login`, cross-disabled password and passkey submit buttons while either is in flight, preserved existing query strings on SSO remember links, fixed React 19 StrictMode ref-abort in `SecurityKey`, and aborted in-flight enrollment WebAuthn ceremonies when `AddSignInMethod` unmounts.
+- **Real-browser Playwright E2E suite (`e2e/`):** Added Chromium CDP CTAP2 virtual-authenticator and WebKit end-to-end tests covering passkey enrollment, passkey login, 2FA passkey challenge, multi-tab login options, simulated 1Password ignored-`AbortSignal` and `Illegal invocation` extension quirks, `excludeCredentials` coexistence, and `pagehide`/`pageshow` bfcache recovery against PHP, Rust, and Go.
+
 ## v0.7.0 - 2026-12-10
 
 ### Signing In

@@ -149,22 +149,32 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
   const named = factor !== 'recovery'
   // Beginning can finish after the dialog has closed, and must not lock the next one.
   const mounted = useRef(true)
+  const abort = useRef<AbortController | null>(null)
 
   useEffect(() => {
     mounted.current = true
 
     return () => {
       mounted.current = false
+      abort.current?.abort()
     }
   }, [])
 
   async function begin(event: FormEvent) {
     event.preventDefault()
+    if (busy) {
+      return
+    }
+    abort.current?.abort()
+    const controller = (abort.current = new AbortController())
     setBusy(true)
     const { result, errors } = await attempt(() => beginEnrollment(factor, {
       ...(password && { password }),
       ...(name && { name }),
-    }))
+    }, { signal: controller.signal }))
+    if (!mounted.current) {
+      return
+    }
     setErrors(errors ?? {})
 
     if (!result) {
@@ -179,21 +189,26 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
     } else {
       setEnrollment(result.enrollment)
       // Until the new recovery codes are confirmed they don't replace the old ones.
-      if (mounted.current) {
-        onLock(factor === 'recovery')
-      }
+      onLock(factor === 'recovery')
     }
 
-    setBusy(false)
+    if (mounted.current) {
+      setBusy(false)
+    }
   }
 
   async function confirm(started: Record<string, any>) {
+    abort.current?.abort()
+    const controller = (abort.current = new AbortController())
     setBusy(true)
     const { result, errors } = await attempt(() => confirmEnrollment(factor, started, {
       // Emailed codes come as "2124 0585", and are pasted that way.
       ...(code && { code: code.replace(/\s+/g, '') }),
       ...(named && name && { name }),
-    }))
+    }, { signal: controller.signal }))
+    if (!mounted.current) {
+      return
+    }
     setBusy(false)
     setErrors(errors ?? {})
 
@@ -206,6 +221,9 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
 
   function submitCode(event: FormEvent) {
     event.preventDefault()
+    if (busy) {
+      return
+    }
     void confirm(enrollment!)
   }
 

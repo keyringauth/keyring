@@ -133,13 +133,19 @@ where
             &factor,
             async || {
                 let credential = login::challenge::credential(&input)?;
+                let incoming_challenge = passkeys::credential_challenge(credential);
                 let answer = passkeys::Answer::parse(credential);
 
                 // Taken out of the session, and used up on the server, before
                 // anyone is looked up: an answer from a key nobody has does the
                 // same work as one from a key someone does, and spends the
                 // options all the same.
-                let options = passkeys::pull_login_options(session, unix_now()).await?;
+                let options = passkeys::pull_login_options(
+                    session,
+                    unix_now(),
+                    incoming_challenge.as_deref(),
+                )
+                .await?;
 
                 let Some(answer) = answer else {
                     return Ok(None);
