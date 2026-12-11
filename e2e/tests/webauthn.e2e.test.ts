@@ -736,7 +736,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
       }, user)
 
       // Every usernameless options fetch: one for autofill on start, one per click. Autofill
-      // offered again after the cancelled click would fetch a fourth.
+      // offered again after the cancelled click would fetch a fourth during the wait below.
       let optionsRequests = 0
       page.on('request', (request) => {
         if (request.method() === 'GET' && new URL(request.url()).pathname === '/login/passkey/options') {
@@ -785,8 +785,12 @@ describe('real-browser WebAuthn & extension E2E', () => {
         }
 
         // First click: user dismisses the prompt. Autofill isn't offered again
-        // after the button (as in Laravel's passkeys package).
+        // after the button (as in Laravel's passkeys package). Wait before the
+        // second click: clicking at once would abort an autofill wrongly
+        // offered again while it still waited for the lock, before it fetched
+        // options, and the count below couldn't see it.
         await login.signIn()
+        await new Promise(r => setTimeout(r, 300))
         const afterCancel = {
           lastState: states[states.length - 1],
           conditionalAttempts,
@@ -815,7 +819,8 @@ describe('real-browser WebAuthn & extension E2E', () => {
       expect(outcome.afterCancel.conditionalAttempts).toBe(1)
       expect(outcome.afterCancel.destinationsCount).toBe(0)
       expect(outcome.modalAttempts).toBe(2)
-      // Still only the first autofill request by the end of both clicks, and no options fetched for another.
+      // Still only the first autofill request by the end of both clicks, and no options fetched for
+      // another during the wait after the cancelled click.
       expect(outcome.conditionalAttempts).toBe(1)
       expect(optionsRequests).toBe(3)
       expect(outcome.destinationStatus).toBe('authenticated')

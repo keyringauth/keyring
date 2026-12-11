@@ -938,6 +938,27 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     login.stop()
   })
 
+  test('forgets a real focus once a stray focus event says the page lost it', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    fire('focus')
+    focused = false
+    fire('focus')
+    // Focused again by the time Safari rejects, but no real focus event since the stray one.
+    focused = true
+    browser.prompts[0].reject(notFocused())
+    await tick()
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    fire('focus')
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
+    login.stop()
+  })
+
   test('does not count a stray focus event as focus coming back', async () => {
     const login = passkeyLogin({ autofill: true }, () => {})
     await login.start()

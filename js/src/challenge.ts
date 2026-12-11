@@ -88,11 +88,12 @@ function hasFocus(): boolean {
  * document without focus with a NotAllowedError whose message, "The document
  * is not focused.", isn't translated, so the message tells it apart from a
  * user cancelling a prompt (Chromium's says it's not allowed "because the
- * page does not have focus"). Anything that fails while the page is hidden, such as fetching the
- * options while offline, counts too. Any other failure (a cancelled sheet, an
- * extension refusing while the page is in view and focused) isn't asked
- * again on focus: a password manager that turns autofill into a modal sheet
- * would otherwise show that sheet every time the user came back.
+ * page does not have focus"). Anything that fails while the page is hidden,
+ * such as fetching the options while offline, counts too. Any other failure
+ * (a cancelled sheet, an extension refusing while the page is in view and
+ * focused) isn't asked again on focus: a password manager that turns
+ * autofill into a modal sheet would otherwise show that sheet every time the
+ * user came back.
  */
 function unattended(error: unknown): boolean {
   if (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'NotAllowedError' && /not focused|not have focus/i.test(errorMessage(error))) {
