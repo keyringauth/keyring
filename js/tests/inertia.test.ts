@@ -169,6 +169,20 @@ describe('passkeyLogin', () => {
     login.stop()
   })
 
+  test('does not start autofill over the button when it is pressed while support is still being checked', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+
+    const started = login.start()
+    login.signIn()
+    await started
+    await tick()
+    await tick()
+
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([false])
+    expect(browser.prompts[0].signal?.aborted).toBe(false)
+    login.stop()
+  })
+
   test('offers autofill again on a bfcache restore after the button was used', async () => {
     const listeners = new Map<string, Set<(event: any) => void>>()
     const origAdd = window.addEventListener
@@ -812,7 +826,7 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     const cases: Array<[unknown, boolean]> = [
       [new DOMException('Not focused', 'InvalidStateError'), false],
       [new DOMException('THE DOCUMENT IS NOT FOCUSED.', 'NotAllowedError'), true],
-      [new DOMException('The document does not have focus.', 'NotAllowedError'), true],
+      [new DOMException('The operation is not allowed at this time because the page does not have focus.', 'NotAllowedError'), true],
       // An extension rejecting with a plain object rather than a DOMException.
       [{ name: 'NotAllowedError', message: 'The document is not focused.' }, true],
       [{ name: 'NotAllowedError', message: 42 }, false],
@@ -894,10 +908,53 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     await tick()
     expect(browser.prompts).toHaveLength(1)
 
+    // Visible again but the window doesn't have focus yet: wait for it.
     Object.assign(document, { visibilityState: 'visible' })
     fire('visibilitychange')
     await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    focused = true
+    fire('focus')
+    await tick()
     expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
+    login.stop()
+  })
+
+  test('ignores stray focus events while the page has no focus, and waits for a real one', async () => {
+    const login = await rejectedAutofill()
+
+    // Safari and 1Password fire focus at a window the user has left.
+    focused = false
+    fire('focus')
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    focused = true
+    fire('focus')
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
+    login.stop()
+  })
+
+  test('does not count a stray focus event as focus coming back', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    focused = false
+    fire('focus')
+    // The page has focus again by the time Safari rejects, but no event said so.
+    focused = true
+    browser.prompts[0].reject(notFocused())
+    await tick()
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
     login.stop()
   })
 

@@ -735,6 +735,15 @@ describe('real-browser WebAuthn & extension E2E', () => {
         await k.json('POST', '/logout')
       }, user)
 
+      // Every usernameless options fetch: one for autofill on start, one per click. Autofill
+      // offered again after the cancelled click would fetch a fourth.
+      let optionsRequests = 0
+      page.on('request', (request) => {
+        if (request.method() === 'GET' && new URL(request.url()).pathname === '/login/passkey/options') {
+          optionsRequests++
+        }
+      })
+
       // Disable automatic presence on the first explicit attempt by rejecting once with NotAllowedError
       // (simulating user pressing Escape on the OS passkey sheet), then delegate to real CDP on retry.
       const outcome = await page.evaluate(async () => {
@@ -776,10 +785,8 @@ describe('real-browser WebAuthn & extension E2E', () => {
         }
 
         // First click: user dismisses the prompt. Autofill isn't offered again
-        // after the button (as in Laravel's passkeys package), so give it a
-        // moment to prove it stays off.
+        // after the button (as in Laravel's passkeys package).
         await login.signIn()
-        await new Promise(r => setTimeout(r, 300))
         const afterCancel = {
           lastState: states[states.length - 1],
           conditionalAttempts,
@@ -798,6 +805,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
         return {
           afterCancel,
           modalAttempts,
+          conditionalAttempts,
           destinationStatus: destinations[0]?.status,
           authenticated: sessions.status === 200,
         }
@@ -807,6 +815,9 @@ describe('real-browser WebAuthn & extension E2E', () => {
       expect(outcome.afterCancel.conditionalAttempts).toBe(1)
       expect(outcome.afterCancel.destinationsCount).toBe(0)
       expect(outcome.modalAttempts).toBe(2)
+      // Still only the first autofill request by the end of both clicks, and no options fetched for another.
+      expect(outcome.conditionalAttempts).toBe(1)
+      expect(optionsRequests).toBe(3)
       expect(outcome.destinationStatus).toBe('authenticated')
       expect(outcome.authenticated).toBe(true)
       // Touch cdp/authenticatorId to confirm it stayed healthy.

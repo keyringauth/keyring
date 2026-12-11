@@ -87,8 +87,8 @@ function hasFocus(): boolean {
  * again once they're back can work. WebKit (Safari) turns down autofill in a
  * document without focus with a NotAllowedError whose message, "The document
  * is not focused.", isn't translated, so the message tells it apart from a
- * user cancelling a prompt (Chromium's says the document "does not have
- * focus"). Anything that fails while the page is hidden, such as fetching the
+ * user cancelling a prompt (Chromium's says it's not allowed "because the
+ * page does not have focus"). Anything that fails while the page is hidden, such as fetching the
  * options while offline, counts too. Any other failure (a cancelled sheet, an
  * extension refusing while the page is in view and focused) isn't asked
  * again on focus: a password manager that turns autofill into a modal sheet
@@ -230,12 +230,15 @@ export function passkeyLoginWith(
   }
 
   // Autofill is offered again at most once per focus or visibility event, so a
-  // browser that keeps turning it down can't make it loop. Not while another
-  // ceremony holds the shared lock (another passkey sign in or a key prompt),
-  // as asking would abort it, unless that one was already aborted: the next
-  // focus tries again.
+  // browser that keeps turning it down can't make it loop. Only while the page
+  // is in view and has focus: Safari and 1Password fire stray focus events at
+  // a window that hasn't got it (and a visible tab without focus would only be
+  // told "not focused" again), so those wait for a real return, as do hidden
+  // ones. Not while another ceremony holds the shared lock (another passkey
+  // sign in or a key prompt), as asking would abort it, unless that one was
+  // already aborted: the next focus tries again.
   function onFocus(): void {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if ((typeof document !== 'undefined' && document.visibilityState === 'hidden') || !hasFocus()) {
       regained = false
 
       return
