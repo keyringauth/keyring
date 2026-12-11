@@ -45,3 +45,14 @@ jobs:
       - run: npm install -g bun@1
       - run: bun install --frozen-lockfile
       - run: bun audit
+      # The starter kits' frontends, which apps copy along with their lock
+      # files. Auditing reads the lock file, so the package doesn't need
+      # building first.
+      - run: bun install --frozen-lockfile
+        working-directory: go/starter-kit
+      - run: bun audit
+        working-directory: go/starter-kit
+      - run: bun install --frozen-lockfile
+        working-directory: rust/starter-kit
+      - run: bun audit
+        working-directory: rust/starter-kit
