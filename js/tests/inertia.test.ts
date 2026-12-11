@@ -412,6 +412,8 @@ describe('passkeyLogin re-arming autofill on focus', () => {
   // focus and visibilitychange, and see what start() and stop() leave behind.
   let listeners: Map<string, Set<(event: any) => void>>
   let restoreListeners: () => void
+  // What document.hasFocus() answers.
+  let focused: boolean
 
   beforeEach(() => {
     listeners = new Map()
@@ -425,7 +427,8 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     const origRemove = window.removeEventListener
     window.addEventListener = add as any
     window.removeEventListener = remove as any
-    Object.assign(document, { visibilityState: 'visible', addEventListener: add, removeEventListener: remove })
+    focused = true
+    Object.assign(document, { visibilityState: 'visible', hasFocus: () => focused, addEventListener: add, removeEventListener: remove })
 
     restoreListeners = () => {
       window.addEventListener = origAdd
@@ -438,6 +441,23 @@ describe('passkeyLogin re-arming autofill on focus', () => {
   })
 
   const fire = (type: string) => listeners.get(type)?.forEach(fn => fn({}))
+  // WebKit's rejection of autofill in a document without focus.
+  const notFocused = () => new DOMException('The document is not focused.', 'NotAllowedError')
+
+  // Switching to another tab, and back, as a browser reports it.
+  function leave() {
+    focused = false
+    fire('blur')
+    Object.assign(document, { visibilityState: 'hidden' })
+    fire('visibilitychange')
+  }
+
+  function comeBack() {
+    focused = true
+    Object.assign(document, { visibilityState: 'visible' })
+    fire('visibilitychange')
+    fire('focus')
+  }
 
   async function rejectedAutofill(states: Array<{ processing: boolean, error: string | null }> = []) {
     const login = passkeyLogin({ autofill: true }, state => states.push(state))
@@ -476,7 +496,7 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     expect(browser.prompts).toHaveLength(2)
 
     // Turned down again with no new event: nothing, however often it happens.
-    browser.prompts[1].reject(new DOMException('', 'NotAllowedError'))
+    browser.prompts[1].reject(notFocused())
     await tick()
     await tick()
     expect(browser.prompts).toHaveLength(2)
@@ -497,13 +517,13 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     await tick()
     expect(browser.prompts).toHaveLength(1)
 
-    browser.prompts[0].reject(new DOMException('', 'NotAllowedError'))
+    browser.prompts[0].reject(notFocused())
     await tick()
     expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
     expect(browser.prompts[1].signal?.aborted).toBe(false)
 
     // That one fails straight away too: no event since, so no loop.
-    browser.prompts[1].reject(new DOMException('', 'NotAllowedError'))
+    browser.prompts[1].reject(notFocused())
     await tick()
     await tick()
     expect(browser.prompts).toHaveLength(2)
@@ -511,6 +531,267 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     fire('focus')
     await tick()
     expect(browser.prompts).toHaveLength(3)
+    login.stop()
+  })
+
+  test('fetches options once per return when the user keeps leaving and the extension keeps rejecting', async () => {
+    const login = await rejectedAutofill()
+
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      // visibilitychange re-arms, and the focus right after lands on the new request.
+      comeBack()
+      await tick()
+      expect(browser.prompts).toHaveLength(cycle + 1)
+
+      // Gone again before the extension rejects: nothing until the next return.
+      leave()
+      browser.prompts[cycle].reject(new DOMException('The document is not focused.', 'NotAllowedError'))
+      await tick()
+      await tick()
+      expect(browser.prompts).toHaveLength(cycle + 1)
+    }
+
+    expect(browser.requested).toHaveLength(4)
+    login.stop()
+  })
+
+  test('offers autofill once straight away when the return\'s second event lands on the new request and it is turned down while still focused', async () => {
+    const login = await rejectedAutofill()
+
+    comeBack()
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+
+    browser.prompts[1].reject(notFocused())
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true, true])
+    login.stop()
+  })
+
+  test('forgets focus came back once the tab is hidden, and waits until it is visible again', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    fire('focus')
+    Object.assign(document, { visibilityState: 'hidden' })
+    fire('visibilitychange')
+
+    // hasFocus() stays true here, so only the hidden event stops the re-offer.
+    browser.prompts[0].reject(new DOMException('', 'NotAllowedError'))
+    await tick()
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    fire('visibilitychange')
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    Object.assign(document, { visibilityState: 'visible' })
+    fire('visibilitychange')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+    login.stop()
+  })
+
+  test('does not count a visibility change while hidden as focus coming back', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    Object.assign(document, { visibilityState: 'hidden' })
+    fire('visibilitychange')
+    browser.prompts[0].reject(notFocused())
+    await tick()
+    await tick()
+
+    expect(browser.prompts).toHaveLength(1)
+    login.stop()
+  })
+
+  test('forgets focus came back once the window loses it', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    fire('focus')
+    // hasFocus() stays true here, so only the blur event stops the re-offer.
+    fire('blur')
+    browser.prompts[0].reject(notFocused())
+    await tick()
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+    login.stop()
+  })
+
+  test('does not offer autofill straight away when the page no longer has focus', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    fire('focus')
+    focused = false
+    browser.prompts[0].reject(notFocused())
+    await tick()
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    focused = true
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+    login.stop()
+  })
+
+  test('asks for options again on return only when fetching them failed while the page was hidden, and never after a 419 or 429', async () => {
+    const network = () => Promise.reject(new TypeError('Failed to fetch'))
+    const status = (code: number) => Promise.resolve({ ok: false, status: code, json: async () => ({ message: 'No.' }) })
+    const cases: Array<[string, () => Promise<unknown>, boolean, number]> = [
+      ['419 while hidden', () => status(419), true, 1],
+      ['429 while hidden', () => status(429), true, 1],
+      ['500 while hidden', () => status(500), true, 2],
+      ['network while hidden', network, true, 2],
+      ['500 in view', () => status(500), false, 1],
+      ['network in view', network, false, 1],
+    ]
+
+    for (const [name, fail, hidden, expected] of cases) {
+      let answer!: () => void
+      const requested: string[] = []
+      globalThis.fetch = ((url: string, { signal }: { signal?: AbortSignal } = {}) => {
+        requested.push(url)
+
+        return new Promise((resolve, reject) => {
+          answer = () => fail().then(resolve, reject)
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+      }) as any
+
+      const login = passkeyLogin({ autofill: true }, () => {})
+      await login.start()
+      await tick()
+
+      // Focus comes back while the options are on their way (in view), or
+      // the user leaves first (hidden); then they come back once more.
+      if (hidden) {
+        leave()
+      } else {
+        fire('focus')
+      }
+      answer()
+      await tick()
+      await tick()
+      comeBack()
+      await tick()
+      comeBack()
+      await tick()
+
+      expect([name, requested.length]).toEqual([name, expected])
+      expect(browser.prompts).toHaveLength(0)
+      login.stop()
+    }
+  })
+
+  test('does not offer autofill again on focus after it was turned down in view, such as a cancelled sheet', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    // 1Password locked hands autofill to the native sign-in sheet; the user cancels it.
+    browser.prompts[0].reject(new DOMException('The request is not allowed by the user agent or the platform in the current context, possibly because the user denied permission.', 'NotAllowedError'))
+    await tick()
+
+    for (let cycle = 0; cycle < 3; cycle++) {
+      leave()
+      comeBack()
+      await tick()
+    }
+
+    expect(browser.prompts).toHaveLength(1)
+    expect(browser.requested).toHaveLength(1)
+    login.stop()
+  })
+
+  test('does not offer autofill straight away after a rejection in view, even with focus back while it waited', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    fire('focus')
+    browser.prompts[0].reject(new DOMException('', 'NotAllowedError'))
+    await tick()
+    await tick()
+    fire('focus')
+    await tick()
+
+    expect(browser.prompts).toHaveLength(1)
+    login.stop()
+  })
+
+  test('recognises WebKit\'s not focused rejection whatever its case, and only as a NotAllowedError', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    browser.prompts[0].reject(new DOMException('Not focused', 'InvalidStateError'))
+    await tick()
+    fire('focus')
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    // A failed explicit attempt offers autofill again, as before.
+    login.signIn()
+    await tick()
+    browser.prompts[1].reject(cancelled())
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true])
+
+    browser.prompts[2].reject(new DOMException('THE DOCUMENT IS NOT FOCUSED.', 'NotAllowedError'))
+    await tick()
+    fire('focus')
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true, true])
+    login.stop()
+  })
+
+  test('offers autofill again on return after it failed while the tab was hidden', async () => {
+    const login = passkeyLogin({ autofill: true }, () => {})
+    await login.start()
+    await tick()
+
+    leave()
+    browser.prompts[0].reject(new DOMException('', 'NotAllowedError'))
+    await tick()
+    expect(browser.prompts).toHaveLength(1)
+
+    Object.assign(document, { visibilityState: 'visible' })
+    fire('visibilitychange')
+    await tick()
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, true])
+    login.stop()
+  })
+
+  test('offers autofill when the ceremony holding the lock was aborted but hasn\'t let go yet', async () => {
+    const login = await rejectedAutofill()
+    browser.letsGoAfter = 40
+    const prompt = keyPrompt()
+
+    const key = prompt(challenge)
+    await tick()
+    expect(browser.prompts).toHaveLength(2)
+
+    prompt.abort()
+    fire('focus')
+    await wait(80)
+
+    expect(await key).toBeNull()
+    expect(browser.refused).toBe(0)
+    expect(browser.prompts.map(prompt => prompt.autofill)).toEqual([true, false, true])
+    expect(browser.prompts[2].signal?.aborted).toBe(false)
     login.stop()
   })
 
@@ -705,13 +986,13 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     const login = passkeyLogin({ autofill: true }, () => {})
     await login.start()
 
-    for (const type of ['pagehide', 'pageshow', 'focus', 'visibilitychange']) {
+    for (const type of ['pagehide', 'pageshow', 'focus', 'blur', 'visibilitychange']) {
       expect(listeners.get(type)?.size).toBe(1)
     }
 
     login.stop()
 
-    for (const type of ['pagehide', 'pageshow', 'focus', 'visibilitychange']) {
+    for (const type of ['pagehide', 'pageshow', 'focus', 'blur', 'visibilitychange']) {
       expect(listeners.get(type)?.size).toBe(0)
     }
   })

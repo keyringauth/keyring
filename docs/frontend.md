@@ -266,7 +266,7 @@ const { supported, processing, error, signIn } = usePasskeyLogin({ autofill: tru
 | `factor` | The factor key. Defaults to `passkey`. |
 | `remember` | A function returning whether "remember me" is ticked, read when the passkey is used. |
 
-It returns `supported` (whether the browser has WebAuthn), `processing`, `error` and `signIn`. In Vue, the first three are refs. Starting a sign in cancels one already in progress. Closing the prompt isn't an error, and `processing` is also true while a passkey picked from autofill is checked. If the browser or a password manager turns autofill down on its own (Safari does while the window isn't focused), it's offered again once the window gets focus back or the tab becomes visible.
+It returns `supported` (whether the browser has WebAuthn), `processing`, `error` and `signIn`. In Vue, the first three are refs. Starting a sign in cancels one already in progress. Closing the prompt isn't an error, and `processing` is also true while a passkey picked from autofill is checked. If autofill fails because the page wasn't in view (Safari turns it down while the window isn't focused, and anything failing while the tab is hidden counts), it's offered again once the window gets focus back or the tab becomes visible. Other rejections, such as the user cancelling a sign-in sheet, aren't asked again until a failed explicit attempt or a reload.
 
 If your starter kit's passkey button uses `@laravel/passkeys`, you can keep it. It [signs in through the same two routes](passkeys.md#laravels-passkeys-client) once you give it their paths. Adding a passkey and the challenge page still need the helpers here.
 

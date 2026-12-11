@@ -1,3 +1,4 @@
+import { KeyringRequestError } from './http.js'
 import { passkeyCredential } from './login.js'
 import type { ChallengeProps } from './types.js'
 import { getCredential, isAbort, supportsAutofill } from './webauthn.js'
@@ -76,6 +77,38 @@ function runExclusive<T>(controller: AbortController, request: () => Promise<T>)
   return next
 }
 
+/** Whether the page has focus, taken as yes where it can't be asked. */
+function hasFocus(): boolean {
+  return typeof document === 'undefined' || typeof document.hasFocus !== 'function' || document.hasFocus()
+}
+
+/**
+ * Whether autofill failed because nobody was looking at the page, so asking
+ * again once they're back can work. WebKit (Safari) turns down autofill in a
+ * document without focus with a NotAllowedError whose message, "The document
+ * is not focused.", isn't translated, so the message tells it apart from a
+ * user cancelling a prompt. Anything that fails while the page is hidden,
+ * such as fetching the options while offline, counts too. Any other failure
+ * (a cancelled sheet, an extension refusing while the page is in view) isn't
+ * asked again on focus: a password manager that turns autofill into a modal
+ * sheet would otherwise show that sheet every time the user came back.
+ */
+function unattended(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'NotAllowedError' && /not focused/i.test(errorMessage(error))) {
+    return true
+  }
+
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
+/**
+ * Whether the login options were refused in a way asking again wouldn't fix:
+ * an expired session (419) or a rate limit (429).
+ */
+function refusedOptions(error: unknown): boolean {
+  return error instanceof KeyringRequestError && (error.status === 419 || error.status === 429)
+}
+
 export type KeyPrompt = ((props: ChallengeProps) => Promise<Record<string, any> | null>) & { abort: () => void }
 
 /**
@@ -137,10 +170,10 @@ export type SignInWith = (factor: string, credential: Record<string, any>, remem
  * A usernameless passkey sign in, without the framework, posting with
  * `signInWith`: the hooks only keep its state. The newest request owns the
  * state. Autofill gives up quietly, and is offered again after an explicit
- * attempt that didn't sign in, and when the page gets focus back after the
- * browser or an extension turned autofill down on its own (Safari does when
- * the window isn't focused). Call start() once mounted and stop() when
- * unmounting.
+ * attempt that didn't sign in, and when the page gets focus back after
+ * autofill failed because the page wasn't being looked at (Safari turns it
+ * down when the window isn't focused). Call start() once mounted and stop()
+ * when unmounting.
  */
 export function passkeyLoginWith(
   signInWith: SignInWith,
@@ -151,12 +184,14 @@ export function passkeyLoginWith(
   let current: AbortController | null = null
   let canAutofill = false
   let stopped = false
-  // The newest request was autofill, and it failed without anything aborting
-  // it: the browser or an extension turned it down, or fetching the options
-  // failed. Focus coming back offers it again (and so fetches new options).
+  // The newest request was autofill, and it failed on its own because the
+  // page wasn't being looked at (see unattended()), other than options
+  // refused with a 419 or 429, which asking again wouldn't help. Focus coming
+  // back offers it again, and so fetches new options.
   let rearm = false
-  // Focus came back while the newest request was still waiting, so if it now
-  // fails on its own, there's no focus event left to offer it again.
+  // Focus came back while the newest request was still waiting, and hasn't
+  // been lost since, so if it now fails on its own while the page still has
+  // focus, there's no focus event left to offer it again.
   let regained = false
 
   function set(changes: Partial<PasskeyLoginState>): void {
@@ -173,25 +208,31 @@ export function passkeyLoginWith(
 
   function onPageHide(): void {
     rearm = false
-    regained = false
     current?.abort()
     current = null
   }
 
   // Autofill is offered again at most once per focus or visibility event, so a
-  // browser that keeps turning it down can't make it loop. Not while any
-  // ceremony on the page is open, as asking would abort it: the next focus
-  // tries again.
+  // browser that keeps turning it down can't make it loop. Not while another
+  // ceremony holds the shared lock (another passkey sign in or a key prompt),
+  // as asking would abort it, unless that one was already aborted: the next
+  // focus tries again.
   function onFocus(): void {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      regained = false
+
       return
     }
 
     if (!rearm) {
       regained = true
-    } else if (activeAbort === null) {
+    } else if (activeAbort === null || activeAbort.signal.aborted) {
       offerAutofill()
     }
+  }
+
+  function onBlur(): void {
+    regained = false
   }
 
   function onPageShow(event: PageTransitionEvent): void {
@@ -260,11 +301,12 @@ export function passkeyLoginWith(
         if (!controller.signal.aborted) {
           offerAutofill()
         }
-      } else if (!controller.signal.aborted) {
-        // Focus already came back while this request waited: offer it once
-        // now (run() clears regained, so failing again waits for an event).
-        // The lock is free: a ceremony taking it would have aborted this one.
-        if (regained) {
+      } else if (!controller.signal.aborted && !refusedOptions(caught) && unattended(caught)) {
+        // Focus already came back while this request waited and the page
+        // still has it: offer it once now (run() clears regained, so failing
+        // again waits for an event). The lock is free: a ceremony taking it
+        // would have aborted this one.
+        if (regained && hasFocus()) {
           offerAutofill()
         } else {
           rearm = true
@@ -282,6 +324,7 @@ export function passkeyLoginWith(
         window.addEventListener('pagehide', onPageHide)
         window.addEventListener('pageshow', onPageShow)
         window.addEventListener('focus', onFocus)
+        window.addEventListener('blur', onBlur)
       }
 
       if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -295,7 +338,6 @@ export function passkeyLoginWith(
     stop(): void {
       stopped = true
       rearm = false
-      regained = false
       current?.abort()
       current = null
 
@@ -303,6 +345,7 @@ export function passkeyLoginWith(
         window.removeEventListener('pagehide', onPageHide)
         window.removeEventListener('pageshow', onPageShow)
         window.removeEventListener('focus', onFocus)
+        window.removeEventListener('blur', onBlur)
       }
 
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
