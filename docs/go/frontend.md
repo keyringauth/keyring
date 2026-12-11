@@ -50,11 +50,11 @@ laravel.Options{
 
 `share` is your function of shared props (see [Flash Messages and Alerts](#flash-messages-and-alerts)). There's no Blade-style view to fall back on: a page is the Inertia component `auth/{name}`, or `{ "page", "props" }` for a request that wants JSON. Name another component with `Config.Page`, such as `cfg.Page("login", "Auth/Login")` for pages in `resources/js/pages/Auth/`, or answer a page your own way with `Config.RenderPage`. With `Config.Pages` off, anything but a JSON request for a page is a `404`, unless `RenderPage` answers that page. See [Pages](sign-in-flow.md#pages) and [Differences From PHP](differences.md#pages-and-responses).
 
-The starter kit's `resources/js/pages/auth` has every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address, and an appearance page that is the starter kit's own, not Keyring's.
+The starter kit's `resources/js/pages/auth` has every page Keyring renders, and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address, and an appearance page that is the starter kit's own, not Keyring's.
 
 ## The Pages Emailed Links Open
 
-As in the [PHP docs](../frontend.md#the-pages-emailed-links-open): `email-verification`, `email-change` and `device-report` each get their link's values as props, and post them back in the body. So does `sign-in-link`, once emailed codes [send a link](factors.md#signing-in-from-the-email), in the browser that started the sign in: its button posts `{ code }` to its `url` prop. Anywhere else it has no button, and asks for the code from the email to be typed where the sign in started. The [PHP docs](../frontend.md#the-pages-emailed-links-open) show the page. The starter kit has no `sign-in-link` page, as it doesn't turn the link on.
+As in the [PHP docs](../frontend.md#the-pages-emailed-links-open): `email-verification`, `email-change` and `device-report` each get their link's values as props, and post them back in the body. So does `sign-in-link`, once emailed codes [send a link](factors.md#signing-in-from-the-email), in the browser that started the sign in: its button posts `{ code }` to its `url` prop. Anywhere else it has no button, and asks for the code from the email to be typed where the sign in started. The starter kit's `auth/sign-in-link.tsx` shows each case.
 
 ## The Challenge Page
 

@@ -50,7 +50,8 @@ require (
 	rsc.io/qr v0.2.0 // indirect
 )
 
-// Until Keyring for Go is released, the starter kit builds the module
-// beside it. Copied out of this repository, point it at the repository
-// instead: see the README.
+// Inside this repository, the starter kit builds the module beside it, so
+// it picks up changes to Keyring for Go before they're released. Copied
+// out, drop this replace and the v0.0.0 placeholder above, and require
+// the released version: see the README.
 replace keyringauth.com/go => ../keyring

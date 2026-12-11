@@ -41,7 +41,7 @@ The package is early. It shares no code with the PHP package, but it shares a da
 
 - [Frontend](frontend.md): the Inertia pages, and the `@keyringjs/keyring` package.
 - [Headless Frontends](headless.md): a frontend Laravel for Go doesn't serve.
-- [Starter Kit](../../go/starter-kit/README.md): every page but the sign-in-link page (which only matters with `WithLink()` on), written in React.
+- [Starter Kit](../../go/starter-kit/README.md): every page, written in React.
 - [Extending Keyring](extending.md): every option and hook in one place.
 - [Recipes](recipes.md): worked examples.
 - [Testing](testing.md): test helpers, fakes, factories and the conformance checks.

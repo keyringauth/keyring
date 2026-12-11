@@ -1,14 +1,31 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { chromium, type Browser, type CDPSession, type Page } from 'playwright-core'
+import { chromium, type Browser, type CDPSession, type Page, type Route } from 'playwright-core'
 import { totp } from '../../contract/src/totp'
 
-const uiUrl = process.env.KEYRING_UI_URL
-const logPath = process.env.KEYRING_UI_LOG
-
-if (!uiUrl || !logPath) {
-  throw new Error('KEYRING_UI_URL and KEYRING_UI_LOG must be set (run via e2e/bin/run-e2e-ui).')
+/** One of the kit's servers that e2e/bin/run-e2e-ui starts, with the log its mailer writes to. */
+interface KitServer {
+  url: string
+  log: string
 }
+
+function server(name: string): KitServer {
+  const url = process.env[`${name}_URL`]
+  const log = process.env[`${name}_LOG`]
+  if (!url || !log) {
+    throw new Error(`${name}_URL and ${name}_LOG must be set (run via e2e/bin/run-e2e-ui).`)
+  }
+
+  return { url, log }
+}
+
+// The kit's defaults: a password, and a second factor for everyone.
+const kit = server('KEYRING_UI')
+// Emailed sign-in codes and "Last used" on, with the password, and no second factor needed.
+const emailKit = server('KEYRING_UI_EMAIL')
+// Emailed sign-in codes with no password.
+const passwordlessKit = server('KEYRING_UI_PASSWORDLESS')
+const uiUrl = kit.url
 
 let browser: Browser
 
@@ -35,12 +52,105 @@ async function attachVirtualAuthenticator(
   return { cdp, authenticatorId }
 }
 
-async function waitForVerificationLink(email: string, sinceOffset: number): Promise<string> {
-  const origin = new URL(uiUrl!).origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/**
+ * Run `action`, then turn the authenticator's presence on before the browser
+ * asks it. A virtual authenticator answers a request with the presence it had
+ * when the request started, so turning it on after the action races the
+ * page's own request for the WebAuthn options. This holds `method` requests
+ * to `path` until presence is on. With `wait`, it waits for one to be held
+ * first, for a request the action sends after it returns.
+ */
+async function holdUntilPresence(
+  page: Page,
+  cdp: CDPSession,
+  authenticatorId: string,
+  hold: { method: string, path: string, wait?: boolean },
+  action: () => Promise<unknown>,
+): Promise<void> {
+  let release!: () => void
+  const gate = new Promise<void>((r) => {
+    release = r
+  })
+  const held: Promise<void>[] = []
+  const matcher = (url: URL) => url.pathname === hold.path
+  const handler = (route: Route) => {
+    if (route.request().method() !== hold.method) {
+      return route.fallback()
+    }
+    const handled = gate.then(() => route.fallback())
+    held.push(handled)
+
+    return handled
+  }
+
+  await page.route(matcher, handler)
+  try {
+    await action()
+    for (let attempt = 0; hold.wait && held.length === 0; attempt++) {
+      if (attempt === 300) {
+        throw new Error(`No ${hold.method} ${hold.path} request to hold`)
+      }
+      await Bun.sleep(50)
+    }
+    await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true })
+  } finally {
+    release()
+    await Promise.all(held)
+    await page.unroute(matcher, handler)
+  }
+}
+
+/**
+ * Click a button that starts a passkey sign-in, holding the page's fetch of
+ * /login/passkey/options until the authenticator's presence is on.
+ */
+async function clickWithPresence(
+  page: Page,
+  cdp: CDPSession,
+  authenticatorId: string,
+  name: string,
+): Promise<void> {
+  await holdUntilPresence(page, cdp, authenticatorId, { method: 'GET', path: '/login/passkey/options' }, () =>
+    page.getByRole('button', { name }).click())
+}
+
+/** The text of the newest email logged to `email` whose subject is `subject`, after `sinceOffset`. */
+async function waitForMail(app: KitServer, email: string, subject: string, sinceOffset: number): Promise<string> {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const line = readFileSync(app.log, 'utf8')
+      .slice(sinceOffset)
+      .split('\n')
+      .filter(l => l.includes(email) && l.includes(`subject="${subject}"`))
+      .pop()
+    if (line) {
+      return line
+    }
+    await Bun.sleep(50)
+  }
+
+  throw new Error(`No "${subject}" email logged for ${email}`)
+}
+
+/**
+ * The login page's autofill fetches /login/passkey/options as it loads.
+ * Following the verification link gives the session a new ID; an options
+ * answer landing after that would set the old session's cookie again, and
+ * the password sign in after it would fail. So the tests wait for it first.
+ */
+function waitForAutofillOptions(page: Page): Promise<unknown> {
+  return page.waitForResponse(res => new URL(res.url()).pathname === '/login/passkey/options')
+}
+
+function logOffset(app: KitServer): number {
+  return readFileSync(app.log, 'utf8').length
+}
+
+async function waitForVerificationLink(email: string, sinceOffset: number, app: KitServer = kit): Promise<string> {
+  const origin = new URL(app.url).origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`${origin}/email/verify/[^\\s"'<>\\])\\\\]+`, 'g')
 
   for (let attempt = 0; attempt < 60; attempt++) {
-    const content = readFileSync(logPath!, 'utf8').slice(sinceOffset)
+    const content = readFileSync(app.log, 'utf8').slice(sinceOffset)
     if (content.includes(email)) {
       const matches = [...content.matchAll(pattern)]
       if (matches.length > 0) {
@@ -53,20 +163,22 @@ async function waitForVerificationLink(email: string, sinceOffset: number): Prom
   throw new Error(`No verification link logged for ${email}`)
 }
 
-async function registerAndVerifyUser(page: Page, email: string, password: string): Promise<void> {
-  const logOffset = readFileSync(logPath!, 'utf8').length
+async function registerAndVerifyUser(page: Page, email: string, password: string, app: KitServer = kit): Promise<void> {
+  const offset = logOffset(app)
 
   // 1. Register -> lands on /login without leaking whether the address existed.
-  await page.goto(`${uiUrl}/register`, { waitUntil: 'networkidle' })
+  await page.goto(`${app.url}/register`, { waitUntil: 'networkidle' })
   await page.getByLabel('Name').fill('Taylor Otwell')
   await page.getByLabel('Email address').fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByLabel('Confirm password').fill(password)
+  const autofillOptions = waitForAutofillOptions(page)
   await page.getByRole('button', { name: 'Create account' }).click()
   await page.waitForURL('**/login')
+  await autofillOptions
 
   // 2. Follow the emailed verification link -> Keyring parks the link in the session and redirects to /login.
-  const verifyUrl = await waitForVerificationLink(email, logOffset)
+  const verifyUrl = await waitForVerificationLink(email, offset, app)
   await page.goto(verifyUrl, { waitUntil: 'networkidle' })
   await page.waitForURL('**/login')
 
@@ -76,11 +188,11 @@ async function registerAndVerifyUser(page: Page, email: string, password: string
   expect(await emailInput.getAttribute('autofocus')).toBeNull()
 
   // 3. Sign in -> Keyring verifies the address from the followed link and REQUIRE_SECOND_FACTOR
-  //    routes straight to /settings/security.
+  //    routes straight to /settings/security (without it, to /dashboard).
   await emailInput.fill(email)
   await page.locator('#password').fill(password)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await page.waitForURL('**/settings/security')
+  await page.waitForURL(app === kit ? '**/settings/security' : '**/dashboard')
 }
 
 async function signOut(page: Page): Promise<void> {
@@ -148,8 +260,7 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: false })
       await signOut(page)
       await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
-      await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
-      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true })
+      await clickWithPresence(page, cdp, authenticatorId, 'Sign in with a passkey')
       await page.waitForURL('**/dashboard', { timeout: 15000 })
       await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
 
@@ -169,9 +280,12 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
       await page.locator('#email').fill(email)
       await page.locator('#password').fill(password)
-      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-      await page.waitForURL('**/login/challenge', { timeout: 15000 })
-      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true })
+      // The challenge page asks the authenticator as it mounts, with the options in its props,
+      // so the password's POST, which redirects there, is held until presence is on. (Playwright
+      // doesn't route the redirected GET.) Autofill's request was started with presence off, so
+      // it still can't answer: strayPasskeyPosts stays 0.
+      await holdUntilPresence(page, cdp, authenticatorId, { method: 'POST', path: '/login', wait: true }, () =>
+        page.getByRole('button', { name: 'Sign in', exact: true }).click())
       await page.waitForURL('**/dashboard', { timeout: 15000 })
       await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
       page.off('request', trackPasskey)
@@ -351,8 +465,7 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       // Simulate a single user tap on deleted Key 1 (disable presence once POST /login/passkey is sent
       // so the virtual authenticator doesn't auto-tap any later prompt).
       const stalePost = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/login/passkey')
-      await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
-      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: true })
+      await clickWithPresence(page, cdp, key1, 'Sign in with a passkey')
       await stalePost
       await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key1, enabled: false })
 
@@ -366,8 +479,7 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       tabB.on('pageerror', err => pageErrors.push(err.message))
       await tabB.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
 
-      await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
-      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId: key2, enabled: true })
+      await clickWithPresence(page, cdp, key2, 'Sign in with a passkey')
       await page.waitForURL('**/dashboard', { timeout: 15000 })
       await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
 
@@ -410,8 +522,7 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
       await signOut(page)
       await page.goto(`${uiUrl}/login`, { waitUntil: 'networkidle' })
       await page.getByLabel('Remember me').click()
-      await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
-      await cdp.send('WebAuthn.setAutomaticPresenceSimulation', { authenticatorId, enabled: true })
+      await clickWithPresence(page, cdp, authenticatorId, 'Sign in with a passkey')
       await page.waitForURL('**/dashboard', { timeout: 15000 })
 
       // 2. Delete ONLY the session cookie (keeping remember_* cookie, simulating browser restart).
@@ -580,6 +691,149 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
     } finally {
       await contextA.close()
       await contextB.close()
+    }
+  })
+})
+
+/** Read the code Keyring emailed `email` (logged by MAIL_MAILER=log) after `sinceOffset`. */
+async function waitForSignInCode(app: KitServer, email: string, sinceOffset: number): Promise<string> {
+  const mail = await waitForMail(app, email, 'Your verification code', sinceOffset)
+  const code = mail.match(/Your verification code is (\d+)/)?.[1]
+  if (!code) {
+    throw new Error(`No code in the email to ${email}: ${mail}`)
+  }
+
+  return code
+}
+
+async function typeCode(page: Page, code: string): Promise<void> {
+  await page.getByLabel('Code from the email').click()
+  await page.keyboard.type(code)
+}
+
+describe('Starter Kit login page with emailed sign-in codes', () => {
+  test('password and emailed code side by side: wrong code, "Start again" without the stale error, a right code, and "Last used"', async () => {
+    const email = `e2e-code-${crypto.randomUUID()}@example.test`
+    const password = 'correct-horse-battery-staple'
+
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', err => pageErrors.push(err.message))
+
+    try {
+      // 1. Register and sign in with the password: no second factor is needed on this server.
+      await registerAndVerifyUser(page, email, password, emailKit)
+      await signOut(page)
+
+      // 2. The login page offers both, and marks the password as the way this browser last signed in.
+      await page.goto(`${emailKit.url}/login`, { waitUntil: 'networkidle' })
+      const sendCode = page.getByRole('button', { name: /Email me a sign-in code/ })
+      await page.locator('#password').waitFor({ state: 'visible' })
+      await sendCode.waitFor({ state: 'visible' })
+      await page.locator('label[for="password"]').locator('..').getByText('Last used').waitFor({ state: 'visible' })
+      expect(await sendCode.getByText('Last used').count()).toBe(0)
+
+      // 3. Send a code, then type a wrong one: the code form shows the error.
+      let offset = logOffset(emailKit)
+      await page.locator('#email').fill(email)
+      await sendCode.click()
+      await page.getByText('Enter the code we emailed you.').waitFor({ state: 'visible' })
+      const firstCode = await waitForSignInCode(emailKit, email, offset)
+      const wrongCode = firstCode.replace(/^\d/, d => String((Number(d) + 1) % 10))
+      await typeCode(page, wrongCode)
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+      const wrongCodeError = page.getByText('These credentials do not match our records.')
+      await wrongCodeError.waitFor({ state: 'visible' })
+
+      // 4. "Start again" goes back to the address and the other ways in, without the wrong code's error.
+      await page.getByText('Didn’t get it, or want another way in?').waitFor({ state: 'visible' })
+      await page.getByRole('button', { name: 'Start again' }).click()
+      await sendCode.waitFor({ state: 'visible' })
+      await page.locator('#password').waitFor({ state: 'visible' })
+      expect(await wrongCodeError.count()).toBe(0)
+
+      // 5. Send another code and sign in with it.
+      offset = logOffset(emailKit)
+      await page.locator('#email').fill(email)
+      await sendCode.click()
+      await page.getByText('Enter the code we emailed you.').waitFor({ state: 'visible' })
+      await typeCode(page, await waitForSignInCode(emailKit, email, offset))
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await page.waitForURL('**/dashboard', { timeout: 15000 })
+      await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
+
+      // 6. Now the emailed code is the one marked "Last used".
+      await signOut(page)
+      await page.goto(`${emailKit.url}/login`, { waitUntil: 'networkidle' })
+      await sendCode.getByText('Last used').waitFor({ state: 'visible' })
+      expect(await page.locator('label[for="password"]').locator('..').getByText('Last used').count()).toBe(0)
+
+      expect(pageErrors).toEqual([])
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('with no password: register with a name and an address, then sign in with an emailed code', async () => {
+    const email = `e2e-nopw-${crypto.randomUUID()}@example.test`
+    const unknown = `e2e-nobody-${crypto.randomUUID()}@example.test`
+
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    const pageErrors: string[] = []
+    page.on('pageerror', err => pageErrors.push(err.message))
+
+    try {
+      // 1. Registering asks for no password -> lands on /login.
+      let offset = logOffset(passwordlessKit)
+      await page.goto(`${passwordlessKit.url}/register`, { waitUntil: 'networkidle' })
+      await page.getByLabel('Name').fill('Taylor Otwell')
+      await page.getByLabel('Email address').fill(email)
+      expect(await page.locator('#password').count()).toBe(0)
+      expect(await page.locator('#password_confirmation').count()).toBe(0)
+      const autofillOptions = waitForAutofillOptions(page)
+      await page.getByRole('button', { name: 'Create account' }).click()
+      await page.waitForURL('**/login')
+      await autofillOptions
+
+      // 2. Follow the emailed verification link: the first sign in from this browser verifies the address.
+      await page.goto(await waitForVerificationLink(email, offset, passwordlessKit), { waitUntil: 'networkidle' })
+      await page.waitForURL('**/login')
+
+      // 3. No password field and no password "Sign in": sending the code is the form's own button.
+      await page.locator('#email').waitFor({ state: 'visible' })
+      expect(await page.locator('#password').count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Sign in', exact: true }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Email me a sign-in code' }).getAttribute('type')).toBe('submit')
+
+      // 4. Enter on an address with no account answers as for any other, with no email. Then a code
+      //    for the new account: once it's logged, the unknown address's would have been too.
+      offset = logOffset(passwordlessKit)
+      await page.locator('#email').fill(unknown)
+      await page.locator('#email').press('Enter')
+      await page.getByText('Enter the code we emailed you.').waitFor({ state: 'visible' })
+      await page.getByRole('button', { name: 'Start again' }).click()
+      await page.locator('#email').fill(email)
+      await page.locator('#email').press('Enter')
+      await page.getByText('Enter the code we emailed you.').waitFor({ state: 'visible' })
+      const code = await waitForSignInCode(passwordlessKit, email, offset)
+      expect(readFileSync(passwordlessKit.log, 'utf8').slice(offset)).not.toContain(unknown)
+
+      // 5. The code signs in.
+      await typeCode(page, code)
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+      await page.waitForURL('**/dashboard', { timeout: 15000 })
+      await page.getByText(`You're signed in as ${email}`).waitFor({ state: 'visible' })
+
+      // 6. The settings have no password page.
+      await page.goto(`${passwordlessKit.url}/settings/profile`, { waitUntil: 'networkidle' })
+      await page.getByRole('link', { name: 'Profile', exact: true }).waitFor({ state: 'visible' })
+      expect(await page.getByRole('link', { name: 'Password', exact: true }).count()).toBe(0)
+
+      expect(pageErrors).toEqual([])
+    } finally {
+      await context.close()
     }
   })
 })

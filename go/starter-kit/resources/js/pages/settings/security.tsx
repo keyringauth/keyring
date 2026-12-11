@@ -1,5 +1,5 @@
 import { Head, Link, usePage } from '@inertiajs/react'
-import { ArrowRight, LockKeyhole, ShieldAlert, Snowflake } from 'lucide-react'
+import { ArrowRight, LockKeyhole, ShieldExclamationPoint, Snowflake } from 'lucide-react'
 import { useState } from 'react'
 import AddSignInMethod, { type Added } from '@/components/add-sign-in-method'
 import Heading from '@/components/heading'
@@ -29,7 +29,7 @@ interface Props {
  * the page they were going to as `continue`.
  */
 export default function Security({ methods }: Props) {
-  const { status } = usePage().props
+  const { status, passwords } = usePage().props
   const [added, setAdded] = useState<Added | null>(null)
   // Offered once any codes shown are saved, while the account has a second
   // factor: emailed codes aren't one, and once the only one is removed the
@@ -53,10 +53,13 @@ export default function Security({ methods }: Props) {
           date. Emailed codes don't count. */}
       {status === 'enroll-first' ? !methods.hasSecondFactor && (
         <Alert variant="destructive">
-          <ShieldAlert />
+          <ShieldExclamationPoint />
           <AlertTitle>Add a second factor to carry on</AlertTitle>
           <AlertDescription>
-            Add a second way to sign in, such as a passkey or an authenticator app, before you carry on. An emailed code doesn't count.
+            {/* Without a password, only a passkey that checks it's you is two factors on its own. */}
+            {passwords
+              ? 'Add a second way to sign in, such as a passkey or an authenticator app, before you carry on. An emailed code doesn\'t count.'
+              : 'Add a passkey before you carry on. Without a password, an authenticator app or an emailed code doesn\'t count on its own.'}
           </AlertDescription>
         </Alert>
       ) : (
@@ -89,7 +92,7 @@ export default function Security({ methods }: Props) {
         <Heading
           variant="small"
           title="Sign-in methods"
-          description={methods.hasSecondFactor ? 'Your account asks for a second factor when you sign in with your password' : 'Add a passkey or a second factor to keep your account safe'}
+          description={methods.hasSecondFactor ? `Your account asks for a second factor when you sign in with ${passwords ? 'your password' : 'an emailed code'}` : 'Add a passkey or a second factor to keep your account safe'}
         />
         {/* Only while the freeze holds one of their methods: a brand-new
             account can be frozen with nothing to freeze. */}

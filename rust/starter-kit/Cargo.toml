@@ -18,8 +18,8 @@ path = "src/main.rs"
 # between patch releases. Inertia and MiniJinja (for the root view) are
 # `laravel-rust`'s default features; SQLite is the database.
 laravel-rust = { version = "=0.2.0", default-features = false, features = ["inertia", "minijinja", "database-sqlite"] }
-# Keyring's pages as Inertia components. Outside this repository, point it
-# at the repository instead: see the README.
+# Keyring's pages as Inertia components. Outside this repository, depend on
+# the published crate instead: see the README.
 laravel-keyring = { path = "../laravel-keyring", features = ["inertia"] }
 serde_json = "1"
 

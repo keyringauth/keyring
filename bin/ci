@@ -5,7 +5,8 @@
 #
 #   bin/ci              every job
 #   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust,
-#                       rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases
+#                       rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases,
+#                       e2e, e2e-rust
 #
 # PostgreSQL is whichever server these point at (the workflow's own values
 # unless set): PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. The database
@@ -20,7 +21,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-lint rust-checks rust-contract rust-databases go go-databases)
+[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-lint rust-checks rust-contract rust-databases go go-databases e2e e2e-rust)
 
 failed=()
 
@@ -236,14 +237,34 @@ go-databases() {
     (cd go/keyring && KEYRING_TEST_DATABASE_URL=$pgsql step command go test ./...)
 }
 
+# The real-browser suites (see CONTRIBUTING.md): the contract apps under
+# Chromium and WebKit, and the starter kits' pages. They need Playwright's
+# Chromium (`bunx playwright-core install chromium` in e2e/).
+e2e() {
+    (cd js && step bun install --frozen-lockfile && step bun run build) &&
+    (cd go/starter-kit && step bun install --frozen-lockfile) &&
+    (cd e2e && step bun install --frozen-lockfile && step bun audit) &&
+    step e2e/bin/run-e2e php &&
+    step e2e/bin/run-e2e go &&
+    step e2e/bin/run-e2e-ui go
+}
+
+e2e-rust() {
+    (cd js && step bun install --frozen-lockfile && step bun run build) &&
+    (cd rust/starter-kit && step bun install --frozen-lockfile) &&
+    (cd e2e && step bun install --frozen-lockfile) &&
+    step e2e/bin/run-e2e rust &&
+    step e2e/bin/run-e2e-ui rust
+}
+
 for job in "${jobs[@]}"; do
     case $job in
-        tests | lowest | pgsql | mysql | js | contract | rust | rust-lint | rust-checks | rust-contract | rust-databases | go | go-databases)
+        tests | lowest | pgsql | mysql | js | contract | rust | rust-lint | rust-checks | rust-contract | rust-databases | go | go-databases | e2e | e2e-rust)
             printf '\n\033[1;34m━━ %s ━━\033[0m\n' "$job"
             $job || failed+=("$job")
             ;;
         *)
-            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases." >&2
+            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases, e2e, e2e-rust." >&2
             exit 2
             ;;
     esac

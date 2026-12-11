@@ -12,9 +12,10 @@ on:
 permissions:
   contents: read
 
-# The PHP, js and contract jobs run on every pull request. The Rust and Go
-# jobs only run on one that changes their port, the contract both are held
-# to, or the CI files (see the changes job), and on every push to main. A
+# The PHP, js, contract and e2e jobs run on every pull request. The Rust and
+# Go jobs only run on one that changes their port, the contract both are held
+# to, or the CI files (see the changes job), and on every push to main.
+# e2e-rust also runs when the browser package or the e2e suite changes. A
 # pull request labelled "ci: full" runs them all: add the label, then push
 # or re-run all jobs. Re-running only the failed jobs keeps the changes
 # job's answer from before, so it doesn't see the label.
@@ -26,10 +27,11 @@ concurrency:
 
 jobs:
   # Which ports the pull request changes: rust and go are "true" when the
-  # Rust or Go jobs have to run. Read from GitHub when the job runs, not from
-  # the event, so re-running all jobs sees a "ci: full" label added since. Pushes to
-  # main run everything. A pull request of 3,000 files or more runs
-  # everything too: GitHub lists no more than that.
+  # Rust or Go jobs have to run, and rust-e2e when e2e-rust does. Read from
+  # GitHub when the job runs, not from the event, so re-running all jobs sees
+  # a "ci: full" label added since. Pushes to main run everything. A pull
+  # request of 3,000 files or more runs everything too: GitHub lists no more
+  # than that.
   #
   # Adding or removing a label doesn't start a run. A run for a label
   # nothing reads would skip every job, and a skipped job passes a check
@@ -42,6 +44,7 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
+      rust-e2e: ${{ steps.changes.outputs.rust-e2e }}
       go: ${{ steps.changes.outputs.go }}
     steps:
       - id: changes
@@ -51,7 +54,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          rust=true go=true
+          rust=true rust_e2e=true go=true
 
           if [ "$EVENT" = pull_request ]; then
             full=$(gh api "repos/$REPOSITORY/pulls/$NUMBER" --jq 'any(.labels[]; .name == "ci: full") or .changed_files >= 3000')
@@ -61,11 +64,13 @@ jobs:
               files=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files?per_page=100" --jq '.[] | .filename, .previous_filename // empty')
 
               grep -qE '^(rust/|contract/|\.github/actions/|\.github/workflows/tests\.yml$)' <<< "$files" || rust=false
+              grep -qE '^(rust/|contract/|js/|e2e/|\.github/actions/|\.github/workflows/tests\.yml$)' <<< "$files" || rust_e2e=false
               grep -qE '^(go/|contract/|\.github/workflows/tests\.yml$)' <<< "$files" || go=false
             fi
           fi
 
           echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+          echo "rust-e2e=$rust_e2e" | tee -a "$GITHUB_OUTPUT"
           echo "go=$go" | tee -a "$GITHUB_OUTPUT"
 
   tests:
@@ -276,7 +281,9 @@ jobs:
 
   # Real-browser WebAuthn & extension-hardening E2E tests (Chromium CDP virtual
   # authenticator) exercising both the @keyringjs/keyring bundle against the
-  # live PHP contract app and the Vite-built React 19 + Inertia starter kit UI.
+  # live PHP and Go contract apps and the Vite-built React 19 + Inertia Go
+  # starter kit UI. The Go builds are quick, so this runs on every pull
+  # request; e2e-rust does the same for the Rust port.
   e2e:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -292,7 +299,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/keyring/go.mod
-          cache-dependency-path: go/starter-kit/go.sum
+          cache-dependency-path: go/*/go.sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -311,7 +318,44 @@ jobs:
       - run: bunx playwright-core install --with-deps chromium
         working-directory: e2e
       - run: e2e/bin/run-e2e php
-      - run: e2e/bin/run-e2e-ui
+      - run: e2e/bin/run-e2e go
+      - run: e2e/bin/run-e2e-ui go
+
+  # The same suites against the Rust contract app and the Rust starter kit,
+  # which take a while to build, so this runs when the changes job says the
+  # Rust port, the browser package or the suite changed. rust-ok sums it up
+  # with the other Rust jobs. Its cache holds the debug builds of the two apps.
+  e2e-rust:
+    needs: changes
+    if: needs.changes.outputs.rust-e2e == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        id: rust
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: bun install --frozen-lockfile
+        working-directory: js
+      - run: bun run build
+        working-directory: js
+      - run: bun install --frozen-lockfile
+        working-directory: rust/starter-kit
+      - run: bun install --frozen-lockfile
+        working-directory: e2e
+      - run: bunx playwright-core install --with-deps chromium
+        working-directory: e2e
+      - run: e2e/bin/run-e2e rust
+      - run: e2e/bin/run-e2e-ui rust
+      - uses: ./.github/actions/save-rust-cache
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.rust.outputs.cache-key }}
 
   # The Rust implementation in rust/, in four jobs that run side by side:
   # tested here, formatted and lint-free in rust-lint, built as applications
@@ -396,8 +440,8 @@ jobs:
         with:
           key: ${{ steps.rust.outputs.cache-key }}
 
-  # The contract files the crate passes, against its contract app. The only
-  # Rust job that needs bun.
+  # The contract files the crate passes, against its contract app. With
+  # e2e-rust, one of the two Rust jobs that need bun.
   rust-contract:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -483,7 +527,7 @@ jobs:
   # cancelled by hand can't leave it skipped, which would pass. A run a
   # newer push replaced shows it failed on its own, older commit.
   rust-ok:
-    needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-databases]
+    needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-databases, e2e-rust]
     if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:

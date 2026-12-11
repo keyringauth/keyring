@@ -1,11 +1,11 @@
 # Keyring Starter Kit for Laravel for Go
 
-A [Laravel for Go](https://laravel.com/go) application with Inertia, React 19, TypeScript, Tailwind CSS v4 and shadcn/ui, signing users in with [Keyring](../keyring). It's laid out like [Laravel's React starter kit](https://github.com/laravel/react-starter-kit): the same sidebar, layouts, components and light and dark themes, with Keyring's pages in place of Fortify's. Copy this directory out and you have an app with every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), and settings pages for the rest:
+A [Laravel for Go](https://laravel.com/go) application with Inertia, React 19, TypeScript, Tailwind CSS v4 and shadcn/ui, signing users in with [Keyring](../keyring). It's laid out like [Laravel's React starter kit](https://github.com/laravel/react-starter-kit): the same sidebar, layouts, components and light and dark themes, with Keyring's pages in place of Fortify's. Copy this directory out and you have an app with every page Keyring renders, and settings pages for the rest:
 
-- Signing in with a password or a passkey (from a button or the email field's autofill), registering, forgotten and reset passwords, and verifying the email address.
+- Signing in with a password or a passkey (from a button or the email field's autofill), or with an emailed code once `EmailCodesAsSignIn()` is on, registering, forgotten and reset passwords, and verifying the email address. With the last login method remembered, the login page marks the one this browser used last.
 - The challenge page for the next step of a sign in, and the confirm page for a step-up: an authenticator app, a recovery code, an emailed code or a passkey.
 - Settings for the name and email address (changing it confirms the new address first), the password, security (the sign-in methods: passkeys, an authenticator app with its QR code, emailed codes and recovery codes, each renamed, made the default or removed), sessions and devices, and appearance (light, dark or the system's).
-- The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, and "this wasn't me" for a new device.
+- The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, "this wasn't me" for a new device, and the sign-in link beside an emailed code, which it sends once `EmailCodes` has `WithLink()`.
 
 It uses SQLite, sends email to the log, and queues nothing, so it runs with no other services.
 
@@ -32,7 +32,7 @@ bun run dev
 go run .
 ```
 
-Email goes to the log: to the terminal `go run .` is in, and to `storage/logs` (`LOG_CHANNEL=stderr,daily`). A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and Laravel's mail settings to send them for real.
+Email goes to the log: to the terminal `go run .` is in, and to `storage/logs` (`LOG_CHANNEL=stderr,daily`). A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and Laravel for Go's mail settings to send them for real.
 
 ## Signing Up and In
 
@@ -69,7 +69,7 @@ resources/
         hooks/       use-appearance, use-clipboard, use-initials, use-mobile and the rest
         keyring/     The challenge page's factor components, and the JSON requests' errors
         types/       auth.ts, navigation.ts and ui.ts, and the shared props in global.d.ts
-tests/               tests.go starts the app; feature/ tests who reaches the dashboard and settings, and the appearance
+tests/               tests.go starts the app; feature/ tests who reaches the dashboard and settings, the appearance, and the settings from the environment
 ```
 
 Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. Each page's props are the same as the PHP package's and the Rust crate's. The [frontend docs](../../docs/go/frontend.md) and [Pages](../../docs/go/sign-in-flow.md#pages) cover each page and its props, and [Configuration](../../docs/go/configuration.md) Keyring's settings.
@@ -98,9 +98,17 @@ The font is Instrument Sans, bundled with the app from `@fontsource/instrument-s
 
 ### Requiring a Second Factor
 
-Every user needs a second factor: a passkey or an authenticator app. Recovery codes and emailed codes don't count. `bootstrap/app.go` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `EnrollmentURL`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, for as long as the account has a second factor, as [Carrying On Afterwards](../../docs/go/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
+Every user needs a second factor: a passkey or an authenticator app. Recovery codes and emailed codes don't count. Without passwords (`PASSWORD_SIGN_IN=false`), it has to be a passkey: an emailed code isn't a factor, so an authenticator app beside it is one factor, not two, and the page asks for a passkey instead. `bootstrap/app.go` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `EnrollmentURL`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, for as long as the account has a second factor, as [Carrying On Afterwards](../../docs/go/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
 
-It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3), and Keyring's own `keyring:install` prints it whenever there's a second factor to set up. Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one, and a password alone is enough for the rest. See [Requiring a Second Factor](../../docs/go/policies.md#requiring-a-second-factor) for `RequireEnrollment`'s options.
+It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3), and Keyring's own `keyring:install` prints it whenever there's a second factor to set up. Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one (`keyring.AAL2.Requirement().IfEnrolled()`), and a password alone is enough for the rest. See [Requiring a Second Factor](../../docs/go/policies.md#requiring-a-second-factor) for `RequireEnrollment`'s options.
+
+Three more settings change how people sign in:
+
+- `EMAIL_SIGN_IN=true` lets people sign in with a code emailed to them (`keyring.EmailCodesAsSignIn()`), with an "Email me a sign-in code" button on the login page.
+- `PASSWORD_SIGN_IN=false` turns passwords off (Keyring's password factor). The login page drops the password field, registration asks only for a name and an address, and the password settings page is gone. New accounts sign in with an emailed code, so it needs `EMAIL_SIGN_IN=true`: the app refuses to start without it. While a second factor is required, users then need a passkey (see [Requiring a Second Factor](#requiring-a-second-factor)).
+- `LAST_LOGIN_METHOD=true` marks the way this browser last signed in as "Last used".
+
+The end-to-end suite runs the kit with each of them.
 
 ### Factors
 
@@ -142,7 +150,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 bun run types          # tsc --noEmit
 bun run build          # the production bundle in public/build
 go vet ./...
-go test ./...          # tests/: guests, unverified users, the second factor, fresh verification and appearance on the app's routes
+go test ./...          # tests/: guests, unverified users, the second factor, trusted devices, fresh verification, profile edits (and refusing them while impersonating), the sign-in-link page, status messages and appearance on the app's routes, and the settings from the environment
 ```
 
 In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci go` vets and tests the Go module and the starter kit.
