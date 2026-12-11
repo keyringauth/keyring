@@ -47,7 +47,7 @@ Your users keep their passwords, as long as they're bcrypt hashes: Laravel for G
 
 ## Replacing Fortify in a Starter Kit
 
-Laravel's starter kits are PHP. For a new Laravel for Go application, start from Keyring's own [starter kit](../../go/starter-kit/README.md) instead, which has a page for every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), in React.
+Laravel's starter kits are PHP. For a new Laravel for Go application, start from Keyring's own [starter kit](../../go/starter-kit/README.md) instead, which has a page for every page Keyring renders, in React.
 
 ## Importing Two-Factor Data
 
