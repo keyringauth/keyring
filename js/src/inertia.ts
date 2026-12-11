@@ -24,14 +24,20 @@ export function sendCode(props: ChallengeProps): void {
 }
 
 /** Sign in with a credential from passkeyCredential(). */
-export function signInWith(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void, onFinish: () => void }): void {
+export function signInWith(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null, retry?: boolean) => void, onFinish: () => void }): void {
   router.post(routes.loginWith(factor), { credential, remember }, {
     onError: (errors) => {
       const first = Object.values(errors)[0]
       callbacks.onError(Array.isArray(first) ? first[0] ?? null : first ?? null)
     },
     onHttpException: (response) => {
-      callbacks.onError(response.status === 419 ? 'Your session expired. Refresh the page and try again.' : 'Sign-in failed. Please try again.')
+      if (response.status === 419) {
+        callbacks.onError('Your session expired. Refresh the page and try again.', false)
+      } else if (response.status === 429) {
+        callbacks.onError('Too many sign-in attempts. Please wait and try again.', false)
+      } else {
+        callbacks.onError('Sign-in failed. Please try again.')
+      }
 
       return false
     },

@@ -127,10 +127,11 @@ export interface PasskeyLoginOptions {
 }
 
 /**
- * Posts a passkey to sign in. `onError` gets the first error message, and
- * `onFinish` is called last, after `onError` too.
+ * Posts a passkey to sign in. `onError` gets the first error message (and
+ * `retry = false` when re-arming autofill wouldn't help, such as 419/429),
+ * and `onFinish` is called last, after `onError` too.
  */
-export type SignInWith = (factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void, onFinish: () => void }) => void
+export type SignInWith = (factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null, retry?: boolean) => void, onFinish: () => void }) => void
 
 /**
  * A usernameless passkey sign in, without the framework, posting with
@@ -194,11 +195,11 @@ export function passkeyLoginWith(
       // A passkey was picked (from autofill too), so it's being checked now.
       set({ processing: true, error: null })
 
-      let refused = false
+      let retryAutofill = false
 
       signInWith(factor, credential, remember(), {
-        onError: (message) => {
-          refused = true
+        onError: (message, retry = true) => {
+          retryAutofill = retry
 
           if (isCurrent()) {
             set({ error: message })
@@ -208,7 +209,7 @@ export function passkeyLoginWith(
           if (isCurrent()) {
             set({ processing: false })
 
-            if (refused) {
+            if (retryAutofill) {
               offerAutofill()
             }
           }

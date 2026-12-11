@@ -171,11 +171,8 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
         $key = static::LOGIN_OPTIONS.'.'.$this->key();
 
         $challenges = $this->storedLoginOptions($request->session()->get($key), $now);
-        $challenge = $browser['challenge'];
-
-        unset($challenges[$challenge]);
-        $challenges[$challenge] = ['options' => $kept, 'expires_at' => $expiresAt];
-        $challenges = array_slice($challenges, -5, preserve_keys: true);
+        $challenges[] = ['options' => $kept, 'expires_at' => $expiresAt];
+        $challenges = array_slice($challenges, -5);
 
         $request->session()->put($key, [
             'options' => $kept,
@@ -221,21 +218,15 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
         }
 
         $incoming = $this->ceremonies()->credentialChallenge($this->credential($request));
+        $index = $incoming === null
+            ? array_key_last($challenges)
+            : array_find_key($challenges, fn (array $item): bool => (json_decode($item['options'], true)['challenge'] ?? null) === $incoming);
 
-        if ($incoming !== null) {
-            if (! isset($challenges[$incoming])) {
-                return null;
-            }
-
-            $entry = $challenges[$incoming];
-            unset($challenges[$incoming]);
-        } else {
-            // A malformed credential with no readable challenge still spends
-            // the newest pending challenge, preserving single-use semantics.
-            $lastKey = array_key_last($challenges);
-            $entry = $challenges[$lastKey];
-            unset($challenges[$lastKey]);
+        if ($index === null) {
+            return null;
         }
+
+        [$entry] = array_splice($challenges, $index, 1);
 
         if ($challenges === []) {
             $request->session()->forget($key);
@@ -252,11 +243,10 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
     }
 
     /**
-     * Unexpired login options held by the session, keyed by base64url challenge
-     * in insertion order. Reads both the bounded window format and the legacy
-     * single-slot format.
+     * Unexpired login options held by the session in FIFO insertion order.
+     * Reads both the bounded window list and the legacy single-slot format.
      *
-     * @return array<string, array{options: string, expires_at: int}>
+     * @return list<array{options: string, expires_at: int}>
      */
     protected function storedLoginOptions(mixed $stored, int $now): array
     {
@@ -264,31 +254,12 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
             return [];
         }
 
+        $source = is_array($stored['challenges'] ?? null) ? $stored['challenges'] : [$stored];
         $entries = [];
 
-        if (is_array($stored['challenges'] ?? null)) {
-            foreach ($stored['challenges'] as $challenge => $entry) {
-                if (
-                    is_string($challenge)
-                    && $challenge !== ''
-                    && is_array($entry)
-                    && is_string($entry['options'] ?? null)
-                    && is_int($entry['expires_at'] ?? null)
-                    && $entry['expires_at'] >= $now
-                ) {
-                    $entries[$challenge] = ['options' => $entry['options'], 'expires_at' => $entry['expires_at']];
-                }
-            }
-
-            return $entries;
-        }
-
-        if (is_string($stored['options'] ?? null) && is_int($stored['expires_at'] ?? null) && $stored['expires_at'] >= $now) {
-            $decoded = json_decode($stored['options'], true);
-            $challenge = is_array($decoded) && is_string($decoded['challenge'] ?? null) ? $decoded['challenge'] : null;
-
-            if ($challenge !== null && $challenge !== '') {
-                $entries[$challenge] = ['options' => $stored['options'], 'expires_at' => $stored['expires_at']];
+        foreach ($source as $entry) {
+            if (is_array($entry) && is_string($entry['options'] ?? null) && is_int($entry['expires_at'] ?? null) && $entry['expires_at'] >= $now) {
+                $entries[] = ['options' => $entry['options'], 'expires_at' => $entry['expires_at']];
             }
         }
 

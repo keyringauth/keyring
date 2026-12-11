@@ -345,12 +345,13 @@ describe('passkeyLogin', () => {
     }
   })
 
-  test('handles Inertia HTTP exceptions (419/500), network errors, array errors, and cancels', async () => {
+  test('handles Inertia HTTP exceptions (419/429/500), network errors, array errors, and cancels', async () => {
     const states: Array<{ processing: boolean, error: string | null }> = []
     const login = passkeyLogin({ autofill: true }, state => states.push(state))
     await login.start()
     await tick()
 
+    // 419 session expired: shows clear message and does NOT re-arm autofill.
     login.signIn()
     await tick()
     browser.prompts[1].resolve({ id: 'p1' })
@@ -359,32 +360,46 @@ describe('passkeyLogin', () => {
     browser.visits[0].options.onFinish()
     await tick()
     expect(states.at(-1)?.error).toContain('session expired')
+    expect(browser.prompts).toHaveLength(2)
 
+    // 429 rate limited: shows clear message and does NOT re-arm autofill.
     login.signIn()
     await tick()
-    browser.prompts[3].resolve({ id: 'p2' })
+    browser.prompts[2].resolve({ id: 'p2' })
     await tick()
-    expect(browser.visits[1].options.onHttpException({ status: 500 })).toBe(false)
+    expect(browser.visits[1].options.onHttpException({ status: 429 })).toBe(false)
     browser.visits[1].options.onFinish()
     await tick()
+    expect(states.at(-1)?.error).toContain('Too many')
+    expect(browser.prompts).toHaveLength(3)
+
+    // 500 server error: shows generic message and re-arms autofill.
+    login.signIn()
+    await tick()
+    browser.prompts[3].resolve({ id: 'p3' })
+    await tick()
+    expect(browser.visits[2].options.onHttpException({ status: 500 })).toBe(false)
+    browser.visits[2].options.onFinish()
+    await tick()
     expect(states.at(-1)?.error).toBe('Sign-in failed. Please try again.')
+    expect(browser.prompts).toHaveLength(5)
 
     login.signIn()
     await tick()
-    browser.prompts[5].resolve({ id: 'p3' })
+    browser.prompts[5].resolve({ id: 'p4' })
     await tick()
-    browser.visits[2].options.onNetworkError()
-    browser.visits[2].options.onFinish()
+    browser.visits[3].options.onNetworkError()
+    browser.visits[3].options.onFinish()
     await tick()
     expect(states.at(-1)?.error).toContain('Could not reach')
 
     login.signIn()
     await tick()
-    browser.prompts[7].resolve({ id: 'p4' })
+    browser.prompts[7].resolve({ id: 'p5' })
     await tick()
-    browser.visits[3].options.onError({ credential: ['Array error.'] })
-    browser.visits[3].options.onCancel()
-    browser.visits[3].options.onFinish()
+    browser.visits[4].options.onError({ credential: ['Array error.'] })
+    browser.visits[4].options.onCancel()
+    browser.visits[4].options.onFinish()
     await tick()
     expect(states.at(-1)?.error).toBeNull()
 

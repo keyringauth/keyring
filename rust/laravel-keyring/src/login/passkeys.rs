@@ -146,39 +146,14 @@ pub(crate) fn login_options(
     let expires_at = now.saturating_add(lifetime as i64);
 
     let mut challenges = stored_login_options(session.get::<Value>(LOGIN_OPTIONS).as_ref(), now);
-    if let Some(challenge) = issued.browser.get("challenge").and_then(Value::as_str) {
-        let next_seq = challenges
-            .values()
-            .map(|(_, _, seq)| *seq)
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
-        challenges.insert(
-            challenge.to_owned(),
-            (issued.kept.clone(), expires_at, next_seq),
-        );
-        while challenges.len() > MAX_LOGIN_OPTIONS {
-            if let Some(oldest) = challenges
-                .iter()
-                .filter(|(key, _)| key.as_str() != challenge)
-                .min_by_key(|(_, (_, exp, seq))| (*exp, *seq))
-                .map(|(key, _)| key.clone())
-            {
-                challenges.remove(&oldest);
-            } else {
-                break;
-            }
-        }
+    challenges.push((issued.kept.clone(), expires_at));
+    if challenges.len() > MAX_LOGIN_OPTIONS {
+        challenges.drain(..challenges.len() - MAX_LOGIN_OPTIONS);
     }
 
-    let serialized: Map<String, Value> = challenges
+    let serialized: Vec<Value> = challenges
         .into_iter()
-        .map(|(challenge, (options, exp, seq))| {
-            (
-                challenge,
-                json!({ "options": options, "expires_at": exp, "seq": seq }),
-            )
-        })
+        .map(|(options, exp)| json!({ "options": options, "expires_at": exp }))
         .collect();
 
     session.put(
@@ -217,52 +192,24 @@ pub(crate) async fn pull_login_options(
         return Ok(None);
     }
 
-    let entry = if let Some(challenge) = incoming_challenge {
-        let Some(entry) = challenges.remove(challenge) else {
+    let idx = if let Some(challenge) = incoming_challenge {
+        let Some(pos) = challenges
+            .iter()
+            .rposition(|(options, _)| options_challenge(options).as_deref() == Some(challenge))
+        else {
             return Ok(None);
         };
-        entry
+        pos
     } else {
-        // A malformed credential with no readable challenge still spends the
-        // newest pending challenge, preserving single-use semantics.
-        let latest_key = stored
-            .get("options")
-            .and_then(Value::as_str)
-            .and_then(options_challenge)
-            .filter(|key| challenges.contains_key(key))
-            .or_else(|| {
-                challenges
-                    .iter()
-                    .max_by_key(|(_, (_, exp, seq))| (*exp, *seq))
-                    .map(|(key, _)| key.clone())
-            });
-        let Some(latest_key) = latest_key else {
-            session.forget(LOGIN_OPTIONS);
-            return Ok(None);
-        };
-        let Some(entry) = challenges.remove(&latest_key) else {
-            session.forget(LOGIN_OPTIONS);
-            return Ok(None);
-        };
-        entry
+        challenges.len() - 1
     };
 
-    if challenges.is_empty() {
-        session.forget(LOGIN_OPTIONS);
-    } else {
-        let (latest_options, latest_expires, _) = challenges
-            .values()
-            .max_by_key(|(_, exp, seq)| (*exp, *seq))
-            .cloned()
-            .unwrap_or_default();
-        let serialized: Map<String, Value> = challenges
+    let entry = challenges.remove(idx);
+
+    if let Some((latest_options, latest_expires)) = challenges.last().cloned() {
+        let serialized: Vec<Value> = challenges
             .into_iter()
-            .map(|(challenge, (options, exp, seq))| {
-                (
-                    challenge,
-                    json!({ "options": options, "expires_at": exp, "seq": seq }),
-                )
-            })
+            .map(|(options, exp)| json!({ "options": options, "expires_at": exp }))
             .collect();
         session.put(
             LOGIN_OPTIONS,
@@ -272,50 +219,38 @@ pub(crate) async fn pull_login_options(
                 "challenges": serialized,
             }),
         );
+    } else {
+        session.forget(LOGIN_OPTIONS);
     }
 
     once(&entry.0, entry.1, now).await
 }
 
-fn stored_login_options(
-    stored: Option<&Value>,
-    now: i64,
-) -> std::collections::BTreeMap<String, (String, i64, i64)> {
-    let mut entries = std::collections::BTreeMap::new();
+fn stored_login_options(stored: Option<&Value>, now: i64) -> Vec<(String, i64)> {
     let Some(stored) = stored.and_then(Value::as_object) else {
-        return entries;
+        return Vec::new();
     };
 
-    if let Some(challenges) = stored.get("challenges").and_then(Value::as_object) {
-        for (challenge, entry) in challenges {
-            if challenge.is_empty() {
-                continue;
-            }
-            let (Some(options), Some(expires_at)) = (
-                entry.get("options").and_then(Value::as_str),
-                entry.get("expires_at").and_then(Value::as_i64),
-            ) else {
-                continue;
-            };
-            let seq = entry.get("seq").and_then(Value::as_i64).unwrap_or(0);
-            if expires_at >= now {
-                entries.insert(challenge.clone(), (options.to_owned(), expires_at, seq));
-            }
-        }
-
-        return entries;
+    if let Some(challenges) = stored.get("challenges").and_then(Value::as_array) {
+        return challenges
+            .iter()
+            .filter_map(|entry| {
+                let options = entry.get("options").and_then(Value::as_str)?;
+                let expires_at = entry.get("expires_at").and_then(Value::as_i64)?;
+                (expires_at >= now).then(|| (options.to_owned(), expires_at))
+            })
+            .collect();
     }
 
     if let (Some(options), Some(expires_at)) = (
         stored.get("options").and_then(Value::as_str),
         stored.get("expires_at").and_then(Value::as_i64),
     ) && expires_at >= now
-        && let Some(challenge) = options_challenge(options)
     {
-        entries.insert(challenge, (options.to_owned(), expires_at, 0));
+        return vec![(options.to_owned(), expires_at)];
     }
 
-    entries
+    Vec::new()
 }
 
 fn options_challenge(options_json: &str) -> Option<String> {

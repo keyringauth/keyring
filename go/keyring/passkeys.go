@@ -225,15 +225,15 @@ const maxLoginOptions = 5
 type keptLoginOption struct {
 	Options   string `json:"options"`
 	ExpiresAt int64  `json:"expires_at"`
-	Seq       int64  `json:"seq,omitempty"`
 }
 
-// keptLoginOptions are the usernameless passkey challenges in the session.
-// Top-level Options and ExpiresAt keep the newest entry for rolling upgrades.
+// keptLoginOptions are the usernameless passkey challenges in the session in
+// FIFO insertion order. Top-level Options and ExpiresAt keep the newest entry
+// for rolling upgrades.
 type keptLoginOptions struct {
-	Options    string                     `json:"options"`
-	ExpiresAt  int64                      `json:"expires_at"`
-	Challenges map[string]keptLoginOption `json:"challenges,omitempty"`
+	Options    string            `json:"options"`
+	ExpiresAt  int64             `json:"expires_at"`
+	Challenges []keptLoginOption `json:"challenges,omitempty"`
 }
 
 // showPasskeyOptions answers GET /login/passkey/options: a challenge for
@@ -253,33 +253,9 @@ func (k *Keyring[U]) showPasskeyOptions(r *web.Request) *web.Response {
 	expiresAt := now + lifetime
 
 	existing, _ := r.Session().Value[keptLoginOptions](passkeyLoginOptionsKey)
-	challenges := storedLoginOptions(existing, now)
-	if options.Challenge != "" {
-		var nextSeq int64
-		for _, entry := range challenges {
-			if entry.Seq > nextSeq {
-				nextSeq = entry.Seq
-			}
-		}
-		nextSeq++
-		challenges[options.Challenge] = keptLoginOption{Options: kept, ExpiresAt: expiresAt, Seq: nextSeq}
-		for len(challenges) > maxLoginOptions {
-			oldestKey := ""
-			var oldest keptLoginOption
-			for key, entry := range challenges {
-				if key == options.Challenge {
-					continue
-				}
-				if oldestKey == "" || entry.ExpiresAt < oldest.ExpiresAt || (entry.ExpiresAt == oldest.ExpiresAt && entry.Seq < oldest.Seq) {
-					oldestKey = key
-					oldest = entry
-				}
-			}
-			if oldestKey == "" {
-				break
-			}
-			delete(challenges, oldestKey)
-		}
+	challenges := append(storedLoginOptions(existing, now), keptLoginOption{Options: kept, ExpiresAt: expiresAt})
+	if len(challenges) > maxLoginOptions {
+		challenges = challenges[len(challenges)-maxLoginOptions:]
 	}
 
 	r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{
@@ -312,41 +288,23 @@ func pullLoginOptions(r *web.Request, incomingChallenge string) (string, error) 
 		return "", nil
 	}
 
-	var entry keptLoginOption
+	idx := len(challenges) - 1
 	if incomingChallenge != "" {
-		matched, found := challenges[incomingChallenge]
-		if !found {
+		idx = slices.IndexFunc(challenges, func(entry keptLoginOption) bool {
+			return optionChallenge(entry.Options) == incomingChallenge
+		})
+		if idx < 0 {
 			return "", nil
 		}
-		entry = matched
-		delete(challenges, incomingChallenge)
-	} else {
-		// A malformed credential with no readable challenge still spends the
-		// newest pending challenge, preserving single-use semantics.
-		latestKey := optionChallenge(stored.Options)
-		if _, found := challenges[latestKey]; !found {
-			latestKey = ""
-			var latest keptLoginOption
-			for key, candidate := range challenges {
-				if latestKey == "" || candidate.ExpiresAt > latest.ExpiresAt || (candidate.ExpiresAt == latest.ExpiresAt && candidate.Seq > latest.Seq) {
-					latestKey = key
-					latest = candidate
-				}
-			}
-		}
-		entry = challenges[latestKey]
-		delete(challenges, latestKey)
 	}
+
+	entry := challenges[idx]
+	challenges = slices.Delete(challenges, idx, idx+1)
 
 	if len(challenges) == 0 {
 		r.Session().Forget(passkeyLoginOptionsKey)
 	} else {
-		var latest keptLoginOption
-		for _, candidate := range challenges {
-			if latest.Options == "" || candidate.ExpiresAt > latest.ExpiresAt || (candidate.ExpiresAt == latest.ExpiresAt && candidate.Seq > latest.Seq) {
-				latest = candidate
-			}
-		}
+		latest := challenges[len(challenges)-1]
 		r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{
 			Options:    latest.Options,
 			ExpiresAt:  latest.ExpiresAt,
@@ -357,21 +315,19 @@ func pullLoginOptions(r *web.Request, incomingChallenge string) (string, error) 
 	return spendChallenge(r, entry.Options, entry.ExpiresAt)
 }
 
-func storedLoginOptions(stored keptLoginOptions, now int64) map[string]keptLoginOption {
-	entries := map[string]keptLoginOption{}
-	if len(stored.Challenges) > 0 {
-		for challenge, entry := range stored.Challenges {
-			if challenge != "" && entry.Options != "" && entry.ExpiresAt >= now {
-				entries[challenge] = entry
-			}
-		}
-		return entries
+func storedLoginOptions(stored keptLoginOptions, now int64) []keptLoginOption {
+	source := stored.Challenges
+	if len(source) == 0 && stored.Options != "" {
+		source = []keptLoginOption{{Options: stored.Options, ExpiresAt: stored.ExpiresAt}}
 	}
-	if stored.Options != "" && stored.ExpiresAt >= now {
-		if challenge := optionChallenge(stored.Options); challenge != "" {
-			entries[challenge] = keptLoginOption{Options: stored.Options, ExpiresAt: stored.ExpiresAt}
+
+	entries := make([]keptLoginOption, 0, len(source))
+	for _, entry := range source {
+		if entry.Options != "" && entry.ExpiresAt >= now {
+			entries = append(entries, entry)
 		}
 	}
+
 	return entries
 }
 

@@ -284,13 +284,14 @@ export async function signInWith(
   factor: string,
   credential: Record<string, any>,
   remember: boolean,
-  { onError, onFinish, navigate }: { onError: (message: string | null) => void, onFinish: () => void, navigate?: Navigate },
+  { onError, onFinish, navigate }: { onError: (message: string | null, retry?: boolean) => void, onFinish: () => void, navigate?: Navigate },
 ): Promise<void> {
   try {
     const answer = await request('POST', routes.loginWith(factor), { credential, remember })
 
     if (!answer.ok) {
-      onError(Object.values(answer.errors)[0] ?? answer.message)
+      const status = answer.error?.status
+      onError(Object.values(answer.errors)[0] ?? answer.message, status !== 419 && status !== 429)
     }
 
     if (answer.to && navigate) {

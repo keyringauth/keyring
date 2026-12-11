@@ -57,9 +57,7 @@ export async function getCredential(options: Json, { autofill = false, signal }:
   // Conditional mediation waits passively in the background; omitting timeout
   // avoids browser extensions (such as 1Password) timing out and falling back
   // to an unsolicited modal prompt while the user sits on the login page.
-  const requestOptions = autofill && 'timeout' in options
-    ? Object.fromEntries(Object.entries(options).filter(([key]) => key !== 'timeout'))
-    : options
+  const requestOptions = autofill ? (({ timeout: _, ...rest }) => rest)(options) : options
 
   const publicKey = typeof PublicKeyCredential.parseRequestOptionsFromJSON === 'function'
     ? PublicKeyCredential.parseRequestOptionsFromJSON(requestOptions as PublicKeyCredentialRequestOptionsJSON)
