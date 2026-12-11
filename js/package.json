@@ -1,6 +1,6 @@
 {
   "name": "@keyringjs/keyring",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Browser helpers for Keyring: WebAuthn ceremonies, and Vue and React bindings for Inertia or a headless frontend.",
   "license": "MIT",
   "keywords": [

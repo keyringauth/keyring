@@ -111,7 +111,7 @@ The rest of `src/`, such as controllers and pipeline internals, may change in an
 
 ## Versions and Releases
 
-The PHP package (`keyring/keyring`), the browser package (`@keyringjs/keyring`), the Rust crate (`laravel-keyring`) and the Go module (`keyringauth.com/go`) share one version number, and are released together, even when one of them hasn't changed since the last release. Each is tagged in this repository: `v0.7.0` for the PHP package, `rust/laravel-keyring/v0.7.0` for the crate and `go/keyring/v0.7.0` for the Go module, which `go get` reads as `v0.7.0`. The browser package is published to npm at the same version. The [changelog](CHANGELOG.md) covers all four.
+The PHP package (`keyring/keyring`), the browser package (`@keyringjs/keyring`), the Rust crate (`laravel-keyring`) and the Go module (`keyringauth.com/go`) share one version number, and are released together, even when one of them hasn't changed since the last release. Each is tagged in this repository: `v0.7.1` for the PHP package, `rust/laravel-keyring/v0.7.1` for the crate and `go/keyring/v0.7.1` for the Go module, which `go get` reads as `v0.7.1`. The browser package is published to npm at the same version. The [changelog](CHANGELOG.md) covers all four.
 
 ## Contributing
 
