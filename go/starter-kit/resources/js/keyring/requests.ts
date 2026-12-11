@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react'
 import { KeyringRequestError, errorMessage, isAbort } from '@keyringjs/keyring/react'
-import { KeyRound, Link2, LockKeyhole, Mail, ShieldCheck, Smartphone, Usb, type LucideIcon } from 'lucide-react'
+import { KeyRound, LinkHorizontal, LockKeyhole, Mail, ShieldCheck, Smartphone, Usb, type LucideIcon } from 'lucide-react'
 
 /** What went wrong, by field, with `message` for the rest. */
 export type Errors = Record<string, string>
@@ -70,5 +70,5 @@ const factorIcons: Record<string, LucideIcon> = {
   totp: Smartphone,
   'email-code': Mail,
   recovery: LockKeyhole,
-  sso: Link2,
+  sso: LinkHorizontal,
 }

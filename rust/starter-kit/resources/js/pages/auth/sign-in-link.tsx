@@ -1,14 +1,8 @@
 import { Form, Head, usePage } from '@inertiajs/react'
+import type { SignInLinkProps } from '@keyringjs/keyring/react'
 import InputError from '@/components/input-error'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
-
-interface Props {
-  code: string | null
-  sameBrowser: boolean
-  url: string | null
-  expiresAt: string | null
-}
 
 /**
  * Keyring's `sign-in-link` page, which the "Sign in" button beside an
@@ -17,10 +11,11 @@ interface Props {
  * code to `url`. Anywhere else it asks for the code to be typed there, and
  * once the link has ended it says so.
  */
-export default function SignInLink(props: Props) {
+export default function SignInLink(props: SignInLinkProps) {
   const { code, url } = props
   // A failed post usually ends the link, so its error shows in every branch.
-  const error = usePage().props.errors?.code
+  const { errors, passwords } = usePage().props
+  const error = errors?.code
   const { title } = SignInLink.layout(props)
 
   return (
@@ -43,7 +38,7 @@ export default function SignInLink(props: Props) {
         <div className="space-y-4 text-center text-sm">
           <InputError message={error} />
           <p>Type the code from the email in that browser instead.</p>
-          <p className="text-muted-foreground">If you didn’t start signing in, don’t type it anywhere, and change your password.</p>
+          <p className="text-muted-foreground">{passwords ? 'If you didn’t start signing in, don’t type it anywhere, and change your password.' : 'If you didn’t start signing in, don’t type it anywhere, and check your sign-in methods.'}</p>
         </div>
       ) : (
         <div className="space-y-4 text-center text-sm">
@@ -55,7 +50,7 @@ export default function SignInLink(props: Props) {
   )
 }
 
-SignInLink.layout = ({ sameBrowser, url, expiresAt }: Props) => {
+SignInLink.layout = ({ sameBrowser, url, expiresAt }: SignInLinkProps) => {
   if (sameBrowser && url !== null) {
     return { title: 'Sign in', description: 'Finish signing in with the code from your email.' }
   }

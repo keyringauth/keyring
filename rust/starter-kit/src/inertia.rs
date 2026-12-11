@@ -52,6 +52,12 @@ impl inertia::Middleware for HandleInertiaRequests {
             statusMessage => message.map(str::to_owned),
             keyringResult => result.unwrap_or(Value::Null),
             keyringAlerts => alerts,
+            // Whether users have passwords (`PASSWORD_SIGN_IN`), for the
+            // pages that offer to set or change one.
+            passwords => laravel::config()
+                .section::<laravel_keyring::KeyringConfig>()
+                .factors
+                .password,
         })
     }
 }

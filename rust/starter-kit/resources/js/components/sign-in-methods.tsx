@@ -1,5 +1,6 @@
 import { makeDefault, removeAuthenticator, renameAuthenticator, type Authenticator } from '@keyringjs/keyring/react'
-import { Pencil, ShieldCheck, Trash2 } from 'lucide-react'
+import { Pencil, ShieldCheck, Trash } from 'lucide-react'
+import { usePage } from '@inertiajs/react'
 import { useState, type FormEvent } from 'react'
 import InputError from '@/components/input-error'
 import PasswordInput from '@/components/password-input'
@@ -30,13 +31,15 @@ export default function SignInMethods({ authenticators }: { authenticators: Mana
 }
 
 function EmptyState() {
+  const { passwords } = usePage().props
+
   return (
     <div className="p-8 text-center">
       <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-muted">
         <ShieldCheck className="h-7 w-7 text-muted-foreground" />
       </div>
       <p className="font-medium">No sign-in methods yet</p>
-      <p className="mt-1 text-sm text-muted-foreground">You sign in with your password alone</p>
+      <p className="mt-1 text-sm text-muted-foreground">{passwords ? 'You sign in with your password alone' : 'You sign in with a code emailed to you'}</p>
     </div>
   )
 }
@@ -44,6 +47,7 @@ function EmptyState() {
 function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
   const [dialog, setDialog] = useState<'rename' | 'remove' | null>(null)
   const [name, setName] = useState(authenticator.name)
+  const { passwords } = usePage().props
   const [password, setPassword] = useState('')
   const [errors, setErrors] = useState<Errors>({})
   const [busy, setBusy] = useState(false)
@@ -137,7 +141,7 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
             disabled={busy || authenticator.frozen}
             onClick={() => open('remove')}
           >
-            <Trash2 className="h-4 w-4" />
+            <Trash className="h-4 w-4" />
             <span className="sr-only">Remove {authenticator.name}</span>
           </Button>
         </div>
@@ -177,20 +181,23 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
             <div className="space-y-2">
               <DialogTitle>Remove {authenticator.name}</DialogTitle>
               <DialogDescription>
-                You will no longer be able to use it to sign in. Removing your last second factor takes your password too.
+                You will no longer be able to use it to sign in.{passwords && ' Removing your last second factor takes your password too.'}
               </DialogDescription>
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor={`password-${id}`}>Your password</Label>
-              <PasswordInput
-                id={`password-${id}`}
-                autoComplete="current-password"
-                placeholder="Only needed for your last second factor"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-              />
-              <InputError message={errors.password} />
-            </div>
+            {/* Without passwords, Keyring never asks for one to remove a sign-in method. */}
+            {passwords && (
+              <div className="grid gap-2">
+                <Label htmlFor={`password-${id}`}>Your password</Label>
+                <PasswordInput
+                  id={`password-${id}`}
+                  autoComplete="current-password"
+                  placeholder="Only needed for your last second factor"
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                />
+                <InputError message={errors.password} />
+              </div>
+            )}
             <InputError message={general} />
             <DialogFooter className="gap-2">
               <DialogClose asChild>

@@ -14,7 +14,7 @@ use laravel::http::{Middleware, Next, Redirect, Request, Response};
 use laravel::inertia::{self, Page, props};
 use laravel::validation::InvalidInput;
 use laravel_keyring::Input;
-use laravel_keyring::http::RequireFreshVerification;
+use laravel_keyring::http::{RefuseWhileImpersonating, RequireFreshVerification};
 use serde_json::{Value, json};
 
 use crate::actions::text;
@@ -28,20 +28,50 @@ pub fn web(route: &mut laravel::routing::Router) {
 
         route.redirect("/settings", "/settings/profile");
         route.get("/settings/profile", profile);
-        route.patch("/settings/profile", update_profile);
+        // Only the user changes their profile: an admin impersonating them
+        // is refused, as on Keyring's own routes that change the account.
+        route
+            .patch("/settings/profile", update_profile)
+            .middleware(RefuseWhileImpersonating);
         route.get("/settings/appearance", appearance);
 
         // Pages that change how the user signs in ask for a recent
         // verification as they load, so the requests they make to
         // Keyring's routes, which ask for one too, don't stop halfway.
+        // The password's page is only there while users have passwords,
+        // as Keyring's own password routes are.
+        route.middleware(RequirePasswords).group(|route| {
+            route
+                .middleware(RequireFreshVerification::<Users>::new())
+                .group(|route| {
+                    route.get("/settings/password", password);
+                });
+        });
         route
             .middleware(RequireFreshVerification::<Users>::new())
             .group(|route| {
-                route.get("/settings/password", password);
                 route.get("/settings/security", security);
                 route.get("/settings/sessions", sessions);
             });
     });
+}
+
+/// Answers `404` once Keyring's password factor is off
+/// (`PASSWORD_SIGN_IN=false`), and lets the request through otherwise.
+struct RequirePasswords;
+
+impl Middleware for RequirePasswords {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        if !laravel::config()
+            .section::<laravel_keyring::KeyringConfig>()
+            .factors
+            .password
+        {
+            return Err(laravel::abort(404));
+        }
+
+        Ok(next.run(request).await)
+    }
 }
 
 /// Lets through a signed-in user whose email address is verified. A guest

@@ -1,20 +1,45 @@
 #!/usr/bin/env bash
 #
-# Run real-browser Playwright UI E2E tests against the live Vite-built
-# React 19 + Inertia starter kit (go/starter-kit).
+# Run real-browser Playwright UI E2E tests against a live Vite-built
+# React 19 + Inertia starter kit (go/starter-kit or rust/starter-kit).
 #
-#   e2e/bin/run-e2e-ui
+#   e2e/bin/run-e2e-ui go
+#   e2e/bin/run-e2e-ui rust
+#
+# Any further arguments go to `bun test`, e.g. `-t 'Remember me'`.
+#
+# The kit is built once and served three times, each with its own database
+# and log, as the kit's environment switches configure it:
+#
+#   KEYRING_UI_URL               the defaults: a password, and a second factor for everyone
+#   KEYRING_UI_EMAIL_URL         emailed sign-in codes and "Last used" on (EMAIL_SIGN_IN,
+#                                LAST_LOGIN_METHOD), with the password, and no second factor needed
+#   KEYRING_UI_PASSWORDLESS_URL  emailed sign-in codes with no password (PASSWORD_SIGN_IN=false),
+#                                and no second factor needed
 #
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+target=${1:-go}
+case "$target" in
+    go|rust) ;;
+    *)
+        echo "Usage: e2e/bin/run-e2e-ui [go|rust] [bun test arguments...]" >&2
+        exit 2
+        ;;
+esac
+[ "$#" -gt 0 ] && shift
+
 root=$(pwd)
+kit="$root/$target/starter-kit"
 tmp=$(mktemp -d)
-log=$tmp/server.log
-server=
+build_log=$tmp/build.log
+servers=()
 
 cleanup() {
-    [ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/null || true
+    for server in ${servers[@]+"${servers[@]}"}; do
+        kill "$server" 2>/dev/null && wait "$server" 2>/dev/null || true
+    done
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -24,15 +49,11 @@ free_port() {
     python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
 }
 
-port=$(free_port)
 export APP_NAME="Keyring E2E"
 export APP_ENV=local
 export APP_DEBUG=true
 export APP_KEY="base64:$(head -c 32 /dev/urandom | base64)"
-export APP_URL="http://localhost:$port"
 export SERVER_HOST=127.0.0.1
-export SERVER_PORT=$port
-export DATABASE_URL="sqlite:$tmp/starter-kit.sqlite"
 export DB_TIME_PRECISION=0
 export SESSION_DRIVER=database
 export CACHE_STORE=database
@@ -41,46 +62,86 @@ export MAIL_MAILER=log
 export MAIL_FROM_ADDRESS="hello@example.com"
 export LOG_CHANNEL=stderr
 export LOG_LEVEL=info
-export REQUIRE_SECOND_FACTOR=true
 export BCRYPT_ROUNDS=4
-export KEYRING_UI_URL="http://localhost:$port"
-export KEYRING_UI_LOG="$log"
-
-touch "$tmp/starter-kit.sqlite"
 
 # Ensure the latest @keyringjs/keyring and starter-kit Vite assets are built.
-(cd "$root/js" && bun run build) >>"$log" 2>&1 || { cat "$log"; exit 1; }
-(cd "$root/go/starter-kit" && bun run build) >>"$log" 2>&1 || { cat "$log"; exit 1; }
-(cd "$root/go/starter-kit" && go build -o "$tmp/starter-kit" .) >>"$log" 2>&1 || { cat "$log"; exit 1; }
+(cd "$root/js" && bun run build) >>"$build_log" 2>&1 || { cat "$build_log"; exit 1; }
+(cd "$kit" && bun run build) >>"$build_log" 2>&1 || { cat "$build_log"; exit 1; }
 
-(cd "$root/go/starter-kit" && "$tmp/starter-kit" migrate --force) >>"$log" 2>&1 || { cat "$log"; exit 1; }
-(cd "$root/go/starter-kit" && "$tmp/starter-kit") >>"$log" 2>&1 &
-server=$!
+case "$target" in
+    go)
+        (cd "$kit" && go build -o "$tmp/starter-kit" .) >>"$build_log" 2>&1 || { cat "$build_log"; exit 1; }
+        app="$tmp/starter-kit"
+        ;;
+    rust)
+        # The kit is a member of the rust/ workspace, so it builds into rust/target.
+        (cd "$root/rust" && cargo build -p keyring-starter-kit --bin app) >>"$build_log" 2>&1 || { cat "$build_log"; exit 1; }
+        app="$root/rust/target/debug/app"
+        # Where it finds public/ and resources/views.
+        export APP_BASE_PATH="$kit"
+        ;;
+esac
 
-ready=
-for _ in $(seq 120); do
-    if curl -s -f --max-time 2 -o /dev/null "$KEYRING_UI_URL/login"; then
-        ready=1
-        break
+# Migrates a fresh database and serves the kit on a free port with the
+# given settings (NAME=value ...), then waits until it answers. Sets $url
+# and $log for the caller.
+serve() {
+    local name=$1
+    shift
+    local port db
+    port=$(free_port)
+    db="$tmp/$name.sqlite"
+    url="http://localhost:$port"
+    log="$tmp/$name.log"
+    touch "$db" "$log"
+
+    # Each framework spells a SQLite URL its own way, and Laravel for Rust
+    # also wants the connection named (the Go kit refuses one it doesn't define).
+    local database=("DATABASE_URL=sqlite:$db")
+    if [ "$target" = rust ]; then
+        database=(DB_CONNECTION=sqlite "DATABASE_URL=sqlite://$db?mode=rwc")
     fi
-    if ! kill -0 "$server" 2>/dev/null; then
-        echo "The starter-kit app failed to start:" >&2
-        cat "$log" >&2
-        exit 1
-    fi
-    sleep 0.1
-done
 
-if [ -z "$ready" ]; then
-    echo "The starter-kit app never became ready:" >&2
+    local settings=(APP_URL="$url" SERVER_PORT="$port" "${database[@]}" "$@")
+
+    (cd "$kit" && env "${settings[@]}" "$app" migrate --force) >>"$log" 2>&1 || { cat "$log"; exit 1; }
+    (cd "$kit" && exec env "${settings[@]}" "$app") >>"$log" 2>&1 &
+    local server=$!
+    servers+=("$server")
+
+    for _ in $(seq 120); do
+        if curl -s -f --max-time 2 -o /dev/null "$url/login"; then
+            return 0
+        fi
+        if ! kill -0 "$server" 2>/dev/null; then
+            echo "The $target starter kit ($name) failed to start:" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+
+    echo "The $target starter kit ($name) never became ready:" >&2
     cat "$log" >&2
     exit 1
-fi
+}
+
+# Every setting the kit reads is given, so a local .env can't change them.
+serve default REQUIRE_SECOND_FACTOR=true PASSWORD_SIGN_IN=true EMAIL_SIGN_IN=false LAST_LOGIN_METHOD=false
+export KEYRING_UI_URL=$url KEYRING_UI_LOG=$log
+
+serve email REQUIRE_SECOND_FACTOR=false PASSWORD_SIGN_IN=true EMAIL_SIGN_IN=true LAST_LOGIN_METHOD=true
+export KEYRING_UI_EMAIL_URL=$url KEYRING_UI_EMAIL_LOG=$log
+
+serve passwordless REQUIRE_SECOND_FACTOR=false PASSWORD_SIGN_IN=false EMAIL_SIGN_IN=true LAST_LOGIN_METHOD=false
+export KEYRING_UI_PASSWORDLESS_URL=$url KEYRING_UI_PASSWORDLESS_LOG=$log
 
 cd "$root/e2e"
 if ! bun test --timeout=45000 tests/starter-kit.e2e.test.ts "$@"; then
-    echo
-    echo "The starter-kit app's log:"
-    tail -n 120 "$log"
+    for name in default email passwordless; do
+        echo
+        echo "The $target starter kit's log ($name):"
+        tail -n 120 "$tmp/$name.log"
+    done
     exit 1
 fi

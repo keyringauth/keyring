@@ -27,7 +27,9 @@ import (
 )
 
 // CreateNewUser registers users, as the PHP package's CreateNewUser stub:
-// a name, an address and a password, with Keyring's password rules.
+// a name, an address and a password, with Keyring's password rules. With
+// Keyring's password factor off (PASSWORD_SIGN_IN=false), there's no
+// password: the new user signs in with an emailed code.
 type CreateNewUser struct{}
 
 // registration is the registration form. Addresses are stored lowercased,
@@ -41,16 +43,21 @@ type registration struct {
 // Rules checks the form. There's no user yet, so the name and address
 // given count as the words a password mustn't be made of.
 func (f *registration) Rules(r *web.Request) (validation.Rules, error) {
-	passwords, err := keyring.From[models.User](r).PasswordRules(r, nil)
-	if err != nil {
-		return validation.Rules{}, err
-	}
-
-	return validation.For(f,
+	fields := []validation.FieldRules{
 		rule.Field(&f.Name, rule.Required, rule.Max(255)),
 		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(255)),
-		rule.Field(&f.Password, passwords.Context(f.Name, f.Email)),
-	), nil
+	}
+
+	k := keyring.From[models.User](r)
+	if k.Config().Factors.Password {
+		passwords, err := k.PasswordRules(r, nil)
+		if err != nil {
+			return validation.Rules{}, err
+		}
+		fields = append(fields, rule.Field(&f.Password, passwords.Context(f.Name, f.Email)))
+	}
+
+	return validation.For(f, fields...), nil
 }
 
 // Validate checks the registration form.
@@ -60,18 +67,27 @@ func (CreateNewUser) Validate(r *web.Request) (map[string]any, error) {
 		return nil, err
 	}
 
-	return map[string]any{"name": form.Name, "email": form.Email, "password": form.Password}, nil
+	validated := map[string]any{"name": form.Name, "email": form.Email}
+	if keyring.From[models.User](r).Config().Factors.Password {
+		validated["password"] = form.Password
+	}
+
+	return validated, nil
 }
 
-// Create creates the user, with their address not verified yet.
+// Create creates the user, with their address not verified yet, and no
+// password when Validate gave none.
 func (CreateNewUser) Create(ctx context.Context, input map[string]any) (*models.User, error) {
 	name, _ := input["name"].(string)
 	email, _ := input["email"].(string)
-	password, _ := input["password"].(string)
 
-	hashed, err := hash.Make(ctx, password)
-	if err != nil {
-		return nil, err
+	var hashed *string
+	if password, ok := input["password"].(string); ok {
+		made, err := hash.Make(ctx, password)
+		if err != nil {
+			return nil, err
+		}
+		hashed = &made
 	}
 
 	now := now(ctx)
@@ -86,7 +102,7 @@ func (CreateNewUser) Create(ctx context.Context, input map[string]any) (*models.
 		return nil, err
 	}
 
-	return &models.User{ID: id, Name: name, Email: email, Password: &hashed, CreatedAt: &now, UpdatedAt: &now}, nil
+	return &models.User{ID: id, Name: name, Email: email, Password: hashed, CreatedAt: &now, UpdatedAt: &now}, nil
 }
 
 // now is the time as a timestamp column keeps it: whole seconds, as PHP's

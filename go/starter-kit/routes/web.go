@@ -5,6 +5,8 @@
 package routes
 
 import (
+	"net/http"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
@@ -41,10 +43,27 @@ func Web(route *routing.Router, _ *config.Config) {
 		// Pages that change how the user signs in ask for a recent
 		// verification as they load, so the requests they make to
 		// Keyring's routes, which ask for one too, don't stop halfway.
-		route.Middleware(keyring.RequireFreshVerification[models.User]{}).Group(func(route *routing.Router) {
+		// The password's page is only there while users have passwords,
+		// as Keyring's own password routes are.
+		route.Middleware(requirePasswords{}, keyring.RequireFreshVerification[models.User]{}).Group(func(route *routing.Router) {
 			route.Get("/settings/password", settings.Password).Name("password.edit")
+		})
+		route.Middleware(keyring.RequireFreshVerification[models.User]{}).Group(func(route *routing.Router) {
 			route.Get("/settings/security", settings.Security).Name("security.edit")
 			route.Get("/settings/sessions", settings.Sessions).Name("sessions.edit")
 		})
 	})
+}
+
+// requirePasswords answers 404 once Keyring's password factor is off
+// (PASSWORD_SIGN_IN=false), and lets the request through otherwise.
+type requirePasswords struct{}
+
+// Handle refuses r while users have no passwords.
+func (requirePasswords) Handle(r *web.Request, next web.Next) *web.Response {
+	if !keyring.From[models.User](r).Config().Factors.Password {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	return next(r)
 }

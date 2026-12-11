@@ -39,6 +39,51 @@ pub struct StarterKit {
     /// every page sends them to the sign-in methods page.
     #[env("REQUIRE_SECOND_FACTOR", default = true)]
     pub require_second_factor: bool,
+    /// Whether users have passwords, Keyring's password factor:
+    /// `PASSWORD_SIGN_IN`, on unless it's `false`. Off, nobody signs in with
+    /// a password, registration asks for none, and the password settings
+    /// page is gone. It needs `email_sign_in` then, for new accounts to sign
+    /// in with: the app refuses to start with both off.
+    #[env("PASSWORD_SIGN_IN", default = true)]
+    pub password_sign_in: bool,
+    /// Whether the login page offers a code emailed to the address as a way
+    /// in: `EMAIL_SIGN_IN`, off unless it's `true`. Off, emailed codes are
+    /// only a second factor.
+    #[env("EMAIL_SIGN_IN", default = false)]
+    pub email_sign_in: bool,
+    /// Whether the login page marks the way this browser last signed in
+    /// "Last used": `LAST_LOGIN_METHOD`, off unless it's `true`.
+    #[env("LAST_LOGIN_METHOD", default = false)]
+    pub last_login_method: bool,
+}
+
+impl StarterKit {
+    /// Refuse settings the app can't run with: neither passwords nor
+    /// emailed sign-in codes leaves a new account no way in.
+    pub fn validate(&self) -> laravel::Result<()> {
+        if self.password_sign_in || self.email_sign_in {
+            return Ok(());
+        }
+
+        Err(laravel::Error::msg(
+            "PASSWORD_SIGN_IN is false and EMAIL_SIGN_IN isn't true, so a new account would have \
+             no way to sign in: set EMAIL_SIGN_IN=true, or leave PASSWORD_SIGN_IN on",
+        ))
+    }
+
+    /// Change Keyring's settings as the environment asks, after the app has
+    /// set them. Email sign-in keeps the rest of the emailed codes'
+    /// settings, such as a sign-in link.
+    pub fn configure_keyring(&self, keyring: &mut KeyringConfig) {
+        keyring.factors.password = self.password_sign_in;
+        if self.email_sign_in {
+            match &mut keyring.email_codes {
+                Some(codes) => codes.sign_in = true,
+                None => keyring.email_codes = Some(EmailCodes::as_sign_in()),
+            }
+        }
+        keyring.features.last_login_method = self.last_login_method;
+    }
 }
 
 /// What signing in asks of a user: Keyring's own default, a second factor
@@ -62,25 +107,37 @@ pub fn app() -> ApplicationBuilder {
     configure(Application::configure())
 }
 
+/// Keyring, with the account actions it calls for registration, password
+/// resets and changes, and email changes, and the sign-in [`policy`].
+pub fn keyring() -> KeyringServiceProvider<Users> {
+    KeyringServiceProvider::<Users>::new()
+        .create_users_using(CreateNewUser)
+        .reset_user_passwords_using(ResetUserPassword)
+        .update_user_passwords_using(UpdateUserPassword)
+        .change_emails_using(ChangeEmail)
+        .verify_emails()
+        .policy(policy)
+}
+
 /// Everything the application sets up, on a builder of its own: the tests
 /// start from one `for_testing()`.
 pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
+    configure_with(builder, keyring())
+}
+
+/// [`configure`], with a Keyring of the caller's own, such as [`keyring`]
+/// with `allow_impersonation_when(...)` added.
+pub fn configure_with(
+    builder: ApplicationBuilder,
+    keyring: KeyringServiceProvider<Users>,
+) -> ApplicationBuilder {
     builder
         .with_providers(|providers| {
-            // Keyring, with the account actions it calls for registration,
-            // password resets and changes, and email changes.
-            providers.add(
-                KeyringServiceProvider::<Users>::new()
-                    .create_users_using(CreateNewUser)
-                    .reset_user_passwords_using(ResetUserPassword)
-                    .update_user_passwords_using(UpdateUserPassword)
-                    .change_emails_using(ChangeEmail)
-                    .verify_emails()
-                    .policy(policy),
-            );
+            providers.add(keyring);
         })
         .with_config(|config, env| {
-            config.set(StarterKit::from_env(env));
+            let settings = StarterKit::from_env(env);
+            config.set(settings.clone());
 
             let keyring = config.section_mut::<KeyringConfig>();
 
@@ -97,6 +154,14 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
             // package: remove either line to leave that factor out.
             keyring.webauthn.security_keys = Some(KeyProfile::security_keys());
             keyring.email_codes = Some(EmailCodes::as_extra_step());
+
+            // What the environment changes (see `StarterKit`), after the
+            // lines above: it owns `factors.password` (PASSWORD_SIGN_IN),
+            // whether emailed codes sign in (EMAIL_SIGN_IN) and
+            // `features.last_login_method` (LAST_LOGIN_METHOD), so setting
+            // those above is overridden. The emailed codes' other settings,
+            // such as `with_link()`, are kept.
+            settings.configure_keyring(keyring);
 
             // The settings pages: where the emails about sign-in methods
             // link to, where a user who has to add one first is sent
@@ -148,4 +213,5 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
         .with_routing(|routing, _| {
             routing.web(routes::web);
         })
+        .booted(|_| async { laravel::config().section::<StarterKit>().validate() })
 }
