@@ -699,7 +699,7 @@ func TestAPolicyAskingMoreThanAPasskeyProvesGoesOnToTheChallenge(t *testing.T) {
 	// The session from before the passkey has no part in it: it moved to
 	// a new ID, so an answer on the old one is refused unread.
 	before.GetJSON("/login/challenge").AssertUnprocessable().AssertJSONPath("page", "login")
-	before.PostJSON("/login/challenge/password", map[string]any{"password": password}).AssertStatus(419)
+	before.PostJSON("/login/challenge/password", map[string]any{"password": password}).AssertStatus(403)
 
 	// The attempt was saved with the passkey on it, and what was asked for
 	// with it: the password finishes it, remembered and trusted.

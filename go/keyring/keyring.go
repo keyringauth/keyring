@@ -36,7 +36,7 @@ import (
 // Keyring is the package, for users of type U, which is the application's
 // user model, as auth.Session[U] names it. Install it with
 // laravel.Options.Packages.
-type Keyring[U any] struct {
+type Keyring[U auth.Authenticatable] struct {
 	configure []func(cfg *Config)
 	config    Config
 	users     auth.Users[U]
@@ -100,7 +100,7 @@ type Keyring[U any] struct {
 
 // New returns the package. Each configure function changes the settings
 // that Keyring read from the environment.
-func New[U any](configure ...func(cfg *Config)) *Keyring[U] {
+func New[U auth.Authenticatable](configure ...func(cfg *Config)) *Keyring[U] {
 	return &Keyring[U]{configure: configure}
 }
 
@@ -187,6 +187,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Migrations(migrations.All...)
 	app.Commands(k.commands()...)
 	app.Schedule(k.schedule)
+	app.Listeners(k.authSessionListeners()...)
 	app.Listeners(k.securityLogListeners()...)
 	// After the security log's, so a notice that can't be sent never keeps
 	// an entry from being written.
@@ -202,6 +203,10 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.
 	app.Listeners(laravel.ListenAtDispatch(k.verifiedByReset))
+	// After Keyring's own listeners, so an application listener on Laravel's
+	// auth events that fails can't keep Keyring's security log or notices
+	// from running.
+	app.Listeners(k.authEventForwarders()...)
 
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all, so whatever runs on any route, the web group's, the
@@ -468,6 +473,6 @@ func (k *Keyring[U]) Config() Config {
 // From returns the Keyring that ctx's application installed for users of
 // type U. It panics if the application didn't list Keyring in its
 // packages, or listed it for another user type.
-func From[U any](ctx context.Context) *Keyring[U] {
+func From[U auth.Authenticatable](ctx context.Context) *Keyring[U] {
 	return laravel.ServicesOf[*Keyring[U]](ctx)
 }

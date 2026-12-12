@@ -801,7 +801,7 @@ func TestACopyOfTheSessionFromBeforeThePasswordHasNoPendingLogin(t *testing.T) {
 	// on the old one is refused before it's looked at, as the session it
 	// names, and its CSRF token, are gone (PHP's 419).
 	before.GetJSON("/login/challenge").AssertUnprocessable().AssertJSONPath("page", "login")
-	answer(before, "totp", code(client, 0)).AssertStatus(419)
+	answer(before, "totp", code(client, 0)).AssertStatus(403)
 
 	answer(b, "totp", code(client, 0)).AssertOK()
 }

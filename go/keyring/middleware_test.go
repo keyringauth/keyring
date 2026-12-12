@@ -134,7 +134,10 @@ func (regenerating) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r)
 }
 
-func TestASignedInSessionMovedBeforeKeyringSawItIsSignedOutRatherThanRecorded(t *testing.T) {
+func TestASignedInSessionRegeneratedBeforeKeyringIsNotMistakenForARememberRecall(t *testing.T) {
+	// With auth.ViaRemember, middleware regenerating a pre-existing session
+	// ahead of AuthenticateSession is no longer mistaken for a remember-cookie
+	// recall: the session is registered cleanly instead of signed out.
 	client := newApp(t, placedByTheApplication(), webGroup(regenerating{}, keyring.AuthenticateSession[user]{}), webRoutes(func(route *routing.Router) {
 		route.Post("/forget-record", func(r *web.Request) *web.Response {
 			r.Session().Forget("keyring.session")
@@ -146,9 +149,9 @@ func TestASignedInSessionMovedBeforeKeyringSawItIsSignedOutRatherThanRecorded(t 
 	b := signedInBrowser(t, client, "Browser 1")
 	b.PostJSON("/forget-record", map[string]any{}).AssertNoContent()
 
-	assertSignedOut(t, b.WithHeader("X-Regenerate", "1").GetJSON("/user/sessions"))
-	if rows := sessionRows(t, client); len(rows) != 1 {
-		t.Errorf("there are %d records, want the sign in's alone", len(rows))
+	b.WithHeader("X-Regenerate", "1").GetJSON("/user/sessions").AssertOK()
+	if rows := sessionRows(t, client); len(rows) != 2 {
+		t.Errorf("there are %d records, want the original and the newly registered one", len(rows))
 	}
 }
 
@@ -239,25 +242,15 @@ func TestASignInByAnAuthSessionOfTheApplicationsOwnInsideKeyringsIsRecordedAtOnc
 	}
 }
 
-// unfindableUsers finds no one, as an application's auth.Users leaving
-// some users out of Keyring would.
-type unfindableUsers struct {
-	auth.ModelUsers[user]
-}
-
-func (unfindableUsers) Find(context.Context, string) (*user, error) {
-	return nil, nil
-}
-
 func TestASignInByAnAuthSessionOfTheApplicationsOwnThatCantBeRecordedIsSignedOut(t *testing.T) {
-	k := quick()
-	k.FindUsersWith(unfindableUsers{})
-	client := newApp(t, k, laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
 	createUser(t, client, "taylor@example.test")
+	refuseRecording(t, client)
 	b := browser(client, "Browser 1")
 
 	res := b.PostJSON("/inner-sign-in", map[string]any{}).AssertStatus(500)
 
+	allowRecording(t, client)
 	copyOf(t, client, res.Cookie(sessionCookie(client)), "Browser 1").GetJSON("/user/sessions").AssertUnauthorized()
 	if rows := sessionRows(t, client); len(rows) != 0 {
 		t.Errorf("there are %d records, want none", len(rows))

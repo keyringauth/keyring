@@ -12,6 +12,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
@@ -109,7 +110,7 @@ var invalid = console.Exit(2)
 var failure = console.Exit(1)
 
 // pruneCommand is keyring:prune, the PHP package's PruneCommand.
-type pruneCommand[U any] struct {
+type pruneCommand[U auth.Authenticatable] struct {
 	k *Keyring[U]
 }
 
@@ -159,7 +160,7 @@ func prunedFrom(ctx context.Context, c *console.Console, pruner tablePruner, cfg
 // again those whose announcement was lost, so every session that ends is
 // announced at least once. Keyring for Go has the PHP package's database
 // driver alone, so there's always something to sweep.
-type sweepCommand[U any] struct {
+type sweepCommand[U auth.Authenticatable] struct {
 	k *Keyring[U]
 }
 
@@ -199,7 +200,7 @@ func (s *sweepCommand[U]) Run(ctx context.Context, c *console.Console) error {
 // for whoever runs the application: end one user's sessions, or
 // everyone's, without waiting for them to time out. A stolen laptop, an
 // account that was got into, a leaked APP_KEY.
-type signOutCommand[U any] struct {
+type signOutCommand[U auth.Authenticatable] struct {
 	k              *Keyring[U]
 	id, all, force bool
 }

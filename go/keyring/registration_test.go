@@ -840,6 +840,7 @@ func TestRegistrationIsOnlyThereOnceItsTurnedOn(t *testing.T) {
 
 func TestSettingsRegistrationCantWorkWithStopTheApplicationStarting(t *testing.T) {
 	type unverifiable struct {
+		stubAuth
 		ID            int64
 		Email         string
 		Password      *string

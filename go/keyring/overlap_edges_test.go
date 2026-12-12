@@ -318,7 +318,7 @@ func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
 	guest := sessionIDAt(t, b.GetJSON("/login").AssertOK())
 
 	// Four presses at once, queued on the session lock.
-	lock := cache.Lock(client.Context(), "session:"+guest, time.Minute)
+	lock := cache.Lock("session:"+guest, time.Minute)
 	if held, err := lock.Acquire(client.Context()); err != nil || !held {
 		t.Fatalf("the session lock couldn't be taken: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
 		go func() { answers <- signIn(b, "taylor@example.test", password) }()
 	}
 	time.Sleep(300 * time.Millisecond)
-	if _, err := lock.Release(context.Background()); err != nil {
+	if _, err := lock.Release(client.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -342,7 +342,7 @@ func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
 		// Each was sent before the sign in answered, however long it
 		// waited for the lock: none starts a fresh session the browser
 		// would be sent, signing it out.
-		res.AssertStatus(419)
+		res.AssertStatus(403)
 		assertKeptNoCookies(t, client, res)
 	}
 	if signedInOnce != 1 {

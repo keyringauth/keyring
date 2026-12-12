@@ -520,7 +520,7 @@ The response sends `Clear-Site-Data: "cache", "storage"`. It leaves cookies alon
 > [!NOTE]
 > Signing out uses Laravel for Go's `auth.Logout`, which gives the user a new remember token. So their other remembered browsers are signed out too. See [Signing In and Out](differences.md#signing-in-and-out).
 
-To sign out from your own code, call `auth.Logout(r)` on a route in the `web` group, which runs `AuthenticateSession`. Once the handler returns, Keyring notices the session's record leaving, and ends it.
+To sign out from your own code, call `auth.Logout(r)` (or `auth.LogoutCurrentDevice(r)` to keep other remembered browsers signed in) on a route in the `web` group, which runs `AuthenticateSession`. Keyring's listeners on `auth.LoggedOut` and `auth.CurrentDeviceLoggedOut` end the session's record immediately at dispatch.
 
 ## The Verification Pipeline
 

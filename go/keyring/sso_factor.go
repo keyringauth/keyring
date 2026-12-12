@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/urls"
@@ -322,7 +323,7 @@ type ssoIdentityKey struct{}
 // are never fresh proves a time nobody knows, which counts toward the
 // level alone. Accepted, the link's address is brought up to date, it's
 // marked used, and ProviderIdentityAccepted says so.
-func verifySSO[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, _ []authenticator, _ map[string]any) (*verification, error) {
+func verifySSO[U auth.Authenticatable](k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, _ []authenticator, _ map[string]any) (*verification, error) {
 	identity, _ := r.Context().Value(ssoIdentityKey{}).(*Identity)
 	if identity == nil || shown.CredentialID == nil || *shown.CredentialID != ssoCredentialID(identity.Issuer, identity.Subject) {
 		return nil, nil

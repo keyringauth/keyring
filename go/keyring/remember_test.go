@@ -1394,8 +1394,15 @@ func TestTheGuardsEmptiedCookieDoesntMarkAnOwnSignInRemembered(t *testing.T) {
 	if set := res.Cookie("remember_web"); set == nil || set.MaxAge >= 0 {
 		t.Fatalf("the guard's cookie is %+v, want it emptied", set)
 	}
-	if rows := sessionRows(t, client); len(rows) != 1 || rows[0].Remembered {
-		t.Errorf("the records are %+v, want one that isn't remembered", rows)
+	rows := sessionRows(t, client)
+	var open []sessionRow
+	for _, row := range rows {
+		if row.RevokedAt == nil {
+			open = append(open, row)
+		}
+	}
+	if len(rows) != 2 || len(open) != 1 || open[0].Remembered {
+		t.Errorf("the records are %+v, want the first ended and the second open without remember me", rows)
 	}
 	if set := res.Cookie(rememberedSession); set != nil {
 		t.Errorf("the sign in set Keyring's cookie %+v without remember me", set)

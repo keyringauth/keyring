@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,24 @@ type user struct {
 	UpdatedAt       *time.Time
 }
 
+func (u user) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u user) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u user) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
+}
+
 // password is every test user's password.
 const password = "correct horse battery staple"
 
@@ -52,7 +71,7 @@ const email = "taylor@example.test"
 // with routes of its own behind a step-up: DELETE /danger needs a fresh
 // verification within five minutes, and GET /aal1, /aal2,
 // /aal2-device-bound and /aal3 the level each names.
-func newApp[U any](t testing.TB, k *keyring.Keyring[U], with ...laraveltest.Option) *laraveltest.Client {
+func newApp[U auth.Authenticatable](t testing.TB, k *keyring.Keyring[U], with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
 
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
@@ -127,7 +146,7 @@ func insertUser(t testing.TB, client *laraveltest.Client, address, password stri
 }
 
 // find is the user with this ID.
-func find[U any](t testing.TB, client *laraveltest.Client, id int64) *U {
+func find[U auth.Authenticatable](t testing.TB, client *laraveltest.Client, id int64) *U {
 	t.Helper()
 
 	found, err := auth.ModelUsers[U]{}.Find(client.Context(), fmt.Sprint(id))

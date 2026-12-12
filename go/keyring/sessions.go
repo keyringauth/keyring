@@ -352,7 +352,7 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 		return changed
 	}
 
-	lock := cache.Lock(ctx, name, holdOwnerFor)
+	lock := cache.Lock(name, holdOwnerFor)
 	if err := takeLock(ctx, lock, name, waitForOwner); err != nil {
 		// Laravel answers its own lock timeout with a 423, which a Keyring
 		// client reads as a step-up the request needs.
@@ -855,7 +855,7 @@ func endWhileFound(ctx context.Context, find func(ctx context.Context) ([]string
 // a session that just ended carry on, or a record that just moved not
 // found.
 func findSession(ctx context.Context, id string) (*sessionRecord, error) {
-	record, err := db.Writer(ctx).SelectOne[sessionRecord](ctx, "select "+recordColumns+" from keyring_sessions where id = ?", id)
+	record, err := db.SelectOne[sessionRecord](db.Writer(ctx), "select "+recordColumns+" from keyring_sessions where id = ?", id)
 	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
 		return nil, nil
 	}
@@ -1124,7 +1124,7 @@ func announceOne(ctx context.Context, ended endedRecord) error {
 	}
 
 	attempts := int64(1)
-	if tried, readErr := db.Table("keyring_sessions").On(db.Writer(ctx)).Where("id", "=", ended.id).Value[int64](ctx, "announce_attempts"); readErr == nil {
+	if tried, readErr := db.Table("keyring_sessions").Where("id", "=", ended.id).Value[int64](db.Writer(ctx), "announce_attempts"); readErr == nil {
 		attempts = tried + 1
 	}
 	_, _ = db.Table("keyring_sessions").Where("id", "=", ended.id).Update(ctx, db.Values{
@@ -1460,7 +1460,7 @@ func openSessionIDs(ctx context.Context, owner account, except string) ([]string
 
 	// Two ranges either side of the owner's own type, so each reads the
 	// (user_type, user_id) index.
-	rows, err := db.Writer(ctx).Select[found](ctx, `select id, user_type from keyring_sessions
+	rows, err := db.Select[found](db.Writer(ctx), `select id, user_type from keyring_sessions
 		where ((user_type = ? and user_id = ?) or (user_type < ? and user_id = ?) or (user_type > ? and user_id = ?))
 			and revoked_at is null and replaced_by is null and id != ?
 		order by id`,

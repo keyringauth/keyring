@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
@@ -936,7 +937,7 @@ func metaOf(stored *string) Meta {
 // to, and a guess aimed at another leaves it be. The count lasts as long as
 // the attempt can, and out of guesses the attempt is exhausted: only
 // starting again goes on. A right code marks the authenticator used.
-func verifyCode[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
+func verifyCode[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
 	settings, ok := k.config.codeSettingsOf(shown.Factor)
 	if !ok {
 		return nil, nil

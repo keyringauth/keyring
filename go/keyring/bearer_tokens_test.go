@@ -238,7 +238,7 @@ func TestForeignAuthorizationHeaderLeavesTheRequestToItsCookies(t *testing.T) {
 			}
 
 			// The CSRF check is a cookie request's.
-			cookies.WithToken(token).WithHeader("Sec-Fetch-Site", "cross-site").PostJSON("/logout", map[string]any{}).AssertStatus(419)
+			cookies.WithToken(token).WithHeader("Sec-Fetch-Site", "cross-site").PostJSON("/logout", map[string]any{}).AssertStatus(403)
 			if !signedIn(t, cookies) {
 				t.Error("the cookie's session was signed out")
 			}
@@ -436,7 +436,7 @@ func TestBearerRequestsNeedNoCSRFToken(t *testing.T) {
 	// A cookie session's still does.
 	cookies := browser(client, "Browser").WithHeader("Sec-Fetch-Site", "cross-site")
 	cookies.GetJSON("/user/sessions")
-	signIn(cookies, "taylor@example.test", password).AssertStatus(419)
+	signIn(cookies, "taylor@example.test", password).AssertStatus(403)
 }
 
 func TestBearerAnswersSetNoSessionCookiesEvenRemembered(t *testing.T) {

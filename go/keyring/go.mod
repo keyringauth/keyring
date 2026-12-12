@@ -3,7 +3,7 @@ module keyringauth.com/go
 go 1.27
 
 require (
-	go.laravel.com v0.1.1
+	go.laravel.com v0.3.1-0.20261212191603-b88186c37080
 	golang.org/x/net v0.62.0
 	golang.org/x/text v0.44.0
 	rsc.io/qr v0.2.0

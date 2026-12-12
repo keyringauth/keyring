@@ -7,19 +7,29 @@ import (
 	"go.laravel.com/web"
 )
 
+type stubAuthenticatable struct{}
+
+func (stubAuthenticatable) AuthIdentifier() string    { return "" }
+func (stubAuthenticatable) AuthPassword() string      { return "" }
+func (stubAuthenticatable) AuthRememberToken() string { return "" }
+
 type (
 	pointerNamed struct {
+		stubAuthenticatable
 		Name  *string
 		Email string
 	}
 	plainlyNamed struct {
+		stubAuthenticatable
 		Name  string
 		Email string
 	}
 	nameless struct {
+		stubAuthenticatable
 		Email string
 	}
 	nothingToGoBy struct {
+		stubAuthenticatable
 		ID   int64
 		Name int
 	}

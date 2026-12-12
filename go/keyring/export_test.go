@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
 	"go.laravel.com/web"
@@ -66,7 +67,7 @@ func ReservedHashForTest(ctx context.Context, address string) string {
 
 // SignInForTest signs user in on r with the password proved, as a sign in
 // Keyring completes does, for a route of a test's own.
-func SignInForTest[U any](r *web.Request, user *U) error {
+func SignInForTest[U auth.Authenticatable](r *web.Request, user *U) error {
 	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r)}, false, false)
 
 	return err
@@ -75,7 +76,7 @@ func SignInForTest[U any](r *web.Request, user *U) error {
 // SignInProvingForTest signs user in on r with the password and the
 // authenticator app totp proved, as a sign in Keyring completes after the
 // challenge does, for a route of a test's own.
-func SignInProvingForTest[U any](r *web.Request, user *U, totp string) error {
+func SignInProvingForTest[U auth.Authenticatable](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
 	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app}, false, false)
 
@@ -84,7 +85,7 @@ func SignInProvingForTest[U any](r *web.Request, user *U, totp string) error {
 
 // SignInRememberedProvingForTest is SignInProvingForTest with "remember
 // me" ticked.
-func SignInRememberedProvingForTest[U any](r *web.Request, user *U, totp string) error {
+func SignInRememberedProvingForTest[U auth.Authenticatable](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
 	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app}, true, false)
 
@@ -187,7 +188,7 @@ func WaitForUserRowForTest(cleanup func(func()), wait time.Duration) {
 // MoveRecordForTest moves record id to a new one for user, as a confirm on
 // user's session does, and returns the new record's ID, or "" when it
 // didn't move.
-func MoveRecordForTest[U any](ctx context.Context, user *U, id string) (string, error) {
+func MoveRecordForTest[U auth.Authenticatable](ctx context.Context, user *U, id string) (string, error) {
 	moved, _, err := moveRecord(ctx, accountOf(From[U](ctx).config, user), id, unixNow(ctx))
 
 	return moved, err
@@ -211,8 +212,8 @@ func ActionDeadlineForTest(cleanup func(func()), deadline time.Duration) {
 
 // HoldOwnerForTest takes the lock on user's sessions, as another request
 // changing them holds it, and returns what lets it go.
-func HoldOwnerForTest[U any](ctx context.Context, user *U) (func(), error) {
-	lock := cache.Lock(ctx, ownerLockName(accountOf(From[U](ctx).config, user)), time.Minute)
+func HoldOwnerForTest[U auth.Authenticatable](ctx context.Context, user *U) (func(), error) {
+	lock := cache.Lock(ownerLockName(accountOf(From[U](ctx).config, user)), time.Minute)
 	held, err := lock.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -227,14 +228,14 @@ func HoldOwnerForTest[U any](ctx context.Context, user *U) (func(), error) {
 // RevokeSessionForTest ends record id for user, as ending one session from
 // the sessions list does once it has found the record, and reports
 // whether it ended one.
-func RevokeSessionForTest[U any](ctx context.Context, user *U, id string) (bool, error) {
+func RevokeSessionForTest[U auth.Authenticatable](ctx context.Context, user *U, id string) (bool, error) {
 	return revokeSession(ctx, accountOf(From[U](ctx).config, user), id, reasonRevoked, unixNow(ctx))
 }
 
 // BeginConfirmCarryingForTest starts a confirm on r for AAL2 that carries
 // the authenticator app totp, proved now, as a confirm half done with it
 // does.
-func BeginConfirmCarryingForTest[U any](r *web.Request, user *U, totp string) error {
+func BeginConfirmCarryingForTest[U auth.Authenticatable](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
 	_, err := From[U](r).beginConfirm(r, user, aal2(), []verification{app})
 
@@ -243,7 +244,7 @@ func BeginConfirmCarryingForTest[U any](r *web.Request, user *U, totp string) er
 
 // ConfirmStandsForTest reports whether a confirm by user is in progress on
 // r.
-func ConfirmStandsForTest[U any](r *web.Request, user *U) (bool, error) {
+func ConfirmStandsForTest[U auth.Authenticatable](r *web.Request, user *U) (bool, error) {
 	current, _, err := From[U](r).currentAttempt(r, purposeConfirm, idOf(user))
 
 	return current != nil, err
@@ -263,7 +264,7 @@ func WaitForSessionForTest(cleanup func(func()), wait time.Duration) {
 
 // HoldingUserRowForTest runs change holding user's row, as a change to
 // their sessions does.
-func HoldingUserRowForTest[U any](ctx context.Context, user *U, change func(ctx context.Context) error) error {
+func HoldingUserRowForTest[U auth.Authenticatable](ctx context.Context, user *U, change func(ctx context.Context) error) error {
 	var ended []endedRecord
 
 	return holdingUserRow(ctx, accountOf(From[U](ctx).config, user), &ended, change)
@@ -271,7 +272,7 @@ func HoldingUserRowForTest[U any](ctx context.Context, user *U, change func(ctx 
 
 // EndOnDevicesForTest ends user's open sessions on devices, as signing a
 // device out does.
-func EndOnDevicesForTest[U any](ctx context.Context, user *U, devices []string) error {
+func EndOnDevicesForTest[U auth.Authenticatable](ctx context.Context, user *U, devices []string) error {
 	_, err := endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reasonDeviceLimit, unixNow(ctx), false)
 
 	return err
@@ -302,7 +303,7 @@ func OnSpendingForTest(cleanup func(func()), f func(ctx context.Context)) {
 // devices list does, or as the "this wasn't me" link does when reported.
 // user is its owner, or nil for an owner who can't be loaded any more,
 // whose ID owner is.
-func RevokeDeviceForTest[U any](ctx context.Context, user *U, owner int64, id string, reported bool) error {
+func RevokeDeviceForTest[U auth.Authenticatable](ctx context.Context, user *U, owner int64, id string, reported bool) error {
 	k := From[U](ctx)
 	of := account{id: owner, kind: k.config.AuthenticatableType, sessionKind: k.config.SessionUserType}
 	device, err := ownedDevice(ctx, of, id)
@@ -355,7 +356,7 @@ func OnChangingPasswordForTest(cleanup func(func()), f func(ctx context.Context)
 
 // PasswordEstablishedForTest reports whether the password of the user with
 // the ID counts as established, as a policy reads it.
-func PasswordEstablishedForTest[U any](ctx context.Context, k *Keyring[U], id int64) bool {
+func PasswordEstablishedForTest[U auth.Authenticatable](ctx context.Context, k *Keyring[U], id int64) bool {
 	owner := account{id: id, kind: k.config.AuthenticatableType, sessionKind: k.config.SessionUserType}
 	authenticators, err := loadAuthenticators(ctx, k.config, owner, true)
 	if err != nil {
@@ -406,7 +407,7 @@ func OnRemovingForTest(cleanup func(func()), f func(ctx context.Context)) {
 // MoveRecordQuietlyForTest moves the user's record id as a risk step-up on
 // a signed-in request does, to the address and browser given, and returns
 // the record the session is on now ("" to stay).
-func MoveRecordQuietlyForTest[U any](ctx context.Context, user *U, id, ip, agent string) (string, error) {
+func MoveRecordQuietlyForTest[U auth.Authenticatable](ctx context.Context, user *U, id, ip, agent string) (string, error) {
 	k := From[U](ctx)
 	record, err := findSession(ctx, id)
 	if err != nil || record == nil {
@@ -467,7 +468,7 @@ func EndSessionForTest(ctx context.Context, id string) (bool, error) {
 // EndParkedByForTest ends the open impersonations parked by the record
 // with this ID, under the user's lock, as a second start from that session
 // does, announcing them, and returns how many ended.
-func EndParkedByForTest[U any](ctx context.Context, user *U, id string) (int, error) {
+func EndParkedByForTest[U auth.Authenticatable](ctx context.Context, user *U, id string) (int, error) {
 	count := 0
 	err := holding(ctx, accountOf(From[U](ctx).config, user), func(ctx context.Context, ended *[]endedRecord) error {
 		var err error
@@ -482,21 +483,21 @@ func EndParkedByForTest[U any](ctx context.Context, user *U, id string) (int, er
 // SaveDetourForTest saves url in the session as where the user was going
 // when a password change was asked of them, as the PHP package's Detours
 // would on a session the two share, whatever page it is.
-func SaveDetourForTest[U any](r *web.Request, user *U, url string) {
+func SaveDetourForTest[U auth.Authenticatable](r *web.Request, user *U, url string) {
 	r.Session().Put(passwordChangeDetour, detour{URL: url, User: From[U](r).detourOwnerOf(user), At: unixNow(r)})
 }
 
 // RevokeOthersForTest ends every one of the user's open sessions but
 // except, as revoked, as signing out everywhere else does, and returns how
 // many ended.
-func RevokeOthersForTest[U any](ctx context.Context, user *U, except string) (int, error) {
+func RevokeOthersForTest[U auth.Authenticatable](ctx context.Context, user *U, except string) (int, error) {
 	return revokeOthers(ctx, accountOf(From[U](ctx).config, user), except, reasonRevoked, unixNow(ctx))
 }
 
 // GuessingSignInForTest counts a guess at a code to sign in with for the
 // address, and the user when there's one, as POST /login/email-code counts
 // it, and reports whether either has had too many.
-func GuessingSignInForTest[U any](r *web.Request, address string, user *U) (bool, error) {
+func GuessingSignInForTest[U auth.Authenticatable](r *web.Request, address string, user *U) (bool, error) {
 	k := From[U](r)
 	settings, _ := k.config.codeSettingsOf("email-code")
 	pending := emailSignIn{Address: address, User: emailSignInUser(nil), Credentials: randomCredentials()}

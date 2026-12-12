@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,24 @@ func (pointerUser) TableName() string { return "users" }
 
 func (u *pointerUser) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[pointerUser](ctx).GuardChanges(ctx, u, values)
+}
+
+func (u pointerUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u pointerUser) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u pointerUser) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
 }
 
 func TestAReservedAddressIsRefusedToAPointerAddress(t *testing.T) {

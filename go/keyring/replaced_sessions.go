@@ -149,6 +149,10 @@ type overlap struct {
 	// sent is the session ID the browser sent, as the session started with
 	// it, or "".
 	sent string
+	// loaded is the session ID StartSession gave the request when it loaded
+	// the session: equal to sent when the store held it, or a fresh ID when
+	// StartSession refused to adopt an expired or destroyed ID.
+	loaded string
 	// signedIn is whether someone was signed in as the session started.
 	signedIn bool
 	// found is the record of the sent ID as the session started, if it had
@@ -292,7 +296,7 @@ func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Respon
 	// one's.
 	cookie := sessionIDOf(r)
 	sent := cookie.id
-	if sent != s.ID() {
+	if sent != s.ID() && !(cookie.plain && o.askedFor(sent)) {
 		sent = ""
 	}
 
@@ -305,6 +309,7 @@ func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Respon
 
 	o.mu.Lock()
 	o.sent = sent
+	o.loaded = s.ID()
 	o.signedIn = s.Has(session.UserIDKey)
 	o.mu.Unlock()
 
@@ -373,16 +378,17 @@ func shouldSave(r *web.Request, o *overlap) bool {
 	}
 
 	o.mu.Lock()
-	sent, signedIn := o.sent, o.signedIn
+	sent, loaded, signedIn := o.sent, o.loaded, o.signedIn
 	o.mu.Unlock()
 	if sent == "" {
 		return true
 	}
 	current := r.Session().ID()
 
-	// An ID changed without Keyring. One Keyring replaced is remembered
-	// already.
-	if current != sent {
+	// An ID changed by the handler without Keyring (not merely a fresh ID
+	// StartSession generated for a missing store entry). One Keyring
+	// replaced is remembered already.
+	if current != loaded {
 		rememberReplaced(r, o, sent, false)
 	}
 
@@ -397,8 +403,9 @@ func shouldSave(r *web.Request, o *overlap) bool {
 		return true
 	}
 
-	// Replaced by another request: never saved under the old ID again.
-	if current == sent {
+	// Replaced by another request: never saved under the old ID (or the
+	// fresh empty session StartSession made when the old ID was gone) again.
+	if current == loaded {
 		return false
 	}
 

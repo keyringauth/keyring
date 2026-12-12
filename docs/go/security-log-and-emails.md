@@ -329,4 +329,4 @@ laravel.Options{
 
 ## Laravel's Auth Events
 
-Laravel for Go's `auth` dispatches no events, so there's no `Failed`, `Lockout`, `Login` or `Logout` to listen to. Keyring dispatches its own instead, and its own `Registered`, `Verified` and `PasswordReset`, named after Laravel's but in the `keyring` package. Listeners built for Laravel's won't hear them. See [Events](events.md#laravels-auth-events).
+Keyring dispatches Laravel for Go's `auth` events (`auth.LoginFailed`, `auth.LoginThrottled`, `auth.LoggedIn`, `auth.UserAuthenticated`, `auth.LoggedOut`, `auth.CurrentDeviceLoggedOut`, `auth.Registered`, `auth.EmailVerified`, `auth.PasswordResetLinkSent` and `auth.PasswordReset`) alongside Keyring's own events, so listeners built for `go.laravel.com/auth` keep working. See [Events](events.md#laravels-auth-events).

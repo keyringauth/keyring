@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -235,7 +236,7 @@ func (v *VirtualAuthenticator) PublicKey() []byte {
 // AddTo adds the key for user as if they'd registered it, through k's
 // application, and returns the row: a passkey that verifies the user if it
 // does, syncing if it does. The answers it gives from then on sign in.
-func (v *VirtualAuthenticator) AddTo[U any](k *Keyring[U], user *U) Authenticator {
+func (v *VirtualAuthenticator) AddTo[U auth.Authenticatable](k *Keyring[U], user *U) Authenticator {
 	k.t.Helper()
 
 	ctx := k.client.Context()

@@ -265,7 +265,7 @@ func (s SSO) ssoCache(ctx context.Context) *cache.Cache {
 		return nil
 	}
 
-	return cache.Named(ctx, s.Store)
+	return cache.Use(s.Store)
 }
 
 func (s SSO) cacheGet(ctx context.Context, key string) (string, bool, error) {

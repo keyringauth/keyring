@@ -193,7 +193,7 @@ Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`,
 
 A refusal is an `*keyring.ImpersonationRefusedError`, logged on the impersonator's account. Its `Reason` says why, for your own code, and its message and its answer are the same whatever the reason, so `web.Fail(err)` never tells the browser why. Find it with `errors.AsType[*keyring.ImpersonationRefusedError](err)`.
 
-`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, the session is emptied, but Laravel for Go has no way to make the guard forget a user without `auth.Logout`, which would change the user's remember token: `auth.User` still returns the impersonated user for the rest of the request. Answer straight away, with a redirect, rather than carry on as them.
+`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, it uses `auth.LogoutCurrentDevice` so `auth.User` returns `nil` for the rest of the request without rotating anyone's remember token.
 
 `k.Impersonator(r)` loads who is impersonating, or `nil`, as `Keyring::impersonator()`.
 

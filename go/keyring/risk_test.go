@@ -1360,7 +1360,7 @@ func TestARiskLockIsKeptInTheStoreRiskStoreNames(t *testing.T) {
 	if held, _ := cache.Has(client.Context(), key); held {
 		t.Error("the lock is in the default store")
 	}
-	if held, err := cache.Named(client.Context(), "database").Has(client.Context(), key); err != nil || !held {
+	if held, err := cache.Use("database").Has(client.Context(), key); err != nil || !held {
 		t.Fatalf("the named store holds no lock: %v", err)
 	}
 	signIn(browser(client, "Browser 2"), "taylor@example.test", password).AssertUnprocessable()
@@ -1368,7 +1368,7 @@ func TestARiskLockIsKeptInTheStoreRiskStoreNames(t *testing.T) {
 	if err := keyring.From[user](client.Context()).Unlock(client.Context(), taylor(t, client)); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := cache.Named(client.Context(), "database").Has(client.Context(), key); err != nil || held {
+	if held, err := cache.Use("database").Has(client.Context(), key); err != nil || held {
 		t.Errorf("the lock is still there: %v", err)
 	}
 }

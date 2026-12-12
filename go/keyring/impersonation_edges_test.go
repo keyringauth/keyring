@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,24 @@ type namelessUser struct {
 }
 
 func (namelessUser) TableName() string { return "users" }
+
+func (u namelessUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u namelessUser) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u namelessUser) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
+}
 
 func TestAnImpersonatorWithNoNameIsNamedByWhatTheySignInWith(t *testing.T) {
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
@@ -549,10 +568,20 @@ func TestTheApplicationsOwnSignOutAndInWhileImpersonatingEndsIt(t *testing.T) {
 			if len(ended) != 1 || ended[0].Reason != "signed_out" {
 				t.Errorf("ImpersonationEnded was %+v", ended)
 			}
+			// Both the admin's parked session and the impersonated session ended,
+			// while Jess's new session was recorded immediately on auth.LoggedIn.
+			openForJess := 0
 			for _, row := range sessionRows(t, client) {
 				if row.RevokedAt == nil {
-					t.Errorf("record %+v is still open", row)
+					if row.UserID != itoa(jess) {
+						t.Errorf("record %+v is still open", row)
+					} else {
+						openForJess++
+					}
 				}
+			}
+			if openForJess != 1 {
+				t.Errorf("Jess has %d open records, want 1", openForJess)
 			}
 			// Jess, signed in by the application, is recorded as such.
 			b.GetJSON("/banner").AssertJSONPath("active", false)
