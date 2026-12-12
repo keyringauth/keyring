@@ -51,8 +51,9 @@ laravel::Application::configure()
     .with_services(|app| {
         app.singleton(|_| async { Ok(Users) });
     })
-    .with_auth(|auth, _| {
-        auth.session::<Users>();
+    .with_auth(|auth, config| {
+        let keyring = config.section::<KeyringConfig>();
+        auth.session::<Users>().remember_for(keyring.sessions.absolute);
     })
     .with_config(|config, _| {
         let keyring = config.section_mut::<KeyringConfig>();

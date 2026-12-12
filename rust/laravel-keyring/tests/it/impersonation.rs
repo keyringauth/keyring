@@ -1128,9 +1128,7 @@ async fn applied_change(owner: i64) -> laravel::Result<String> {
     mac.update(b"taylor@old.test");
     let hash = hex::encode(mac.finalize().into_bytes());
 
-    let id = laravel::str::Ulid::from_parts(1_800_000_000_001, 1)
-        .to_string()
-        .to_lowercase();
+    let id = support::ulid_from_parts(1_800_000_000_001, 1);
     let value = laravel::crypt::encrypt_string(TAYLOR)?;
     let previous = laravel::crypt::encrypt_string("taylor@old.test")?;
     let confirm = hex::encode(sha2::Sha256::digest(b"confirm-1"));

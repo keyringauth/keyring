@@ -636,6 +636,7 @@ where
         });
         // Ahead of the application's own, as the PHP package subscribes
         // its listeners when it boots.
+        crate::auth_events::listen::<P>(app.events());
         crate::security_log::listen::<P::User>(app.events());
         crate::notifications::listen::<P::User>(app.events());
         app.commands()

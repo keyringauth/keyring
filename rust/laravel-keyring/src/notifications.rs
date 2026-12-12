@@ -19,7 +19,6 @@ mod country_names;
 pub(crate) mod flow;
 pub(crate) mod greeting;
 
-use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -588,11 +587,8 @@ fn clean(value: &str) -> String {
 /// Whether the user may be told: a user type that derives Laravel for Rust's
 /// `MustVerifyEmail` only once the address is verified, since until then it
 /// may be anyone's.
-pub(crate) fn address_proven<U: Any>(user: &U) -> bool {
-    laravel::__inventory::iter::<laravel::auth::__VerifiedUser>
-        .into_iter()
-        .find(|registered| (registered.user)() == TypeId::of::<U>())
-        .is_none_or(|registered| (registered.verified)(user))
+pub(crate) fn address_proven<U: Authenticatable>(user: &U) -> bool {
+    laravel::auth::has_verified_email(user)
 }
 
 /// What a notice has beyond when, the device and the IP address.

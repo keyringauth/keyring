@@ -203,7 +203,7 @@ pub(crate) async fn reload(id: &str) -> laravel::Result<Option<Link>> {
     )
 }
 
-fn find(rows: Vec<db::AnyRow>) -> laravel::Result<Option<Link>> {
+fn find(rows: Vec<db::Row>) -> laravel::Result<Option<Link>> {
     let Some(row) = rows.first() else {
         return Ok(None);
     };

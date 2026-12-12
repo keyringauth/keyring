@@ -84,7 +84,7 @@ where
 {
     let users = laravel::container::resolve::<P>().await?;
 
-    let Some(user) = users.find_for_login(email).await? else {
+    let Some(user) = users.find_by_email(email).await? else {
         return Ok(());
     };
     // A reset would set a password the application keeps them from having,
@@ -119,14 +119,16 @@ where
         greeting: config
             .notifications
             .greeting(crate::notifications::Notifiable::User(&user)),
-        user: std::sync::Arc::new(user),
+        user: std::sync::Arc::new(user.clone()),
     };
 
     crate::emails::send(
         &email.address,
         config.notifications.reset_link_message(&email),
     )
-    .await
+    .await?;
+
+    laravel::event::dispatch(laravel::auth::events::PasswordResetLinkSent { user }).await
 }
 
 /// `GET /reset-password/{token}`: the page the emailed link opens, with
@@ -203,7 +205,7 @@ where
     // signed out whether or not anyone is waiting for the answer.
     let users = users.clone();
     let reset = laravel::task::spawn(async move {
-        let Some(user) = users.find_for_login(&email).await? else {
+        let Some(user) = users.find_by_email(&email).await? else {
             return Ok(None);
         };
 

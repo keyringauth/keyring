@@ -357,7 +357,7 @@ async fn load_rows(
 impl Authenticator {
     /// A row of `keyring_authenticators`, with at least the columns [`load`]
     /// selects.
-    pub(crate) fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+    pub(crate) fn from_row(row: &db::Row) -> laravel::Result<Self> {
         let meta = match row.try_get::<Option<Value>>("meta")? {
             Some(Value::Object(meta)) => meta,
             _ => Map::new(),

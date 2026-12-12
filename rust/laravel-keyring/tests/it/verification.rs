@@ -315,6 +315,8 @@ async fn an_unverified_user_verifies_with_the_pages_button(
         .assert_forbidden();
     assert!(!verified().await?);
 
+    let verified_events =
+        laravel::event::fake().only::<laravel::auth::events::EmailVerified<Member>>();
     browser
         .post(&path, json!({ "expires": expires, "signature": signature }))
         .await
@@ -322,6 +324,9 @@ async fn an_unverified_user_verifies_with_the_pages_button(
         .assert_json_path("status", "email-verified")
         .assert_json_path("justNow", true);
     assert!(verified().await?);
+    let dispatched = verified_events.dispatched::<laravel::auth::events::EmailVerified<Member>>();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].user.id, id);
 
     Ok(())
 }

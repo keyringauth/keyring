@@ -1,8 +1,8 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 // Users held until they choose a new password, one row each, as the PHP
 // package's `PasswordHolds` keeps them.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("keyring_password_holds", |table| {
             table.ulid("id").primary();

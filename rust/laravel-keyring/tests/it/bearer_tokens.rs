@@ -312,7 +312,7 @@ async fn cookie_requests_still_need_a_csrf_token(app: Application) -> laravel::R
         .with_cookies_from(&first)
         .json(json!({ "email": TAYLOR, "password": PASSWORD }))
         .await
-        .assert_status(419);
+        .assert_status(403);
 
     Ok(())
 }
@@ -403,7 +403,7 @@ async fn a_foreign_authorization_header_leaves_the_request_to_its_cookies(
                     .json(json!({})),
             )
             .await
-            .assert_status(419);
+            .assert_status(403);
         assert!(browser.signed_in().await, "{token}");
     }
 

@@ -27,7 +27,7 @@ struct Passkey {
 }
 
 impl Passkey {
-    fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &db::Row) -> laravel::Result<Self> {
         Ok(Self {
             id: row.try_get("id")?,
             user_id: row.try_get("user_id")?,
@@ -47,16 +47,13 @@ impl Passkey {
 /// (SQLite keeps whatever it was given), each invalid sequence a `?`, and
 /// without NUL characters, as the PHP package's `Authenticator` model
 /// stores every name with `mb_scrub()`.
-fn name(row: &db::AnyRow) -> laravel::Result<String> {
-    let name = match row.try_get::<String>("name") {
-        Ok(name) => name,
-        Err(error) => match row.try_get::<Vec<u8>>("name") {
-            Ok(bytes) => scrub(&bytes),
-            Err(_) => return Err(error),
-        },
+fn name(row: &db::Row) -> laravel::Result<String> {
+    let name = match row.try_get::<Vec<u8>>("name") {
+        Ok(bytes) => scrub(&bytes),
+        Err(_) => row.try_get::<String>("name")?,
     };
 
-    Ok(name.replace('\0', ""))
+    Ok(name.replace('\u{FFFD}', "?").replace('\0', ""))
 }
 
 fn scrub(bytes: &[u8]) -> String {
