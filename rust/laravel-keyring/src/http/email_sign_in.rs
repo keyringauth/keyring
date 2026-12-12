@@ -114,7 +114,7 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     // Only an account that may sign in by email counts as found.
-    let found = match users.find_for_login(address).await? {
+    let found = match users.find_by_email(address).await? {
         Some(user)
             if crate::verification::allows_sign_in_by_email(&user, Some(session)).await? =>
         {
@@ -726,7 +726,7 @@ where
         // the address (no email verification and no email changes action),
         // the credentials only cover the password, so this is what notices
         // an address the application changed itself.
-        let Some(found) = users.find_for_login(&pending.address).await? else {
+        let Some(found) = users.find_by_email(&pending.address).await? else {
             return Ok(None);
         };
         if found.auth_id().to_i64()? != fresh.auth_id().to_i64()? {
@@ -773,6 +773,8 @@ where
     // Once the lock has gone, for one asked for in between.
     if marked {
         crate::email_changes::cancel_holding(&account, config).await?;
+        laravel::event::dispatch(laravel::auth::events::EmailVerified { user: user.clone() })
+            .await?;
     }
 
     Ok(Some(user))

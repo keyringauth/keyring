@@ -111,7 +111,7 @@ Two differences: your own `auth.Logout` always gives `logged_out`, as there's no
 
 `Change` is a `keyring.EmailChange`, the PHP package's `PendingChange` without its tokens. `ProtectionBypassed` is dispatched before the change runs. Its `Actor` is whoever is signed in on the request making the change, or nil outside one, as the PHP package's listener reads it from the guard. See [Protected Changes](protected-changes.md#events).
 
-`Registered` and `Verified` stand in for Laravel's events of those names, which Laravel for Go's `auth` doesn't have. Where registration hides who has an account, `Registered` is dispatched off the request's goroutine, so how long a free address took doesn't show. Its listeners get a context without the request's cancellation, and what they fail with is reported.
+`Registered` and `Verified` are dispatched alongside Laravel for Go's `auth.Registered[U]` and `auth.EmailVerified[U]`. Where registration hides who has an account, `Registered` (and `auth.Registered`) is dispatched off the request's goroutine, so how long a free address took doesn't show. Its listeners get a context without the request's cancellation, and what they fail with is reported.
 
 ## Risk
 
@@ -150,7 +150,15 @@ laravel.Options{
 
 ## Laravel's Auth Events
 
-Laravel for Go's `auth` dispatches no events: there's no `Login`, `Logout`, `Failed` or `Lockout`. Listen for `keyring.Authenticated`, `LoggedOut`, `FactorFailed` and `Lockout` instead. Keyring dispatches `Registered[U]`, `Verified[U]` and `PasswordReset[U]` of its own, where Laravel would dispatch its own events of those names. See [Differences From PHP](differences.md#events).
+Keyring dispatches Laravel for Go's `auth` events alongside its own so listeners written for `go.laravel.com/auth` keep working:
+
+- `auth.LoggedIn[U]`, `auth.UserAuthenticated[U]`, `auth.LoggedOut[U]` and `auth.CurrentDeviceLoggedOut[U]` are dispatched automatically by `auth.Session` during Keyring's sign-in, session-loading and sign-out flows.
+- `auth.LoginFailed[U]` is dispatched alongside `keyring.FactorFailed[U]` (carrying only the user when found and the login identifier, never the password or code).
+- `auth.LoginThrottled` is dispatched alongside `keyring.Lockout`.
+- `auth.Registered[U]`, `auth.EmailVerified[U]` and `auth.PasswordReset[U]` are dispatched alongside `keyring.Registered[U]`, `keyring.Verified[U]` and `keyring.PasswordReset[U]`.
+- `auth.PasswordResetLinkSent[U]` is dispatched once a reset link is sent.
+
+Keyring also listens at dispatch to `auth.LoggedIn[U]`, `auth.LoggedOut[U]` and `auth.CurrentDeviceLoggedOut[U]` so calls to `auth.Login`, `auth.Attempt`, `auth.Logout` and `auth.LogoutCurrentDevice` from your own handlers keep the session registry and `remembered_session` cookie in sync immediately. See [Differences From PHP](differences.md#events).
 
 ## How It Works
 

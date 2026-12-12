@@ -22,7 +22,7 @@ func settled(now int64, verifications ...verification) proved {
 }
 
 func TestARecoveryCodeAloneNeverReachesAAL1(t *testing.T) {
-	type assurance = RequireAssurance[struct{}]
+	type assurance = RequireAssurance[stubAuthenticatable]
 	recovery := verification{Factor: "recovery", Authenticator: new("codes"), Categories: []string{possession}, At: 100}
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 100}
 
@@ -48,7 +48,7 @@ func TestARecoveryCodeAloneNeverReachesAAL1(t *testing.T) {
 }
 
 func TestAskingMoreOfTheLevelTakesAKeyThatWasProved(t *testing.T) {
-	type assurance = RequireAssurance[struct{}]
+	type assurance = RequireAssurance[stubAuthenticatable]
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 100}
 	totp := verification{Factor: "totp", Authenticator: new("app"), Categories: []string{possession}, At: 100}
 	key := verification{Factor: "security-key", Authenticator: new("key"), Categories: []string{possession}, PhishingResistant: true, DeviceBound: true, At: 100}
@@ -113,7 +113,7 @@ func TestEachLevelLapsesOnItsOwnClock(t *testing.T) {
 func TestAFreshVerificationAsksForTheBestTheAccountCanGive(t *testing.T) {
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	cfg := Config{EstablishedAfter: 7 * 24 * time.Hour}
-	k := &Keyring[struct{}]{config: cfg}
+	k := &Keyring[stubAuthenticatable]{config: cfg}
 	password := authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true}
 	added := time.Now().AddDate(0, 0, -30)
 	totp := authenticator{ID: "app", Factor: "totp", CreatedAt: &added}
@@ -236,7 +236,7 @@ func TestALapsedLevelTakesTheOnesAboveAlong(t *testing.T) {
 
 func TestAFreshVerificationAsksForSomethingTheUserHasWhenTheyHaveIt(t *testing.T) {
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
-	k := &Keyring[struct{}]{config: Config{EstablishedAfter: 7 * 24 * time.Hour}}
+	k := &Keyring[stubAuthenticatable]{config: Config{EstablishedAfter: 7 * 24 * time.Hour}}
 	password := authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true}
 	// An app added a moment ago without the password typed for it counts
 	// for nothing toward signing in yet, so neither the policy nor the

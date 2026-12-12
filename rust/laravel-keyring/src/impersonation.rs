@@ -26,7 +26,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
-use laravel::cookie::Removal;
 use laravel::http::Request;
 use laravel::notification::ReceivesMail;
 use laravel::session::Session;
@@ -37,7 +36,6 @@ use crate::account::Account;
 use crate::actions;
 use crate::assurance::{self, Scratch};
 use crate::config::KeyringConfig;
-use crate::cookies::{QueuedCookies, Sent};
 use crate::events::{self, ImpersonationEndReason};
 use crate::login::unix_now;
 use crate::security_log::{self, Entry};
@@ -47,10 +45,6 @@ use crate::user::IntegerId;
 /// Where the browser's session keeps what it needs to go back: the PHP
 /// package's `Impersonation::KEY`.
 pub(crate) const KEY: &str = "keyring.impersonation";
-
-/// Laravel for Rust's remember cookie, which a sign-out of only this browser
-/// takes back without changing anyone's remember token.
-const REMEMBER_COOKIE: &str = "remember_web";
 
 /// How many seconds after another request claimed an impersonation's end
 /// its answer may still be on its way to the browser, as the PHP package's
@@ -599,6 +593,7 @@ where
 
         switch_to(auth, session, user).await?;
         session.put(KEY, &parked);
+        crate::auth_events::note_parked(Some(parked.clone()));
         security_log::note_impersonated(user_account.id).await;
         sessions::put_record(session, &record);
         crate::remember::bind(session, false);
@@ -915,8 +910,8 @@ fn put_back(session: &Session, before: Map<String, Value>) {
 /// what the session held for the last one: what it proved, the pending
 /// sign ins and confirms, Laravel's password confirmation, and where the
 /// intended redirect would send them, as the PHP package's `switchTo()`.
-/// Laravel for Rust's `Auth::login` fires no event, so nobody's sign in is
-/// announced.
+/// Wrapped in `auth_events::in_own_login` so Keyring's `Login` listener
+/// doesn't register an extra session record over impersonation's own.
 async fn switch_to<U: Authenticatable>(
     auth: &Auth<U>,
     session: &Session,
@@ -926,7 +921,7 @@ async fn switch_to<U: Authenticatable>(
         session.forget(key);
     }
 
-    auth.login(user).await
+    crate::auth_events::in_own_login(auth.login(user)).await
 }
 
 /// End the impersonation for a reason, and say what it ended for, as the
@@ -1105,6 +1100,7 @@ where
     // keeps ending.
     if !claim(handle.as_deref(), expires_at, encrypter).await {
         session.forget(KEY);
+        crate::auth_events::note_parked(None);
         session.invalidate()?;
 
         if let Some(cookie) = request.extension::<crate::remember::LeaveAlone>() {
@@ -1140,6 +1136,7 @@ where
     }
 
     session.forget(KEY);
+    crate::auth_events::note_parked(None);
 
     // It has ended by now, whatever happens next, so it's announced, and
     // logged, even when signing out or moving the record fails. Once only:
@@ -1153,7 +1150,7 @@ where
                 .await
                 .map(|()| true)
         }
-        _ => sign_out_browser(session, request, EndReason::ImpersonationEnded, now)
+        _ => sign_out_browser(auth, session, EndReason::ImpersonationEnded, now)
             .await
             .map(|()| false),
     };
@@ -1234,7 +1231,7 @@ where
 
     if let Err(error) = went_back {
         let _ = end_parked(&own.id, Some(impersonator), encrypter).await;
-        let _ = sign_out_browser(session, request, EndReason::ImpersonationEnded, now).await;
+        let _ = sign_out_browser(auth, session, EndReason::ImpersonationEnded, now).await;
 
         return Err(error);
     }
@@ -1391,13 +1388,12 @@ where
 }
 
 /// Sign the browser out of the impersonation, and only this browser: its
-/// record ends for `reason`, its session is emptied on a new ID, and
-/// Laravel for Rust's remember cookie is taken back, as the PHP package's
-/// `logoutCurrentDevice()`. Nobody's remember token changes: the user's
-/// isn't the browser's, and they didn't sign out.
-pub(crate) async fn sign_out_browser(
+/// record ends for `reason`, and `Auth::logout_current_device` forgets
+/// Laravel for Rust's remember cookie and empties the session on a new ID
+/// without changing anyone's remember token.
+pub(crate) async fn sign_out_browser<U: Authenticatable>(
+    auth: &Auth<U>,
     session: &Session,
-    request: &Request,
     reason: EndReason,
     now: i64,
 ) -> laravel::Result<()> {
@@ -1405,16 +1401,11 @@ pub(crate) async fn sign_out_browser(
         Some(id) => sessions::end(&id, reason, now).await.map(|_| ()),
         None => Ok(()),
     };
+    crate::auth_events::note_record(None);
 
-    if let Some(queued) = request.extension::<QueuedCookies>()
-        && Sent::of(request).has(REMEMBER_COOKIE)
-    {
-        queued.queue(REMEMBER_COOKIE, Removal::from(REMEMBER_COOKIE).into());
-    }
+    let logged_out = crate::auth_events::in_own_logout(auth.logout_current_device()).await;
 
-    let invalidated = session.invalidate();
-
-    ended.and(invalidated)
+    ended.and(logged_out)
 }
 
 /// The browser is being signed out while it impersonates, as the PHP
@@ -1476,6 +1467,7 @@ where
             let event = ended(impersonator, user);
             parked.announced = true;
             session.put(KEY, &parked);
+            crate::auth_events::note_parked(Some(parked.clone()));
 
             events::dispatch(event).await?;
         }
@@ -1484,6 +1476,7 @@ where
     }
 
     session.forget(KEY);
+    crate::auth_events::note_parked(None);
 
     if !announce {
         return Ok(());
@@ -1596,6 +1589,7 @@ pub(crate) async fn touch(
 
     parked.parked = catch_up(config, parked.parked).0;
     session.put(KEY, &parked);
+    crate::auth_events::note_parked(Some(parked));
 
     Ok(())
 }

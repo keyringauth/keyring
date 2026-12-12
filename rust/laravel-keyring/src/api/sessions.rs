@@ -365,24 +365,13 @@ where
 
         if crate::impersonation::active(session) {
             let ended = crate::impersonation::signed_out::<P::User>(session, request).await;
-            let signed_out = crate::impersonation::sign_out_browser(
-                session,
-                request,
-                EndReason::LoggedOut,
-                unix_now(),
-            )
-            .await;
+            let signed_out =
+                crate::login::sign_out_current_device(auth, session, EndReason::LoggedOut).await;
 
             ended?;
             signed_out?;
         } else if only_this_browser {
-            crate::impersonation::sign_out_browser(
-                session,
-                request,
-                EndReason::LoggedOut,
-                unix_now(),
-            )
-            .await?;
+            crate::login::sign_out_current_device(auth, session, EndReason::LoggedOut).await?;
         } else {
             crate::login::sign_out(auth, session, EndReason::LoggedOut).await?;
         }

@@ -436,6 +436,10 @@ func (u usersThatCantVerify) FindForLogin(ctx context.Context, login string) (*u
 	return u.models.FindForLogin(ctx, login)
 }
 
+func (u usersThatCantVerify) FindByEmail(ctx context.Context, email string) (*user, error) {
+	return u.models.FindByEmail(ctx, email)
+}
+
 func (u usersThatCantVerify) UpdatePassword(ctx context.Context, found *user, hash string) error {
 	return u.models.UpdatePassword(ctx, found, hash)
 }

@@ -280,6 +280,8 @@ where
     if followed_for(session, user, emails) {
         if !emails.verified(user) {
             emails.mark_verified(user.clone()).await?;
+            laravel::event::dispatch(laravel::auth::events::EmailVerified { user: user.clone() })
+                .await?;
         }
 
         session.forget(KEY);
@@ -308,6 +310,8 @@ where
         && !emails.verified(user)
     {
         emails.mark_verified(user.clone()).await?;
+        laravel::event::dispatch(laravel::auth::events::EmailVerified { user: user.clone() })
+            .await?;
     }
 
     Ok(())

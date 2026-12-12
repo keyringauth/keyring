@@ -43,6 +43,10 @@ func (u *guarded) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[guarded](ctx).GuardChanges(ctx, u, values)
 }
 
+func (u guarded) AuthIdentifier() string    { return user(u).AuthIdentifier() }
+func (u guarded) AuthPassword() string      { return user(u).AuthPassword() }
+func (u guarded) AuthRememberToken() string { return user(u).AuthRememberToken() }
+
 // unguarded is the application's user without it.
 type unguarded user
 
@@ -50,9 +54,13 @@ func (unguarded) TableName() string {
 	return "users"
 }
 
+func (u unguarded) AuthIdentifier() string    { return user(u).AuthIdentifier() }
+func (u unguarded) AuthPassword() string      { return user(u).AuthPassword() }
+func (u unguarded) AuthRememberToken() string { return user(u).AuthRememberToken() }
+
 // The application's actions, as the contract app's.
 
-type createUsers[U any] struct {
+type createUsers[U auth.Authenticatable] struct {
 	// refuseTaken has the form say when an address is taken, which shows
 	// who has an account.
 	refuseTaken bool
@@ -124,7 +132,7 @@ func (emailChanges[U]) Validate(r *web.Request, _ *U) (string, error) {
 
 // everything is Keyring with every feature a check looks at on, and the
 // application's actions, with configure changing it.
-func everything[U any](configure ...func(cfg *keyring.Config)) *keyring.Keyring[U] {
+func everything[U auth.Authenticatable](configure ...func(cfg *keyring.Config)) *keyring.Keyring[U] {
 	idp := keyringtest.NewFakeIdentityProvider("", "")
 	k := keyring.New[U](append([]func(cfg *keyring.Config){
 		idp.Register("fake"),
@@ -145,7 +153,7 @@ func everything[U any](configure ...func(cfg *keyring.Config)) *keyring.Keyring[
 
 // conformance is the checks for applications k makes, with options of
 // their own.
-func conformance[U any](k func() *keyring.Keyring[U], with ...laraveltest.Option) keyringtest.Conformance[U] {
+func conformance[U auth.Authenticatable](k func() *keyring.Keyring[U], with ...laraveltest.Option) keyringtest.Conformance[U] {
 	return keyringtest.Conformance[U]{
 		App: func(t testing.TB) *laraveltest.Client {
 			return newApp(t, k(), with...)
@@ -160,7 +168,7 @@ func conformance[U any](k func() *keyring.Keyring[U], with ...laraveltest.Option
 // outcomes is how each check went, each in a subtest of its own, so its
 // application, and the transaction RefreshDatabase holds it in, is gone
 // before the next starts.
-func outcomes[U any](t *testing.T, c keyringtest.Conformance[U]) map[string]keyringtest.Outcome {
+func outcomes[U auth.Authenticatable](t *testing.T, c keyringtest.Conformance[U]) map[string]keyringtest.Outcome {
 	t.Helper()
 
 	found := map[string]keyringtest.Outcome{}
@@ -174,7 +182,7 @@ func outcomes[U any](t *testing.T, c keyringtest.Conformance[U]) map[string]keyr
 }
 
 // check is how one check went, in a subtest of its own.
-func check[U any](t *testing.T, c keyringtest.Conformance[U], name string) keyringtest.Outcome {
+func check[U auth.Authenticatable](t *testing.T, c keyringtest.Conformance[U], name string) keyringtest.Outcome {
 	t.Helper()
 
 	var outcome keyringtest.Outcome

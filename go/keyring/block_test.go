@@ -15,7 +15,7 @@ import (
 )
 
 func TestSigningOutEverywhereElseTwiceAtOnceKeepsTheSessionTheFirstMovedTo(t *testing.T) {
-	doubleClick(t, newApp(t, quick()), 419)
+	doubleClick(t, newApp(t, quick()), 403)
 }
 
 // On PostgreSQL, RefreshDatabase's one transaction has the second click's
@@ -23,7 +23,7 @@ func TestSigningOutEverywhereElseTwiceAtOnceKeepsTheSessionTheFirstMovedTo(t *te
 // with each request on a connection of its own.
 func TestSigningOutEverywhereElseTwiceAtOnceOnPostgreSQL(t *testing.T) {
 	client, _ := sharedApp(t, quick())
-	doubleClick(t, client, 419)
+	doubleClick(t, client, 403)
 }
 
 // doubleClick signs out everywhere else twice at once from one browser,

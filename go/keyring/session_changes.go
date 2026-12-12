@@ -41,7 +41,7 @@ const sessionChangesLimiter = "keyring-session-changes"
 // RateLimited says so, which is how the refusal reaches the security log.
 // A request let through answers with the X-RateLimit headers of the limit
 // with the fewest left.
-type limitSessionChanges[U any] struct{}
+type limitSessionChanges[U auth.Authenticatable] struct{}
 
 // sessionLimit is one of the limits a request counts against.
 type sessionLimit struct {
@@ -130,7 +130,7 @@ const (
 // runs it, after the route's other checks: Limits.Forms presses a minute
 // by the signed-in user, or Limits.GuestForms for a guest by the IP
 // address.
-type limitForms[U any] struct{}
+type limitForms[U auth.Authenticatable] struct{}
 
 func (limitForms[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)
@@ -151,7 +151,7 @@ func (limitForms[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // emailed links open: Limits.Pages a minute by the IP address. They only
 // show a button, and one person can open several at once, so they don't
 // draw on the presses Forms allows.
-type limitPages[U any] struct{}
+type limitPages[U auth.Authenticatable] struct{}
 
 func (limitPages[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)
@@ -166,7 +166,7 @@ func (limitPages[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // the options of a sign in with a passkey alone: Limits.LoginOptions a
 // minute by the IP address. The login page asks for them on every load, so
 // they don't draw on the sign-in limits.
-type limitLoginOptions[U any] struct{}
+type limitLoginOptions[U auth.Authenticatable] struct{}
 
 func (limitLoginOptions[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)

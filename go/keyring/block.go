@@ -122,7 +122,7 @@ func (sessionLock) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	name := "session:" + id
-	lock := cache.Lock(r, name, lockSessionFor)
+	lock := cache.Lock(name, lockSessionFor)
 	if err := takeLock(r, lock, name, waitForSession); err != nil {
 		if _, timedOut := errors.AsType[*cache.LockTimeoutError](err); timedOut {
 			return web.Fail(fmt.Errorf("keyring: the session lock wasn't free within %s", waitForSession))

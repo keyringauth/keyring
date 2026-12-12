@@ -3,6 +3,7 @@ package keyringtest_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -191,7 +192,7 @@ func TestAnAddressHeldAsAPointerIsRead(t *testing.T) {
 
 // guardedUpdate saves a user's changes as an application with
 // GuardChangesManually does: through Keyring.GuardChanges first.
-func guardedUpdate[U any](ctx context.Context, u *U, values db.Values) error {
+func guardedUpdate[U auth.Authenticatable](ctx context.Context, u *U, values db.Values) error {
 	if err := keyring.From[U](ctx).GuardChanges(ctx, u, values); err != nil {
 		return err
 	}
@@ -213,6 +214,24 @@ type pointerEmail struct {
 
 func (pointerEmail) TableName() string {
 	return "users"
+}
+
+func (u pointerEmail) AuthIdentifier() string { return fmt.Sprint(u.ID) }
+
+func (u pointerEmail) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u pointerEmail) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
 }
 
 // texts is a code factor's sender that sends nothing, or fails.

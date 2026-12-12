@@ -521,7 +521,7 @@ func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, us
 // password's hash (and, the others signed out, the old remember token).
 func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
 	replaceSession(r)
-	if err := auth.Login(r, saved, false); err != nil {
+	if err := inOwnLogin(r, func() error { return auth.Login(r, saved, false) }); err != nil {
 		return err
 	}
 

@@ -106,7 +106,7 @@ Replace Keyring's responses with `responses.respond_with()`: `Authenticated` for
 
 ### Events
 
-The events map as in the [PHP table](../upgrading-from-fortify.md#events), in `laravel_keyring::events`. Laravel's `Login`, `Logout`, `Registered`, `Verified`, `Failed`, `Lockout` and `PasswordReset` aren't dispatched, as Laravel for Rust has none of them.
+The events map as in the [PHP table](../upgrading-from-fortify.md#events), in `laravel_keyring::events`. Laravel for Rust's `LoggedIn`, `UserAuthenticated`, `LoggedOut`, `CurrentDeviceLoggedOut`, `LoginFailed`, `LoginThrottled`, `Registered`, `EmailVerified`, `PasswordResetLinkSent` and `PasswordReset` events (`laravel::auth::events`) are also dispatched alongside Keyring's.
 
 ### Rate Limiting
 

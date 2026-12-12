@@ -389,6 +389,16 @@ pub(crate) async fn note_request(request: &mut Request) {
         .unwrap_or_else(PoisonError::into_inner) = Some(visitor);
 }
 
+/// The current request's client IP address, if inside a request.
+pub(crate) async fn current_ip() -> Option<std::net::IpAddr> {
+    let cell = current().await;
+    let visitor = cell.0.lock().unwrap_or_else(PoisonError::into_inner);
+    visitor
+        .as_ref()
+        .and_then(|visitor| visitor.real_ip.as_deref())
+        .and_then(|ip| ip.parse().ok())
+}
+
 /// Note that the request's browser is impersonating this user, by ID, for
 /// the rest of the request.
 pub(crate) async fn note_impersonated(user: i64) {
@@ -464,7 +474,9 @@ pub(crate) fn next_id() -> String {
     )
     .unwrap_or(u64::MAX);
     // 80 random bits, as a ULID holds.
-    let random = laravel::str::ulid().random();
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes[6..]).expect("system randomness");
+    let random = u128::from_be_bytes(bytes);
 
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     let (millisecond, bits) = if now > last.0 {
@@ -475,9 +487,15 @@ pub(crate) fn next_id() -> String {
     };
     *last = (millisecond, bits);
 
-    laravel::str::Ulid::from_parts(millisecond, bits)
-        .to_string()
-        .to_lowercase()
+    const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let value = (u128::from(millisecond) << 80) | bits;
+    let mut out = [0_u8; 26];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let shift = (25 - index) * 5;
+        *slot = ALPHABET[((value >> shift) & 0x1f) as usize];
+    }
+
+    String::from_utf8(out.to_vec()).expect("Crockford base32 is ASCII")
 }
 
 /// An entry ready to keep: the row the table would hold.

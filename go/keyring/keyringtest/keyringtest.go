@@ -47,6 +47,7 @@ import (
 	"reflect"
 	"testing"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 
@@ -57,7 +58,7 @@ import (
 // Keyring is the helpers for one test's application, whose users are of
 // type U, as the PHP package's InteractsWithKeyring trait is for a test
 // class. Make it with [New].
-type Keyring[U any] struct {
+type Keyring[U auth.Authenticatable] struct {
 	t      testing.TB
 	client *laraveltest.Client
 	k      *keyring.Keyring[U]
@@ -71,7 +72,7 @@ type Keyring[U any] struct {
 // [Conformance]'s, still reads it. A subtest's New leaves its parent's in
 // place when it ends. It fails the test where the application runs in
 // production, or has no Keyring for U.
-func New[U any](t testing.TB, client *laraveltest.Client) *Keyring[U] {
+func New[U auth.Authenticatable](t testing.TB, client *laraveltest.Client) *Keyring[U] {
 	t.Helper()
 
 	k := keyringOf[U](t, client)
@@ -81,7 +82,7 @@ func New[U any](t testing.TB, client *laraveltest.Client) *Keyring[U] {
 }
 
 // keyringOf is the application's Keyring for U, outside production.
-func keyringOf[U any](t testing.TB, client *laraveltest.Client) *keyring.Keyring[U] {
+func keyringOf[U auth.Authenticatable](t testing.TB, client *laraveltest.Client) *keyring.Keyring[U] {
 	t.Helper()
 
 	ctx := client.Context()

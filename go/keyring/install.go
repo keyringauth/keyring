@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/console"
 	"go.laravel.com/schema"
 )
@@ -20,7 +21,7 @@ import (
 // the settings, the package and the actions are written in
 // bootstrap/app.go. So this checks the sign-in methods and features asked
 // for, and prints the code that turns them on, with what's left to do.
-type installCommand[U any] struct {
+type installCommand[U auth.Authenticatable] struct {
 	k                                         *Keyring[U]
 	factors, features                         listFlag
 	requireSecondFactor, optionalSecondFactor bool

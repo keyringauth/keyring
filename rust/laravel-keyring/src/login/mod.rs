@@ -655,7 +655,7 @@ where
     let trust = ticked.trust && earned_trust(user, proved, config);
 
     let signed_in = async {
-        auth.login(user).remember(ticked.remember).await?;
+        crate::auth_events::in_own_login(auth.login(user).remember(ticked.remember)).await?;
         crate::assurance::reset(session, proved);
         // What the account signed in before saved has no business reaching
         // this one, as the PHP package's `SignIn::complete()` forgets it:
@@ -730,7 +730,7 @@ where
             // recorded, so whatever trust it was just given goes too. Signed
             // out whatever happens to that.
             let distrusted = devices::distrust(&account, None).await;
-            let signed_out = sign_out(auth, session, EndReason::LoggedOut).await;
+            let signed_out = sign_out_current_device(auth, session, EndReason::LoggedOut).await;
             distrusted?;
             signed_out?;
 
@@ -743,7 +743,7 @@ where
         Err(error) => {
             // Whatever failed may fail again as the record is ended, and the
             // browser is signed out all the same.
-            let _ = sign_out(auth, session, EndReason::LoggedOut).await;
+            let _ = sign_out_current_device(auth, session, EndReason::LoggedOut).await;
 
             return Err(error);
         }
@@ -865,8 +865,29 @@ pub(crate) async fn sign_out<U: Authenticatable>(
         Some(id) => sessions::end(&id, reason, unix_now()).await.map(|_| ()),
         None => Ok(()),
     };
+    crate::auth_events::note_record(None);
 
-    let logged_out = auth.logout().await;
+    let logged_out = crate::auth_events::in_own_logout(auth.logout()).await;
+
+    ended.and(logged_out)
+}
+
+/// Sign only this browser out: end its record for `reason`, then
+/// `Auth::logout_current_device`, which forgets the remember cookie and moves
+/// the browser to a new, empty session while leaving the user's remember token
+/// alone so their other remembered browsers keep working.
+pub(crate) async fn sign_out_current_device<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+) -> laravel::Result<()> {
+    let ended = match session.get::<String>(sessions::KEY) {
+        Some(id) => sessions::end(&id, reason, unix_now()).await.map(|_| ()),
+        None => Ok(()),
+    };
+    crate::auth_events::note_record(None);
+
+    let logged_out = crate::auth_events::in_own_logout(auth.logout_current_device()).await;
 
     ended.and(logged_out)
 }

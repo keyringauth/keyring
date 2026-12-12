@@ -188,26 +188,31 @@ func TestWithNoIdleLimitASessionUnusedForLongCarriesOn(t *testing.T) {
 
 func TestAUserTypeKeyringCantReadStopsTheApplicationStarting(t *testing.T) {
 	type noEmail struct {
+		stubAuth
 		ID       int64
 		Password string
 	}
 	type textID struct {
+		stubAuth
 		ID       string
 		Email    string
 		Password *string
 	}
 	type numberPassword struct {
+		stubAuth
 		ID            uint
 		Email         *string
 		Password      int
 		RememberToken string
 	}
 	type noRememberToken struct {
+		stubAuth
 		ID       int64
 		Email    string
 		Password *string
 	}
 	type numberRememberToken struct {
+		stubAuth
 		ID            int64
 		Email         string
 		Password      string

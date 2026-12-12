@@ -38,13 +38,6 @@ use crate::registry::{
 pub(crate) const KEY: &str = "keyring.session";
 
 tokio::task_local! {
-    /// The record the request's session is on, kept up as Keyring moves it
-    /// to another, while the application's handler runs: signing out
-    /// empties the session, so the record it was on when the application
-    /// signed out is read from here, as the PHP package reads it when
-    /// Laravel's `Logout` fires.
-    static ON: std::sync::Mutex<Option<String>>;
-
     /// The keys of the owners' locks [`holding`] holds for the change
     /// running now, each with when it lapses, which reaches what the change
     /// awaits, not a task it spawns.
@@ -55,34 +48,11 @@ tokio::task_local! {
     static ACTING_UNTIL: Instant;
 }
 
-/// Put the session on the record `id`, and note it for
-/// [`noting_the_record`].
+/// Put the session on the record `id`, and note it for Keyring's auth event
+/// listeners ([`crate::auth_events`]).
 pub(crate) fn put_record(session: &Session, id: &str) {
     session.put(KEY, id);
-
-    let _ = ON.try_with(|on| {
-        *on.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.to_owned());
-    });
-}
-
-/// Run `work`, starting on the record `id`, and return its output with the
-/// record the session was on last: the one Keyring put it on meanwhile
-/// ([`put_record`]), or `id`.
-pub(crate) async fn noting_the_record<T>(
-    id: Option<String>,
-    work: impl Future<Output = T>,
-) -> (T, Option<String>) {
-    ON.scope(std::sync::Mutex::new(id), async move {
-        let output = work.await;
-        let on = ON.with(|on| {
-            on.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        });
-
-        (output, on)
-    })
-    .await
+    crate::auth_events::note_record(Some(id));
 }
 
 /// A new record's details, from the sign-in request.

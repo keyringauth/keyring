@@ -56,7 +56,7 @@ func TestRecoveryCodesAreThePHPPackagesKeyedHashOfTheCanonicalForm(t *testing.T)
 }
 
 func TestANewSetIsEightCodesOf26Base32CharactersInGroupsOfFour(t *testing.T) {
-	k := New[struct{ ID int64 }]()
+	k := New[stubAuthenticatable]()
 	k.config.Factors.RecoveryCodes = 8
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 

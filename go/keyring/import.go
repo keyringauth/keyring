@@ -11,6 +11,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/console"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
@@ -41,7 +42,7 @@ import (
 // AuthenticatableType and the row's ID. A passkey's user_id is looked for
 // in the same table. Fortify's confirm option can't be read from a PHP
 // config here, so a secret never confirmed needs --fortify-confirm.
-type importCommand[U any] struct {
+type importCommand[U auth.Authenticatable] struct {
 	k                     *Keyring[U]
 	dryRun, unconfirmed   bool
 	fortifyConfirm, table string

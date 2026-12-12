@@ -335,7 +335,7 @@ func ownerLockFree(free *[]bool) laraveltest.Option {
 	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.Listen(func(ctx context.Context, e keyring.RegisteredSessionEnded) error {
 			sum := sha256.Sum256([]byte(e.UserType + "|" + e.UserID))
-			got, err := cache.Lock(ctx, "keyring:sessions:"+hex.EncodeToString(sum[:]), time.Second).Run(ctx, func(context.Context) error { return nil })
+			got, err := cache.Lock("keyring:sessions:"+hex.EncodeToString(sum[:]), time.Second).Run(ctx, func(context.Context) error { return nil })
 			*free = append(*free, err == nil && got)
 
 			return err

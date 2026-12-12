@@ -1,9 +1,9 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 // What a sweep needs to announce every session that ends: when each record's
 // end was announced, why it ended, how often a listener failed for it and
 // when to try again.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .alter("keyring_sessions", |table| {
             table.integer("announced_at").unsigned().nullable();

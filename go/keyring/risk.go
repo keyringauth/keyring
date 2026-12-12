@@ -531,7 +531,7 @@ func (k *Keyring[U]) riskStore(ctx context.Context) *cache.Cache {
 		return nil
 	}
 
-	return cache.Named(ctx, k.config.Risk.Store)
+	return cache.Use(k.config.Risk.Store)
 }
 
 // lockForRisk refuses the account's sign ins for this long, as the PHP

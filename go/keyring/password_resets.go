@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -99,12 +100,16 @@ func (k *Keyring[U]) mailResetLink(ctx context.Context, email string) error {
 		return err
 	}
 
-	return k.sendAccountMail(ctx, user, recipientOf(user), AccountEmail{
+	if err := k.sendAccountMail(ctx, user, recipientOf(user), AccountEmail{
 		Type:    "reset_password",
 		URL:     k.resetLink(ctx, token, address),
 		Token:   token,
 		Minutes: int(k.config.Passwords.ResetLinkFor / time.Minute),
-	})
+	}); err != nil {
+		return err
+	}
+
+	return event.Dispatch(ctx, auth.PasswordResetLinkSent[U]{User: *user})
 }
 
 // resetLink is the reset page's link, as the PHP package builds Laravel's
@@ -477,15 +482,18 @@ func (k *Keyring[U]) forgetResetLinks(ctx context.Context, user *U) error {
 // findByAddress finds the account with the address, as Laravel's broker
 // asks the user provider by its keyring.email credential: through
 // Keyring's users' FindForLogin when they sign in by their address
-// (Config.Username is Config.Email), and otherwise by the user model's
-// table's Config.Email column, then Find, so the users still decide who
-// is there.
+// (Config.Username is Config.Email), through FindByEmail when Config.Email
+// is "email", and otherwise by the user model's table's Config.Email column,
+// then Find, so the users still decide who is there.
 func (k *Keyring[U]) findByAddress(ctx context.Context, email string) (*U, error) {
 	if email == "" {
 		return nil, nil
 	}
 	if k.config.Username == k.config.Email {
 		return k.users.FindForLogin(ctx, email)
+	}
+	if k.config.Email == "email" {
+		return k.users.FindByEmail(ctx, email)
 	}
 
 	id, err := model.Query[U]().Where(k.config.Email, "=", email).Value[int64](ctx, "id")

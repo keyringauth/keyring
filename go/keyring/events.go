@@ -3,10 +3,15 @@ package keyring
 import "time"
 
 // Keyring's events, as the PHP package dispatches them, through Laravel's
-// event package: listen with laravel.Listen. Laravel for Go's auth dispatches
-// none of its own (no Login, Logout, Failed or Lockout), so these are the
-// only ones a sign in has. Keyring's security log listens to them too, as
-// each is dispatched (security_log_listeners.go).
+// event package: listen with laravel.Listen. Keyring also integrates with
+// Laravel for Go's auth events (go.laravel.com/auth): auth.Session dispatches
+// auth.LoggedIn, auth.UserAuthenticated, auth.LoggedOut and
+// auth.CurrentDeviceLoggedOut during Keyring's flows, and Keyring forwards
+// FactorFailed, Lockout, PasswordReset, Registered and Verified to
+// auth.LoginFailed, auth.LoginThrottled, auth.PasswordReset, auth.Registered
+// and auth.EmailVerified (and dispatches auth.PasswordResetLinkSent when a
+// reset link is sent). Keyring's security log listens to Keyring's own events
+// as each is dispatched (security_log_listeners.go).
 
 // Attempting is dispatched as a sign in starts checking a factor, before
 // anything is looked up.
@@ -277,12 +282,12 @@ type LinkRefused[U any] struct {
 	Reason string
 }
 
-// Registered is dispatched once a user registered, as Laravel's event,
-// which Laravel for Go's auth doesn't have. Where registration hides who has
-// an account it's dispatched with the verification link, on a goroutine
-// of its own (r.Background) that the answer never waits on, so how long a
-// free address took doesn't show, in the answer or in the next request on
-// the same connection. Its listeners get a context without the request's
+// Registered is dispatched once a user registered, alongside
+// auth.Registered[U]. Where registration hides who has an account it's
+// dispatched with the verification link, on a goroutine of its own
+// (r.Background) that the answer never waits on, so how long a free address
+// took doesn't show, in the answer or in the next request on the same
+// connection. Its listeners get a context without the request's
 // cancellation, and what they fail with is reported.
 type Registered[U any] struct {
 	User *U
@@ -290,7 +295,7 @@ type Registered[U any] struct {
 
 // Verified is dispatched once a user verified their address, with the
 // emailed link's button or by signing in from the browser that followed
-// it, as Laravel's event, which Laravel for Go's auth doesn't have.
+// it, alongside auth.EmailVerified[U].
 type Verified[U any] struct {
 	User *U
 }

@@ -10,7 +10,6 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/event"
-	"go.laravel.com/session"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
@@ -95,11 +94,12 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // remember token, and so their other remembered browsers, stay.
 //
 // A session that signed in some other way, the application's own
-// auth.Login, is given a record of its own when the request that signed it
-// in is done. One that ticked "remember me" gets Keyring's cookie next to
-// the guard's. One the application signed out itself, with auth.Logout,
-// has its record ended as logged_out, as the PHP package's listener on
-// Laravel's Logout event ends it.
+// auth.Login or auth.Attempt, is given a record of its own at dispatch,
+// through Keyring's listener on auth.LoggedIn. One that ticked "remember
+// me" gets Keyring's cookie next to the guard's. One the application
+// signed out itself, with auth.Logout or auth.LogoutCurrentDevice, has
+// its record ended immediately as logged_out by Keyring's listeners on
+// auth.LoggedOut and auth.CurrentDeviceLoggedOut.
 //
 // One auth.Session lets go of because the user is gone or their password
 // changed since it signed in has its record ended as logged_out too. In
@@ -125,7 +125,7 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // guard's does, and its auth.Login is recorded at the end of the request
 // that signed in, as the guard's is. One Keyring can't record, as when its users don't find the
 // user, is signed out again, and the request fails.
-type AuthenticateSession[U any] struct{}
+type AuthenticateSession[U auth.Authenticatable] struct{}
 
 // errGuardOutside is the error for an auth.Session, or another guard, that
 // runs before AuthenticateSession.
@@ -142,44 +142,25 @@ func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Respo
 
 	return withCookieJar(r, func(r *web.Request) *web.Response {
 		// Read first: a guard that lets the user go empties the session.
+		k := From[U](r)
 		recorded := recordOf(r)
 		parked := parkedOf(r)
-		registered := ""
+		r, state := withRequestAuth(r)
 
-		res := auth.Session[U]{Username: From[U](r).config.Username}.Handle(r, func(r *web.Request) *web.Response {
-			return m.handle(r, next, recorded, parked, &registered)
+		// RememberFor keeps the guard's remember cookie (and its signed
+		// payload's expiry) to Sessions.Absolute, in whole minutes, matching
+		// the PHP package's configureRememberMe().
+		rememberFor := k.config.Sessions.Absolute
+		if rememberFor >= time.Minute {
+			rememberFor = rememberFor.Truncate(time.Minute)
+		}
+
+		return auth.Session[U]{Username: k.config.Username, RememberFor: rememberFor}.Handle(r, func(r *web.Request) *web.Response {
+			state.setRequest(r)
+
+			return m.handle(r, next, recorded, parked, state)
 		})
-		holdGuardsCookieTo(res, From[U](r).config.Sessions.Absolute)
-
-		// The application's own auth.Login that ticked "remember me" gets
-		// Keyring's cookie next to the guard's, which the guard only puts
-		// on the response.
-		if registered != "" && recordOf(r) == registered && queuesGuardsRememberCookie(res) {
-			if err := From[U](r).rememberRegistered(r, registered); err != nil {
-				return web.Fail(err)
-			}
-		}
-
-		return res
 	})
-}
-
-// holdGuardsCookieTo has the browser keep the remember cookie the guard
-// gave it on res for as long as a session lasts, in whole minutes, where
-// auth.Session would have it kept 400 days, as the PHP package's
-// configureRememberMe() sets the guard's remember duration to
-// sessions.absolute. Keyring's own cookie, and the record it names, last
-// no longer, so the guard's would bring nothing back after that.
-func holdGuardsCookieTo(res *web.Response, absolute time.Duration) {
-	cookies := res.Cookies()
-	for i, c := range cookies {
-		if c == nil || c.Name != rememberCookie || c.Value == "" || c.MaxAge <= 0 {
-			continue
-		}
-		held := *c
-		held.MaxAge = int(absolute/time.Minute) * 60
-		cookies[i] = &held
-	}
 }
 
 // guardOutside reports whether a guard already runs on the request:
@@ -189,7 +170,7 @@ func holdGuardsCookieTo(res *web.Response, absolute time.Duration) {
 // is, so auth.Via is asked to authenticate the request: it asks its
 // function for a user unless the guard is ActingAs's, and the function
 // answers none, so nothing changes.
-func guardOutside[U any](r *web.Request) bool {
+func guardOutside[U auth.Authenticatable](r *web.Request) bool {
 	if !hasGuard(r) {
 		return false
 	}
@@ -219,7 +200,7 @@ func hasGuard(r *web.Request) (has bool) {
 	return true
 }
 
-func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded string, parked *parkedImpersonation, registered *string) *web.Response {
+func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded string, parked *parkedImpersonation, state *requestAuth) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
 
@@ -263,7 +244,7 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 			if _, err := endSession(r, recorded, reasonLoggedOut, unixNow(r)); err != nil {
 				return web.Fail(err)
 			}
-			r.Session().Forget(sessionKey)
+			forgetRecord(r)
 			if err := k.forgetRemembered(r); err != nil {
 				return web.Fail(err)
 			}
@@ -276,23 +257,14 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 			return k.signedOutAnswer(r, k.intendedURL(r))
 		}
 
+		state.enterHandler()
 		res := next(r)
-		// The application's own auth.Login, which Keyring's sign ins never
-		// leave without a record: recorded now, so no session signed in
-		// without one leaves this request, where the cookie session driver
-		// would let a copy of it be sent back after the user signed out. A
-		// session the request signed out again, as Keyring does when it
-		// can't record a sign in, isn't recorded even if the guard couldn't
-		// let go of the user.
-		if recordOf(r) == "" && r.Session().Has(session.UserIDKey) {
-			if err := k.registerSignedIn(r); err != nil {
-				if signedOut := k.signOut(r, reasonLoggedOut); signedOut != nil {
-					err = errors.Join(err, signedOut)
-				}
-
-				return web.Fail(err)
-			}
-			*registered = recordOf(r)
+		// If an application's auth.Login couldn't be recorded in Keyring's
+		// auth.LoggedIn listener, the listener already signed the browser out
+		// and noted the error (hooks.DispatchReported reports listener errors
+		// without returning them from auth.Login).
+		if err := state.takeFailedLogin(); err != nil {
+			return web.Fail(err)
 		}
 
 		return res
@@ -334,8 +306,7 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 	}
 
 	if id == "" {
-		// A signed-in session with no record that was moved to a new ID
-		// before Keyring could look at it: auth.Session's remember cookie
+		// auth.ViaRemember reports that auth.Session's remember cookie
 		// brought the browser back and signed it in. "Remember me" carries
 		// on the session Keyring's cookie names, or signs the browser out,
 		// so a session that ended can't come back with a whole new window.
@@ -345,9 +316,9 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		// that panics before the session is bound to a record or emptied
 		// (a listener of an ending, say) still has its session saved by
 		// StartSession, signed in with no record, and the next request on
-		// it is no longer moved to a new ID. Marked, it's carried on or
-		// signed out as the recall it was, never recorded as a new sign in.
-		recalled := len(r.Session().Destroyed()) > 0
+		// it won't have ViaRemember set any more. Marked, it's carried on
+		// or signed out as the recall it was, never recorded as a new sign in.
+		recalled := auth.ViaRemember(r)
 		if recalled {
 			r.Session().Put(rememberedKey, true)
 		}
@@ -492,15 +463,24 @@ func (k *Keyring[U]) endedBeforeGuard(r *web.Request, recorded string) (*Session
 	return &SessionEnded[U]{User: user, Reason: string(k.ended(*record, accountOf(k.config, user), unixNow(r)))}, nil
 }
 
-// carryOn runs the rest of a signed-in request, and ends the session's
-// record when the application signed the browser out itself, with
-// auth.Logout, as Laravel for Go dispatches nothing Keyring could hear it by.
-// Keyring's own sign out has ended it already.
+// carryOn runs the rest of a signed-in request. Application calls to
+// auth.Logout, auth.LogoutCurrentDevice, auth.Login and auth.Attempt are
+// handled immediately at dispatch by Keyring's auth event listeners; the
+// fallback below still catches a handler that empties the session directly
+// (such as r.Session().Flush()) without going through the guard.
 func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 	id := recordOf(r)
-	// Read first: signing out empties the session.
+	// Read first: emptying the session drops both keys.
 	parked := parkedOf(r)
+	if state := requestAuthOf(r); state != nil {
+		state.enterHandler()
+	}
 	res := next(r)
+	if state := requestAuthOf(r); state != nil {
+		if err := state.takeFailedLogin(); err != nil {
+			return web.Fail(err)
+		}
+	}
 
 	// The session started impersonating someone: its record is parked,
 	// for the impersonator to come back to.
@@ -508,16 +488,9 @@ func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 		return res
 	}
 
-	// The request was impersonating someone, and the application ended that
-	// itself, rather than through Keyring: its own auth.Logout (signed in
-	// again after or not), a session it emptied without signing out, or
-	// its own auth.Login as someone else. The impersonation ends, and the
-	// impersonator's parked session with it, from what the request read
-	// before (parked), as the PHP package's Logout listener and register()
-	// end it, a failure reported rather than failing the application's
-	// answer. What Keyring ended itself, going back or signing out, it
-	// noted, and isn't ended again; a sign out of Keyring's that couldn't
-	// end the parked session is tried again here, announced once.
+	// Fallback for a handler that emptied the session directly without going
+	// through auth.Logout / auth.LogoutCurrentDevice / auth.Login. What
+	// Keyring or its auth event listeners already settled isn't ended again.
 	if parked != nil && id != "" {
 		if settled, _ := impersonationNoted(r); !settled && (parkedOf(r) == nil || !k.stillImpersonated(r, parked)) {
 			if err := k.impersonationSignedOut(r, parked); err != nil {
@@ -526,22 +499,22 @@ func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 			// Signed in as someone else on the impersonated record: it ends
 			// below, and the new sign in is recorded on the next request.
 			if recordOf(r) == id {
-				r.Session().Forget(sessionKey)
+				forgetRecord(r)
 			}
 		}
 	}
 
-	// The guard signed out, or the session it was on emptied: an
-	// auth.Session of the application's own, after this one, signs out
-	// without this guard knowing.
 	if id != "" && (!auth.Check(r) || recordOf(r) != id) {
-		if _, err := endSession(r, id, reasonLoggedOut, unixNow(r)); err != nil {
-			return web.Fail(err)
-		}
-		// Unless it's signed in again since, on a record of its own.
-		if recordOf(r) == "" {
-			if err := k.forgetRemembered(r); err != nil {
+		state := requestAuthOf(r)
+		if state == nil || !state.isSettled(id) {
+			if _, err := endSession(r, id, reasonLoggedOut, unixNow(r)); err != nil {
 				return web.Fail(err)
+			}
+			// Unless it's signed in again since, on a record of its own.
+			if recordOf(r) == "" {
+				if err := k.forgetRemembered(r); err != nil {
+					return web.Fail(err)
+				}
 			}
 		}
 	}
@@ -584,43 +557,29 @@ func (k *Keyring[U]) ended(record sessionRecord, owner account, now int64) endRe
 	return ""
 }
 
-// registerSignedIn records the session a guest's request signed in with
-// the application's own auth.Login. That may be the guard's own, or that of
-// an auth.Session of the application's own, inside this one, which this
-// guard doesn't see: the user is then the one whose ID the session holds,
-// as Keyring's users find them.
-func (k *Keyring[U]) registerSignedIn(r *web.Request) error {
-	user := auth.User[U](r)
-	if user == nil {
-		id, _ := r.Session().Value[string](session.UserIDKey)
-		found, err := k.users.Find(r, id)
-		if err != nil {
-			return err
-		}
-		if found == nil {
-			return fmt.Errorf("keyring: the request signed in user %q, whom Keyring's users don't find (see Keyring.FindUsersWith)", id)
-		}
-		user = found
-	}
-
-	return k.register(r, user)
-}
-
 // register records a session that signed in some other way, as the PHP
 // package's AuthenticateSession::register(): on the browser's device, if
 // it has one, at no assurance level, since Keyring saw nothing proved.
 func (k *Keyring[U]) register(r *web.Request, user *U) error {
+	return k.registerWithRemember(r, user, false)
+}
+
+// registerWithRemember records a session signed in outside Keyring's flows
+// (for example, through the application's own auth.Login or auth.Attempt),
+// binding Keyring's remember cookie alongside the guard's when remembered.
+func (k *Keyring[U]) registerWithRemember(r *web.Request, user *U, remembered bool) error {
 	owner := accountOf(k.config, user)
 	now := unixNow(r)
 	started := startedSession{
-		owner:     owner,
-		guard:     k.config.Guard,
-		ip:        recordedIP(r),
-		userAgent: storedUserAgent(r.Header.Get("User-Agent")),
-		now:       now,
-		expiresAt: now + seconds(k.config.Sessions.Absolute),
-		max:       k.config.Sessions.Max,
-		idle:      idleOf(k.config),
+		owner:      owner,
+		guard:      k.config.Guard,
+		ip:         recordedIP(r),
+		userAgent:  storedUserAgent(r.Header.Get("User-Agent")),
+		now:        now,
+		expiresAt:  now + seconds(k.config.Sessions.Absolute),
+		max:        k.config.Sessions.Max,
+		idle:       idleOf(k.config),
+		remembered: remembered,
 	}
 
 	device, err := findDevice(r, k.deviceToken(r), owner, 0)
@@ -635,8 +594,9 @@ func (k *Keyring[U]) register(r *web.Request, user *U) error {
 	if err != nil {
 		return err
 	}
-	r.Session().Put(sessionKey, id)
-	r.Session().Forget(rememberedKey)
+	if err := k.bindRecord(r, id, remembered, started.expiresAt); err != nil {
+		return err
+	}
 	r.Session().Put(activeKey, now)
 
 	return nil

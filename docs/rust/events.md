@@ -145,7 +145,16 @@ async fn count_lockouts(event: Event<Lockout>) -> laravel::Result<()> {
 
 ## Laravel's Auth Events
 
-Not available: Laravel for Rust has no `Login`, `Logout`, `Registered`, `Verified`, `Failed`, `Lockout` or `PasswordReset` events, so Keyring dispatches its own alone. Listen for `Authenticated`, `LoggedOut`, `FactorFailed`, `Lockout` and `PasswordReset` from `laravel_keyring::events` instead. There's no event for a registration, or for a verified address.
+Signing in and out through Keyring dispatches Laravel for Rust's `LoggedIn`, `UserAuthenticated`, `LoggedOut` and `CurrentDeviceLoggedOut` events through the session guard (`laravel::auth::events`). Keyring also dispatches Laravel for Rust's own auth events alongside Keyring's:
+
+| Laravel for Rust Event | When |
+|---|---|
+| `LoginFailed<U>` | Alongside `FactorFailed`. Carries the user (when found) and the login name, never the password or code. |
+| `LoginThrottled` | Alongside `Lockout`, with the client IP and `retry_after`. |
+| `PasswordResetLinkSent<U>` | After Keyring sends a password reset link. |
+| `PasswordReset<U>` | Alongside Keyring's `PasswordReset`. |
+| `Registered<U>` | After Keyring creates a new user at registration. |
+| `EmailVerified<U>` | After Keyring marks a user's email address verified. |
 
 ## How It Works
 

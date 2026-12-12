@@ -10,6 +10,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 
@@ -110,6 +111,24 @@ type installingUser struct {
 
 func (installingUser) TableName() string { return "users" }
 
+func (u installingUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u installingUser) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u installingUser) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
+}
+
 // installedUser is installingUser given the Updating hook keyring:install
 // asks for.
 type installedUser struct {
@@ -127,6 +146,24 @@ func (installedUser) TableName() string { return "users" }
 
 func (u *installedUser) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[installedUser](ctx).GuardChanges(ctx, u, values)
+}
+
+func (u installedUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u installedUser) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u installedUser) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
 }
 
 // installedActions are the actions the bullets ask for, for any user type,
@@ -149,7 +186,7 @@ func (installedEmailChanges[U]) Validate(*web.Request, *U) (string, error) { ret
 
 // bootsWith boots an application with Keyring for U, configured as
 // configure, with the actions the bullets ask for.
-func bootsWith[U any](configure func(cfg *keyring.Config)) error {
+func bootsWith[U auth.Authenticatable](configure func(cfg *keyring.Config)) error {
 	k := keyring.New[U](configure).
 		CreateUsersWith(installedRegistrar[U]{}).
 		ResetPasswordsWith(installedPasswords[U]{}).

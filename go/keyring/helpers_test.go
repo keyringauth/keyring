@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,33 @@ type user struct {
 func (u *user) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[user](ctx).GuardChanges(ctx, u, values)
 }
+
+func (u user) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u user) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u user) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
+}
+
+func (u user) HasVerifiedEmail() bool       { return u.EmailVerifiedAt != nil }
+func (u user) EmailForVerification() string { return u.Email }
+
+type stubAuth struct{}
+
+func (stubAuth) AuthIdentifier() string    { return "" }
+func (stubAuth) AuthPassword() string      { return "" }
+func (stubAuth) AuthRememberToken() string { return "" }
 
 // password is every test user's password.
 const password = "correct horse battery staple"
