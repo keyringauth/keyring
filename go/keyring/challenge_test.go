@@ -799,9 +799,9 @@ func TestACopyOfTheSessionFromBeforeThePasswordHasNoPendingLogin(t *testing.T) {
 	// Whoever planted or copied the session ID before the password was
 	// proved doesn't share the progress: it moved to a new ID. An answer
 	// on the old one is refused before it's looked at, as the session it
-	// names, and its CSRF token, are gone (PHP's 419).
+	// names, and its CSRF token, are gone (Laravel for Go's 403, PHP's 419).
 	before.GetJSON("/login/challenge").AssertUnprocessable().AssertJSONPath("page", "login")
-	answer(before, "totp", code(client, 0)).AssertStatus(419)
+	assertCSRFMismatch(answer(before, "totp", code(client, 0)))
 
 	answer(b, "totp", code(client, 0)).AssertOK()
 }

@@ -80,7 +80,7 @@ func TestAChangeNestedInOneThatRanPastItsHoldTakesTheLockAgain(t *testing.T) {
 
 	err := holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
 		client.Travel(holdOwnerFor + time.Second)
-		other := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
+		other := cache.Lock(ownerLockName(owner), holdOwnerFor)
 		if taken, err := other.Acquire(ctx); err != nil || !taken {
 			t.Fatalf("the outer change's lock didn't lapse: %v", err)
 		}

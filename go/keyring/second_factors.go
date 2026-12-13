@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/crypt"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -105,7 +106,7 @@ func validAnswer(cfg Config, factor string, input map[string]any) error {
 // Factors.TotpWindow steps of now and from a later step than the last one
 // it took a code from. That step is spent on the row, so the same code, or
 // an older one, never works again, from this browser or another.
-func verifyTotp[U any](k *Keyring[U], r *web.Request, _ *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
+func verifyTotp[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
 	code := normalizeCode(stringField(input, "code"))
 	now := totp.Timestep(date.Now(r))
 	found := func(stored spendable) (int64, bool) {
@@ -216,7 +217,7 @@ func lastStepOf(meta *string) int64 {
 // was used. RecoveryCodeUsed says how many are left. The code proves
 // possession even when it was the last, which leaves the set proving
 // nothing.
-func verifyRecovery[U any](_ *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
+func verifyRecovery[U auth.Authenticatable](_ *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
 	code, ok := canonicalRecoveryCode(stringField(input, "code"))
 	if !ok {
 		return nil, nil

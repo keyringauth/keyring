@@ -36,7 +36,7 @@ func sessionIDAt(t testing.TB, res *webtest.Response) string {
 func holdSessionLock(t testing.TB, client *laraveltest.Client, id string) {
 	t.Helper()
 
-	lock := cache.Lock(client.Context(), "session:"+id, time.Minute)
+	lock := cache.Lock("session:"+id, time.Minute)
 	held, err := lock.Acquire(client.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func holdSessionLock(t testing.TB, client *laraveltest.Client, id string) {
 	if !held {
 		t.Fatal("the session lock is held already")
 	}
-	t.Cleanup(func() { _, _ = lock.Release(context.Background()) })
+	t.Cleanup(func() { _, _ = lock.Release(client.Context()) })
 }
 
 // assertWaitedForTheSessionLock checks a request waited for the session
@@ -291,7 +291,7 @@ func TestASessionLockTheStoreFailedToConfirmIsLetGo(t *testing.T) {
 	client.AssertReported(errAnswerLost)
 	// The lock the store took is let go, so the session's next request
 	// needn't wait for it to expire.
-	if held, _ := cache.Lock(client.Context(), "session:"+id, time.Minute).IsLocked(client.Context()); held {
+	if held, _ := cache.Lock("session:"+id, time.Minute).IsLocked(client.Context()); held {
 		t.Error("the session lock is still held")
 	}
 }
@@ -313,7 +313,7 @@ func TestAFailedTryLeavesAnotherRequestsSessionLockAlone(t *testing.T) {
 		t.Error("the route ran alongside the request holding the lock")
 	}
 	// The failed try let go of its own lock only, which it never held.
-	if held, _ := cache.Lock(client.Context(), "session:"+id, time.Minute).IsLocked(client.Context()); !held {
+	if held, _ := cache.Lock("session:"+id, time.Minute).IsLocked(client.Context()); !held {
 		t.Error("the other request's session lock was let go")
 	}
 }

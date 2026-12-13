@@ -540,7 +540,7 @@ func textAt[U any](user *U, index []int) *string {
 // impersonationPassword is a keyed hash of the user's password hash, as the
 // Rust crate keeps it, so any change, a rehash too, is a change; nil
 // without a password.
-func impersonationPassword[U any](ctx context.Context, user *U) (*string, error) {
+func impersonationPassword[U auth.Authenticatable](ctx context.Context, user *U) (*string, error) {
 	password := passwordOf(user)
 	if password == "" {
 		return nil, nil
@@ -745,8 +745,8 @@ var handingOver = func(context.Context) error { return nil }
 // findSession reads: a replica a moment behind would miss the
 // impersonation a first start from this session just parked.
 func endParkedBy(ctx context.Context, id string, now int64, ended *[]endedRecord) (int, error) {
-	ids, err := db.Table("keyring_sessions").On(db.Writer(ctx)).Where("impersonator_session", "=", id).WhereNull("revoked_at").
-		WhereNull("replaced_by").Where("expires_at", ">", now).Pluck[string](ctx, "id")
+	ids, err := db.Table("keyring_sessions").Where("impersonator_session", "=", id).WhereNull("revoked_at").
+		WhereNull("replaced_by").Where("expires_at", ">", now).Pluck[string](db.Writer(ctx), "id")
 	if err != nil {
 		return 0, err
 	}

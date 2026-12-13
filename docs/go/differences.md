@@ -74,7 +74,7 @@ And these have no counterpart, because there are no Eloquent models:
 
 ### Signing In and Out
 
-- **The user type is a type parameter.** `keyring.New[models.User]()` and `keyring.From[models.User](ctx)`. Users need an integer `ID`, string `Email` and `Password` fields and a `RememberToken`, which `Register` checks. The tables' `authenticatable_id` columns are big integers.
+- **The user type is a type parameter.** `keyring.New[models.User]()` and `keyring.From[models.User](ctx)`. Users implement `auth.Authenticatable`, as Laravel for Go asks, and need an integer `ID` and a string `Email` field, which `Register` checks. The tables' `authenticatable_id` columns are big integers.
 - **Finding users.** Keyring finds users with `auth.ModelUsers[U]` on `Config.Username`, unless you hand it your `auth.Users[U]` with `Keyring.FindUsersWith`, since Laravel for Go keeps the registered provider to itself.
 - **Signing out one browser.** Laravel for Go has no `logoutCurrentDevice()`. Keyring empties the session and takes back both remember cookies itself, keeping the user's remember token, so a session that ends signs out that browser alone, as in the PHP package. Only `POST /logout`, but while impersonating, and a session whose record can't be ended, go through `auth.Logout`, which gives the user a new remember token. Unlike the Rust crate, which always uses `Auth::logout`.
 - **A user with no remember token** is given one by `auth.Logout`, where Laravel's `logout()` only cycles a token that's there. Signing out everywhere doesn't give one, where the PHP package's `cycleRememberToken()` does. So `users.remember_token` can differ between the two sides for such a user.
@@ -190,7 +190,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 ### Sessions and the Registry
 
 - **One driver.** The registry is always `keyring_sessions` on the application's database. The PHP package's `sessions.driver`, `table` and `connection` aren't ported.
-- **Overlapping requests are ported** (`Sessions.OverlappingRequests`, on), unlike the Rust crate. Keyring wraps the web group's `StartSession` store, removes a replaced session's cookies by renaming them to nothing, and takes `Sec-Fetch-Site` off such a request so the CSRF token decides. A `StartSession` you add yourself isn't covered.
+- **Overlapping requests are ported** (`Sessions.OverlappingRequests`, on), unlike the Rust crate. Keyring wraps the web group's `StartSession` store, removes a replaced session's cookies by renaming them to nothing, and takes `Sec-Fetch-Site` off such a request so the CSRF token decides. Its token is refused with Laravel for Go's `403` and `X-CSRF-Error: token-mismatch`, where PHP answers `419`. `StartSession` gives a request whose session was destroyed on its way a new ID, where Laravel keeps the one it sent, and Keyring still looks the sent one up. A `StartSession` you add yourself isn't covered.
 - **A record is ended only if it's the user's**, stricter than the PHP package and the Rust crate.
 - **An alert is shown to one sign in only**, marked seen only if still unseen, where the PHP package can show it to two at once.
 - **Pages that also serve guests** are listed by route name in `Sessions.ContinueAsGuest`, as in the PHP package. An empty name stops `Register`.
@@ -300,7 +300,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **The features start off.** Registration, email verification, password resets, password changes and email changes are off until you turn them on and give Keyring your actions, as the Rust crate starts them, where the PHP package's config turns them on. One that's on without its action stops `Register`.
 - **Actions take and give maps**: `CreatesNewUsers[U]` (`Validate`, then `Create`), `ResetsUserPasswords[U]` and `UpdatesUserPasswords[U]`, their passwords already in NFC. They save the password themselves.
 - **`Config.Email`** is new, the PHP package's `keyring.email`, apart from `Config.Username`.
-- **Email verification** is `Features.EmailVerification`, standing in for `MustVerifyEmail`. With it on, the user type needs an `EmailVerifiedAt` or `EmailVerified` field and the users an `auth.EmailVerifier`. A Go application sharing users with a PHP application that verifies addresses should turn it on.
+- **Email verification** is `Features.EmailVerification`, standing in for `MustVerifyEmail`. With it on, the user type must implement `auth.MustVerifyEmail` and have an `EmailVerifiedAt` or `EmailVerified` field, and the users must be an `auth.EmailVerifier`. A Go application sharing users with a PHP application that verifies addresses should turn it on.
 - **Who may sign in** follows the PHP package's `hidesRegisteredAddresses()`: registration on and `Registration.RevealTaken` off. The Rust crate has a switch of its own.
 - **Taken addresses** are looked for in the user model's table under `Config.Email`, or through an optional `Taken` method on the action (`TakenAddresses`). A unique violation from `Create` is looked at again, as in the PHP package, rather than taken as "taken".
 - **The checks the Rust audit moved ahead of the action stay ahead of it**: the current password again, the held one, and one bcrypt can't take are refused before your action runs.
@@ -386,7 +386,7 @@ What the Go port works around, and the Laravel for Go API that would let it matc
 | A QR code renderer, as Laravel for Rust | An authenticator app's QR code. | `rsc.io/qr`, drawn as an SVG of Keyring's own. |
 | `session.CreateTable`'s `last_activity` as PHP's integer | One `sessions` table for both sides. | Each side keeps its own session table. Keyring's tables are shared. |
 | Timestamps at PHP's precision by default | `Y-m-d H:i:s` without thinking about it. | Keyring's columns are whole seconds and every time it writes is cut to the second. Set `DB_TIME_PRECISION=0` for what Laravel for Go writes itself, such as `email_verified_at`. |
-| A `MustVerifyEmail` a user type opts into | Telling a type that verifies its address from one that just has the column. | `Features.EmailVerification`. |
+| A `MustVerifyEmail` that turns verification on | Telling a type that verifies its address from one that has `auth.MustVerifyEmail` for auth's own checks. | `Features.EmailVerification`, with the type an `auth.MustVerifyEmail`. |
 | A timestamp column of PHP's `timestamp` type on MySQL | Identical MySQL schemas. | Not checked yet. |
 | Argon2 hashes | Checking Argon2 passwords a PHP application made. | bcrypt only. |
 | A request of its own per test request on `laraveltest.RefreshDatabase`'s transaction | Requests a test makes at once each waiting for the other. | Runs each request on a `db.Concurrent` branch. A request a test makes while its own code holds a savepoint on the client's context hangs until the test times out. |

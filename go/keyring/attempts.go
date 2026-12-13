@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/crypt"
 	"go.laravel.com/str"
 	"go.laravel.com/web"
@@ -96,7 +97,7 @@ type attemptDevice struct {
 
 // startAttempt is a pending login by user, with what it has proved so far,
 // to meet required, and what was ticked with the password.
-func startAttempt[U any](r *web.Request, cfg Config, user *U, proved []verification, required requirement, asked ticked) attempt {
+func startAttempt[U auth.Authenticatable](r *web.Request, cfg Config, user *U, proved []verification, required requirement, asked ticked) attempt {
 	started := newAttempt(r, cfg, purposeLogin, user, proved, required)
 	started.Remember = asked.remember
 	started.Device.Trust = asked.trust
@@ -111,7 +112,7 @@ func startAttempt[U any](r *web.Request, cfg Config, user *U, proved []verificat
 // starting with what's been proved already, as the PHP package's
 // Attempt::start(): for a confirm, what still counts toward the level it
 // raises, which it builds on.
-func newAttempt[U any](r *web.Request, cfg Config, purpose string, user *U, proved []verification, required requirement) attempt {
+func newAttempt[U auth.Authenticatable](r *web.Request, cfg Config, purpose string, user *U, proved []verification, required requirement) attempt {
 	if proved == nil {
 		proved = []verification{}
 	}
@@ -133,7 +134,7 @@ func newAttempt[U any](r *web.Request, cfg Config, purpose string, user *U, prov
 
 // credentialsOf stands in for the user's password hash and address, as the
 // PHP package's AttemptStore::credentials() takes them: SHA-256 of the two.
-func credentialsOf[U any](user *U) string {
+func credentialsOf[U auth.Authenticatable](user *U) string {
 	sum := sha256.Sum256([]byte(passwordOf(user) + "|" + normalizeUsername(emailOf(user))))
 
 	return hex.EncodeToString(sum[:])

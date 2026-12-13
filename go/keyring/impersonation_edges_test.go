@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,12 @@ type namelessUser struct {
 }
 
 func (namelessUser) TableName() string { return "users" }
+
+func (u namelessUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u namelessUser) AuthPassword() string { return textOf(u.Password) }
+
+func (u namelessUser) AuthRememberToken() string { return textOf(u.RememberToken) }
 
 func TestAnImpersonatorWithNoNameIsNamedByWhatTheySignInWith(t *testing.T) {
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")

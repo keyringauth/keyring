@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/console"
 	"go.laravel.com/schema"
 )
@@ -20,7 +21,7 @@ import (
 // the settings, the package and the actions are written in
 // bootstrap/app.go. So this checks the sign-in methods and features asked
 // for, and prints the code that turns them on, with what's left to do.
-type installCommand[U any] struct {
+type installCommand[U auth.Authenticatable] struct {
 	k                                         *Keyring[U]
 	factors, features                         listFlag
 	requireSecondFactor, optionalSecondFactor bool
@@ -163,7 +164,7 @@ func (i *installCommand[U]) Run(ctx context.Context, c *console.Console) error {
 	c.Line(bullets(
 		"Add the package above to Packages in bootstrap/app.go, with your actions for the features above (CreateUsersWith, ResetPasswordsWith, UpdatePasswordsWith), and FindUsersWith your auth.Users if the application has its own",
 		when(len(protected) > 0, fmt.Sprintf("Give your user model an Updating hook, so the %s only change%s through Keyring's flows: func (u *User) Updating(ctx context.Context, values db.Values) error { return keyring.From[User](ctx).GuardChanges(ctx, u, values) }. For users that aren't Laravel for Go models, set Config.GuardChangesManually and call GuardChanges before every write of a user instead", strings.Join(protected, " and "), when(len(protected) == 1, "s"))),
-		when(has("email-verification"), "Give your user type an EmailVerifiedAt field (a *time.Time), and find users with an auth.Users that's an auth.EmailVerifier, as auth.ModelUsers is"),
+		when(has("email-verification"), "Give your user type an EmailVerifiedAt field (a *time.Time) and the auth.MustVerifyEmail methods (HasVerifiedEmail and EmailForVerification), and find users with an auth.Users that's an auth.EmailVerifier, as auth.ModelUsers is"),
 		when(has("email-changes"), "Give Keyring your ValidatesEmailChanges with ValidateEmailChangesWith(), which checks the new address"),
 		when(has("impersonation"), "Say who may impersonate whom with AllowImpersonationWhen: until then nobody may"),
 		when(has("last-login-method"), "Leave the last login method cookie unencrypted, so your pages' scripts can read it: add Keyring.UnencryptedCookies() to the Except of the web group's EncryptCookies"),

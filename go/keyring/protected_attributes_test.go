@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,12 @@ type pointerUser struct {
 }
 
 func (pointerUser) TableName() string { return "users" }
+
+func (u pointerUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u pointerUser) AuthPassword() string { return textOf(u.Password) }
+
+func (u pointerUser) AuthRememberToken() string { return textOf(u.RememberToken) }
 
 func (u *pointerUser) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[pointerUser](ctx).GuardChanges(ctx, u, values)

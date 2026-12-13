@@ -15,6 +15,14 @@ The Rust crate now needs Laravel for Rust 0.3.0, pinned exactly as before. Chang
 
 A missing or mismatched CSRF token is now a `403` with an `X-CSRF-Error: token-mismatch` header, rather than a `419`, on Keyring's routes as on your own. Code of yours that checks for a `419`, such as an Inertia `httpException` listener or a test, should check for that header instead. Keyring's own migrations and tables don't change.
 
+### Laravel for Go v0.3.0 in the Go Module
+
+The Go module needs `go.laravel.com` v0.3.0. Run `go get go.laravel.com@v0.3.0`, and work through the v0.2.0 and v0.3.0 sections of Laravel for Go's upgrade guide, `docs/upgrade.md` in the module. For Keyring:
+
+- **Your user type implements `auth.Authenticatable`.** Add `AuthIdentifier`, `AuthPassword` and `AuthRememberToken` with value receivers, as [Preparing Your User Model](docs/go/installation.md#preparing-your-user-model) shows. `AuthIdentifier` must return the `ID` as `strconv.FormatInt` writes it, since Keyring keeps users by their `ID`. Keyring reads the password hash and the remember token through `AuthPassword` and `AuthRememberToken` now, so return `""` for a user with none.
+- **With `Features.EmailVerification` on, it implements `auth.MustVerifyEmail` too.** Add `HasVerifiedEmail` and `EmailForVerification`. Keep the `EmailVerifiedAt` field (or `EmailVerified bool`): Keyring still sets it as it verifies an address, and `Register` refuses a type without both.
+- **A CSRF token mismatch is a `403`.** Laravel for Go answers it with `403` and `X-CSRF-Error: token-mismatch` rather than `419`, on Keyring's routes too. A frontend of yours that checked for a `419` from the Go module should check for that header instead.
+
 ## From 0.6.1 to 0.7.0
 
 ### Change the Version You Depend On

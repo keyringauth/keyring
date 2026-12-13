@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/eventtest"
 	"go.laravel.com/hash"
@@ -145,7 +146,7 @@ type Outcome struct {
 // has one registry, keyring_sessions, migrated with its own migrations;
 // and the bcrypt half of the password length check, as Laravel for Go only
 // hashes with bcrypt, so there's nothing to switch to.
-type Conformance[U any] struct {
+type Conformance[U auth.Authenticatable] struct {
 	// App makes the application to check, a new one each time it's
 	// called.
 	App func(t testing.TB) *laraveltest.Client
@@ -262,7 +263,7 @@ func skipped(reason string) Outcome {
 }
 
 // conformanceRun is one check's run.
-type conformanceRun[U any] struct {
+type conformanceRun[U auth.Authenticatable] struct {
 	c      Conformance[U]
 	t      testing.TB
 	client *laraveltest.Client

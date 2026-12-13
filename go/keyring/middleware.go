@@ -125,7 +125,7 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // guard's does, and its auth.Login is recorded at the end of the request
 // that signed in, as the guard's is. One Keyring can't record, as when its users don't find the
 // user, is signed out again, and the request fails.
-type AuthenticateSession[U any] struct{}
+type AuthenticateSession[U auth.Authenticatable] struct{}
 
 // errGuardOutside is the error for an auth.Session, or another guard, that
 // runs before AuthenticateSession.
@@ -189,7 +189,7 @@ func holdGuardsCookieTo(res *web.Response, absolute time.Duration) {
 // is, so auth.Via is asked to authenticate the request: it asks its
 // function for a user unless the guard is ActingAs's, and the function
 // answers none, so nothing changes.
-func guardOutside[U any](r *web.Request) bool {
+func guardOutside[U auth.Authenticatable](r *web.Request) bool {
 	if !hasGuard(r) {
 		return false
 	}

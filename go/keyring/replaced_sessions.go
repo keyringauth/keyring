@@ -65,9 +65,10 @@ import (
 //     sent too late, holds no token the session knows, so in PHP its form
 //     posts get a 419, and with a session store a second press of the sign
 //     in button can't sign in a second time. Keyring takes Sec-Fetch-Site
-//     off such a request so the token decides, as in PHP. With
+//     off such a request so the token decides, as in PHP: it gets
+//     ValidateCSRFToken's 403 with X-CSRF-Error: token-mismatch. With
 //     ValidateCSRFToken{OriginOnly: true}, which checks nothing but that
-//     header, a request without it is refused with a 403 rather than a 419.
+//     header, a request without it is refused with a plain 403 instead.
 //     With the cookie driver the second press carries a whole copy of the
 //     guest session, token and all, and nothing destroyed it on its way, so
 //     it can still sign in a second time, as in PHP.
@@ -147,8 +148,12 @@ type overlap struct {
 	// lock, in Unix seconds.
 	started int64
 	// sent is the session ID the browser sent, as the session started with
-	// it, or "".
+	// it or with a new one in its place, the store having nothing under it,
+	// or "".
 	sent string
+	// startedAs is the ID the session started with: sent, or the new one
+	// StartSession gave in its place when the store had nothing under sent.
+	startedAs string
 	// signedIn is whether someone was signed in as the session started.
 	signedIn bool
 	// found is the record of the sent ID as the session started, if it had
@@ -288,11 +293,14 @@ func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Respon
 	}
 
 	s := r.Session()
-	// An ID StartSession refused, and gave a new one in its place, is no
-	// one's.
+	// StartSession gives a new ID in place of one the store has nothing
+	// under, destroyed on its way or never there, where Laravel's adopts it
+	// with an empty session: that ID is still the one the browser sent,
+	// looked up as replaced. One StartSession refused for any other reason,
+	// such as one that isn't an ID, is no one's.
 	cookie := sessionIDOf(r)
 	sent := cookie.id
-	if sent != s.ID() {
+	if sent != s.ID() && !o.storedNothing(sent) {
 		sent = ""
 	}
 
@@ -305,6 +313,7 @@ func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Respon
 
 	o.mu.Lock()
 	o.sent = sent
+	o.startedAs = s.ID()
 	o.signedIn = s.Has(session.UserIDKey)
 	o.mu.Unlock()
 
@@ -356,9 +365,10 @@ func ignoreRememberCookie(r *web.Request) {
 // checkTheToken has ValidateCSRFToken check the request's CSRF token rather
 // than let it through on Sec-Fetch-Site, which Laravel's check doesn't look
 // at: the session the request started with isn't the one its token came
-// from, so a form post or a sign in sent with it fails with a 419, as in
-// PHP. ValidateCSRFToken{OriginOnly: true} checks nothing but that header,
-// so it refuses such a request with a 403 instead.
+// from, so a form post or a sign in sent with it fails as a token
+// mismatch (a 403 with X-CSRF-Error: token-mismatch), as it does in PHP
+// with a 419. ValidateCSRFToken{OriginOnly: true} checks nothing but that
+// header, so it refuses such a request with a plain 403 instead.
 func checkTheToken(r *web.Request) {
 	r.Header.Del("Sec-Fetch-Site")
 }
@@ -373,7 +383,7 @@ func shouldSave(r *web.Request, o *overlap) bool {
 	}
 
 	o.mu.Lock()
-	sent, signedIn := o.sent, o.signedIn
+	sent, startedAs, signedIn := o.sent, o.startedAs, o.signedIn
 	o.mu.Unlock()
 	if sent == "" {
 		return true
@@ -382,7 +392,7 @@ func shouldSave(r *web.Request, o *overlap) bool {
 
 	// An ID changed without Keyring. One Keyring replaced is remembered
 	// already.
-	if current != sent {
+	if current != startedAs {
 		rememberReplaced(r, o, sent, false)
 	}
 
@@ -397,8 +407,9 @@ func shouldSave(r *web.Request, o *overlap) bool {
 		return true
 	}
 
-	// Replaced by another request: never saved under the old ID again.
-	if current == sent {
+	// Replaced by another request: never saved under the old ID again, or
+	// as the new one StartSession gave in its place.
+	if current == startedAs {
 		return false
 	}
 

@@ -213,6 +213,16 @@ func (member) TableName() string {
 	return "users"
 }
 
+func (u member) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u member) AuthPassword() string { return textOf(u.Password) }
+
+func (u member) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u member) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u member) EmailForVerification() string { return u.Email }
+
 func TestAUsersRulesCountTheUsernameTheySignInWith(t *testing.T) {
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
 	if database == "" {

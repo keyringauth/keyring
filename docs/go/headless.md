@@ -82,7 +82,9 @@ List every path the frontend calls, Keyring's included. The PHP guide's [advice]
 
 Keyring's routes keep Laravel for Go's CSRF protection, `middleware.ValidateCSRFToken` in the `web` group. It sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at a `GET` route of your own in the `web` group that answers `204`.
 
-A request from `app.example.com` to `api.example.com` comes with `Sec-Fetch-Site: same-site`, which the check doesn't take on its own unless you set `AllowSameSite`. Keep the token: Keyring takes that header away from a request whose session was ended under it, so the token decides, as PHP's `419` does.
+A request from `app.example.com` to `api.example.com` comes with `Sec-Fetch-Site: same-site`, which the check doesn't take on its own unless you set `AllowSameSite`. Keep the token: Keyring takes that header away from a request whose session was ended under it, so the token decides, as it does in PHP.
+
+A token that doesn't match is answered `403` with an `X-CSRF-Error: token-mismatch` header (`middleware.ErrCSRFTokenMismatch`), where PHP answers `419`. Check for the header rather than the status to tell an expired page from any other `403`.
 
 ### Passkeys
 

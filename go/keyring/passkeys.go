@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
@@ -756,7 +757,7 @@ func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, an
 // answer with any of the user's eligible passkeys for this challenge, not
 // just the one the page showed. Options from a sign in with a passkey alone
 // never count here.
-func verifyPasskey[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error) {
+func verifyPasskey[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error) {
 	answer, _ := webauthn.ParseAssertion(input["credential"])
 
 	var kept string

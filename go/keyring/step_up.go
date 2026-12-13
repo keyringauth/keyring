@@ -62,7 +62,7 @@ const defaultWindow = 15 * time.Minute
 // with a 500.
 //
 //	route.Middleware(keyring.RequireFreshVerification[models.User]{Within: 5 * time.Minute}).Group(...)
-type RequireFreshVerification[U any] struct {
+type RequireFreshVerification[U auth.Authenticatable] struct {
 	// Within is how long ago the user may have proved it at most. Zero is
 	// 15 minutes.
 	Within time.Duration
@@ -97,7 +97,7 @@ func (m RequireFreshVerification[U]) Handle(r *web.Request, next web.Next) *web.
 //
 //	route.Middleware(keyring.RequireAssurance[models.User]{}).Group(...)          // keyring:aal2
 //	route.Middleware(keyring.RequireAssurance[models.User]{Level: keyring.AAL1}).Group(...)
-type RequireAssurance[U any] struct {
+type RequireAssurance[U auth.Authenticatable] struct {
 	// Level is the level asked for. Zero is AAL2.
 	Level             Level
 	DeviceBound       bool
@@ -146,7 +146,7 @@ var errNoSession = errors.New("keyring: a step-up middleware runs without the se
 
 // stepUp runs a step-up middleware's check: a guest is turned away, and the
 // request carries on when check answers nothing.
-func stepUp[U any](r *web.Request, next web.Next, name string, check func(k *Keyring[U], user *U) (*web.Response, error)) *web.Response {
+func stepUp[U auth.Authenticatable](r *web.Request, next web.Next, name string, check func(k *Keyring[U], user *U) (*web.Response, error)) *web.Response {
 	// Without the session there's nothing to say what was proved, and
 	// letting the request through would skip the check altogether.
 	if !r.HasSession() || !hasGuard(r) {
