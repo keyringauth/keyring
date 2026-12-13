@@ -506,7 +506,7 @@ const { pending } = await json('GET', '/user/email')
 await json('PUT', '/user/password', { current_password, password, password_confirmation })
 ```
 
-On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), `reason` (why Keyring refused, such as `throttled` or `account_locked`, or `null`; see [Why a Request Was Refused](headless.md#why-a-request-was-refused)) `data` (the whole body) and `headers` (the answer's). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
+On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), `reason` (why Keyring refused, such as `throttled` or `account_locked`, or `null`; see [Why a Request Was Refused](headless.md#why-a-request-was-refused)), `data` (the whole body) and `headers` (the answer's `X-CSRF-Error`, if it sent one, and no other header, so an error you log carries none of its cookies or tokens). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
 
 ## WebAuthn Helpers
 

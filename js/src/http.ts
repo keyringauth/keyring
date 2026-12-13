@@ -295,15 +295,27 @@ export type RefusalReason =
   | (string & {})
 
 export class KeyringRequestError extends Error {
+  /**
+   * The answer's `X-CSRF-Error` header, the only one kept, so an error that's
+   * logged or serialised carries none of the answer's cookies or tokens.
+   * Empty for an error that had no answer, or no such header.
+   */
+  public headers: Headers = new Headers()
+
   constructor(
     public status: number,
     message: string,
     public errors: Record<string, string[]>,
     public data: any,
-    /** The answer's headers, empty for an error that had no answer. */
-    public headers: Headers = new Headers(),
+    /** The answer's headers, of which only `X-CSRF-Error` is kept. */
+    headers?: Headers,
   ) {
     super(message)
+
+    const csrfError = headers?.get(CSRF_ERROR_HEADER)
+    if (csrfError != null) {
+      this.headers.set(CSRF_ERROR_HEADER, csrfError)
+    }
   }
 
   /**

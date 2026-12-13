@@ -122,6 +122,20 @@ describe('a refused csrf token', () => {
     expect(isCsrfMismatch(denied)).toBe(false)
     expect(isCsrfMismatch(new KeyringRequestError(403, 'No.', {}, {}))).toBe(false)
   })
+
+  test('keeps no header of the answer but x-csrf-error on the error, so it leaks no cookie or token', async () => {
+    answer = () => new Response('{"message":"CSRF token mismatch."}', {
+      status: 403,
+      headers: { 'X-CSRF-Error': 'token-mismatch', 'Set-Cookie': 'laravel_session=secret', 'Keyring-Session-Token': 'secret' },
+    })
+    const refused = await json('POST', '/login').catch(error => error)
+
+    answer = () => new Response('{"message":"No."}', { status: 500, headers: { 'Set-Cookie': 'laravel_session=secret' } })
+    const failed = await json('POST', '/login').catch(error => error)
+
+    expect([...refused.headers]).toEqual([['x-csrf-error', 'token-mismatch']])
+    expect([...failed.headers]).toEqual([])
+  })
 })
 
 // What a browser reads as a full URL to another origin, however much it
