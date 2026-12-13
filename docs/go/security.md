@@ -161,7 +161,7 @@ laravel.Options{
 }
 ```
 
-Each entry is an IP address or a network such as `10.0.0.0/8`. `"*"` trusts only the proxy that calls the app, the request's direct peer, whatever its address: the visitor's address is the last one in `X-Forwarded-For` before it, and anything earlier is ignored, since the visitor may have sent it. That suits a single load balancer whose address you don't know. On Laravel Cloud it's `"*"` by default.
+Each entry is an IP address or a network such as `10.0.0.0/8`. `"*"` trusts only the proxy that calls the app, the request's direct peer, whatever its address: the visitor's address is the last one in `X-Forwarded-For` before it, and anything earlier is ignored, since the visitor may have sent it. That suits a single load balancer whose address you don't know. Whoever connects to the app directly counts as that proxy, so `"*"` is only safe when nothing can reach the app except through the load balancer. On Laravel Cloud it's `"*"` by default.
 
 Behind more than one proxy, such as a CDN in front of a load balancer, `"*"` gives every visitor the CDN's address, so they all share the per-address limits, and the sessions list, the devices, the security log and the risk signals all see the CDN rather than the visitor. List the networks of every proxy instead, the CDN's published ranges and the load balancer's, so each is skipped and the visitor's address is found. Before Laravel for Go v0.2.0, `"*"` trusted every hop.
 
