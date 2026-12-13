@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser, TOKEN_HEADER } from '../src/browser'
-import { codeFor, confirm, sessionCookie, signedIn, signInWithPassword } from '../src/flows'
+import { codeFor, confirm, expectCsrfRefused, sessionCookie, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, securityLog } from '../src/hooks'
 
 // Bearer session tokens, for a client that can't keep the session cookie:
@@ -199,7 +199,7 @@ describe('foreign Authorization headers', () => {
     const authorization = { Authorization: `Bearer 1|${'a'.repeat(40)}` }
 
     // With no XSRF token, refused as any cookie request is.
-    expect((await browser.send('POST', '/logout', {}, authorization)).status).toBe(419)
+    expectCsrfRefused(await browser.send('POST', '/logout', {}, authorization))
     expect(await signedIn(browser)).toBe(true)
 
     // With it, the cookie session signs out.

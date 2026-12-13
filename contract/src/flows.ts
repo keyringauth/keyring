@@ -19,6 +19,18 @@ export function sessionCookie(): string {
   return process.env.KEYRING_CONTRACT_SESSION_COOKIE ?? 'laravel_session'
 }
 
+/**
+ * Expect the answer to refuse the request's CSRF token: Laravel answers
+ * 419, and Laravel for Go and Laravel for Rust 403 with
+ * `X-CSRF-Error: token-mismatch`. A 403 without it, such as a denied
+ * ability, doesn't count.
+ */
+export function expectCsrfRefused(answer: Answer): void {
+  if (answer.status !== 419) {
+    expect({ status: answer.status, csrfError: answer.headers.get('X-CSRF-Error') }).toEqual({ status: 403, csrfError: 'token-mismatch' })
+  }
+}
+
 /** Whether the browser is signed in, asked the way a frontend would. */
 export async function signedIn(browser: Browser): Promise<boolean> {
   const answer = await browser.get('/user/sessions')

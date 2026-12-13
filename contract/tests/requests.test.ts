@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser, CLOCK_HEADER } from '../src/browser'
-import { sessionCookie, signedIn } from '../src/flows'
+import { expectCsrfRefused, sessionCookie, signedIn } from '../src/flows'
 import { createUser } from '../src/hooks'
 
 // How a headless client talks to Keyring at all: JSON pages, the XSRF
@@ -47,14 +47,14 @@ describe('cookies and csrf', () => {
     expect(xsrf!.value).not.toBe('')
   })
 
-  test('a post without the xsrf token is refused with a 419, and signs nobody in', async () => {
+  test('a post without the xsrf token is refused as a csrf failure, and signs nobody in', async () => {
     const user = await createUser()
     const browser = new Browser()
 
     await browser.get('/login')
     const answer = await browser.send('POST', '/login', { email: user.email, password: user.password })
 
-    expect(answer.status).toBe(419)
+    expectCsrfRefused(answer)
     expect(answer.body).toEqual({ message: expect.any(String) })
     expect(await signedIn(browser)).toBe(false)
   })
@@ -66,7 +66,7 @@ describe('cookies and csrf', () => {
     await browser.get('/login')
     const answer = await browser.post('/login', { email: user.email, password: user.password }, { 'X-XSRF-TOKEN': 'not-the-token' })
 
-    expect(answer.status).toBe(419)
+    expectCsrfRefused(answer)
     expect(await signedIn(browser)).toBe(false)
   })
 })
@@ -85,7 +85,7 @@ describe('csrf is bound to the session', () => {
 
     const answer = await second.post('/login', { email: user.email, password: user.password })
 
-    expect(answer.status).toBe(419)
+    expectCsrfRefused(answer)
     expect(await signedIn(second)).toBe(false)
   })
 })
