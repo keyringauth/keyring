@@ -2,6 +2,8 @@ package keyring_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"sync"
@@ -456,4 +458,34 @@ func TestAStartSessionOfTheApplicationsOwnKeepsARequestSentAlongsideFromUndoingT
 	res := stale.GetJSON("/login").AssertOK()
 
 	assertKeptNoCookies(t, client, res)
+}
+
+func TestAPlainIDLeftFromAStoreIsntReportedOrRememberedOnceTheCookieDriverTakesOver(t *testing.T) {
+	var reported atomic.Int32
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}),
+		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.Errors.Report = func(_ context.Context, err error) {
+				if errors.Is(err, keyring.ErrStoreUnwatchedForTest) {
+					reported.Add(1)
+				}
+			}
+		}))
+	createUser(t, client, "taylor@example.test")
+
+	// The application kept its sessions in a store before SESSION_DRIVER
+	// became cookie: the browser's cookie is still a plain ID, which the
+	// cookie driver gives a fresh session in place of, no store asked.
+	left := session.NewID()
+	b := browser(client, "Browser 1")
+	b.SetCookie(sessionCookie(client), cookie.Encrypt(encrypterOf(t, client), sessionCookie(client), left))
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/user/sessions").AssertOK()
+
+	if n := reported.Load(); n != 0 {
+		t.Errorf("the cookie driver was reported %d times as a store Keyring can't wrap", n)
+	}
+	sum := sha256.Sum256([]byte(left))
+	if _, found, _ := cache.Get[map[string]any](client.Context(), "keyring:replaced-session:"+hex.EncodeToString(sum[:])); found {
+		t.Error("the plain ID the cookie driver never used was remembered as replaced")
+	}
 }

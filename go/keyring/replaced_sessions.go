@@ -280,6 +280,10 @@ type lookUpReplacedSession struct {
 	// unwatched is whether a StartSession whose store Keyring didn't wrap
 	// has been reported, once for the application.
 	unwatched *atomic.Bool
+	// storeless is whether the web group's StartSession had no store when
+	// Keyring wrapped it: the cookie driver, unless the application put one
+	// of its own with a store in its place.
+	storeless bool
 }
 
 // errStoreUnwatched is reported once when the web group's StartSession
@@ -298,12 +302,16 @@ func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Respon
 	// with an empty session: that ID is still the one the browser sent,
 	// looked up as replaced. A store of the application's own, which
 	// Keyring didn't wrap, is never seen asked, but a plain ID is only
-	// refused when it has nothing under it. One StartSession refused for
-	// any other reason, such as one that isn't an ID, is no one's.
+	// refused when it has nothing under it. The cookie driver refuses a
+	// plain ID too, one left from a store the application kept sessions in
+	// before SESSION_DRIVER became cookie, without a store to ask, so with
+	// no store of Keyring's to see asked, a plain ID it refused is taken as
+	// the cookie driver's. One StartSession refused for any other reason,
+	// such as one that isn't an ID, is no one's.
 	cookie := sessionIDOf(r)
 	sent := cookie.id
 	gotNew := sent != s.ID()
-	if gotNew && !o.storedNothing(sent) && (!cookie.plain || o.askedFor(sent)) {
+	if gotNew && !o.storedNothing(sent) && (!cookie.plain || l.storeless || o.askedFor(sent)) {
 		sent = ""
 	}
 
@@ -677,21 +685,24 @@ func watchSessionStart(stack *web.Stack, rememberCookie string) int {
 		return -1
 	}
 
+	storeless := false
 	switch start := (*stack)[at].(type) {
 	case middleware.StartSession:
-		if start.Store != nil {
+		storeless = start.Store == nil
+		if !storeless {
 			start.Store = skippingStore{start.Store}
 		}
 		(*stack)[at] = start
 	case *middleware.StartSession:
 		wrapped := *start
-		if wrapped.Store != nil {
+		storeless = wrapped.Store == nil
+		if !storeless {
 			wrapped.Store = skippingStore{wrapped.Store}
 		}
 		(*stack)[at] = &wrapped
 	}
 
-	*stack = slices.Insert(*stack, at+1, web.Middleware(lookUpReplacedSession{unwatched: &atomic.Bool{}}))
+	*stack = slices.Insert(*stack, at+1, web.Middleware(lookUpReplacedSession{unwatched: &atomic.Bool{}, storeless: storeless}))
 	*stack = slices.Insert(*stack, at, web.Middleware(noteSessionStart{rememberCookie: rememberCookie}))
 
 	return at + 1
