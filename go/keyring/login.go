@@ -473,6 +473,13 @@ func countdownMessage(retryAfter int64) string {
 // queued is taken back. Once it's recorded the browser is signed in: a
 // listener that fails after that returns its error with the sign in done.
 func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification, remember, trust bool) ([]Alert, error) {
+	// A user type Keyring can't keep sessions for fails before anything
+	// changes: an impersonation on the browser isn't ended on the way to
+	// the error.
+	if err := checkIdentifier(user); err != nil {
+		return nil, err
+	}
+
 	// Someone the application keeps out, or whose address isn't verified
 	// where that keeps them out, is refused as a wrong password is, as the
 	// PHP package's SignIn::complete() refuses them.
@@ -597,9 +604,6 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	// remember cookie. The ID the browser sent is remembered as replaced
 	// first, so a request sent alongside can't find it gone without
 	// finding it remembered.
-	if err := checkIdentifier(user); err != nil {
-		return nil, false, err
-	}
 	replaceSession(r)
 	if err := auth.Login(r, user, remember); err != nil {
 		return nil, false, err
