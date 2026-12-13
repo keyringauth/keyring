@@ -112,7 +112,7 @@ Keyring's timestamp columns keep whole seconds, as the PHP package's do, and Key
 
 ## Preparing Your User Model
 
-There's no `HasKeyring` trait. Keyring is generic over your user type, as Laravel for Go's `auth.Session[U]` is, and reads the same fields `auth` does:
+There's no `HasKeyring` trait. Keyring is generic over your user type, as Laravel for Go's `auth.Session[U]` is. It reads the `ID` and `Email` fields by name, and everything else through the `auth` interfaces the type implements:
 
 ```go
 package models
