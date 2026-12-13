@@ -21,7 +21,11 @@ The Go module needs `go.laravel.com` v0.3.0. Run `go get go.laravel.com@v0.3.0`,
 
 - **Your user type implements `auth.Authenticatable`.** Add `AuthIdentifier`, `AuthPassword` and `AuthRememberToken` with value receivers, as [Preparing Your User Model](docs/go/installation.md#preparing-your-user-model) shows. `AuthIdentifier` must return the `ID` as `strconv.FormatInt` writes it, since Keyring keeps users by their `ID`. Keyring reads the password hash and the remember token through `AuthPassword` and `AuthRememberToken` now, so return `""` for a user with none.
 - **With `Features.EmailVerification` on, it implements `auth.MustVerifyEmail` too.** Add `HasVerifiedEmail` and `EmailForVerification`. Keep the `EmailVerifiedAt` field (or `EmailVerified bool`): Keyring still sets it as it verifies an address, and `Register` refuses a type without both.
-- **A CSRF token mismatch is a `403`.** Laravel for Go answers it with `403` and `X-CSRF-Error: token-mismatch` rather than `419`, on Keyring's routes too. A frontend of yours that checked for a `419` from the Go module should check for that header instead.
+- **A CSRF token mismatch is a `403`.** Laravel for Go answers it with `403` and `X-CSRF-Error: token-mismatch` rather than `419`, on Keyring's routes too. A frontend of yours that checked for a `419` from the Go module should check for that header instead, or call `isCsrfMismatch()` from the browser package (see [below](#a-refused-csrf-token-can-be-a-403)).
+
+### A Refused CSRF Token Can Be a `403`
+
+`@keyringjs/keyring` now counts a `403` with `X-CSRF-Error: token-mismatch`, which Laravel for Go v0.3.0 and Laravel for Rust 0.3.0 send for a missing or mismatched CSRF token, as the same failure as Laravel's `419`. Its own handling needs nothing from you. Code of your own that checks `status === 419`, on a `KeyringRequestError`, a `Response` or the response Inertia's `onHttpException` gets, misses the `403` form: call `isCsrfMismatch(response)` instead, which is true for either form and false for any other `403`. See [Cookies and CSRF](docs/frontend.md#cookies-and-csrf).
 
 ## From 0.6.1 to 0.7.0
 

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { enroll } from '../src/enroll'
-import { configureRequests, json, KeyringRequestError } from '../src/http'
+import { configureRequests, isCsrfMismatch, json, KeyringRequestError } from '../src/http'
 import { passkeyCredential } from '../src/login'
 import { configureRoutes } from '../src/routes'
 import { listSessions } from '../src/sessions'
@@ -89,6 +89,38 @@ describe('by default', () => {
     await json('POST', 'user/password')
 
     expect(requests.map(request => request.headers['X-XSRF-TOKEN'])).toEqual([undefined, 'abc='])
+  })
+})
+
+describe('a refused csrf token', () => {
+  test('is a 419, or a 403 that says so in x-csrf-error, whatever case the header is in', () => {
+    expect(isCsrfMismatch({ status: 419 })).toBe(true)
+    expect(isCsrfMismatch(new Response(null, { status: 403, headers: { 'X-CSRF-Error': 'token-mismatch' } }))).toBe(true)
+    expect(isCsrfMismatch({ status: 403, headers: { 'x-csrf-error': 'token-mismatch' } })).toBe(true)
+    expect(isCsrfMismatch({ status: 403, headers: { 'X-Csrf-Error': ['token-mismatch'] } })).toBe(true)
+  })
+
+  test('isn\'t any other 403, or the header on another status', () => {
+    expect(isCsrfMismatch({ status: 403 })).toBe(false)
+    expect(isCsrfMismatch({ status: 403, headers: {} })).toBe(false)
+    expect(isCsrfMismatch(new Response(null, { status: 403 }))).toBe(false)
+    expect(isCsrfMismatch({ status: 403, headers: { 'x-csrf-error': 'something-else' } })).toBe(false)
+    expect(isCsrfMismatch({ status: 401, headers: { 'x-csrf-error': 'token-mismatch' } })).toBe(false)
+    expect(isCsrfMismatch(null)).toBe(false)
+  })
+
+  test('is read from the error json() throws, which keeps the answer\'s headers', async () => {
+    answer = () => new Response('{"message":"CSRF token mismatch."}', { status: 403, headers: { 'X-CSRF-Error': 'token-mismatch' } })
+    const refused = await json('POST', '/login').catch(error => error)
+
+    answer = () => new Response('{"message":"This action is unauthorized."}', { status: 403 })
+    const denied = await json('POST', '/login').catch(error => error)
+
+    expect(refused).toBeInstanceOf(KeyringRequestError)
+    expect(refused.headers.get('x-csrf-error')).toBe('token-mismatch')
+    expect(isCsrfMismatch(refused)).toBe(true)
+    expect(isCsrfMismatch(denied)).toBe(false)
+    expect(isCsrfMismatch(new KeyringRequestError(403, 'No.', {}, {}))).toBe(false)
   })
 })
 

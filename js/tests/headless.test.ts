@@ -375,6 +375,23 @@ describe('passkey sign in', () => {
     expect(given.seen).toEqual(['That passkey is not recognised.', 'finish', 'Too many attempts.', 'finish', 'Failed to fetch', 'finish'])
   })
 
+  test('says not to retry after a refused csrf token or a 429, in either form a backend sends it', async () => {
+    const retries: Array<boolean | undefined> = []
+    server.reply('POST /login/passkey',
+      [419, { message: 'CSRF token mismatch.' }],
+      [403, { message: 'CSRF token mismatch.' }, { 'X-CSRF-Error': 'token-mismatch' }],
+      [429, { message: 'Too many attempts.' }],
+      [403, { message: 'Forbidden.' }],
+      [422, { message: 'Not recognised.' }],
+    )
+
+    for (let i = 0; i < 5; i++) {
+      await signInWith('passkey', {}, false, { onError: (_message, retry) => retries.push(retry), onFinish: () => {} })
+    }
+
+    expect(retries).toEqual([false, false, false, true, true])
+  })
+
   test('passkeyLogin posts with json and navigates', async () => {
     const went: Destination[] = []
     const states: Array<{ processing: boolean, error: string | null }> = []

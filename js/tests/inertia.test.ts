@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { errorMessage, isAbort, keyPrompt, passkeyCredential, passkeyLogin } from '../src/inertia'
+import { errorMessage, isAbort, keyPrompt, passkeyCredential, passkeyLogin, signInWith } from '../src/inertia'
 import { cancelled, fakeBrowser, tick } from './hooks'
 
 // The browser and Inertia's router, as the stand-ins in hooks.ts.
@@ -737,11 +737,32 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     login.stop()
   })
 
+  test('treats a 403 with x-csrf-error as an expired session, and any other 403 as a failed sign in', async () => {
+    const errors: Array<[string | null, boolean | undefined]> = []
+    const callbacks = { onError: (message: string | null, retry?: boolean) => errors.push([message, retry]), onFinish: () => {} }
+
+    signInWith('passkey', {}, false, callbacks)
+    signInWith('passkey', {}, false, callbacks)
+    signInWith('passkey', {}, false, callbacks)
+
+    expect(browser.visits[0].options.onHttpException({ status: 403, headers: { 'x-csrf-error': 'token-mismatch' } })).toBe(false)
+    expect(browser.visits[1].options.onHttpException({ status: 403, headers: { 'X-CSRF-Error': 'token-mismatch' } })).toBe(false)
+    expect(browser.visits[2].options.onHttpException({ status: 403, headers: {} })).toBe(false)
+
+    expect(errors).toEqual([
+      ['Your session expired. Refresh the page and try again.', false],
+      ['Your session expired. Refresh the page and try again.', false],
+      ['Sign-in failed. Please try again.', undefined],
+    ])
+  })
+
   test('asks for options again on return only when fetching them failed while the page was hidden, and never after a 419 or 429', async () => {
     const network = () => Promise.reject(new TypeError('Failed to fetch'))
-    const status = (code: number) => Promise.resolve({ ok: false, status: code, json: async () => ({ message: 'No.' }) })
+    const status = (code: number, headers?: Record<string, string>) => Promise.resolve({ ok: false, status: code, headers: new Headers(headers), json: async () => ({ message: 'No.' }) })
     const cases: Array<[string, () => Promise<unknown>, boolean, number]> = [
       ['419 while hidden', () => status(419), true, 1],
+      ['403 csrf mismatch while hidden', () => status(403, { 'X-CSRF-Error': 'token-mismatch' }), true, 1],
+      ['plain 403 while hidden', () => status(403), true, 2],
       ['429 while hidden', () => status(429), true, 1],
       ['500 while hidden', () => status(500), true, 2],
       ['network while hidden', network, true, 2],
@@ -1167,14 +1188,18 @@ describe('passkeyLogin re-arming autofill on focus', () => {
     login.stop()
   })
 
-  test('does not offer autofill again after a sign in that said not to retry (419/429)', async () => {
+  test.each([
+    ['419', { status: 419 }],
+    ['403 with x-csrf-error', { status: 403, headers: { 'x-csrf-error': 'token-mismatch' } }],
+    ['429', { status: 429 }],
+  ])('does not offer autofill again after a sign in that said not to retry (%s)', async (_name, response) => {
     const login = passkeyLogin({ autofill: true }, () => {})
     await login.start()
     await tick()
 
     browser.prompts[0].resolve({ id: 'autofill' })
     await tick()
-    browser.visits[0].options.onHttpException({ status: 419 })
+    browser.visits[0].options.onHttpException(response)
     browser.visits[0].options.onFinish()
     await tick()
 

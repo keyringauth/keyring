@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/core'
 import { passkeyLoginWith, type PasskeyLoginOptions, type PasskeyLoginState } from './challenge.js'
+import { isCsrfMismatch } from './http.js'
 import { routes } from './routes.js'
 import type { AuthenticatorSummary, ChallengeProps } from './types.js'
 
@@ -31,7 +32,7 @@ export function signInWith(factor: string, credential: Record<string, any>, reme
       callbacks.onError(Array.isArray(first) ? first[0] ?? null : first ?? null)
     },
     onHttpException: (response) => {
-      if (response.status === 419) {
+      if (isCsrfMismatch(response)) {
         callbacks.onError('Your session expired. Refresh the page and try again.', false)
       } else if (response.status === 429) {
         callbacks.onError('Too many sign-in attempts. Please wait and try again.', false)
