@@ -79,6 +79,8 @@ List every path the frontend calls, Keyring's included. The PHP guide's [advice]
 
 Keyring's routes keep Laravel for Rust's CSRF protection. Its middleware sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at any `GET` route in the `web` group, such as one of your own that answers `204`.
 
+A request whose token is missing or doesn't match is refused with Laravel for Rust's `403` and an `X-CSRF-Error: token-mismatch` header, where Laravel answers `419`. Where the PHP guide says `419`, look for that header, since a `403` alone can also be an authorization refusal.
+
 ### Passkeys
 
 A WebAuthn ceremony runs in the frontend's page, so the browser checks keys against the frontend's origin. Set `webauthn.relying_party_id` to the site, and list the frontend's origin in `webauthn.origins`:

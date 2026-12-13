@@ -4,6 +4,17 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Laravel for Rust 0.3 in the Rust Crate
+
+The Rust crate now needs Laravel for Rust 0.3.0, pinned exactly as before. Change your application's pin to `laravel-rust = "=0.3.0"`, then work through Laravel for Rust's [upgrade guide](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/upgrade.md). Laravel for Rust 0.3 replaced `sqlx` with its own database layer, so:
+
+- Each of your migrations takes `&mut laravel::db::Transaction<'_>` (or `&laravel::db::Connection`) where it took `&mut AnyTransaction<'_>`.
+- `laravel::db::AnyRow` is `Row`, `AnyConnection` is `Connection`, and `laravel::db::sqlx::AssertSqlSafe` is `laravel::db::AssertSqlSafe`, in your own queries and `FromRow` implementations.
+
+A missing or mismatched CSRF token is now a `403` with an `X-CSRF-Error: token-mismatch` header, rather than a `419`, on Keyring's routes as on your own. Code of yours that checks for a `419`, such as an Inertia `httpException` listener or a test, should check for that header instead. Keyring's own migrations and tables don't change.
+
 ## From 0.6.1 to 0.7.0
 
 ### Change the Version You Depend On

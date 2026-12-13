@@ -1,5 +1,13 @@
 # Release Notes
 
+## Unreleased
+
+### HTTP Contract, Rust and Go
+
+- The Rust crate and its starter kit move to Laravel for Rust 0.3: they now pin laravel-rust `=0.3.0`, so update your application's pin with it. Laravel for Rust 0.3 replaced `sqlx` with its own database layer, so change your application's migrations to take `&mut laravel::db::Transaction<'_>` (it was `AnyTransaction`), and rename `AnyRow` to `Row`, `AnyConnection` to `Connection` and `db::sqlx::AssertSqlSafe` to `db::AssertSqlSafe` in code of your own, as its [upgrade guide](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/upgrade.md) shows. Keyring's provider adds its own migrations as before, and its tables don't change. See [UPGRADE.md](UPGRADE.md#laravel-for-rust-03-in-the-rust-crate).
+- Read the guide's behaviour changes too, since the exact pin brings them with it. A missing or mismatched CSRF token is now a `403` with an `X-CSRF-Error: token-mismatch` header, rather than a `419`, on Keyring's routes as on your own. The server closes a connection idle for 75 seconds (`SERVER_IDLE_TIMEOUT`, which should stay above a proxy's upstream idle timeout). A fallback route answers only `GET` and `HEAD`, and API routes answer an unknown URI or a wrong method with a JSON `404` or `405`. On PostgreSQL, a raw SQL parameter with no type in its context, such as `($1 IS NULL OR status = $2)`, needs a cast. Two changes the guide doesn't list: on MySQL, an `UPDATE`'s count is now the rows it changed rather than the rows it matched, so one that sets a value a row already has counts `0`, and on SQLite, text that isn't valid UTF-8 is read with each invalid sequence replaced by `U+FFFD`. Keyring's own queries don't rely on either: `keyring:import` still reads a passkey name that isn't valid UTF-8 with a `?` for each invalid sequence, as the PHP package's `mb_scrub()` does.
+- With Laravel for Rust 0.3, a bearer token whose session is gone from the session store starts a new session under a new ID, so its answer carries a new token in `Keyring-Session-Token`, as a sign in's does. Before, the new, empty session kept the token's ID. A client that stores the token it's given, as the docs say, needs nothing new.
+
 ## v0.7.1 - 2026-12-11
 
 ### Passkeys, Autofill, and Browser Hardening

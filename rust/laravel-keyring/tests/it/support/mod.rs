@@ -793,7 +793,7 @@ pub async fn accept(table: &str, name: &str) -> laravel::Result<()> {
 async fn ddl(statement: String) -> laravel::Result<()> {
     let connection = db::default_connection()?;
     connection
-        .query(db::sqlx::AssertSqlSafe(statement))
+        .query(db::AssertSqlSafe(statement))
         .unprepared()
         .await?;
 

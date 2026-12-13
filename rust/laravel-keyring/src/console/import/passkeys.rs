@@ -27,7 +27,7 @@ struct Passkey {
 }
 
 impl Passkey {
-    fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+    fn from_row(row: &db::Row) -> laravel::Result<Self> {
         Ok(Self {
             id: row.try_get("id")?,
             user_id: row.try_get("user_id")?,
@@ -47,7 +47,7 @@ impl Passkey {
 /// (SQLite keeps whatever it was given), each invalid sequence a `?`, and
 /// without NUL characters, as the PHP package's `Authenticator` model
 /// stores every name with `mb_scrub()`.
-fn name(row: &db::AnyRow) -> laravel::Result<String> {
+fn name(row: &db::Row) -> laravel::Result<String> {
     let name = match row.try_get::<String>("name") {
         Ok(name) => name,
         Err(error) => match row.try_get::<Vec<u8>>("name") {
@@ -77,12 +77,23 @@ pub(super) async fn import(
     dry_run: bool,
 ) -> laravel::Result<()> {
     let mut after = 0_i64;
+    let sqlite = db::default_connection()?.driver() == db::Driver::Sqlite;
 
     loop {
-        let rows = db::query!(
-            "SELECT id, user_id, name, credential_id, credential, last_used_at, created_at
-            FROM passkeys WHERE id > {after} ORDER BY id LIMIT {CHUNK}"
-        )
+        // SQLite's name as bytes: read as text, what isn't UTF-8 would come
+        // back with each invalid sequence already replaced.
+        let rows = if sqlite {
+            db::query!(
+                "SELECT id, user_id, CAST(name AS BLOB) AS name, credential_id, credential,
+                    last_used_at, created_at
+                FROM passkeys WHERE id > {after} ORDER BY id LIMIT {CHUNK}"
+            )
+        } else {
+            db::query!(
+                "SELECT id, user_id, name, credential_id, credential, last_used_at, created_at
+                FROM passkeys WHERE id > {after} ORDER BY id LIMIT {CHUNK}"
+            )
+        }
         .select()
         .await?;
 
