@@ -120,13 +120,13 @@ Inside this repository, the starter kit uses the crate and the browser package f
 **The crate.** Depend on the published `laravel-keyring` instead of the path in `Cargo.toml`. Pick `sqlite`, `postgres` or `mysql` to match the app's database. That feature turns on `laravel-rust`'s matching `database-*` feature, so the app doesn't name the driver twice.
 
 ```toml
-laravel-keyring = { version = "0.7", features = ["inertia", "sqlite"] }
+laravel-keyring = { version = "0.8", features = ["inertia", "sqlite"] }
 ```
 
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:
 
 ```json
-"@keyringjs/keyring": "^0.7.1"
+"@keyringjs/keyring": "^0.8.0"
 ```
 
 The `dedupe` list in `vite.config.ts` only matters for the local copy, which brings its own `node_modules`. It's harmless to keep.
