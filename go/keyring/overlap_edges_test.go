@@ -437,3 +437,23 @@ func TestASignOutLeavesTheRecordTheSessionMovedToAloneOnceItHasExpired(t *testin
 		t.Errorf("the record the session moved to, %v, was ended", moved)
 	}
 }
+
+func TestAStartSessionOfTheApplicationsOwnKeepsARequestSentAlongsideFromUndoingTheSignIn(t *testing.T) {
+	var reported atomic.Int32
+	client := newApp(t, quick(),
+		laraveltest.Env(map[string]string{"SESSION_DRIVER": "memory"}),
+		ownStartSession(session.NewMemoryStore(time.Hour), &reported))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	opened := b.GetJSON("/login").AssertOK()
+	stale := copyOf(t, client, opened.Cookie(sessionCookie(client)), "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	// Its session was destroyed on its way, and Keyring never saw the
+	// store asked for it, but it's still the ID the browser sent,
+	// remembered as replaced a moment ago: the answer mustn't give the
+	// browser a new session and token in place of the signed-in one.
+	res := stale.GetJSON("/login").AssertOK()
+
+	assertKeptNoCookies(t, client, res)
+}

@@ -296,11 +296,14 @@ func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Respon
 	// StartSession gives a new ID in place of one the store has nothing
 	// under, destroyed on its way or never there, where Laravel's adopts it
 	// with an empty session: that ID is still the one the browser sent,
-	// looked up as replaced. One StartSession refused for any other reason,
-	// such as one that isn't an ID, is no one's.
+	// looked up as replaced. A store of the application's own, which
+	// Keyring didn't wrap, is never seen asked, but a plain ID is only
+	// refused when it has nothing under it. One StartSession refused for
+	// any other reason, such as one that isn't an ID, is no one's.
 	cookie := sessionIDOf(r)
 	sent := cookie.id
-	if sent != s.ID() && !o.storedNothing(sent) {
+	gotNew := sent != s.ID()
+	if gotNew && !o.storedNothing(sent) && (!cookie.plain || o.askedFor(sent)) {
 		sent = ""
 	}
 
@@ -329,7 +332,7 @@ func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Respon
 				// in under an ID of its own.
 				ignoreRememberCookie(r)
 				// Destroyed on its way, it holds no token of the session's.
-				if o.storedNothing(sent) {
+				if gotNew {
 					checkTheToken(r)
 				}
 			} else {
