@@ -260,16 +260,16 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 }
 
 // ssoCache is the store what's read from providers is kept in.
-func (s SSO) ssoCache(ctx context.Context) *cache.Cache {
+func (s SSO) ssoCache() *cache.Cache {
 	if s.Store == "" {
 		return nil
 	}
 
-	return cache.Named(ctx, s.Store)
+	return cache.Use(s.Store)
 }
 
 func (s SSO) cacheGet(ctx context.Context, key string) (string, bool, error) {
-	if store := s.ssoCache(ctx); store != nil {
+	if store := s.ssoCache(); store != nil {
 		return store.Get[string](ctx, key)
 	}
 
@@ -277,7 +277,7 @@ func (s SSO) cacheGet(ctx context.Context, key string) (string, bool, error) {
 }
 
 func (s SSO) cachePut(ctx context.Context, key, value string, ttl time.Duration) error {
-	if store := s.ssoCache(ctx); store != nil {
+	if store := s.ssoCache(); store != nil {
 		return store.Put(ctx, key, value, ttl)
 	}
 
@@ -285,7 +285,7 @@ func (s SSO) cachePut(ctx context.Context, key, value string, ttl time.Duration)
 }
 
 func (s SSO) cacheAdd(ctx context.Context, key string, ttl time.Duration) (bool, error) {
-	if store := s.ssoCache(ctx); store != nil {
+	if store := s.ssoCache(); store != nil {
 		return store.Add(ctx, key, true, ttl)
 	}
 

@@ -1,9 +1,9 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 // The hash of the password a hold was placed over, so a change away from it
 // and straight back doesn't count as a new one, and when the hold was
 // lifted, so that's still known for a while after the password changes.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .alter("keyring_password_holds", |table| {
             table.string("password").nullable();

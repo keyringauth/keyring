@@ -4,6 +4,7 @@
 use std::marker::PhantomData;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
+use laravel::axum::extract::FromRequestParts;
 use laravel::http::{Middleware, Next, Request, Response, header};
 use laravel::notification::ReceivesMail;
 use laravel::session::Session;
@@ -1089,8 +1090,8 @@ where
 pub(super) async fn auth_of<U: Authenticatable>(
     request: Request,
 ) -> laravel::Result<(Request, Auth<U>)> {
-    let (parts, body) = request.into_http().into_parts();
-    let auth = Auth::<U>::of(&parts).await;
+    let (mut parts, body) = request.into_http().into_parts();
+    let auth = <Auth<U> as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     let request = Request::from_http(laravel::axum::http::Request::from_parts(parts, body));
 
     Ok((request, auth?))

@@ -151,7 +151,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 
 ### Cookies and CSRF
 
-As in the [PHP docs](../frontend.md#cookies-and-csrf): the session cookie needs `credentials: 'include'` and CORS that allows credentials, and a route that sets the `XSRF-TOKEN` cookie for `csrfCookie`. See [Headless Frontends](headless.md#csrf).
+As in the [PHP docs](../frontend.md#cookies-and-csrf): the session cookie needs `credentials: 'include'` and CORS that allows credentials, and a route that sets the `XSRF-TOKEN` cookie for `csrfCookie`. A missing or wrong token is a `403` with `X-CSRF-Error: token-mismatch` here, where the PHP docs say `419`. See [Headless Frontends](headless.md#csrf).
 
 ### Headless Vue and React
 

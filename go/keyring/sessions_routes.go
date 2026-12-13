@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"time"
 
 	laravel "go.laravel.com"
@@ -302,15 +301,15 @@ func (k *Keyring[U]) signOutEverywhereAnd(ctx context.Context, user *U, except s
 
 // cycleRememberToken gives a user who has a remember token a new one, as
 // the PHP package's Sessions::cycleRememberToken(), so no "remember me"
-// cookie brings another browser back. One with none, or a user type with
-// no RememberToken field, is left as it is, where the PHP package gives
+// cookie brings another browser back. One with none, whose
+// AuthRememberToken answers "", is left as it is, where the PHP package gives
 // one with none a token too (Laravel's getRememberToken() casts a null to
 // "", which isn't null): no cookie carries a token the user doesn't have,
 // and saving one would wait on the user's row with no limit, when the PHP
 // side holds it. A panic saving it is returned as an error, so what comes
 // after it is still done.
 func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error) {
-	if !reflect.ValueOf(user).Elem().FieldByName("RememberToken").IsValid() || textOf(user, "RememberToken") == "" {
+	if (*user).AuthRememberToken() == "" {
 		return nil
 	}
 

@@ -188,38 +188,26 @@ func TestWithNoIdleLimitASessionUnusedForLongCarriesOn(t *testing.T) {
 
 func TestAUserTypeKeyringCantReadStopsTheApplicationStarting(t *testing.T) {
 	type noEmail struct {
+		authenticatable
 		ID       int64
 		Password string
 	}
 	type textID struct {
+		authenticatable
 		ID       string
 		Email    string
 		Password *string
 	}
-	type numberPassword struct {
-		ID            uint
-		Email         *string
-		Password      int
-		RememberToken string
-	}
-	type noRememberToken struct {
-		ID       int64
-		Email    string
-		Password *string
-	}
-	type numberRememberToken struct {
-		ID            int64
-		Email         string
-		Password      string
-		RememberToken int
+	type numberEmail struct {
+		authenticatable
+		ID    uint
+		Email int
 	}
 
 	for name, k := range map[string]laravel.Package{
-		"no Email":               keyring.New[noEmail](),
-		"a text ID":              keyring.New[textID](),
-		"a number password":      keyring.New[numberPassword](),
-		"no RememberToken":       keyring.New[noRememberToken](),
-		"a number RememberToken": keyring.New[numberRememberToken](),
+		"no Email":       keyring.New[noEmail](),
+		"a text ID":      keyring.New[textID](),
+		"a number Email": keyring.New[numberEmail](),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}})

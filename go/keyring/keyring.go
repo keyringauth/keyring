@@ -36,7 +36,7 @@ import (
 // Keyring is the package, for users of type U, which is the application's
 // user model, as auth.Session[U] names it. Install it with
 // laravel.Options.Packages.
-type Keyring[U any] struct {
+type Keyring[U auth.Authenticatable] struct {
 	configure []func(cfg *Config)
 	config    Config
 	users     auth.Users[U]
@@ -100,7 +100,7 @@ type Keyring[U any] struct {
 
 // New returns the package. Each configure function changes the settings
 // that Keyring read from the environment.
-func New[U any](configure ...func(cfg *Config)) *Keyring[U] {
+func New[U auth.Authenticatable](configure ...func(cfg *Config)) *Keyring[U] {
 	return &Keyring[U]{configure: configure}
 }
 
@@ -449,7 +449,10 @@ func (k *Keyring[U]) checkAccounts(cfg Config) error {
 		problems = append(problems, errors.New("keyring: users can register and add sign-in methods, but nothing proves their address is theirs first, and a sign-in method someone added to an address they don't own would outlast the owner's password reset: turn Features.EmailVerification on, or say who may add one with AllowEnrollmentWhen"))
 	}
 	if cfg.Features.EmailVerification {
-		if !verifiesEmails[U]() {
+		if !mustVerifyEmail[U]() {
+			problems = append(problems, fmt.Errorf("keyring: email verification is on, but %s isn't an auth.MustVerifyEmail: add HasVerifiedEmail and EmailForVerification methods with value receivers", reflect.TypeFor[U]()))
+		}
+		if !keepsVerification[U]() {
 			problems = append(problems, fmt.Errorf("keyring: email verification is on, but %s has no EmailVerifiedAt field (a *time.Time) or EmailVerified bool: add one", reflect.TypeFor[U]()))
 		}
 		if _, ok := k.users.(auth.EmailVerifier[U]); !ok {
@@ -468,6 +471,6 @@ func (k *Keyring[U]) Config() Config {
 // From returns the Keyring that ctx's application installed for users of
 // type U. It panics if the application didn't list Keyring in its
 // packages, or listed it for another user type.
-func From[U any](ctx context.Context) *Keyring[U] {
+func From[U auth.Authenticatable](ctx context.Context) *Keyring[U] {
 	return laravel.ServicesOf[*Keyring[U]](ctx)
 }

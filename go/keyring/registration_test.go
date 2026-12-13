@@ -840,6 +840,7 @@ func TestRegistrationIsOnlyThereOnceItsTurnedOn(t *testing.T) {
 
 func TestSettingsRegistrationCantWorkWithStopTheApplicationStarting(t *testing.T) {
 	type unverifiable struct {
+		authenticatable
 		ID            int64
 		Email         string
 		Password      *string
@@ -869,7 +870,7 @@ func TestSettingsRegistrationCantWorkWithStopTheApplicationStarting(t *testing.T
 	}
 
 	_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[unverifiable](func(cfg *keyring.Config) { cfg.Features.EmailVerification = true })}})
-	if err == nil || !strings.Contains(err.Error(), "has no EmailVerifiedAt field") {
+	if err == nil || !strings.Contains(err.Error(), "has no EmailVerifiedAt field") || !strings.Contains(err.Error(), "isn't an auth.MustVerifyEmail") {
 		t.Errorf("a user type with no verification: Register answered %v", err)
 	}
 

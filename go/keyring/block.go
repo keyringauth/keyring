@@ -122,7 +122,7 @@ func (sessionLock) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	name := "session:" + id
-	lock := cache.Lock(r, name, lockSessionFor)
+	lock := cache.Lock(name, lockSessionFor)
 	if err := takeLock(r, lock, name, waitForSession); err != nil {
 		if _, timedOut := errors.AsType[*cache.LockTimeoutError](err); timedOut {
 			return web.Fail(fmt.Errorf("keyring: the session lock wasn't free within %s", waitForSession))
@@ -189,7 +189,9 @@ const tryLockFor = 5 * time.Second
 
 // tryLock tries the lock once, on ctx without its cancellation, for limit
 // at most. It isn't cut to what's left of the wait: the try at the end of
-// the wait is the one that finds a lock nobody let go of expired.
+// the wait is the one that finds a lock nobody let go of expired. The lock
+// finds its store through the context each call is given, which keeps
+// ctx's values, the application among them.
 func tryLock(ctx context.Context, lock *cache.AtomicLock, limit time.Duration) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()

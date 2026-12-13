@@ -9,17 +9,21 @@ import (
 
 type (
 	pointerNamed struct {
+		authenticatable
 		Name  *string
 		Email string
 	}
 	plainlyNamed struct {
+		authenticatable
 		Name  string
 		Email string
 	}
 	nameless struct {
+		authenticatable
 		Email string
 	}
 	nothingToGoBy struct {
+		authenticatable
 		ID   int64
 		Name int
 	}

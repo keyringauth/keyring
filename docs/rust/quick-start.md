@@ -33,7 +33,7 @@ To add Keyring to an application of your own, add the crate from crates.io. Pick
 
 ```toml
 [dependencies]
-laravel-rust = "=0.2.0"
+laravel-rust = "=0.3.0"
 laravel-keyring = { version = "0.7", features = ["inertia", "postgres"] }
 ```
 

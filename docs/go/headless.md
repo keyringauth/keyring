@@ -70,19 +70,22 @@ laravel.Options{
         m.Global.Replace(middleware.HandleCORS{
             Paths:            []string{"*"},
             AllowedOrigins:   []string{"https://app.example.com"},
+            ExposedHeaders:   []string{"X-CSRF-Error"},
             AllowCredentials: true,
         })
     },
 }
 ```
 
-List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds.
+List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds. `ExposedHeaders` lets the frontend read `X-CSRF-Error`, which tells a refused CSRF token from any other `403` (see [CSRF](#csrf)): a browser hides a cross-origin answer's headers unless CORS exposes them, and Laravel for Go exposes none by default.
 
 ### CSRF
 
 Keyring's routes keep Laravel for Go's CSRF protection, `middleware.ValidateCSRFToken` in the `web` group. It sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at a `GET` route of your own in the `web` group that answers `204`.
 
-A request from `app.example.com` to `api.example.com` comes with `Sec-Fetch-Site: same-site`, which the check doesn't take on its own unless you set `AllowSameSite`. Keep the token: Keyring takes that header away from a request whose session was ended under it, so the token decides, as PHP's `419` does.
+A request from `app.example.com` to `api.example.com` comes with `Sec-Fetch-Site: same-site`, which the check doesn't take on its own unless you set `AllowSameSite`. Keep the token: Keyring takes that header away from a request whose session was ended under it, so the token decides, as it does in PHP.
+
+A token that doesn't match is answered `403` with an `X-CSRF-Error: token-mismatch` header (`middleware.ErrCSRFTokenMismatch`), where PHP answers `419`. Check for the header rather than the status to tell an expired page from any other `403`.
 
 ### Passkeys
 
@@ -129,7 +132,7 @@ The answers are the PHP package's, as its [guide](../headless.md#where-each-answ
 
 ## Building the Frontend With Nuxt
 
-The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against Keyring for Go unchanged, apart from the CSRF cookie route above.
+The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against Keyring for Go unchanged, apart from the CSRF cookie route above, and from telling an expired session apart: a refused CSRF token is a `403`, so check it with `isCsrfMismatch()`, which needs `X-CSRF-Error` exposed in [CORS](#cors) when the frontend is on another origin.
 
 ### Calling Laravel
 

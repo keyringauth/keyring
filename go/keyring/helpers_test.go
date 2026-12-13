@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,41 @@ type user struct {
 // does with Keyring installed.
 func (u *user) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[user](ctx).GuardChanges(ctx, u, values)
+}
+
+func (u user) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u user) AuthPassword() string { return textOf(u.Password) }
+
+func (u user) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u user) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u user) EmailForVerification() string { return u.Email }
+
+// textOf is a *string field's value, or "" for nil.
+func textOf(text *string) string {
+	if text == nil {
+		return ""
+	}
+
+	return *text
+}
+
+// authenticatable gives a user type a test declares in a function, which
+// can't have methods of its own, the methods auth.Authenticatable asks
+// for, for the tests that never sign it in.
+type authenticatable struct{}
+
+func (authenticatable) AuthIdentifier() string    { return "" }
+func (authenticatable) AuthPassword() string      { return "" }
+func (authenticatable) AuthRememberToken() string { return "" }
+
+// assertCSRFMismatch checks ValidateCSRFToken refused the request's CSRF
+// token: Laravel for Go's 403 with X-CSRF-Error: token-mismatch, where PHP
+// answers 419.
+func assertCSRFMismatch(res *webtest.Response) *webtest.Response {
+	return res.AssertStatus(http.StatusForbidden).AssertHeader("X-CSRF-Error", "token-mismatch")
 }
 
 // password is every test user's password.

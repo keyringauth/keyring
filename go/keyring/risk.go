@@ -526,18 +526,18 @@ func riskLockKey(owner account) string {
 
 // riskStore is the store risk locks are kept in (Risk.Store), or nil for
 // the default store.
-func (k *Keyring[U]) riskStore(ctx context.Context) *cache.Cache {
+func (k *Keyring[U]) riskStore() *cache.Cache {
 	if k.config.Risk.Store == "" {
 		return nil
 	}
 
-	return cache.Named(ctx, k.config.Risk.Store)
+	return cache.Use(k.config.Risk.Store)
 }
 
 // lockForRisk refuses the account's sign ins for this long, as the PHP
 // package's RiskLocks::lock().
 func (k *Keyring[U]) lockForRisk(ctx context.Context, owner account, d time.Duration) error {
-	if store := k.riskStore(ctx); store != nil {
+	if store := k.riskStore(); store != nil {
 		return store.Put(ctx, riskLockKey(owner), true, d)
 	}
 
@@ -547,7 +547,7 @@ func (k *Keyring[U]) lockForRisk(ctx context.Context, owner account, d time.Dura
 // riskLocked reports whether the account is under a risk lock, as the PHP
 // package's RiskLocks::locked().
 func (k *Keyring[U]) riskLocked(ctx context.Context, owner account) (bool, error) {
-	if store := k.riskStore(ctx); store != nil {
+	if store := k.riskStore(); store != nil {
 		return store.Has(ctx, riskLockKey(owner))
 	}
 
@@ -558,7 +558,7 @@ func (k *Keyring[U]) riskLocked(ctx context.Context, owner account) (bool, error
 // package's RiskLocks::unlock(): a password reset does, so a lock can't
 // keep the owner out for good.
 func (k *Keyring[U]) liftRiskLock(ctx context.Context, owner account) error {
-	if store := k.riskStore(ctx); store != nil {
+	if store := k.riskStore(); store != nil {
 		return store.Forget(ctx, riskLockKey(owner))
 	}
 

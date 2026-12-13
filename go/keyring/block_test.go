@@ -15,7 +15,7 @@ import (
 )
 
 func TestSigningOutEverywhereElseTwiceAtOnceKeepsTheSessionTheFirstMovedTo(t *testing.T) {
-	doubleClick(t, newApp(t, quick()), 419)
+	doubleClick(t, newApp(t, quick()), func(res *webtest.Response) { assertCSRFMismatch(res) })
 }
 
 // On PostgreSQL, RefreshDatabase's one transaction has the second click's
@@ -23,12 +23,12 @@ func TestSigningOutEverywhereElseTwiceAtOnceKeepsTheSessionTheFirstMovedTo(t *te
 // with each request on a connection of its own.
 func TestSigningOutEverywhereElseTwiceAtOnceOnPostgreSQL(t *testing.T) {
 	client, _ := sharedApp(t, quick())
-	doubleClick(t, client, 419)
+	doubleClick(t, client, func(res *webtest.Response) { assertCSRFMismatch(res) })
 }
 
 // doubleClick signs out everywhere else twice at once from one browser,
-// whose second answer has the status want.
-func doubleClick(t *testing.T, client *laraveltest.Client, want int) {
+// whose second answer want checks.
+func doubleClick(t *testing.T, client *laraveltest.Client, want func(*webtest.Response)) {
 	t.Helper()
 
 	createUser(t, client, "taylor@example.test")
@@ -54,13 +54,13 @@ func doubleClick(t *testing.T, client *laraveltest.Client, want int) {
 	// came with moved to a new ID: it changes nothing, and its answer, which
 	// arrives last, leaves the browser on the session the first moved to.
 	// On a session store its session is gone, and the token its request
-	// held with it (a 419, as in PHP); the cookie driver's copy is signed
-	// out, as its record has moved on. Without the lock it ends the record
+	// held with it (ValidateCSRFToken's 403, PHP's 419); the cookie
+	// driver's copy is signed out, as its record has moved on. Without the lock it ends the record
 	// the first moved the session to, as it still holds the old record's
 	// ID; without Keyring's StartSession watch its answer sets the old
 	// session's cookie again, signing the browser out and leaving that
 	// record open with no one on it.
-	again.AssertStatus(want)
+	want(again)
 	assertKeptNoCookies(t, client, again)
 	if !signedIn(t, b) {
 		t.Error("the browser was signed out")

@@ -34,7 +34,7 @@ import (
 // The PHP package also saves the page with what a keyring:{level} on the
 // same route asks; Laravel for Go doesn't tell a middleware what else a route
 // runs, so give it the same options as the route's [RequireAssurance].
-type RequireEnrollment[U any] struct {
+type RequireEnrollment[U auth.Authenticatable] struct {
 	// Level is the level whose factors the user has to have set up. Zero
 	// is AAL2.
 	Level             Level

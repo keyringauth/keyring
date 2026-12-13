@@ -25,7 +25,7 @@ pub(crate) mod reserved;
 
 use laravel::auth::{Authenticatable, UserProvider};
 use laravel::db;
-use laravel::db::AnyRow as Row;
+use laravel::db::Row;
 use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 use laravel::time::Timestamp;

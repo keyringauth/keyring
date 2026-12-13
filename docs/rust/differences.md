@@ -216,6 +216,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 - A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back. The redirect doesn't show it.
 - An Inertia `GET` to one of Keyring's routes refused with a `403` or a `404` loads that URL in full (`409` with `X-Inertia-Location`), and so does the form on an emailed link's page refused that way, loading the link's page when that's the page it was sent from, where the PHP package answers the error and Inertia shows it in its modal. See [Links and Headers](security.md#links-and-headers) for when a form keeps its error.
 - A signed-in browser sent to the login, register or forgot-password page, which sends it on to `home`, keeps the flashed `status` for `home` to show, so a "this wasn't me" or undo link pressed in a browser that's still signed in shows its status there. The PHP package's `guest` middleware loses it.
+- A request whose CSRF token is missing or doesn't match gets Laravel for Rust's `403` with an `X-CSRF-Error: token-mismatch` header, where Laravel's is a `419`.
 - Laravel for Rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so you call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`.
 
 ### Routes

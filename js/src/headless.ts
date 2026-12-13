@@ -1,5 +1,5 @@
 import { keyPrompt, errorMessage, passkeyLoginWith, type PasskeyLoginOptions, type PasskeyLoginState } from './challenge.js'
-import { json, KeyringRequestError, type RefusalReason } from './http.js'
+import { isCsrfMismatch, json, KeyringRequestError, type RefusalReason } from './http.js'
 import { routes, type Purpose } from './routes.js'
 import type { AuthenticatorSummary, ChallengeProps } from './types.js'
 
@@ -290,8 +290,7 @@ export async function signInWith(
     const answer = await request('POST', routes.loginWith(factor), { credential, remember })
 
     if (!answer.ok) {
-      const status = answer.error?.status
-      onError(Object.values(answer.errors)[0] ?? answer.message, status !== 419 && status !== 429)
+      onError(Object.values(answer.errors)[0] ?? answer.message, !isCsrfMismatch(answer.error) && answer.error?.status !== 429)
     }
 
     if (answer.to && navigate) {

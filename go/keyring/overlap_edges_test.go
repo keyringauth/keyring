@@ -2,6 +2,8 @@ package keyring_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"sync"
@@ -318,7 +320,7 @@ func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
 	guest := sessionIDAt(t, b.GetJSON("/login").AssertOK())
 
 	// Four presses at once, queued on the session lock.
-	lock := cache.Lock(client.Context(), "session:"+guest, time.Minute)
+	lock := cache.Lock("session:"+guest, time.Minute)
 	if held, err := lock.Acquire(client.Context()); err != nil || !held {
 		t.Fatalf("the session lock couldn't be taken: %v", err)
 	}
@@ -327,7 +329,7 @@ func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
 		go func() { answers <- signIn(b, "taylor@example.test", password) }()
 	}
 	time.Sleep(300 * time.Millisecond)
-	if _, err := lock.Release(context.Background()); err != nil {
+	if _, err := lock.Release(client.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -342,7 +344,7 @@ func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
 		// Each was sent before the sign in answered, however long it
 		// waited for the lock: none starts a fresh session the browser
 		// would be sent, signing it out.
-		res.AssertStatus(419)
+		assertCSRFMismatch(res)
 		assertKeptNoCookies(t, client, res)
 	}
 	if signedInOnce != 1 {
@@ -435,5 +437,55 @@ func TestASignOutLeavesTheRecordTheSessionMovedToAloneOnceItHasExpired(t *testin
 
 	if len(moved) != 1 || endReasonOf(t, client, moved[0]) != "" {
 		t.Errorf("the record the session moved to, %v, was ended", moved)
+	}
+}
+
+func TestAStartSessionOfTheApplicationsOwnKeepsARequestSentAlongsideFromUndoingTheSignIn(t *testing.T) {
+	var reported atomic.Int32
+	client := newApp(t, quick(),
+		laraveltest.Env(map[string]string{"SESSION_DRIVER": "memory"}),
+		ownStartSession(session.NewMemoryStore(time.Hour), &reported))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	opened := b.GetJSON("/login").AssertOK()
+	stale := copyOf(t, client, opened.Cookie(sessionCookie(client)), "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	// Its session was destroyed on its way, and Keyring never saw the
+	// store asked for it, but it's still the ID the browser sent,
+	// remembered as replaced a moment ago: the answer mustn't give the
+	// browser a new session and token in place of the signed-in one.
+	res := stale.GetJSON("/login").AssertOK()
+
+	assertKeptNoCookies(t, client, res)
+}
+
+func TestAPlainIDLeftFromAStoreIsntReportedOrRememberedOnceTheCookieDriverTakesOver(t *testing.T) {
+	var reported atomic.Int32
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}),
+		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.Errors.Report = func(_ context.Context, err error) {
+				if errors.Is(err, keyring.ErrStoreUnwatchedForTest) {
+					reported.Add(1)
+				}
+			}
+		}))
+	createUser(t, client, "taylor@example.test")
+
+	// The application kept its sessions in a store before SESSION_DRIVER
+	// became cookie: the browser's cookie is still a plain ID, which the
+	// cookie driver gives a fresh session in place of, no store asked.
+	left := session.NewID()
+	b := browser(client, "Browser 1")
+	b.SetCookie(sessionCookie(client), cookie.Encrypt(encrypterOf(t, client), sessionCookie(client), left))
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/user/sessions").AssertOK()
+
+	if n := reported.Load(); n != 0 {
+		t.Errorf("the cookie driver was reported %d times as a store Keyring can't wrap", n)
+	}
+	sum := sha256.Sum256([]byte(left))
+	if _, found, _ := cache.Get[map[string]any](client.Context(), "keyring:replaced-session:"+hex.EncodeToString(sum[:])); found {
+		t.Error("the plain ID the cookie driver never used was remembered as replaced")
 	}
 }

@@ -1,4 +1,4 @@
-import { KeyringRequestError } from './http.js'
+import { isCsrfMismatch, KeyringRequestError } from './http.js'
 import { passkeyCredential } from './login.js'
 import type { ChallengeProps } from './types.js'
 import { getCredential, isAbort, supportsAutofill } from './webauthn.js'
@@ -105,10 +105,10 @@ function unattended(error: unknown): boolean {
 
 /**
  * Whether the login options were refused in a way asking again wouldn't fix:
- * an expired session (419) or a rate limit (429).
+ * an expired session (see isCsrfMismatch()) or a rate limit (429).
  */
 function refusedOptions(error: unknown): boolean {
-  return error instanceof KeyringRequestError && (error.status === 419 || error.status === 429)
+  return error instanceof KeyringRequestError && (isCsrfMismatch(error) || error.status === 429)
 }
 
 export type KeyPrompt = ((props: ChallengeProps) => Promise<Record<string, any> | null>) & { abort: () => void }
@@ -173,8 +173,8 @@ export interface PasskeyLoginOptions {
 
 /**
  * Posts a passkey to sign in. `onError` gets the first error message (and
- * `retry = false` when re-arming autofill wouldn't help, such as 419/429),
- * and `onFinish` is called last, after `onError` too.
+ * `retry = false` when re-arming autofill wouldn't help, such as an expired
+ * session or a 429), and `onFinish` is called last, after `onError` too.
  */
 export type SignInWith = (factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null, retry?: boolean) => void, onFinish: () => void }) => void
 
@@ -204,8 +204,9 @@ export function passkeyLoginWith(
   let explicitUsed = false
   // The newest request was autofill, and it failed on its own because the
   // page wasn't being looked at (see unattended()), other than options
-  // refused with a 419 or 429, which asking again wouldn't help. Focus coming
-  // back offers it again, and so fetches new options.
+  // refused for an expired session or with a 429, which asking again
+  // wouldn't help. Focus coming back offers it again, and so fetches new
+  // options.
   let rearm = false
   // Focus came back while the newest request was still waiting, and hasn't
   // been lost since, so if it now fails on its own while the page still has

@@ -243,14 +243,19 @@ impl Hold {
         let id = id.to_owned();
 
         db::transaction(async |tx| {
-            let locked = match table {
+            // Counted apart from the update: MySQL counts the rows an update
+            // changes, and this one changes none.
+            let found = match table {
                 Table::Sessions => {
                     db::query!(
                         tx,
                         "UPDATE keyring_sessions SET last_activity_at = last_activity_at WHERE id = {id}"
                     )
                     .update()
-                    .await?
+                    .await?;
+                    db::query!(tx, "SELECT COUNT(*) FROM keyring_sessions WHERE id = {id}")
+                        .scalar::<i64>()
+                        .await?
                 }
                 Table::Authenticators => {
                     db::query!(
@@ -258,10 +263,13 @@ impl Hold {
                         "UPDATE keyring_authenticators SET updated_at = updated_at WHERE id = {id}"
                     )
                     .update()
-                    .await?
+                    .await?;
+                    db::query!(tx, "SELECT COUNT(*) FROM keyring_authenticators WHERE id = {id}")
+                        .scalar::<i64>()
+                        .await?
                 }
             };
-            assert_eq!(locked, 1, "the row to hold is there");
+            assert_eq!(found, Some(1), "the row to hold is there");
 
             self.held.notify_one();
             self.release.notified().await;

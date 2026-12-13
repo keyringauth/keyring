@@ -65,19 +65,23 @@ The frontend's requests are cross-origin, so the application has to allow them w
 
 ```rust
 use laravel::config::cors::Allowed;
+use laravel::http::header::HeaderName;
 
 laravel::Application::configure().with_config(|config, _| {
     config.cors.paths = vec!["*".to_owned()];
     config.cors.origins = Allowed::only(["https://app.example.com"]);
+    config.cors.exposed_headers = vec![HeaderName::from_static("x-csrf-error")];
     config.cors.credentials = true;
 });
 ```
 
-List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds.
+List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds. `exposed_headers` lets the frontend read `X-CSRF-Error`, which tells a refused CSRF token from any other `403` (see [CSRF](#csrf)): a browser hides a cross-origin answer's headers unless CORS exposes them, and Laravel for Rust exposes none by default.
 
 ### CSRF
 
 Keyring's routes keep Laravel for Rust's CSRF protection. Its middleware sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at any `GET` route in the `web` group, such as one of your own that answers `204`.
+
+A request whose token is missing or doesn't match is refused with Laravel for Rust's `403` and an `X-CSRF-Error: token-mismatch` header, where Laravel answers `419`. Where the PHP guide says `419`, look for that header, since a `403` alone can also be an authorization refusal.
 
 ### Passkeys
 
@@ -187,7 +191,7 @@ Laravel for Rust allows any request header by default. If you list them in `cors
 
 ## Building the Frontend With Nuxt
 
-The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against the crate unchanged, apart from the CSRF cookie route above.
+The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against the crate unchanged, apart from the CSRF cookie route above, and from telling an expired session apart: a refused CSRF token is a `403`, so check it with `isCsrfMismatch()`, which needs `X-CSRF-Error` exposed in [CORS](#cors) when the frontend is on another origin.
 
 ### Calling Laravel
 

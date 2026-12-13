@@ -4,6 +4,34 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Laravel for Rust 0.3 in the Rust Crate
+
+The Rust crate now needs Laravel for Rust 0.3.0, pinned exactly as before. Change your application's pin to `laravel-rust = "=0.3.0"`, then work through Laravel for Rust's [upgrade guide](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/upgrade.md). Laravel for Rust 0.3 replaced `sqlx` with its own database layer, so:
+
+- Each of your migrations takes `&mut laravel::db::Transaction<'_>` (or `&laravel::db::Connection`) where it took `&mut AnyTransaction<'_>`.
+- `laravel::db::AnyRow` is `Row`, `AnyConnection` is `Connection`, and `laravel::db::sqlx::AssertSqlSafe` is `laravel::db::AssertSqlSafe`, in your own queries and `FromRow` implementations.
+
+Keyring's own migrations and tables don't change.
+
+A missing or mismatched CSRF token is now a `403` with `X-CSRF-Error: token-mismatch` rather than a `419`, on Keyring's routes as on your own. A test of yours that expects a `419` gets the `403` now. For a frontend, see [A Refused CSRF Token Can Be a `403`](#a-refused-csrf-token-can-be-a-403).
+
+### Laravel for Go v0.3.0 in the Go Module
+
+The Go module needs `go.laravel.com` v0.3.0. Run `go get go.laravel.com@v0.3.0`, and work through the v0.2.0 and v0.3.0 sections of Laravel for Go's upgrade guide, `docs/upgrade.md` in the module. For Keyring:
+
+- **Your user type implements `auth.Authenticatable`.** Add `AuthIdentifier`, `AuthPassword` and `AuthRememberToken` with value receivers, as [Preparing Your User Model](docs/go/installation.md#preparing-your-user-model) shows. `AuthIdentifier` must return the `ID` as `strconv.FormatInt` writes it, since Keyring keeps users by their `ID`: Keyring refuses to sign in a user whose `AuthIdentifier` says otherwise, with an error. Keyring reads the password hash and the remember token through `AuthPassword` and `AuthRememberToken` now, so return `""` for a user with none.
+- **With `Features.EmailVerification` on, it implements `auth.MustVerifyEmail` too.** Add `HasVerifiedEmail` and `EmailForVerification`. Keep the `EmailVerifiedAt` field (or `EmailVerified bool`): Keyring still sets it as it verifies an address, and `Register` refuses a type without both.
+- **A CSRF token mismatch is a `403`.** Laravel for Go answers it with `403` and `X-CSRF-Error: token-mismatch` rather than `419`, on Keyring's routes as on your own. A test of yours that expects a `419` gets the `403` now. For a frontend, see [A Refused CSRF Token Can Be a `403`](#a-refused-csrf-token-can-be-a-403).
+- **A trusted proxy of `"*"` trusts only the proxy that calls the app.** Since Laravel for Go v0.2.0, `Middleware.Proxies = []string{"*"}` (Laravel Cloud's default) trusts the request's direct peer alone, where it trusted every hop in `X-Forwarded-For`. Behind more than one proxy, such as a CDN in front of a load balancer, every visitor now comes from the CDN's address, and shares its per-address limits, sessions list entries, devices, security log addresses and risk signals. List every proxy's networks instead. See [Trusted Proxies](docs/go/security.md#trusted-proxies).
+
+### A Refused CSRF Token Can Be a `403`
+
+Laravel for Go v0.3.0 and Laravel for Rust 0.3.0 answer a missing or mismatched CSRF token with a `403` and `X-CSRF-Error: token-mismatch`, where Laravel answers `419`. `@keyringjs/keyring` now counts either as the same failure, and its own handling needs nothing from you. Code of your own that checks `status === 419`, on a `KeyringRequestError`, a `Response` or the response Inertia's `onHttpException` gets, misses the `403` form: call `isCsrfMismatch(response)` instead, which is true for either form and false for any other `403`, such as an action the user isn't allowed.
+
+A frontend on another origin can only read `X-CSRF-Error` if the server's CORS exposes it, which neither framework does by default, so add it to the exposed headers: `ExposedHeaders` in Go's `middleware.HandleCORS` (see [CORS](docs/go/headless.md#cors)), `cors.exposed_headers` in Rust (see [CORS](docs/rust/headless.md#cors)). Without it, `isCsrfMismatch()` never counts the `403` form there. See [Cookies and CSRF](docs/frontend.md#cookies-and-csrf).
+
 ## From 0.6.1 to 0.7.0
 
 ### Change the Version You Depend On

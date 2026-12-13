@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ import (
 func sentTogether(t testing.TB, client *laraveltest.Client, id string, send func() *webtest.Response) (first, second *webtest.Response) {
 	t.Helper()
 
-	lock := cache.Lock(client.Context(), "session:"+id, time.Minute)
+	lock := cache.Lock("session:"+id, time.Minute)
 	if held, err := lock.Acquire(client.Context()); err != nil || !held {
 		t.Fatalf("the session lock couldn't be taken: %v", err)
 	}
@@ -45,7 +46,7 @@ func sentTogether(t testing.TB, client *laraveltest.Client, id string, send func
 	}
 	// Both on their way, and waiting for the lock.
 	time.Sleep(300 * time.Millisecond)
-	if _, err := lock.Release(context.Background()); err != nil {
+	if _, err := lock.Release(client.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -113,7 +114,7 @@ func TestSigningInTwiceAtOnceSignsInOnce(t *testing.T) {
 	// CSRF token no longer matches. Without that it signs in a second time,
 	// and the browser lands on that one, leaving the first's record open
 	// with no one on it.
-	second.AssertStatus(419)
+	assertCSRFMismatch(second)
 	assertKeptNoCookies(t, client, second)
 	if !signedIn(t, b) {
 		t.Error("the browser was signed out")
@@ -159,7 +160,7 @@ func TestConfirmingTwiceAtOnceKeepsTheSessionTheFirstMovedTo(t *testing.T) {
 
 func TestSigningOutEverywhereElseTwiceAtOnceOnTheCookieDriver(t *testing.T) {
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
-	doubleClick(t, client, 401)
+	doubleClick(t, client, func(res *webtest.Response) { res.AssertStatus(http.StatusUnauthorized) })
 }
 
 func TestARequestSentWithAReplacedIDLaterStartsOnAFreshSession(t *testing.T) {

@@ -3,7 +3,7 @@ module app
 go 1.27
 
 require (
-	go.laravel.com v0.1.1
+	go.laravel.com v0.3.0
 	keyringauth.com/go v0.0.0
 )
 

@@ -96,7 +96,7 @@ async fn made_by_laravel_passkeys(
 }
 
 /// The user's imported passkeys, as rows.
-async fn imported(user: i64) -> laravel::Result<Vec<db::AnyRow>> {
+async fn imported(user: i64) -> laravel::Result<Vec<db::Row>> {
     db::query!(
         "SELECT * FROM keyring_authenticators
         WHERE authenticatable_id = {user} AND factor = 'passkey' ORDER BY created_at, id"
