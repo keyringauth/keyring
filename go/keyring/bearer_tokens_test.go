@@ -662,3 +662,25 @@ func TestBearerRequestIgnoresTheSessionCookieUnderAnotherSpellingOrTwice(t *test
 		t.Error("the bearer request left the token's session")
 	}
 }
+
+func TestBearerTokenWhoseSessionIsGoneFromTheStoreIsGivenANewOne(t *testing.T) {
+	client := newApp(t, bearing())
+	b := newBearer(t, client, "App")
+	// A token of the app's for a session the store doesn't have, as one
+	// that expired or was flushed.
+	id := session.NewID()
+	b.token = mustIssue(t, encrypterOf(t, client), id)
+
+	res := b.get("/login").AssertOK()
+
+	// Laravel for Go starts a new session under a new ID, so the client is
+	// given its token.
+	issued := res.Header.Get("Keyring-Session-Token")
+	if issued == "" {
+		t.Fatal("the client was given no token for its new session")
+	}
+	if got := keyring.BearerSessionIDForTest(encrypterOf(t, client), issued); got == "" || got == id {
+		t.Errorf("the new token names %q, want a new session's ID", got)
+	}
+	assertNoSessionCookies(t, client, res)
+}
