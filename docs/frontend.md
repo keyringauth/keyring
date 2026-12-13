@@ -620,7 +620,9 @@ Sending the session cookie needs `credentials: 'include'` and CORS that allows c
 await fetch('https://api.example.com/sanctum/csrf-cookie', { credentials: 'include' })
 ```
 
-A `419` means the token was missing or didn't match: usually `SESSION_DOMAIN` is wrong, or the cookie was never fetched. The Go and Rust ports answer the same failure with a `403` and an `X-CSRF-Error: token-mismatch` header, as Laravel for Go and Laravel for Rust do. `isCsrfMismatch(response)` is true for either form, given a `Response`, a `KeyringRequestError` or Inertia's response, and false for any other `403`, such as an action the user isn't allowed. The package's own handling, such as the "session expired" message of a passkey sign in, already uses it:
+The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
+
+A `419` means the token was missing or didn't match: usually `SESSION_DOMAIN` is wrong, or the cookie was never fetched. The Go and Rust ports answer the same failure with a `403` and an `X-CSRF-Error: token-mismatch` header, as Laravel for Go and Laravel for Rust do. `isCsrfMismatch(response)` is true for either form, given a `Response`, a `KeyringRequestError` or Inertia's response, and false for any other `403`, such as an action the user isn't allowed. The package's own handling, such as the "session expired" message of a passkey sign in, already uses it. On another origin, the page can only read `X-CSRF-Error` if CORS exposes it, which neither framework does by default, so add it to the exposed headers ([Go](go/headless.md#cors), [Rust](rust/headless.md#cors)), or the `403` form never counts:
 
 ```ts
 import { isCsrfMismatch, json, KeyringRequestError } from '@keyringjs/keyring'
@@ -633,7 +635,6 @@ try {
   }
 }
 ```
- The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
 
 ### Bearer Tokens
 

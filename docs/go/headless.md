@@ -70,13 +70,14 @@ laravel.Options{
         m.Global.Replace(middleware.HandleCORS{
             Paths:            []string{"*"},
             AllowedOrigins:   []string{"https://app.example.com"},
+            ExposedHeaders:   []string{"X-CSRF-Error"},
             AllowCredentials: true,
         })
     },
 }
 ```
 
-List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds.
+List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds. `ExposedHeaders` lets the frontend read `X-CSRF-Error`, which tells a refused CSRF token from any other `403` (see [CSRF](#csrf)): a browser hides a cross-origin answer's headers unless CORS exposes them, and Laravel for Go exposes none by default.
 
 ### CSRF
 
@@ -131,7 +132,7 @@ The answers are the PHP package's, as its [guide](../headless.md#where-each-answ
 
 ## Building the Frontend With Nuxt
 
-The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against Keyring for Go unchanged, apart from the CSRF cookie route above.
+The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against Keyring for Go unchanged, apart from the CSRF cookie route above, and from telling an expired session apart: a refused CSRF token is a `403`, so check it with `isCsrfMismatch()`, which needs `X-CSRF-Error` exposed in [CORS](#cors) when the frontend is on another origin.
 
 ### Calling Laravel
 
