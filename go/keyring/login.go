@@ -597,6 +597,9 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	// remember cookie. The ID the browser sent is remembered as replaced
 	// first, so a request sent alongside can't find it gone without
 	// finding it remembered.
+	if err := checkIdentifier(user); err != nil {
+		return nil, false, err
+	}
 	replaceSession(r)
 	if err := auth.Login(r, user, remember); err != nil {
 		return nil, false, err

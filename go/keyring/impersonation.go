@@ -807,6 +807,9 @@ func putBackSession(r *web.Request, before map[string]any) {
 // a request of its own sent alongside doesn't save the session back after
 // it. Nobody's sign in is announced.
 func (k *Keyring[U]) switchTo(r *web.Request, user *U) error {
+	if err := checkIdentifier(user); err != nil {
+		return err
+	}
 	replaceSession(r)
 	r.Session().Forget("keyring", passwordConfirmedKey, "url.intended")
 

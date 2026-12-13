@@ -57,6 +57,19 @@ func idOf[U any](user *U) int64 {
 	panic(fmt.Sprintf("keyring: %T.ID is a %s, but Keyring keeps users by integer IDs", user, field.Type()))
 }
 
+// checkIdentifier refuses a user whose AuthIdentifier isn't its ID as
+// strconv.FormatInt writes it, before auth.Login keeps that identifier in
+// the session: Keyring reads the signed-in user's ID back from it, and keeps
+// users by their ID, so the session would be another user's, or no one's,
+// to Keyring.
+func checkIdentifier[U auth.Authenticatable](user *U) error {
+	if got, want := (*user).AuthIdentifier(), strconv.FormatInt(idOf(user), 10); got != want {
+		return fmt.Errorf("keyring: %T's AuthIdentifier returned %q for the user whose ID is %s: it must return the ID as strconv.FormatInt writes it, since Keyring keeps users by their ID", *user, got, want)
+	}
+
+	return nil
+}
+
 // passwordOf returns the user's password hash, or "" for a user who has
 // none, as auth reads it: from the user type's AuthPassword.
 func passwordOf[U auth.Authenticatable](user *U) string {
