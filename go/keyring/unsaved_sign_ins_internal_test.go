@@ -14,6 +14,8 @@ import (
 // sign in on that session is left with nobody on it, and is ended. Inside
 // it, it would see the session's cookie still on and take it as saved.
 func TestEndingUnsavedSignInsSeesTheCookiesTheOverlapTakesOff(t *testing.T) {
+	t.Parallel()
+
 	for _, overlapping := range []bool{true, false} {
 		stack := web.Stack{middleware.EncryptCookies{}, middleware.StartSession{}}
 		placeSessionLock(&stack, overlapping, "remembered_session")

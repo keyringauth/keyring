@@ -58,6 +58,8 @@ func stamp(at time.Time) string {
 }
 
 func TestASignInOnABrowserTheAccountKnowsAsksOnceAboutWhatHappenedSince(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Features.Devices = true }))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -139,6 +141,8 @@ func TestASignInOnABrowserTheAccountKnowsAsksOnceAboutWhatHappenedSince(t *testi
 }
 
 func TestAnAlertFromTheSecondTheBrowserWasFirstUsedIsntAskedAbout(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Features.Devices = true }))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -160,6 +164,8 @@ func TestAnAlertFromTheSecondTheBrowserWasFirstUsedIsntAskedAbout(t *testing.T) 
 }
 
 func TestANewBrowserAsksAboutNothingEvenFromAClockAhead(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Features.Devices = true }))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -176,6 +182,8 @@ func TestANewBrowserAsksAboutNothingEvenFromAClockAhead(t *testing.T) {
 }
 
 func TestWithoutDevicesEverySignInAsksAboutEveryUnseenAlert(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -192,6 +200,8 @@ func TestWithoutDevicesEverySignInAsksAboutEveryUnseenAlert(t *testing.T) {
 }
 
 func TestTheAlertTypesAreTheApplicationsToChoose(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.SecurityLog.Alerts = []string{"acme.suspicious"} }))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -209,6 +219,8 @@ func TestTheAlertTypesAreTheApplicationsToChoose(t *testing.T) {
 }
 
 func TestNoAlertTypesAsksAboutNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.SecurityLog.Alerts = nil }))
 	id := createUser(t, client, "taylor@example.test")
 	entry := logEntry(t, client, id, "second_factor_failed", ptr("totp"), nil, client.Now())
@@ -245,6 +257,8 @@ func TestAnAlertAnotherSignInMarkedMeanwhileIsntShownTwice(t *testing.T) {
 }
 
 func TestAnAlertLoggedBeforeSinceIsLeftUnseen(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -335,6 +349,8 @@ func TestAFailedAlertsReadLeavesTheCallersTransactionUsable(t *testing.T) {
 }
 
 func TestAPanicReadingAlertsIsReportedAndFindsNone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	k := keyring.From[user](client.Context())
 
@@ -348,6 +364,8 @@ func TestAPanicReadingAlertsIsReportedAndFindsNone(t *testing.T) {
 }
 
 func TestTheAlertTypesAreThePHPPackagesByDefault(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	want := []string{"second_factor_failed", "device_reported", "email_change_reverted", "clone_suspected", "remember_me_reused", "session_contested"}
 

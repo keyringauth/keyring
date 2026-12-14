@@ -69,6 +69,8 @@ func loadUser(t testing.TB, client *laraveltest.Client, id int64) *user {
 }
 
 func TestSavingAUserRefusesOnlyTheProtectedAttributesItChanges(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	ctx := client.Context()
@@ -114,6 +116,8 @@ func TestSavingAUserRefusesOnlyTheProtectedAttributesItChanges(t *testing.T) {
 }
 
 func TestAReservedAddressIsRefusedHoweverItsSaved(t *testing.T) {
+	parallel(t)
+
 	for name, k := range map[string]func() *keyring.Keyring[user]{
 		"address protected":     func() *keyring.Keyring[user] { return emailChanges() },
 		"address not protected": func() *keyring.Keyring[user] { return passwords(passwordAction{}) },
@@ -178,6 +182,8 @@ func (u *pointerUser) Updating(ctx context.Context, values db.Values) error {
 }
 
 func TestAReservedAddressIsRefusedToAPointerAddress(t *testing.T) {
+	parallel(t)
+
 	client := newPointerApp(t)
 	id := createUser(t, client, "taylor@example.test")
 	reserveFor(t, client, createUser(t, client, "owner@example.test"), "held@example.test")
@@ -221,6 +227,8 @@ func newPointerApp(t testing.TB) *laraveltest.Client {
 
 // member has no Updating hook.
 func TestRegisterRefusesProtectedAttributesNothingGuards(t *testing.T) {
+	parallel(t)
+
 	for name, configure := range map[string]func(cfg *keyring.Config){
 		"password changes": func(cfg *keyring.Config) { cfg.Features.UpdatePasswords = true },
 		"email changes":    func(cfg *keyring.Config) { cfg.Features.EmailChanges = true },
@@ -249,6 +257,8 @@ func TestRegisterRefusesProtectedAttributesNothingGuards(t *testing.T) {
 }
 
 func TestAChangeOfAddressForgetsTheOldAddresssResetLink(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	createUser(t, client, "other@example.test")
@@ -280,6 +290,8 @@ func TestAChangeOfAddressForgetsTheOldAddresssResetLink(t *testing.T) {
 type wrapped struct{}
 
 func TestABypassFindsWhoeverIsSignedInThroughAWrappedContext(t *testing.T) {
+	parallel(t)
+
 	var k *keyring.Keyring[user]
 	k = emailChanges()
 	client := steppingUpWith(t, k, nil, func(route *routing.Router) {

@@ -311,6 +311,8 @@ func creationOptions(t testing.TB, b *laraveltest.Client, body map[string]any) m
 }
 
 func TestMLDSAIsOfferedOnlyWhereItsListedInTheListsOrder(t *testing.T) {
+	parallel(t)
+
 	for algorithms, want := range map[string]string{
 		"":                              `[{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"}]`,
 		"ML-DSA-65,ES256,EdDSA":         `[{"alg":-49,"type":"public-key"},{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"}]`,
@@ -347,6 +349,8 @@ func TestMLDSAIsntOfferedWhereThisBuildHasNoMLDSA(t *testing.T) {
 }
 
 func TestAPasswordOnlyAccountGivesItsPasswordToBeginAddingAnApp(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -382,6 +386,8 @@ func TestAPasswordOnlyAccountGivesItsPasswordToBeginAddingAnApp(t *testing.T) {
 }
 
 func TestARightCodeAddsTheAppAsThePHPPackageStoresItWithRecoveryCodes(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -441,6 +447,8 @@ func TestARightCodeAddsTheAppAsThePHPPackageStoresItWithRecoveryCodes(t *testing
 }
 
 func TestAnAddedAppIsAskedForAtTheNextSignIn(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -457,6 +465,8 @@ func TestAnAddedAppIsAskedForAtTheNextSignIn(t *testing.T) {
 }
 
 func TestAddingMovesTheSessionOnAndCountsTheNewMethodAsVerified(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -478,6 +488,8 @@ func TestAddingMovesTheSessionOnAndCountsTheNewMethodAsVerified(t *testing.T) {
 }
 
 func TestAFactorThatCantBeAddedIsA404AndAStaleVerificationA423(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -492,6 +504,8 @@ func TestAFactorThatCantBeAddedIsA404AndAStaleVerificationA423(t *testing.T) {
 }
 
 func TestWithoutTheFeatureTheRoutesArentThere(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/sign-in-with-password", func(r *web.Request) *web.Response {
 			found, _ := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
@@ -507,6 +521,8 @@ func TestWithoutTheFeatureTheRoutesArentThere(t *testing.T) {
 }
 
 func TestAnUnverifiedAddressCantAddAMethod(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) { cfg.Features.EmailVerification = true })
 	createUser(t, client, "taylor@example.test")
 	if _, err := db.Table("users").Update(client.Context(), db.Values{"email_verified_at": nil}); err != nil {
@@ -522,6 +538,8 @@ func TestAnUnverifiedAddressCantAddAMethod(t *testing.T) {
 }
 
 func TestTheApplicationCanSayWhoMayAddAMethod(t *testing.T) {
+	parallel(t)
+
 	k := quick(managingAuthenticators)
 	k.AllowEnrollmentWhen(func(_ context.Context, u *user) bool { return u.Name != "Taylor" })
 	client := newApp(t, k, webRoutes(func(route *routing.Router) {
@@ -538,6 +556,8 @@ func TestTheApplicationCanSayWhoMayAddAMethod(t *testing.T) {
 }
 
 func TestAPasskeyIsAddedAsWebauthnLibStoresItAndSignsInAlone(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	existing := newPasskey(t)
@@ -596,6 +616,8 @@ func TestAPasskeyIsAddedAsWebauthnLibStoresItAndSignsInAlone(t *testing.T) {
 }
 
 func TestANewPasskeyExcludesTheUsersKeysButNotALinkedSingleSignOnAccount(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, ssoOn)
 	id := createUser(t, client, "taylor@example.test")
 	existing := newPasskey(t)
@@ -625,6 +647,8 @@ func TestANewPasskeyExcludesTheUsersKeysButNotALinkedSingleSignOnAccount(t *test
 }
 
 func TestAPasskeyFromAnotherOriginIsRefusedAndSpendsTheOptions(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -639,6 +663,8 @@ func TestAPasskeyFromAnotherOriginIsRefusedAndSpendsTheOptions(t *testing.T) {
 }
 
 func TestAKeySomebodyHasAlreadyIsntAddedAgain(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")
 	other := createUser(t, client, "other@example.test")
@@ -651,6 +677,8 @@ func TestAKeySomebodyHasAlreadyIsntAddedAgain(t *testing.T) {
 }
 
 func TestRecoveryCodesReplaceTheOldSetAndBackUpAnotherFactor(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -694,6 +722,8 @@ func TestRecoveryCodesReplaceTheOldSetAndBackUpAnotherFactor(t *testing.T) {
 }
 
 func TestAnEnrollmentIsConfirmedOnceWhicheverCopyOfTheSessionBringsIt(t *testing.T) {
+	parallel(t)
+
 	// A store whose session the test can put back as it was, as a copy of
 	// a cookie-driver session, or one saved late, would bring it.
 	store := session.NewMemoryStore(time.Hour)
@@ -726,6 +756,8 @@ func TestAnEnrollmentIsConfirmedOnceWhicheverCopyOfTheSessionBringsIt(t *testing
 }
 
 func TestAnEnrollmentRunsOut(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) { cfg.EnrollmentsFor = time.Minute })
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -736,6 +768,8 @@ func TestAnEnrollmentRunsOut(t *testing.T) {
 }
 
 func TestASignInForgetsWhatWasBeingAdded(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -747,6 +781,8 @@ func TestASignInForgetsWhatWasBeingAdded(t *testing.T) {
 }
 
 func TestRenamingAndChoosingTheDefault(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -799,6 +835,8 @@ func rowOf2(t testing.TB, client *laraveltest.Client, id string) managedRow {
 }
 
 func TestSomeoneElsesAuthenticatorIsA404AndGoesOnRecord(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")
 	owner := createUser(t, client, "owner@example.test")
@@ -819,6 +857,8 @@ func TestSomeoneElsesAuthenticatorIsA404AndGoesOnRecord(t *testing.T) {
 }
 
 func TestTheLastSecondFactorTakesThePasswordAndItsCodesGoWithIt(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -848,6 +888,8 @@ func TestTheLastSecondFactorTakesThePasswordAndItsCodesGoWithIt(t *testing.T) {
 }
 
 func TestAPasswordTooShortToStandAloneKeepsTheLastSecondFactor(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) { cfg.Passwords.MinWithoutMFA = 40 })
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -859,6 +901,8 @@ func TestAPasswordTooShortToStandAloneKeepsTheLastSecondFactor(t *testing.T) {
 }
 
 func TestTheOnlyWayToSignInIsKept(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	if _, err := db.Table("users").Update(client.Context(), db.Values{"password": nil}); err != nil {
@@ -902,6 +946,8 @@ func TestRemovingOneAsksThePolicyAboutTheUserAsTheLockFindsThem(t *testing.T) {
 }
 
 func TestAnUnconfirmedOneIsTheUsersToRename(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	unconfirmed := addAuthenticator(t, client, id, db.Values{"factor": "totp", "name": "Unconfirmed", "confirmed_at": nil})
@@ -918,6 +964,8 @@ func TestAnUnconfirmedOneIsTheUsersToRename(t *testing.T) {
 }
 
 func TestAnUnconfirmedOneIsTheUsersToRemoveToo(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	unconfirmed := addAuthenticator(t, client, id, db.Values{"factor": "totp", "name": "Unconfirmed", "confirmed_at": nil})
@@ -933,6 +981,8 @@ func TestAnUnconfirmedOneIsTheUsersToRemoveToo(t *testing.T) {
 }
 
 func TestRemovingWithSignOutOthersEndsTheOtherSessions(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -951,6 +1001,8 @@ func TestRemovingWithSignOutOthersEndsTheOtherSessions(t *testing.T) {
 }
 
 func TestANewMethodFreezesTheEstablishedOnesButCanItselfGo(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -993,6 +1045,8 @@ func TestANewMethodFreezesTheEstablishedOnesButCanItselfGo(t *testing.T) {
 }
 
 func TestRemovingAnEstablishedMethodFreezesTheRest(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -1012,6 +1066,8 @@ func TestRemovingAnEstablishedMethodFreezesTheRest(t *testing.T) {
 }
 
 func TestAnEstablishedPasskeyProvesOneChange(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 8)
@@ -1057,6 +1113,8 @@ func TestAnEstablishedPasskeyProvesOneChange(t *testing.T) {
 }
 
 func TestARenameIsProvedForTheNameItGives(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 8)
@@ -1076,6 +1134,8 @@ func TestARenameIsProvedForTheNameItGives(t *testing.T) {
 }
 
 func TestAnAppProvesAChangeOnlyWhereTheApplicationSays(t *testing.T) {
+	parallel(t)
+
 	for _, skip := range []bool{false, true} {
 		// One application at a time: each test's database is a
 		// transaction of its own.
@@ -1099,6 +1159,8 @@ func TestAnAppProvesAChangeOnlyWhereTheApplicationSays(t *testing.T) {
 }
 
 func TestProofOptionsAreRefusedWhatTheyCantBe(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -1120,6 +1182,8 @@ func TestProofOptionsAreRefusedWhatTheyCantBe(t *testing.T) {
 }
 
 func TestSignInMethodsListsWhatAPageShows(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -1140,6 +1204,8 @@ func TestSignInMethodsListsWhatAPageShows(t *testing.T) {
 }
 
 func TestConfirmHandsBackWhereTheUserWasGoingOnceTheAccountMeetsWhatSentThem(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -1156,6 +1222,8 @@ func TestConfirmHandsBackWhereTheUserWasGoingOnceTheAccountMeetsWhatSentThem(t *
 const aal2JSON = `{"factors":2,"steps":0,"categories":["possession"],"phishing_resistant":false,"device_bound":false,"attested_key":false,"if_enrolled":false,"no_downgrade":false,"downgrade_exceptions":[],"phishing_resistance_exceptions":[],"accepts_recovery_codes":true,"fresh":false}`
 
 func TestAPageSavedForAKeyStaysSavedWhileOnlyAnAppIsAdded(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -1176,6 +1244,8 @@ func TestAPageSavedForAKeyStaysSavedWhileOnlyAnAppIsAdded(t *testing.T) {
 }
 
 func TestSettingsManagingNeedsAreCheckedAtBoot(t *testing.T) {
+	parallel(t)
+
 	for name, configure := range map[string]func(cfg *keyring.Config){
 		"EnrollmentsFor":        func(cfg *keyring.Config) { cfg.Features.ManageAuthenticators, cfg.EnrollmentsFor = true, 0 },
 		"Factors.TotpAlgorithm": func(cfg *keyring.Config) { cfg.Factors.TotpAlgorithm = "md5" },
@@ -1194,6 +1264,8 @@ func TestSettingsManagingNeedsAreCheckedAtBoot(t *testing.T) {
 }
 
 func TestATotpAddedWithAnotherDigestKeepsIt(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) {
 		cfg.Factors.TotpAlgorithm = totp.SHA256
 		cfg.Factors.TotpIssuer = "Acme & Co"
@@ -1220,6 +1292,8 @@ func urlQuery(value string) string {
 }
 
 func TestBeginningCountsAgainstTheFormsLimitAsTheRustCratesAuditHasIt(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) { cfg.Limits.Forms = 2 })
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -1250,6 +1324,8 @@ func TestASessionEndedMeanwhileAddsNothing(t *testing.T) {
 }
 
 func TestAListenerThatFailsAfterTheSaveStillMovesTheSessionOn(t *testing.T) {
+	parallel(t)
+
 	client := managingWith(t, []laraveltest.Option{laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.ListenAtDispatch(func(context.Context, keyring.AuthenticatorAdded[user]) error {
 			return errors.New("the listener failed")
@@ -1273,6 +1349,8 @@ func TestAListenerThatFailsAfterTheSaveStillMovesTheSessionOn(t *testing.T) {
 }
 
 func TestAUniqueViolationInAListenerAfterTheSaveStillMovesTheSessionOn(t *testing.T) {
+	parallel(t)
+
 	client := managingWith(t, []laraveltest.Option{laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.ListenAtDispatch(func(ctx context.Context, e keyring.AuthenticatorAdded[user]) error {
 			return db.Table("users").Insert(ctx, db.Values{
@@ -1298,6 +1376,8 @@ func TestAUniqueViolationInAListenerAfterTheSaveStillMovesTheSessionOn(t *testin
 }
 
 func TestTheEmailsAboutANewMethodLinkToTheApplicationsPageForThem(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) { cfg.AuthenticatorsURL = "/settings/security" })
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -1323,6 +1403,8 @@ func TestTheEmailsAboutANewMethodLinkToTheApplicationsPageForThem(t *testing.T) 
 }
 
 func TestASignInForgetsTheProofsAskedFor(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 8)
@@ -1344,6 +1426,8 @@ func TestASignInForgetsTheProofsAskedFor(t *testing.T) {
 }
 
 func TestPasskeysTurnedOffCantBeAdded(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) { cfg.Factors.Passkeys = false })
 	createUser(t, client, "taylor@example.test")
 	withPassword(t, client).PostJSON("/user/authenticators/passkey", map[string]any{"password": password}).AssertNotFound()

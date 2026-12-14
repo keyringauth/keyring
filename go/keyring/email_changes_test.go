@@ -187,6 +187,8 @@ func askFor(t testing.TB, b *laraveltest.Client, email string) {
 }
 
 func TestBothAddressesConfirmAndTheChangeApplies(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -319,6 +321,8 @@ func TestBothAddressesConfirmAndTheChangeApplies(t *testing.T) {
 }
 
 func TestASessionThatProvedAnEstablishedSecondFactorConfirmsFromTheNewAddressAlone(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
@@ -341,6 +345,8 @@ func TestASessionThatProvedAnEstablishedSecondFactorConfirmsFromTheNewAddressAlo
 }
 
 func TestASecondFactorAddedSinceItWasEstablishedStillAsksTheCurrentAddress(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	app := addTotp(t, client, id, 1)
@@ -353,6 +359,8 @@ func TestASecondFactorAddedSinceItWasEstablishedStillAsksTheCurrentAddress(t *te
 }
 
 func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges(func(cfg *keyring.Config) {
 		cfg.Devices.Locator = mustFakeLocator(t)(keyring.NewFakeLocator(keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}}))
 	}))
@@ -444,6 +452,8 @@ func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
 }
 
 func TestUndoingTakesRecoveryCodesWithTheLastFactorTheyRecover(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -470,6 +480,8 @@ func TestUndoingTakesRecoveryCodesWithTheLastFactorTheyRecover(t *testing.T) {
 }
 
 func TestTheOldAddressStaysReservedWhileTheChangeCanBeUndone(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, registering(registrar{}, func(cfg *keyring.Config) {
 		cfg.Features.EmailChanges = true
 	}).ValidateEmailChangesWith(emailAction{}))
@@ -527,6 +539,8 @@ func TestTheOldAddressStaysReservedWhileTheChangeCanBeUndone(t *testing.T) {
 }
 
 func TestATakenAddressIsAskedForTheSameAndItsOwnerIsTold(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	createUser(t, client, "owner@example.test")
 	createUser(t, client, "taylor@example.test")
@@ -543,6 +557,8 @@ func TestATakenAddressIsAskedForTheSameAndItsOwnerIsTold(t *testing.T) {
 }
 
 func TestAChangeIsCancelledWhenTheNewAddressWasTakenMeanwhile(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
@@ -557,6 +573,8 @@ func TestAChangeIsCancelledWhenTheNewAddressWasTakenMeanwhile(t *testing.T) {
 }
 
 func TestAChangeIsCancelledWhenTheAddressMovedSinceItWasAsked(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
@@ -573,6 +591,8 @@ func TestAChangeIsCancelledWhenTheAddressMovedSinceItWasAsked(t *testing.T) {
 }
 
 func TestAWrongTokenDoesNothingAndAChangeNobodyHasIsA404(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -600,6 +620,8 @@ func TestAWrongTokenDoesNothingAndAChangeNobodyHasIsA404(t *testing.T) {
 }
 
 func TestCancellingOrChangingThePasswordOrSigningOutEverywhereEndsTheChange(t *testing.T) {
+	parallel(t)
+
 	for name, end := range map[string]func(here *laraveltest.Client){
 		"cancelled": func(here *laraveltest.Client) {
 			here.DeleteJSON("/user/email").AssertOK().AssertExactJSON(map[string]any{"status": "email-change-cancelled", "message": "The email change was cancelled."})
@@ -636,6 +658,8 @@ func TestCancellingOrChangingThePasswordOrSigningOutEverywhereEndsTheChange(t *t
 }
 
 func TestAPasswordResetEndsTheChange(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -651,6 +675,8 @@ func TestAPasswordResetEndsTheChange(t *testing.T) {
 }
 
 func TestAskingNeedsAVerifiedAddressAndAValidOne(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.Features.EmailVerification = true }))
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -669,6 +695,8 @@ func TestAskingNeedsAVerifiedAddressAndAValidOne(t *testing.T) {
 }
 
 func TestAskingForTheAddressTheUserHasDoesNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -681,6 +709,8 @@ func TestAskingForTheAddressTheUserHasDoesNothing(t *testing.T) {
 }
 
 func TestAnAccountIsMailedForFiveChangesAnHour(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.Limits.Forms = 100 }))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -694,6 +724,8 @@ func TestAnAccountIsMailedForFiveChangesAnHour(t *testing.T) {
 }
 
 func TestTheNewAddressIsMailedFiveTimesAnHourWhoeverAsks(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	for account := range 6 {
 		createUser(t, client, "user"+itoa(int64(account))+"@example.test")
@@ -708,6 +740,8 @@ func TestTheNewAddressIsMailedFiveTimesAnHourWhoeverAsks(t *testing.T) {
 }
 
 func TestAskingNeedsARecentVerificationAndASignedInUser(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -722,6 +756,8 @@ func TestAskingNeedsARecentVerificationAndASignedInUser(t *testing.T) {
 }
 
 func TestWithSignOutOthersOffTheOtherSessionsStay(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.EmailChanges.SignOutOthers = false }))
 	id := createUser(t, client, "taylor@example.test")
 	elsewhere := signedInBrowser(t, client, "Browser 2")
@@ -736,6 +772,8 @@ func TestWithSignOutOthersOffTheOtherSessionsStay(t *testing.T) {
 }
 
 func TestAConfirmFromAnotherAccountsBrowserLeavesItAlone(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
@@ -754,6 +792,8 @@ func TestAConfirmFromAnotherAccountsBrowserLeavesItAlone(t *testing.T) {
 }
 
 func TestRegisterRefusesEmailChangesItCantRun(t *testing.T) {
+	parallel(t)
+
 	for name, k := range map[string]*keyring.Keyring[user]{
 		"no validator": quick(func(cfg *keyring.Config) { cfg.Features.EmailChanges = true }),
 		"no notice": quick(func(cfg *keyring.Config) {
@@ -774,6 +814,8 @@ func TestRegisterRefusesEmailChangesItCantRun(t *testing.T) {
 }
 
 func TestProtectedAttributesOnlyChangeInKeyringsFlows(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.Protected = []string{"phone"} }))
 	id := createUser(t, client, "taylor@example.test")
 	k := keyring.From[user](client.Context())
@@ -818,6 +860,8 @@ func TestProtectedAttributesOnlyChangeInKeyringsFlows(t *testing.T) {
 }
 
 func TestABypassThatCantBeLoggedDoesntHappen(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	k := keyring.From[user](client.Context())
 	if _, err := db.Exec(client.Context(), "drop table keyring_events"); err != nil {
@@ -836,6 +880,8 @@ func TestABypassThatCantBeLoggedDoesntHappen(t *testing.T) {
 }
 
 func TestThePasswordActionRunsInAFlowThatMayChangeThePasswordAlone(t *testing.T) {
+	parallel(t)
+
 	var refused []error
 	action := passwordAction{before: func(ctx context.Context) {
 		k := keyring.From[user](ctx)

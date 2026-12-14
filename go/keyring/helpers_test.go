@@ -218,6 +218,24 @@ func dumpMigratedSQLite() (fs.FS, error) {
 	return fstest.MapFS{"default-schema.sql": {Data: []byte(dump.String())}}, nil
 }
 
+// parallel runs the test alongside the package's other parallel tests, on
+// SQLite, where each test has a database in memory of its own. On
+// PostgreSQL every test shares the one database, each in a transaction of
+// its own, so tests that add the same user at once wait on each other's
+// unique keys and deadlock, and the tests run one at a time there.
+//
+// A test that sets one of the package's hooks (the ...ForTest functions
+// that take t.Cleanup), changes slog.Default, or times real waits mustn't
+// call it: Go runs the serial tests before the parallel ones, so they never
+// overlap.
+func parallel(t *testing.T) {
+	t.Helper()
+
+	if os.Getenv("KEYRING_TEST_DATABASE_URL") == "" {
+		t.Parallel()
+	}
+}
+
 // testPeer is the address the test client sends from.
 const testPeer = "192.0.2.1"
 

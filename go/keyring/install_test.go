@@ -22,6 +22,8 @@ import (
 // turn them on, with what's left to do.
 
 func TestInstallingSaysWhatToSet(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	userType := keyring.From[user](client.Context()).Config().SessionUserType
 
@@ -79,6 +81,8 @@ func TestInstallingSaysWhatToSet(t *testing.T) {
 // As the PHP command's features(): what the features picked need is turned
 // on, and said.
 func TestInstallingTurnsOnWhatThePickedFeaturesNeed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	client.Command("keyring:install --feature=registration").AssertSuccessful().
@@ -186,6 +190,8 @@ func bootsWith[U auth.Authenticatable](configure func(cfg *keyring.Config)) erro
 // it, for a user model that starts without an Updating hook and is given
 // one only when the bullets ask for it, with the actions they ask for.
 func TestEverySettingInstallingPrintsBoots(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	for _, line := range []string{
@@ -285,6 +291,8 @@ func printedSettings(t testing.TB, printed string) func(cfg *keyring.Config) {
 }
 
 func TestInstallingRequiresASecondFactorOnceThereIsOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	// As the PHP command answers without being asked: yes, with a second

@@ -98,6 +98,8 @@ func assertSetNoRememberCookies(t testing.TB, res *webtest.Response) {
 }
 
 func TestAUserWhoseAuthIdentifierIsntTheirIDIsNeverSignedIn(t *testing.T) {
+	parallel(t)
+
 	client := misidentifiedApp(t)
 	createUser(t, client, "odd@example.test")
 	b := browser(client, "Browser 1")
@@ -114,6 +116,8 @@ func TestAUserWhoseAuthIdentifierIsntTheirIDIsNeverSignedIn(t *testing.T) {
 }
 
 func TestAnImpersonationOfAUserWhoseAuthIdentifierIsntTheirIDNeverStarts(t *testing.T) {
+	parallel(t)
+
 	client := misidentifiedApp(t)
 	createUser(t, client, "admin@example.test")
 	odd := createUser(t, client, "odd@example.test")
@@ -136,6 +140,8 @@ func TestAnImpersonationOfAUserWhoseAuthIdentifierIsntTheirIDNeverStarts(t *test
 }
 
 func TestSigningInAsAUserWhoseAuthIdentifierIsntTheirIDLeavesAnImpersonationRunning(t *testing.T) {
+	parallel(t)
+
 	client := misidentifiedApp(t)
 	createUser(t, client, "admin@example.test")
 	taylor := createUser(t, client, "taylor@example.test")

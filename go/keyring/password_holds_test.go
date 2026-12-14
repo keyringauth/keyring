@@ -70,6 +70,8 @@ func navigating(b *laraveltest.Client) *laraveltest.Client {
 }
 
 func TestAHoldIsKeptWithItsReasonAndCancelled(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	createUser(t, client, "taylor@example.test")
 	k := keyring.From[user](client.Context())
@@ -124,6 +126,8 @@ func TestAHoldIsKeptWithItsReasonAndCancelled(t *testing.T) {
 }
 
 func TestAUserWithoutAPasswordIsNeverHeld(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	id := createUser(t, client, "taylor@example.test")
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
@@ -139,6 +143,8 @@ func TestAUserWithoutAPasswordIsNeverHeld(t *testing.T) {
 }
 
 func TestAHeldUserIsKeptToChangingTheirPassword(t *testing.T) {
+	parallel(t)
+
 	client := holding(t, func(cfg *keyring.Config) { cfg.PasswordChangeExcept = []string{"help.*", ""} })
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "Found in a breach")
@@ -166,6 +172,8 @@ func TestAHeldUserIsKeptToChangingTheirPassword(t *testing.T) {
 }
 
 func TestAHeldBrowserWithNowhereToGoIsAnswered403(t *testing.T) {
+	parallel(t)
+
 	client := holding(t, func(cfg *keyring.Config) { cfg.PasswordChangeURL = "" })
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "")
@@ -177,6 +185,8 @@ func TestAHeldBrowserWithNowhereToGoIsAnswered403(t *testing.T) {
 }
 
 func TestASessionTrustsThatThereWasNoHoldForAMinute(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -191,6 +201,8 @@ func TestASessionTrustsThatThereWasNoHoldForAMinute(t *testing.T) {
 }
 
 func TestAChangeLiftsTheHoldAndThePasswordItWasPlacedOverCantComeBack(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -236,6 +248,8 @@ func signedInBrowserWith(t testing.TB, client *laraveltest.Client, agent, chosen
 }
 
 func TestAResetBackToTheHeldPasswordPutsTheHoldBack(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -263,6 +277,8 @@ func TestAResetBackToTheHeldPasswordPutsTheHoldBack(t *testing.T) {
 // it, or a new one set to it, still finds it, though the account had no
 // password to be the same as.
 func TestAResetBackToTheHeldPasswordAfterARemovalPutsTheHoldBack(t *testing.T) {
+	parallel(t)
+
 	for name, remove := range map[string]func(t *testing.T, client *laraveltest.Client){
 		// A held user can't remove it (the hold refuses DELETE
 		// /user/password), so they change it first, which lifts the hold.
@@ -304,6 +320,8 @@ func TestAResetBackToTheHeldPasswordAfterARemovalPutsTheHoldBack(t *testing.T) {
 }
 
 func TestAResetToAnotherPasswordAfterARemovalLeavesTheHoldLifted(t *testing.T) {
+	parallel(t)
+
 	client := holding(t, signingInByEmailToo)
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -321,6 +339,8 @@ func TestAResetToAnotherPasswordAfterARemovalLeavesTheHoldLifted(t *testing.T) {
 }
 
 func TestSettingTheHeldPasswordAfterARemovalIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := holding(t, signingInByEmailToo)
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "Found in a breach")
@@ -337,6 +357,8 @@ func TestSettingTheHeldPasswordAfterARemovalIsRefused(t *testing.T) {
 }
 
 func TestTheChangeCarriesAHeldUserOnToThePageTheHoldStoppedThemOn(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "")
@@ -354,6 +376,8 @@ func TestTheChangeCarriesAHeldUserOnToThePageTheHoldStoppedThemOn(t *testing.T) 
 }
 
 func TestAPageVisitsChangeIsSentOnToIt(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "")
@@ -366,6 +390,8 @@ func TestAPageVisitsChangeIsSentOnToIt(t *testing.T) {
 }
 
 func TestOnlyANavigationToAPageOfTheApplicationsOwnIsCarriedOnTo(t *testing.T) {
+	parallel(t)
+
 	for name, visit := range map[string]func(b *laraveltest.Client){
 		"a fetch()":      func(b *laraveltest.Client) { b.GetJSON("/billing") },
 		"no Sec-Fetch-*": func(b *laraveltest.Client) { b.WithHeader("Accept", "text/html").WithoutRedirects().Get("/billing") },
@@ -396,6 +422,8 @@ func TestOnlyANavigationToAPageOfTheApplicationsOwnIsCarriedOnTo(t *testing.T) {
 }
 
 func TestAnInertiaVisitIsCarriedOnTo(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "")
@@ -412,6 +440,8 @@ func TestAnInertiaVisitIsCarriedOnTo(t *testing.T) {
 // Keyring saves none of its own pages, but the PHP package sharing the
 // session might have saved one.
 func TestCarryingOnToKeyringsPageNamesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.PasswordChangeURL = "/settings/password"
 	}), webRoutes(func(route *routing.Router) {
@@ -432,6 +462,8 @@ func TestCarryingOnToKeyringsPageNamesIt(t *testing.T) {
 }
 
 func TestAPageSavedIsntCarriedOnToAfterAnHourOrForAnotherAccountOrUnheld(t *testing.T) {
+	parallel(t)
+
 	t.Run("an hour on", func(t *testing.T) {
 		client := holding(t)
 		client.FreezeSecond()
@@ -480,6 +512,8 @@ func TestAPageSavedIsntCarriedOnToAfterAnHourOrForAnotherAccountOrUnheld(t *test
 }
 
 func TestASignInForgetsWhereTheBrowserWasGoing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.PasswordChangeURL = "/settings/password"
 		cfg.PasswordChangeExcept = []string{"test.*"}
@@ -507,6 +541,8 @@ func TestASignInForgetsWhereTheBrowserWasGoing(t *testing.T) {
 // the action saves anything, rather than lifting a hold it never looked
 // at, and the reason is an error rather than "".
 func TestAHoldThatCantBeReadFailsTheChangeAndTheReason(t *testing.T) {
+	parallel(t)
+
 	client := holding(t)
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "Found in a breach")
@@ -532,6 +568,8 @@ func TestAHoldThatCantBeReadFailsTheChangeAndTheReason(t *testing.T) {
 }
 
 func TestAHeldUserCanStillVerifyTheirAddressAndPostToTheChangePage(t *testing.T) {
+	parallel(t)
+
 	client := holding(t, func(cfg *keyring.Config) { cfg.Features.EmailVerification = true })
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "")

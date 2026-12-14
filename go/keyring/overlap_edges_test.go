@@ -69,6 +69,8 @@ func TestAStartSessionOfTheApplicationsOwnKeepsTheSessionLockAndIsReported(t *te
 }
 
 func TestAStartSessionOfTheApplicationsOwnStillRemembersReplacedIDs(t *testing.T) {
+	parallel(t)
+
 	var reported atomic.Int32
 	client := newApp(t, quick(),
 		laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}),
@@ -84,6 +86,8 @@ func TestAStartSessionOfTheApplicationsOwnStillRemembersReplacedIDs(t *testing.T
 }
 
 func TestAStoreRegisteredByNameIsntReportedAsUnwrapped(t *testing.T) {
+	parallel(t)
+
 	var reported atomic.Int32
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "kept"}),
 		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
@@ -106,6 +110,8 @@ func TestAStoreRegisteredByNameIsntReportedAsUnwrapped(t *testing.T) {
 }
 
 func TestAnOrdinaryCookieSessionIsntReportedAsUnwrapped(t *testing.T) {
+	parallel(t)
+
 	var reported atomic.Int32
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}),
 		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
@@ -128,6 +134,8 @@ func TestAnOrdinaryCookieSessionIsntReportedAsUnwrapped(t *testing.T) {
 }
 
 func TestARouteThatBlocksTheSessionFailsOnACookieWithNoIDInIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(counting))
 	b := browser(client, "Browser 1")
 	b.SetCookie(sessionCookie(client), cookie.Encrypt(encrypterOf(t, client), sessionCookie(client), "not a session"))
@@ -268,6 +276,8 @@ func TestACopySignedOutOnItsWayDestroysNothing(t *testing.T) {
 }
 
 func TestARequestSentAlongsideDestroysNoOtherSessions(t *testing.T) {
+	parallel(t)
+
 	store := &recordingStore{MemoryStore: session.NewMemoryStore(time.Hour)}
 	client := newApp(t, quick(), recording(store, webRoutes(func(route *routing.Router) {
 		route.Get("/destroy-others", func(r *web.Request) *web.Response {
@@ -441,6 +451,8 @@ func TestASignOutLeavesTheRecordTheSessionMovedToAloneOnceItHasExpired(t *testin
 }
 
 func TestAStartSessionOfTheApplicationsOwnKeepsARequestSentAlongsideFromUndoingTheSignIn(t *testing.T) {
+	parallel(t)
+
 	var reported atomic.Int32
 	client := newApp(t, quick(),
 		laraveltest.Env(map[string]string{"SESSION_DRIVER": "memory"}),
@@ -461,6 +473,8 @@ func TestAStartSessionOfTheApplicationsOwnKeepsARequestSentAlongsideFromUndoingT
 }
 
 func TestAPlainIDLeftFromAStoreIsntReportedOrRememberedOnceTheCookieDriverTakesOver(t *testing.T) {
+	parallel(t)
+
 	var reported atomic.Int32
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}),
 		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {

@@ -75,6 +75,8 @@ func endSessions(t testing.TB, client *laraveltest.Client) {
 }
 
 func TestAnInertiaVisitGetsThePageAsAuthNameWithTheJSONProps(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), withInertia)
 	b := browser(client, "Browser 1")
 
@@ -99,6 +101,8 @@ func TestAnInertiaVisitGetsThePageAsAuthNameWithTheJSONProps(t *testing.T) {
 }
 
 func TestAPageAnInertiaVisitRendersIsWhereItsFailedFormGoesBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}), withInertia)
 	b := browser(client, "Browser 1")
 	visit := inertiaVisit(b)
@@ -113,6 +117,8 @@ func TestAPageAnInertiaVisitRendersIsWhereItsFailedFormGoesBack(t *testing.T) {
 }
 
 func TestAPrefetchOrAJSONRequestForAPageIsntWhereAFormGoesBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}), withInertia)
 	b := browser(client, "Browser 1")
 	visit := inertiaVisit(b)
@@ -128,6 +134,8 @@ func TestAPrefetchOrAJSONRequestForAPageIsntWhereAFormGoesBack(t *testing.T) {
 }
 
 func TestThePagesEmailedLinksOpenSendNoRefererToAnInertiaVisit(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}), withInertia)
 	visit := inertiaVisit(browser(client, "Browser 1"))
 
@@ -138,6 +146,8 @@ func TestThePagesEmailedLinksOpenSendNoRefererToAnInertiaVisit(t *testing.T) {
 }
 
 func TestAPageVisitToAPageThatAlsoServesGuestsIsAskedForAgainSignedOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, servingGuests(), webRoutes(guestPages))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -160,6 +170,8 @@ func TestAPageVisitToAPageThatAlsoServesGuestsIsAskedForAgainSignedOut(t *testin
 }
 
 func TestAnInertiaVisitToAPageThatAlsoServesGuestsLoadsItInFull(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, servingGuests(), webRoutes(guestPages), withInertia)
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -180,6 +192,8 @@ func TestAnInertiaVisitToAPageThatAlsoServesGuestsLoadsItInFull(t *testing.T) {
 }
 
 func TestAnEmptyXInertiaHeaderIsAnInertiaVisit(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, servingGuests(), webRoutes(guestPages), withInertia)
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -192,6 +206,8 @@ func TestAnEmptyXInertiaHeaderIsAnInertiaVisit(t *testing.T) {
 }
 
 func TestARememberedBrowserAtAPageThatAlsoServesGuestsIsAskedForAgainSignedOut(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name string
 		// lost signs the browser in with "remember me", then makes its
@@ -258,6 +274,8 @@ func TestARememberedBrowserAtAPageThatAlsoServesGuestsIsAskedForAgainSignedOut(t
 }
 
 func TestOnlyAPageVisitToAListedPageCarriesOnAsAGuest(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, servingGuests(), webRoutes(guestPages))
 	createUser(t, client, "taylor@example.test")
 
@@ -283,6 +301,8 @@ func TestOnlyAPageVisitToAListedPageCarriesOnAsAGuest(t *testing.T) {
 }
 
 func TestWithNoPagesListedEveryPageVisitIsSentToLogIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(guestPages))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -292,6 +312,8 @@ func TestWithNoPagesListedEveryPageVisitIsSentToLogIn(t *testing.T) {
 }
 
 func TestASessionTheGuardLetGoOfCarriesOnAsAGuestToo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, servingGuests(), webRoutes(guestPages))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -307,6 +329,8 @@ func TestASessionTheGuardLetGoOfCarriesOnAsAGuestToo(t *testing.T) {
 }
 
 func TestASignedInBrowserAtAGuestPageGoesWhereLaravelsGuestMiddlewareSendsIt(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name   string
 		routes func(route *routing.Router)

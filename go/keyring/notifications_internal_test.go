@@ -24,6 +24,8 @@ type plainUser struct {
 }
 
 func TestAUserIsMailedWhereTheirTypeSays(t *testing.T) {
+	t.Parallel()
+
 	if to := recipientOf(&mailedUser{Email: "taylor@example.test"}); to != (mail.Address{Name: "Taylor", Email: "inbox+taylor@example.test"}) {
 		t.Errorf("a user with a MailAddress is mailed at %v", to)
 	}
@@ -33,6 +35,8 @@ func TestAUserIsMailedWhereTheirTypeSays(t *testing.T) {
 }
 
 func TestANoticesValuesAreOneCappedLineAsThePHPPackageCleansThem(t *testing.T) {
+	t.Parallel()
+
 	for given, want := range map[string]string{
 		"  Firefox \n\t onㅤWindows  ":   "Firefox on Windows",
 		"Bad \xff byte":                 "Bad ? byte",
@@ -47,6 +51,8 @@ func TestANoticesValuesAreOneCappedLineAsThePHPPackageCleansThem(t *testing.T) {
 }
 
 func TestAPartOfALocationThatDoesntLookLikeAPlaceIsLeftOut(t *testing.T) {
+	t.Parallel()
+
 	long, exactly := strings.Repeat("a", 600), strings.Repeat("a", 64)
 	for _, c := range []struct {
 		field, value, kept string

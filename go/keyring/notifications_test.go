@@ -55,6 +55,8 @@ func appURL(client *laraveltest.Client) string {
 }
 
 func TestASignInFromANewDeviceEmailsTheUserTheThisWasntMeLink(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -97,6 +99,8 @@ func TestASignInFromANewDeviceEmailsTheUserTheThisWasntMeLink(t *testing.T) {
 }
 
 func TestABrowserTheAccountHasUsedGetsNoEmail(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -111,6 +115,8 @@ func TestABrowserTheAccountHasUsedGetsNoEmail(t *testing.T) {
 }
 
 func TestWithDevicesOffNoNewDeviceEmailIsSent(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -121,6 +127,8 @@ func TestWithDevicesOffNoNewDeviceEmailIsSent(t *testing.T) {
 }
 
 func TestNoticesOfOneTypeAreCappedForEachAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Limits.Notices = 2
 		cfg.Limits.NoticesPer = time.Hour
@@ -160,6 +168,8 @@ func TestNoticesOfOneTypeAreCappedForEachAccount(t *testing.T) {
 }
 
 func TestWithNoNoticeLimitEveryNewDeviceIsEmailed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Limits.Notices = 0
 	}))
@@ -176,6 +186,8 @@ func TestWithNoNoticeLimitEveryNewDeviceIsEmailed(t *testing.T) {
 }
 
 func TestANoticeTurnedOffIsntSentButStillLogged(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Notifications.Off = []string{"new_device"}
 	}))
@@ -191,6 +203,8 @@ func TestANoticeTurnedOffIsntSentButStillLogged(t *testing.T) {
 }
 
 func TestTheApplicationCanWriteTheEmailItself(t *testing.T) {
+	parallel(t)
+
 	var given keyring.SecurityNotice
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.SupportContact = "help@example.test"
@@ -217,6 +231,8 @@ func TestTheApplicationCanWriteTheEmailItself(t *testing.T) {
 }
 
 func TestAnEmailThatCantBeMadeNeverFailsTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Notifications.Mail = func(context.Context, keyring.SecurityNotice) mail.Mailable {
 			panic("no template")
@@ -235,6 +251,8 @@ func TestAnEmailThatCantBeMadeNeverFailsTheSignIn(t *testing.T) {
 }
 
 func TestTheSupportContactEndsTheEmail(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct{ contact, text, html string }{
 		{"help@example.test", "If this wasn't you and you need help, contact us: help@example.test",
 			`<p>If this wasn&#39;t you and you need help, contact us: <a href="mailto:help@example.test">help@example.test</a></p>`},
@@ -259,6 +277,8 @@ func TestTheSupportContactEndsTheEmail(t *testing.T) {
 }
 
 func TestEmailedLinksStartAtTheLinkRootNeverTheRequestsHost(t *testing.T) {
+	parallel(t)
+
 	// Each on an application of its own, one after the other, as two
 	// RefreshDatabase transactions on one PostgreSQL database would wait
 	// for each other.
@@ -293,6 +313,8 @@ func TestEmailedLinksStartAtTheLinkRootNeverTheRequestsHost(t *testing.T) {
 }
 
 func TestALinkUnderAPrefixIsSignedWhereTheRouteIs(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Prefix = "/account"
 	}))
@@ -318,6 +340,8 @@ func (panickingMail) Build() mail.Message {
 }
 
 func TestAnEmailThatPanicsAsItsBuiltNeverFailsTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Notifications.Mail = func(context.Context, keyring.SecurityNotice) mail.Mailable {
 			return panickingMail{}
@@ -335,6 +359,8 @@ func TestAnEmailThatPanicsAsItsBuiltNeverFailsTheSignIn(t *testing.T) {
 }
 
 func TestALinkRootThatPanicsSendsTheNoticeWithoutTheLink(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.LinkRoot = func(context.Context) string { panic("no root") }
 	}))
@@ -354,6 +380,8 @@ func TestALinkRootThatPanicsSendsTheNoticeWithoutTheLink(t *testing.T) {
 }
 
 func TestABrowserResumedOnNoDeviceIsEmailedWithoutTheLink(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Devices.Limit = 1
 	}))
@@ -386,6 +414,8 @@ func TestABrowserResumedOnNoDeviceIsEmailedWithoutTheLink(t *testing.T) {
 }
 
 func TestAUserWithNoAddressIsSentNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	fake := mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -408,6 +438,8 @@ func TestAUserWithNoAddressIsSentNothing(t *testing.T) {
 }
 
 func TestWhateverAUserNamedAKeyIsEscapedInTheHTML(t *testing.T) {
+	parallel(t)
+
 	email := keyring.SecurityNotice{Type: "authenticator_added", When: "Monday", Name: `<a href="https://evil.test">key</a>`}.Build()
 
 	if !strings.Contains(email.HTML, "<p>&#34;&lt;a href=&#34;https://evil.test&#34;&gt;key&lt;/a&gt;&#34; was added") || strings.Contains(email.HTML, `<a href="https://evil.test">`) {
@@ -420,6 +452,8 @@ func TestWhateverAUserNamedAKeyIsEscapedInTheHTML(t *testing.T) {
 }
 
 func TestARemovedPasswordSaysHowTheUserSignsInNowAndAsksForNoPassword(t *testing.T) {
+	parallel(t)
+
 	notice := keyring.SecurityNotice{Type: "password_removed", When: "Thu, Dec 3, 2026 7:41 PM", At: time.Now()}
 
 	if got := notice.Intro(); got != "The password for your account was just removed. You now sign in another way, such as with a passkey." {

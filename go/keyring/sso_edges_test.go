@@ -62,6 +62,8 @@ func providerOfLink(t testing.TB, client *laraveltest.Client, provider string) {
 // 1. A driver's own freshness, and the label a provider without one gets.
 
 func TestAProviderWithoutALabelIsNamedAsStrHeadlineNamesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) {
 		cfg.SSO.Providers = nil
 		for _, name := range []string{"OKTA", "AzureAD", "b2c", "my_IDP"} {
@@ -135,6 +137,8 @@ func newRecordingIdP(t *testing.T) *recordingIdP {
 }
 
 func TestTheApplicationsOwnHTTPClientSettingsNeverReachAProvider(t *testing.T) {
+	parallel(t)
+
 	p := newRecordingIdP(t)
 	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) {
 		cfg.SSO.Providers = []keyring.SSOProvider{keyring.OIDCProvider("idp", p.URL, idpClient, idpSecret)}
@@ -177,6 +181,8 @@ func TestTheApplicationsOwnHTTPClientSettingsNeverReachAProvider(t *testing.T) {
 }
 
 func TestOnlyAProvidersOwn2xxAnswerCounts(t *testing.T) {
+	parallel(t)
+
 	discovery := map[string]any{
 		"issuer":                 idpIssuer,
 		"authorization_endpoint": idpIssuer + "/authorize",
@@ -295,6 +301,8 @@ func (downCorp) AuthorizationURL(context.Context, keyring.AuthorizationRequest) 
 }
 
 func TestALinkToAProviderThatsDownIsAnsweredAsAFailure(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Factors.SingleSignOn = true
 		cfg.Features.ManageAuthenticators = true
@@ -316,6 +324,8 @@ func TestALinkToAProviderThatsDownIsAnsweredAsAFailure(t *testing.T) {
 // 4. A callback a signed-in browser has no live request for.
 
 func TestASignedInCallbackWithNoLiveRequest(t *testing.T) {
+	parallel(t)
+
 	t.Run("a link that expired goes back to the page it was started from", func(t *testing.T) {
 		client := newApp(t, quick(ssoOn))
 		p := newIdP(t, client)
@@ -409,6 +419,8 @@ func TestASignedInCallbackWithNoLiveRequest(t *testing.T) {
 // 5. Freshness across two providers on one issuer.
 
 func TestASignInCountsForTheStrictestOfTheLinksProviderAndTheOneItCameThrough(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name, linkedWith, through string
 		fresh                     bool
@@ -436,6 +448,8 @@ func TestASignInCountsForTheStrictestOfTheLinksProviderAndTheOneItCameThrough(t 
 }
 
 func TestALinkWhoseProviderWasRenamedOrRemoved(t *testing.T) {
+	parallel(t)
+
 	t.Run("goes by the provider it came through, and moves to it", func(t *testing.T) {
 		for name, authTime := range map[string]*int64{"an hour ago": nil, "not said": unix(-1)} {
 			t.Run(name, func(t *testing.T) {
@@ -483,6 +497,8 @@ func TestALinkWhoseProviderWasRenamedOrRemoved(t *testing.T) {
 }
 
 func TestLinkingAgainBringsALinkUpToDate(t *testing.T) {
+	parallel(t)
+
 	t.Run("moving it to the provider it came through once its own is gone", func(t *testing.T) {
 		client := newApp(t, quick(ssoOn, unlimited))
 		p := newIdP(t, client)
@@ -514,6 +530,8 @@ func TestLinkingAgainBringsALinkUpToDate(t *testing.T) {
 // 6. Confirming.
 
 func TestAConfirmOutOfGuessesStillCounts(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited), owning(func(route *routing.Router) {
 		route.Post("/exhaust", func(r *web.Request) *web.Response {
 			if err := keyring.ExhaustConfirmForTest(r, auth.User[user](r)); err != nil {
@@ -544,6 +562,8 @@ func TestAConfirmOutOfGuessesStillCounts(t *testing.T) {
 // 7. The ID token, the authorization URL and the callback.
 
 func TestATokenWithoutAKeyIDIsCheckedAgainstEveryKey(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -575,6 +595,8 @@ func TestATokenWithoutAKeyIDIsCheckedAgainstEveryKey(t *testing.T) {
 }
 
 func TestTheAuthorizationURLsClaimsAndScopes(t *testing.T) {
+	parallel(t)
+
 	asked := func(t *testing.T, configure ...func(cfg *keyring.Config)) url.Values {
 		t.Helper()
 
@@ -649,6 +671,8 @@ func TestTheAuthorizationURLsClaimsAndScopes(t *testing.T) {
 }
 
 func TestACallbackWithAnArrayForAStringIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -689,6 +713,8 @@ func TestACallbackWithAnArrayForAStringIsRefused(t *testing.T) {
 }
 
 func TestAnInertiaVisitLoadsTheProviderInFull(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	newIdP(t, client)
 

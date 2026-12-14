@@ -23,6 +23,8 @@ type identifiedBy struct {
 func (u identifiedBy) AuthIdentifier() string { return u.identifier }
 
 func TestAUserIsSignedInOnlyWhenItsAuthIdentifierIsItsID(t *testing.T) {
+	t.Parallel()
+
 	if err := checkIdentifier(&identifiedBy{ID: 42, identifier: "42"}); err != nil {
 		t.Errorf("an AuthIdentifier that's the ID was refused: %v", err)
 	}

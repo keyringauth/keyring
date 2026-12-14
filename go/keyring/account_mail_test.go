@@ -87,6 +87,8 @@ func assertNoJobHolds(t testing.TB, client *laraveltest.Client, text string) {
 }
 
 func TestTheResetLinkIsSentNotQueued(t *testing.T) {
+	parallel(t)
+
 	box := &mailbox{}
 	client := newApp(t, passwords(passwordAction{}), queuedToTheDatabase(box)...)
 	createUser(t, client, "taylor@example.test")
@@ -108,6 +110,8 @@ func TestTheResetLinkIsSentNotQueued(t *testing.T) {
 }
 
 func TestTheVerificationLinksAreSentNotQueued(t *testing.T) {
+	parallel(t)
+
 	box := &mailbox{}
 	client := newApp(t, registering(registrar{}, revealing), queuedToTheDatabase(box)...)
 	b := browser(client, "Browser 1")
@@ -133,6 +137,8 @@ func TestTheVerificationLinksAreSentNotQueued(t *testing.T) {
 }
 
 func TestTheNoteToATakenAddressIsSentNotQueued(t *testing.T) {
+	parallel(t)
+
 	box := &mailbox{}
 	client := newApp(t, registering(registrar{}), queuedToTheDatabase(box)...)
 	createUser(t, client, "taylor@example.test")

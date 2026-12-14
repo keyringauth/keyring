@@ -17,6 +17,8 @@ import (
 )
 
 func TestTooManyWrongPasswordsOnTheConfirmPageLockItForAMinute(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -50,6 +52,8 @@ func TestTooManyWrongPasswordsOnTheConfirmPageLockItForAMinute(t *testing.T) {
 }
 
 func TestWrongPasswordsOnTheConfirmPageCountTowardTheSameCapAsSigningIn(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.Consecutive = 2
@@ -84,6 +88,8 @@ func TestWrongPasswordsOnTheConfirmPageCountTowardTheSameCapAsSigningIn(t *testi
 }
 
 func TestClearingTheAccountStartsTheConfirmPagesMinuteOver(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -101,6 +107,8 @@ func TestClearingTheAccountStartsTheConfirmPagesMinuteOver(t *testing.T) {
 }
 
 func TestLockAfterHoldsThePasswordOnTheConfirmPage(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerIP = 0
 		cfg.Limits.PerAccount = 3
@@ -134,6 +142,8 @@ func TestLockAfterHoldsThePasswordOnTheConfirmPage(t *testing.T) {
 }
 
 func TestAConfirmTheRecordMovedOnFromIsEndedForBoth(t *testing.T) {
+	parallel(t)
+
 	var moveFirst atomic.Bool
 	// Another request holding the same session moves its record on first,
 	// as a copy of the cookie confirming at the same moment would.
@@ -182,6 +192,8 @@ func TestAConfirmTheRecordMovedOnFromIsEndedForBoth(t *testing.T) {
 }
 
 func TestAConfirmWhoseRecordCantMoveEndsIt(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -226,6 +238,8 @@ func refuseMoves(t testing.TB, client *laraveltest.Client) {
 }
 
 func TestASessionEndsOnceTheLevelItSignedInAtLapses(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
 	}))
@@ -249,6 +263,8 @@ func TestASessionEndsOnceTheLevelItSignedInAtLapses(t *testing.T) {
 }
 
 func TestASessionEndsOnceTheLevelItSignedInAtRunsOut(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
 		cfg.Sessions.Levels.AAL2.Absolute = 2 * time.Hour
@@ -272,6 +288,8 @@ func TestASessionEndsOnceTheLevelItSignedInAtRunsOut(t *testing.T) {
 }
 
 func TestASessionSignedInWithAPasswordAloneGoesByItsOwnIdleLimit(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
 	}))
@@ -285,6 +303,8 @@ func TestASessionSignedInWithAPasswordAloneGoesByItsOwnIdleLimit(t *testing.T) {
 }
 
 func TestWithoutEndOnLapseASessionCarriesOnAtALowerLevel(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b, _ := atAAL2(t, client, id)
@@ -297,6 +317,8 @@ func TestWithoutEndOnLapseASessionCarriesOnAtALowerLevel(t *testing.T) {
 }
 
 func TestLevelLimitsThatCantWorkStopTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	for _, change := range []func(cfg *keyring.Config){
 		func(cfg *keyring.Config) { cfg.Sessions.Levels.AAL2.Idle = -time.Hour },
 		func(cfg *keyring.Config) { cfg.Sessions.Levels.AAL3.Absolute = 500 * time.Millisecond },
@@ -309,6 +331,8 @@ func TestLevelLimitsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 }
 
 func TestAStepUpWithANegativeWindowFailsClosed(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.ChangesMiddleware = []web.Middleware{keyring.RequireFreshVerification[user]{Within: -time.Minute}}
 	}))
@@ -319,6 +343,8 @@ func TestAStepUpWithANegativeWindowFailsClosed(t *testing.T) {
 }
 
 func TestAnAuthenticatorKeyringCantCheckRefusesTheConfirmRatherThanSkipIt(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowserWithPasswordAlone(t, client)
@@ -353,6 +379,8 @@ func addSecurityKey(t testing.TB, client *laraveltest.Client, id int64) {
 }
 
 func TestAStepUpFailsClosedForAnAuthenticatorKeyringCantCheck(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowserWithPasswordAlone(t, client)

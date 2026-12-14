@@ -80,6 +80,8 @@ func padded(lines ...string) string {
 }
 
 func TestABreachedPasswordIsRefusedAndOnlyFiveCharactersOfItsHashAreSent(t *testing.T) {
+	parallel(t)
+
 	for _, strict := range []bool{false, true} {
 		client, fake := checking(t, strict)
 		prefix, suffix := rangeOf(breached)
@@ -96,6 +98,8 @@ func TestABreachedPasswordIsRefusedAndOnlyFiveCharactersOfItsHashAreSent(t *test
 }
 
 func TestAPasswordThePaddingCountsZeroIsntBreached(t *testing.T) {
+	parallel(t)
+
 	for _, strict := range []bool{false, true} {
 		client, fake := checking(t, strict)
 		_, suffix := rangeOf("a long passphrase of my own")
@@ -108,6 +112,8 @@ func TestAPasswordThePaddingCountsZeroIsntBreached(t *testing.T) {
 }
 
 func TestLaravelsCheckLetsAPasswordThroughWhenHaveIBeenPwnedCantBeAsked(t *testing.T) {
+	parallel(t)
+
 	for name, answer := range map[string]httpclienttest.Answer{
 		"unreachable": httpclienttest.FailedConnection(),
 		"failing":     httpclienttest.Status(503),
@@ -123,6 +129,8 @@ func TestLaravelsCheckLetsAPasswordThroughWhenHaveIBeenPwnedCantBeAsked(t *testi
 }
 
 func TestRefuseUncheckedRefusesAPasswordHaveIBeenPwnedCouldntBeAskedAbout(t *testing.T) {
+	parallel(t)
+
 	const unchecked = "We couldn't check that password against known data breaches just now. Please try again in a moment."
 
 	for name, answer := range map[string]httpclienttest.Answer{
@@ -143,6 +151,8 @@ func TestRefuseUncheckedRefusesAPasswordHaveIBeenPwnedCouldntBeAskedAbout(t *tes
 }
 
 func TestAPasswordTooShortToBeTakenIsntSent(t *testing.T) {
+	parallel(t)
+
 	client, fake := checking(t, true)
 
 	if got := refusals(t, client, "short"); !slices.Equal(got, []string{"The password field must be at least 15 characters."}) {
@@ -152,6 +162,8 @@ func TestAPasswordTooShortToBeTakenIsntSent(t *testing.T) {
 }
 
 func TestOutsideProductionNoPasswordIsSentByDefault(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	fake := httpclienttest.New(client).PreventStrayRequests()
 
@@ -162,6 +174,8 @@ func TestOutsideProductionNoPasswordIsSentByDefault(t *testing.T) {
 }
 
 func TestAUsersRulesCountTheirWordsAndTheirSecondFactor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "morgan@fairweather.example")
 	k := keyring.From[user](client.Context())
@@ -224,6 +238,8 @@ func (u member) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
 func (u member) EmailForVerification() string { return u.Email }
 
 func TestAUsersRulesCountTheUsernameTheySignInWith(t *testing.T) {
+	parallel(t)
+
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
 	if database == "" {
 		database = "sqlite::memory:"
@@ -255,6 +271,8 @@ func TestAUsersRulesCountTheUsernameTheySignInWith(t *testing.T) {
 }
 
 func TestRegisterRefusesAPasswordMinimumUnderEight(t *testing.T) {
+	parallel(t)
+
 	for name, configure := range map[string]func(cfg *keyring.Config){
 		"with":    func(cfg *keyring.Config) { cfg.Passwords.MinWithMFA = 7 },
 		"without": func(cfg *keyring.Config) { cfg.Passwords.MinWithoutMFA = 4 },
@@ -291,6 +309,8 @@ func (f *passwordForm) Rules(r *web.Request) (validation.Rules, error) {
 }
 
 func TestTheRulesCheckAFormsPasswordAndItsConfirmationAsARule(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/choose", func(r *web.Request) *web.Response {
 			if _, err := r.Validate[passwordForm](); err != nil {

@@ -83,6 +83,8 @@ func elsewhereProps(client *laraveltest.Client, expires time.Duration) map[strin
 }
 
 func TestNoSignInLinkIsSentAndItsRoutesAreMissingUnlessEmailedCodesSendOne(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	addStep(t, client, id, "email-code", nil, 0)
@@ -104,6 +106,8 @@ func TestNoSignInLinkIsSentAndItsRoutesAreMissingUnlessEmailedCodesSendOne(t *te
 // run of digits beside the word "code", and a plain-text part that says
 // the same. The subject leaves it out, as mail logs keep subjects.
 func TestTheCodeIsWhereMailAppsLookForOneAndNotInTheSubject(t *testing.T) {
+	parallel(t)
+
 	for _, link := range []string{"", "https://example.com/login/challenge/email-code/link?token=a%2Bb"} {
 		built := keyring.VerificationCode{Code: "04829137", Minutes: 10, URL: link}.Build()
 		if built.Subject != "Your verification code" ||
@@ -119,6 +123,8 @@ func TestTheCodeIsWhereMailAppsLookForOneAndNotInTheSubject(t *testing.T) {
 }
 
 func TestASignInLinkComesInTheSameEmailAsTheCodeAsAButtonBesideIt(t *testing.T) {
+	parallel(t)
+
 	_, fake, _ := linking(t, nil)
 	codes := codesTo(fake, "taylor@example.test")
 	if len(codes) != 1 {
@@ -146,6 +152,8 @@ func TestASignInLinkComesInTheSameEmailAsTheCodeAsAButtonBesideIt(t *testing.T) 
 // encrypted as Crypt::encryptString() does, so a link either sends opens
 // in the other.
 func TestASignInLinksTokenIsSealedAsThePHPPackageSealsIt(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	link, code := sentLink(t, fake)
 	parsed, _ := url.Parse(link)
@@ -176,6 +184,8 @@ func jsonNumber(n int64) string {
 }
 
 func TestOpeningASignInLinkAsAMailScannerDoesChangesNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	link, code := sentLink(t, fake)
 
@@ -194,6 +204,8 @@ func TestOpeningASignInLinkAsAMailScannerDoesChangesNothing(t *testing.T) {
 }
 
 func TestASignInLinksButtonSignsInTheBrowserThatStarted(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	link, code := sentLink(t, fake)
 
@@ -215,6 +227,8 @@ func TestASignInLinksButtonSignsInTheBrowserThatStarted(t *testing.T) {
 // Scanners keep the pages they open, and some publish them, so the page
 // anywhere else asks for the code from the email rather than showing it.
 func TestASignInLinkNeitherShowsTheCodeNorSignsInAnotherBrowser(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	link, code := sentLink(t, fake)
 	other := browser(client, "Browser 2")
@@ -230,6 +244,8 @@ func TestASignInLinkNeitherShowsTheCodeNorSignsInAnotherBrowser(t *testing.T) {
 }
 
 func TestASignInLinkNeitherShowsTheCodeNorSignsInABrowserSignedInAlready(t *testing.T) {
+	parallel(t)
+
 	client, fake, _ := linking(t, nil)
 	link, _ := sentLink(t, fake)
 
@@ -240,6 +256,8 @@ func TestASignInLinkNeitherShowsTheCodeNorSignsInABrowserSignedInAlready(t *test
 }
 
 func TestASignInLinkWontFinishASignInAnotherBrowserHasUnderWay(t *testing.T) {
+	parallel(t)
+
 	client, fake, _ := linking(t, nil)
 	link, code := sentLink(t, fake)
 
@@ -256,6 +274,8 @@ func TestASignInLinkWontFinishASignInAnotherBrowserHasUnderWay(t *testing.T) {
 // Its code only finishes the attempt it was sent for, so asking for it to
 // be typed into the new one would only use up a guess.
 func TestASignInLinkHasEndedForABrowserThatStartedSigningInAgain(t *testing.T) {
+	parallel(t)
+
 	_, fake, b := linking(t, nil)
 	link, _ := sentLink(t, fake)
 
@@ -264,6 +284,8 @@ func TestASignInLinkHasEndedForABrowserThatStartedSigningInAgain(t *testing.T) {
 }
 
 func TestASignInLinkWorksOnce(t *testing.T) {
+	parallel(t)
+
 	_, fake, b := linking(t, nil)
 	link, code := sentLink(t, fake)
 
@@ -275,6 +297,8 @@ func TestASignInLinkWorksOnce(t *testing.T) {
 }
 
 func TestASignInLinkStopsWorkingOnceTheCodeIsTyped(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	link, code := sentLink(t, fake)
 
@@ -283,6 +307,8 @@ func TestASignInLinkStopsWorkingOnceTheCodeIsTyped(t *testing.T) {
 }
 
 func TestASignInLinkUsesTheCodeUpSoItCantBeTypedAfterwards(t *testing.T) {
+	parallel(t)
+
 	// On the cookie driver, a copy of the session is a copy of what it
 	// held: the sign in as it was before the button was pressed.
 	client, fake, b := linking(t, []laraveltest.Option{laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"})})
@@ -298,6 +324,8 @@ func TestASignInLinkUsesTheCodeUpSoItCantBeTypedAfterwards(t *testing.T) {
 }
 
 func TestASignInLinkEndsWithItsCode(t *testing.T) {
+	parallel(t)
+
 	for _, end := range []string{"expired", "replaced", "out of guesses"} {
 		t.Run(end, func(t *testing.T) {
 			client, fake, b := linking(t, nil)
@@ -326,6 +354,8 @@ func TestASignInLinkEndsWithItsCode(t *testing.T) {
 }
 
 func TestASignInLinkEndsWithTheSignInThoughItsCodeHasTimeLeft(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	client.Travel(5 * time.Minute)
 	b.PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertOK()
@@ -338,6 +368,8 @@ func TestASignInLinkEndsWithTheSignInThoughItsCodeHasTimeLeft(t *testing.T) {
 }
 
 func TestAWrongCodeSentWithTheButtonCountsAgainstTheSameGuesses(t *testing.T) {
+	parallel(t)
+
 	_, fake, b := linking(t, nil)
 	_, code := sentLink(t, fake)
 
@@ -353,6 +385,8 @@ func TestAWrongCodeSentWithTheButtonCountsAgainstTheSameGuesses(t *testing.T) {
 }
 
 func TestASignInLinksButtonIsHeldToTheAccountsRateLimits(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil, func(cfg *keyring.Config) { cfg.Limits.PerAccount = 2 })
 	_, code := sentLink(t, fake)
 
@@ -372,6 +406,8 @@ func TestASignInLinksButtonIsHeldToTheAccountsRateLimits(t *testing.T) {
 }
 
 func TestASignInLinksPageOpensSixtyTimesAMinuteFromOneAddress(t *testing.T) {
+	parallel(t)
+
 	_, fake, b := linking(t, nil)
 	link, _ := sentLink(t, fake)
 
@@ -382,6 +418,8 @@ func TestASignInLinksPageOpensSixtyTimesAMinuteFromOneAddress(t *testing.T) {
 }
 
 func TestASignInLinksButtonAnswersAFrontendAsTheChallengeDoes(t *testing.T) {
+	parallel(t)
+
 	_, fake, b := linking(t, nil)
 	_, code := sentLink(t, fake)
 
@@ -390,6 +428,8 @@ func TestASignInLinksButtonAnswersAFrontendAsTheChallengeDoes(t *testing.T) {
 }
 
 func TestASignInLinkKeyringDidntMakeIsLoggedAndShowsNoCode(t *testing.T) {
+	parallel(t)
+
 	for name, token := range map[string]func(ctx context.Context) string{
 		"garbled": func(context.Context) string { return "not-a-link" },
 		"something else Keyring encrypted": func(ctx context.Context) string {
@@ -421,6 +461,8 @@ func TestASignInLinkKeyringDidntMakeIsLoggedAndShowsNoCode(t *testing.T) {
 // Mail scanners open links after they're used, so a link that has ended
 // isn't a refusal.
 func TestASignInLinkThatHasEndedIsntLogged(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	link, code := sentLink(t, fake)
 	pressed(b, code).AssertOK()
@@ -460,6 +502,8 @@ func TestAnApplicationsOwnCodeEmailThatTakesNoLinkIsStillSent(t *testing.T) {
 
 // As a browser without JavaScript posts the button's form: a redirect.
 func TestASignInLinksButtonPostedAsAFormRedirectsOrSendsBackWithTheError(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, []laraveltest.Option{withInertia})
 	_, code := sentLink(t, fake)
 	other := browser(client, "Browser 2")
@@ -477,6 +521,8 @@ func TestASignInLinksButtonPostedAsAFormRedirectsOrSendsBackWithTheError(t *test
 }
 
 func TestASignInLinkStartsAtTheLinkRootNeverTheRequestsHost(t *testing.T) {
+	parallel(t)
+
 	client, fake, _ := linking(t, nil, func(cfg *keyring.Config) {
 		cfg.LinkRoot = func(context.Context) string { return "https://app.example.test/" }
 	})
@@ -498,6 +544,8 @@ func TestASignInLinkStartsAtTheLinkRootNeverTheRequestsHost(t *testing.T) {
 }
 
 func TestASignInLinkUnderAPrefixIsEmailedAndPostsWhereTheRoutesAre(t *testing.T) {
+	parallel(t)
+
 	client, fake := codingWith(t, nil, &texts{}, nil, func(cfg *keyring.Config) {
 		cfg.Prefix = "/account"
 		cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
@@ -522,6 +570,8 @@ func TestASignInLinkUnderAPrefixIsEmailedAndPostsWhereTheRoutesAre(t *testing.T)
 // Register copies the settings, so flipping Link afterwards on the ones the
 // application kept can't send links to routes that were never added.
 func TestFlippingLinkAfterRegisterDoesNotSendLinksToMissingRoutes(t *testing.T) {
+	parallel(t)
+
 	settings := keyring.EmailCodesAsExtraStep()
 	client, fake := codingWith(t, nil, &texts{}, nil, func(cfg *keyring.Config) {
 		cfg.Factors.EmailCodes = settings
@@ -542,6 +592,8 @@ func TestFlippingLinkAfterRegisterDoesNotSendLinksToMissingRoutes(t *testing.T) 
 }
 
 func TestASignInLinkIsSentWithTheHeadersOfAPageAnEmailedLinkOpens(t *testing.T) {
+	parallel(t)
+
 	_, fake, b := linking(t, []laraveltest.Option{withInertia})
 	link, code := sentLink(t, fake)
 	visit := inertiaVisit(b)
@@ -556,6 +608,8 @@ func TestASignInLinkIsSentWithTheHeadersOfAPageAnEmailedLinkOpens(t *testing.T) 
 }
 
 func TestASignInLinkIsntSentForAStepUpOrToAddTheAddress(t *testing.T) {
+	parallel(t)
+
 	client, fake, b := linking(t, nil)
 	_, code := sentLink(t, fake)
 	answer(b, "email-code", code).AssertOK()
@@ -592,6 +646,8 @@ func (s *textsFor) DeliverFor(_ context.Context, attempt keyring.CodeAttempt, _ 
 }
 
 func TestACodeFactorsSenderCanSendASignInsOrStepUpsCodeWithItsAttempt(t *testing.T) {
+	parallel(t)
+
 	sender := &textsFor{texts: &texts{}}
 	phone := "+44 1"
 	client, _ := coding(t, sender.texts, func(f *keyring.CodeFactor[user]) { f.Sender = sender })

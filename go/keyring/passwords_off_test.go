@@ -39,6 +39,8 @@ func signedInByEmail(t testing.TB, client *laraveltest.Client, fake *mailtest.Fa
 }
 
 func TestWithoutPasswordsTheirRoutesAreA404(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, passwords(passwordAction{}, passwordsOff))
 	createUser(t, client, "taylor@example.test")
 	b := signedInByEmail(t, client, fake, "taylor@example.test")
@@ -54,6 +56,8 @@ func TestWithoutPasswordsTheirRoutesAreA404(t *testing.T) {
 }
 
 func TestWithoutPasswordsTheLoginPageOffersNoneAndSaysEmailSignInIsOn(t *testing.T) {
+	parallel(t)
+
 	client, _ := emailSigningInWith(t, passwords(passwordAction{}, passwordsOff))
 
 	browser(client, "Browser 1").GetJSON("/login").
@@ -63,6 +67,8 @@ func TestWithoutPasswordsTheLoginPageOffersNoneAndSaysEmailSignInIsOn(t *testing
 }
 
 func TestWithoutPasswordsAStoredOneDoesntCountAndNobodyIsHeld(t *testing.T) {
+	parallel(t)
+
 	client, _ := emailSigningInWith(t, signingInByEmail(passwordsOff))
 	id := createUser(t, client, "taylor@example.test")
 	k := keyring.From[user](client.Context())
@@ -78,6 +84,8 @@ func TestWithoutPasswordsAStoredOneDoesntCountAndNobodyIsHeld(t *testing.T) {
 }
 
 func TestRegistrationWithoutPasswordsNeedsEmailSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(hidingRegistration, func(cfg *keyring.Config) { cfg.Factors.Password = false }).CreateUsersWith(noPasswordRegistrar{}))
 
 	browser(client, "Browser 1").PostJSON("/register", map[string]any{"name": "Ada", "email": "ada@example.test"}).AssertStatus(500)
@@ -109,6 +117,8 @@ func (noPasswordRegistrar) Create(ctx context.Context, input map[string]any) (*u
 }
 
 func TestANewAccountWithoutAPasswordSignsInByEmailWhichVerifiesIt(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, quick(hidingRegistration, passwordsOff).CreateUsersWith(noPasswordRegistrar{}))
 	b := browser(client, "Browser 1")
 
@@ -141,6 +151,8 @@ func refusingPasswords(configure ...func(cfg *keyring.Config)) *keyring.Keyring[
 }
 
 func TestSomeoneRefusedAPasswordIsRefusedAsAWrongPasswordIs(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, refusingPasswords())
 	createUser(t, client, "taylor@example.test")
 	renamed(t, client, "taylor@example.test", "Ada")
@@ -154,6 +166,8 @@ func TestSomeoneRefusedAPasswordIsRefusedAsAWrongPasswordIs(t *testing.T) {
 }
 
 func TestSomeoneRefusedAPasswordCantChangeOrRemoveItOrBeSentAResetLink(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, refusingPasswords())
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -191,6 +205,8 @@ func insertUserWithoutPassword(ctx context.Context, name, email string) (*user, 
 }
 
 func TestAResetLinkIsRefusedForSomeoneRefusedAPassword(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, refusingPasswords())
 	createUser(t, client, "taylor@example.test")
 	before := passwordHash(t, client, "taylor@example.test")
