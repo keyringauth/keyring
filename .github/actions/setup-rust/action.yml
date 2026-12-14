@@ -49,7 +49,8 @@ runs:
     # Most of a test's time is waiting, on a lock, a deadline or a database,
     # not the CPU, so the tests run 32 at a time on the runner's four cores,
     # as they do on a workstation's: the slowest wait 8 seconds or more,
-    # and four at a time, those waits were most of the run.
+    # and four at a time, those waits were most of the run. The MySQL job
+    # runs 16 (see rust-databases).
     - shell: bash
       run: |
         echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"

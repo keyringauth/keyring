@@ -480,10 +480,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The tests' threads: each makes and migrates a copy of the
+          # database of its own, which is slow on MySQL, so it gets 16 of
+          # them rather than setup-rust's 32.
           - connection: pgsql
             url: postgres://postgres:password@127.0.0.1:5432/keyring_rust_test
+            threads: 32
           - connection: mysql
             url: mysql://root:password@127.0.0.1:3306/keyring_rust_test
+            threads: 16
     services:
       pgsql:
         image: postgres:18
@@ -518,6 +523,8 @@ jobs:
       # so they're left out here.
       - run: cargo test --locked --lib --bins --tests
         working-directory: rust
+        env:
+          RUST_TEST_THREADS: ${{ matrix.threads }}
 
   # One check for every Rust job, which passes when none of them failed or
   # was cancelled: when they all passed, or the pull request didn't need
