@@ -15,7 +15,7 @@
 # the session tests in bin/bearer-files on the usual app, and each mode's
 # directory on its own. The runs go side by side, each with an app, port
 # and fake identity provider of its own, and their output is printed in
-# that order once they're done. Needs cargo, python3 (to find a free port),
+# that order, each run's once it and the runs before it are done. Needs cargo, python3 (to find a free port),
 # curl (to wait for the server), and `bun install` in contract/ first. The
 # server's log is printed after a run's output when a test in it fails.
 
@@ -26,17 +26,32 @@ root=$(pwd)
 tmp=$(mktemp -d)
 
 # Stops every run's server (each writes its PID to $tmp/<run>/server.pid),
-# and the runs themselves when the script is stopped early.
+# and the runs themselves when the script is stopped early. A run whose
+# output wasn't printed yet, as when the script is stopped or a run hangs,
+# has what it has so far printed then, with the end of its server's log.
 cleanup() {
-    local pids
+    local pids name dir
     pids=$(jobs -p)
     [ -n "$pids" ] && kill $pids 2>/dev/null
     for file in "$tmp"/*/server.pid; do
         [ -f "$file" ] && kill "$(cat "$file")" 2>/dev/null
     done
     wait 2>/dev/null
+    for name in ${runs[@]+"${runs[@]}"}; do
+        dir=$tmp/$name
+        [ -d "$dir" ] && [ ! -e "$dir/printed" ] || continue
+        echo "== $name (as the script stopped)"
+        cat "$dir/output" 2>/dev/null
+        echo
+        echo "The contract app's log:"
+        tail -n 200 "$dir/server.log" 2>/dev/null
+        echo
+    done
     rm -rf "$tmp"
 }
+
+# The runs started so far, by name (see start below).
+runs=()
 
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -44,11 +59,18 @@ trap 'exit 130' INT TERM
 (cd rust && cargo build --quiet -p keyring-contract-app) || exit 1
 app=$root/rust/target/debug/keyring-contract-app
 
-# Whichever port the system hands out now. Something else could take it
-# before the server starts, in which case the server fails to and the run
-# stops below.
-free_port() {
-    python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+# $1 ports the system hands out now, all different: every socket stays
+# bound until they're all chosen, so no two runs get the same one.
+# Something else could take one before its server starts, in which case
+# the server fails to and the run stops below.
+free_ports() {
+    python3 -c '
+import socket, sys
+sockets = [socket.socket() for _ in range(int(sys.argv[1]))]
+for s in sockets:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in sockets))
+' "$1"
 }
 
 # The lowest bcrypt cost, as phpunit.xml sets for Pest: nothing here checks
@@ -57,9 +79,10 @@ free_port() {
 export BCRYPT_ROUNDS=4
 export APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
 
-# One run: start the contract app with a SQLite file, mail file, log, port
-# and fake identity provider of its own in $tmp/$1, wait for it, run
-# `bun test` on the rest of the arguments against it, and stop it. The
+# One run: start the contract app with a SQLite file, mail file and log of
+# its own in $tmp/$1, on port $2, with the fake identity provider on port
+# $3, wait for it, run `bun test` on the rest of the arguments against it,
+# and stop it. The
 # caller sets the run's mode and transport in the environment. Writes what
 # bun printed to $tmp/$1/output, and the server's log after it when a test
 # failed, and exits 1 then. Runs in a subshell of its own, so the runs can
@@ -67,17 +90,17 @@ export APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
 # second each refused sign in takes especially.
 run() (
     local dir=$tmp/$1
-    shift
+    local port=$2
+    local idp_port=$3
+    shift 3
     local log=$dir/server.log
     local output=$dir/output
-    local port
-    port=$(free_port)
     mkdir -p "$dir"
     : >"$log"
 
     # The fake identity provider bun serves, which the app is configured to
     # sign in with.
-    export KEYRING_CONTRACT_IDP=http://127.0.0.1:$(free_port)
+    export KEYRING_CONTRACT_IDP=http://127.0.0.1:$idp_port
     export KEYRING_CONTRACT_DATABASE=$dir/contract.sqlite
     export KEYRING_CONTRACT_URL=http://localhost:$port
     export SERVER_PORT=$port
@@ -92,7 +115,9 @@ run() (
 
     local ready=
     for _ in $(seq 100); do
-        if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login"; then
+        # Answered, and by this run's app: one that has stopped can't have.
+        if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login" &&
+            kill -0 "$server" 2>/dev/null; then
             ready=1
             break
         fi
@@ -160,16 +185,21 @@ if [ ${#usual[@]} -eq 0 ] && [ ${#email_sign_in[@]} -eq 0 ] && [ ${#passwordless
 fi
 
 # Every run starts now, side by side, each in the background with an app
-# of its own; their output is printed in this order once they're all done.
-runs=()
+# of its own. Their output is printed in this order, each run's once it and
+# the runs before it are done.
 pids=()
+# Two ports for each of the six runs at most: the app's and the fake
+# identity provider's.
+read -ra ports <<<"$(free_ports 12)"
+[ ${#ports[@]} -eq 12 ] || { echo "Couldn't find free ports." >&2; exit 1; }
 
 # Start a run named $1 (the mode and transport are in the environment) on
 # the rest of the arguments, bun's flags first.
 start() {
     local name=$1
     shift
-    run "$name" ${flags[@]+"${flags[@]}"} "$@" &
+    local i=$((${#runs[@]} * 2))
+    run "$name" "${ports[$i]}" "${ports[$((i + 1))]}" ${flags[@]+"${flags[@]}"} "$@" &
     runs+=("$name")
     pids+=($!)
 }
@@ -205,6 +235,7 @@ for i in "${!runs[@]}"; do
     echo "== ${runs[$i]}"
     cat "$tmp/${runs[$i]}/output" 2>/dev/null
     echo
+    : >"$tmp/${runs[$i]}/printed"
 done
 
 exit $status
