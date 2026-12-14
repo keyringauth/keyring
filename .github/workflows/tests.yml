@@ -538,10 +538,14 @@ jobs:
           failed=$(jq '[.[] | select(.result == "failure" or .result == "cancelled")] | length' <<< "$RESULTS")
           [ "$failed" = 0 ]
 
-  # The Go port in go/: formatted, tidied, vetted and tested on SQLite (the
-  # module under the race detector), then held to the files of the HTTP
-  # contract it passes so far, served by its own contract app.
-  go:
+  # The Go port in go/, in three jobs that run at once: go-checks formats,
+  # tidies and vets the modules and runs the contract app's and starter
+  # kit's tests, go tests the module on SQLite under the race detector, and
+  # go-contract holds it to the files of the HTTP contract it passes, served
+  # by its own contract app. Each job names the go.sum files it builds from,
+  # which setup-go keys its build cache on, so each keeps a cache of its own
+  # rather than the first to finish saving one for all of them.
+  go-checks:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
@@ -553,11 +557,6 @@ jobs:
         with:
           go-version-file: go/keyring/go.mod
           cache-dependency-path: go/*/go.sum
-      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - run: npm install -g bun@1
       # gofmt -l lists the files it would change, and exits 0 either way.
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
         working-directory: go
@@ -571,11 +570,31 @@ jobs:
         working-directory: go/starter-kit
       - run: go vet ./...
         working-directory: go/keyring
-      - run: go vet ./...
+      - run: go vet ./... && go test ./...
         working-directory: go/contract-app
+      - run: go vet ./... && go test ./...
+        working-directory: go/starter-kit
+
+  go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/keyring/go.sum
       # With the race detector, which finds everything the plain run does
-      # and the data races besides, so the plain run isn't repeated.
-      - run: go test -race ./...
+      # and the data races besides, so the plain run isn't repeated. The
+      # race detector also turns on checkptr, which checks every
+      # unsafe.Pointer conversion: the SQLite driver, modernc.org/sqlite, is
+      # SQLite's C translated to Go, made of them, so checking it took
+      # about a third of the run. It's off for modernc.org's packages only,
+      # and stays on for Keyring's and the rest.
+      - run: go test -race -gcflags='modernc.org/...=-d=checkptr=0' ./...
         working-directory: go/keyring
       # Against the FIPS 140-3 Go Cryptographic Module v1.0.0, whose
       # crypto/mldsa refuses every key, so ML-DSA is left out for real and
@@ -587,10 +606,24 @@ jobs:
         env:
           GOFIPS140: v1.0.0
           KEYRING_EXPECT_NO_MLDSA: '1'
-      - run: go test ./...
-        working-directory: go/contract-app
-      - run: go vet ./... && go test ./...
-        working-directory: go/starter-kit
+
+  go-contract:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/contract-app/go.sum
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
       - run: bun install --frozen-lockfile
         working-directory: contract
       # With no arguments it runs the contract files the Go port passes,
@@ -623,13 +656,16 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/keyring/go.mod
-          cache-dependency-path: go/keyring/go.sum
+          # go.mod as well as go.sum, so the key isn't the go job's: that
+          # one's cache holds the race detector's build, this one the plain
+          # build.
+          cache-dependency-path: go/keyring/go.*
       - run: go test ./...
         working-directory: go/keyring
 
   # The same as rust-ok, for the Go jobs, so main can require them too.
   go-ok:
-    needs: [changes, go, go-databases]
+    needs: [changes, go-checks, go, go-contract, go-databases]
     if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:

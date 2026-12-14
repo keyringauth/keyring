@@ -319,4 +319,4 @@ Set `KEYRING_TEST_DATABASE_URL` to run them on PostgreSQL instead, on a database
 KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/keyring_go_test go test ./...
 ```
 
-`bin/ci go go-databases` runs both, as CI does.
+`bin/ci go go-databases` runs both, as CI does, the first under the race detector.
