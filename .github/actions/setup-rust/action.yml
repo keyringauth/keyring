@@ -38,11 +38,17 @@ runs:
     # profile keeps, which is most of what linking the test binaries costs.
     # Set here for every job, so the jobs that share a cache build with the
     # same settings.
+    #
+    # Most of a test's time is waiting, on a lock, a deadline or a database,
+    # not the CPU, so the tests run 32 at a time on the runner's four cores,
+    # as they do on a workstation's: the slowest wait 8 seconds or more,
+    # and four at a time, those waits were most of the run.
     - shell: bash
       run: |
         echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
         echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
         echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
+        echo RUST_TEST_THREADS=32 >> "$GITHUB_ENV"
     # The toolchain's version, which the cache's key names: a new one
     # builds everything again, so it starts a cache of its own.
     - id: rustc
