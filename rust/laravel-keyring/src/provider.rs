@@ -37,7 +37,7 @@ laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 /// Keyring's [security emails](crate::notifications) go to: `None` for a
 /// user who gets none.
 ///
-/// ```no_run
+/// ```no_run,standalone_crate
 /// # #[derive(Clone)] struct User;
 /// # impl laravel::auth::Authenticatable for User {
 /// #     type Id = i64;
