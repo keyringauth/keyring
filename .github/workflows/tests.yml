@@ -542,9 +542,10 @@ jobs:
   # tidies and vets the modules and runs the contract app's and starter
   # kit's tests, go tests the module on SQLite under the race detector, and
   # go-contract holds it to the files of the HTTP contract it passes, served
-  # by its own contract app. Each job names the go.sum files it builds from,
-  # which setup-go keys its build cache on, so each keeps a cache of its own
-  # rather than the first to finish saving one for all of them.
+  # by its own contract app. setup-go keys its build cache on the files
+  # named in cache-dependency-path, so each Go job names a different set and
+  # keeps a cache of its own, rather than the first to finish saving one for
+  # all of them.
   go-checks:
     needs: changes
     if: needs.changes.outputs.go == 'true'
@@ -556,7 +557,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/keyring/go.mod
-          cache-dependency-path: go/*/go.sum
+          # go.mod as well as go.sum, so the key isn't the e2e job's.
+          cache-dependency-path: go/*/go.*
       # gofmt -l lists the files it would change, and exits 0 either way.
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
         working-directory: go
@@ -586,7 +588,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/keyring/go.mod
-          cache-dependency-path: go/keyring/go.sum
+          # go.mod as well as go.sum, so the key isn't go (pgsql)'s: that
+          # one's cache holds the plain build, this one the race detector's.
+          cache-dependency-path: go/keyring/go.*
       # With the race detector, which finds everything the plain run does
       # and the data races besides, so the plain run isn't repeated. The
       # race detector also turns on checkptr, which checks every
@@ -656,10 +660,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/keyring/go.mod
-          # go.mod as well as go.sum, so the key isn't the go job's: that
-          # one's cache holds the race detector's build, this one the plain
+          # go.sum alone, a key of its own: the go job names go.mod too, as
+          # its cache holds the race detector's build, and this one the plain
           # build.
-          cache-dependency-path: go/keyring/go.*
+          cache-dependency-path: go/keyring/go.sum
       - run: go test ./...
         working-directory: go/keyring
 

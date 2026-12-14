@@ -227,7 +227,8 @@ func dumpMigratedSQLite() (fs.FS, error) {
 // A test that sets one of the package's hooks (the ...ForTest functions
 // that take t.Cleanup), changes slog.Default, or times real waits mustn't
 // call it: Go runs the serial tests before the parallel ones, so they never
-// overlap.
+// overlap. The race detector catches a parallel test that sets a hook, but
+// not one that calls slog.SetDefault, an atomic store, so watch for that.
 func parallel(t *testing.T) {
 	t.Helper()
 

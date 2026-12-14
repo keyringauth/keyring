@@ -153,4 +153,4 @@ go vet ./...
 go test ./...          # tests/: guests, unverified users, the second factor, trusted devices, fresh verification, profile edits (and refusing them while impersonating), the sign-in-link page, status messages and appearance on the app's routes, and the settings from the environment
 ```
 
-In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci go` vets and tests the Go module and the starter kit.
+In this repository, `bin/ci js` builds, audits and typechecks the frontend, `bin/ci go-checks` vets the Go modules and tests the starter kit, and `bin/ci go` tests the Go module under the race detector.
