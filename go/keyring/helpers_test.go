@@ -2,11 +2,16 @@ package keyring_test
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	laravel "go.laravel.com"
@@ -24,6 +29,7 @@ import (
 	"go.laravel.com/webtest"
 
 	keyring "keyringauth.com/go"
+	"keyringauth.com/go/migrations"
 )
 
 // user is the application's user, as a new Laravel application's model
@@ -89,12 +95,36 @@ const wrong = "not the password"
 // newApp returns an application with Keyring installed, on SQLite in
 // memory, or on the PostgreSQL database KEYRING_TEST_DATABASE_URL names,
 // with Keyring's tables and a users table migrated.
+//
+// On SQLite each test's database loads a schema dump of what the
+// migrations leave, made once by running them, rather than running every
+// migration again: under the race detector the migrations were half of the
+// suite's time. The tests of the migrations themselves use
+// newMigratedApp, which runs them.
 func newApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
+	return newAppFrom(t, k, true, with...)
+}
+
+// newMigratedApp is newApp with every migration run for the test, even on
+// SQLite, for the tests of the migrations.
+func newMigratedApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
+	return newAppFrom(t, k, false, with...)
+}
+
+func newAppFrom(t testing.TB, k *keyring.Keyring[user], dumped bool, with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
 
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
 	if database == "" {
 		database = "sqlite::memory:"
+	}
+	var dump fs.FS
+	if dumped && strings.HasPrefix(database, "sqlite:") {
+		dump = migratedSQLiteSchema(t)
 	}
 
 	with = append([]laraveltest.Option{
@@ -111,11 +141,81 @@ func newApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) 
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
 			m.Proxies = []string{testPeer}
 		},
-		Migrations: []db.Migration{
-			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
-			{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
-		},
+		Migrations: appMigrations,
+		Schema:     dump,
 	}, with...)
+}
+
+// appMigrations are the application's own migrations that newApp runs
+// beside Keyring's.
+var appMigrations = []db.Migration{
+	{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
+	{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
+}
+
+// sqliteSchema is the schema dump migratedSQLiteSchema makes once.
+var sqliteSchema struct {
+	once sync.Once
+	dump fs.FS
+	err  error
+}
+
+// migratedSQLiteSchema is a schema dump of a SQLite database that
+// newApp's migrations and Keyring's ran on, with the rows of its
+// migrations table, as the application's default connection's
+// default-schema.sql. RefreshDatabase loads it in place of the migrations
+// it records, and runs any migration a test adds besides.
+func migratedSQLiteSchema(t testing.TB) fs.FS {
+	t.Helper()
+
+	sqliteSchema.once.Do(func() {
+		sqliteSchema.dump, sqliteSchema.err = dumpMigratedSQLite()
+	})
+	if sqliteSchema.err != nil {
+		t.Fatalf("making the SQLite schema dump: %v", sqliteSchema.err)
+	}
+
+	return sqliteSchema.dump
+}
+
+func dumpMigratedSQLite() (fs.FS, error) {
+	ctx := context.Background()
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	if _, err := (db.Migrator{DB: conn, Migrations: slices.Concat(appMigrations, migrations.All)}).Migrate(ctx); err != nil {
+		return nil, err
+	}
+
+	ctx = conn.Context(ctx)
+	// The tables and indexes in the order SQLite made them, which is an
+	// order they can be made in again, leaving out SQLite's own.
+	objects, err := db.Select[struct {
+		SQL string `db:"sql"`
+	}](ctx, "select sql from sqlite_master where sql is not null and name not like 'sqlite\\_%' escape '\\' order by rowid")
+	if err != nil {
+		return nil, err
+	}
+	ran, err := db.Select[struct {
+		Migration string `db:"migration"`
+		Batch     int64  `db:"batch"`
+	}](ctx, "select migration, batch from migrations order by id")
+	if err != nil {
+		return nil, err
+	}
+
+	var dump strings.Builder
+	for _, object := range objects {
+		dump.WriteString(object.SQL + ";\n")
+	}
+	for _, row := range ran {
+		fmt.Fprintf(&dump, "insert into migrations (migration, batch) values ('%s', %d);\n", strings.ReplaceAll(row.Migration, "'", "''"), row.Batch)
+	}
+
+	return fstest.MapFS{"default-schema.sql": {Data: []byte(dump.String())}}, nil
 }
 
 // testPeer is the address the test client sends from.

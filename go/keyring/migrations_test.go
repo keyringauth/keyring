@@ -69,7 +69,7 @@ var tables = map[string][]string{
 }
 
 func TestTheMigrationsCreateThePHPPackagesTablesAndIndexes(t *testing.T) {
-	client := newApp(t, keyring.New[user]())
+	client := newMigratedApp(t, keyring.New[user]())
 	ctx := client.Context()
 
 	for table, want := range tables {
@@ -93,7 +93,7 @@ func TestTheMigrationsCreateThePHPPackagesTablesAndIndexes(t *testing.T) {
 }
 
 func TestTheSessionsTableHasEveryColumnTheMigrationsAdd(t *testing.T) {
-	client := newApp(t, keyring.New[user]())
+	client := newMigratedApp(t, keyring.New[user]())
 
 	columns, err := schema.Columns(client.Context(), "keyring_sessions")
 	if err != nil {
@@ -117,7 +117,7 @@ func TestTheSessionsTableHasEveryColumnTheMigrationsAdd(t *testing.T) {
 }
 
 func TestNullableColumnsAreNullableAndTheRestArent(t *testing.T) {
-	client := newApp(t, keyring.New[user]())
+	client := newMigratedApp(t, keyring.New[user]())
 
 	columns, err := schema.Columns(client.Context(), "keyring_pending_changes")
 	if err != nil {
