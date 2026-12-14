@@ -69,7 +69,9 @@ var tables = map[string][]string{
 }
 
 func TestTheMigrationsCreateThePHPPackagesTablesAndIndexes(t *testing.T) {
-	client := newApp(t, keyring.New[user]())
+	parallel(t)
+
+	client := newMigratedApp(t, keyring.New[user]())
 	ctx := client.Context()
 
 	for table, want := range tables {
@@ -93,7 +95,9 @@ func TestTheMigrationsCreateThePHPPackagesTablesAndIndexes(t *testing.T) {
 }
 
 func TestTheSessionsTableHasEveryColumnTheMigrationsAdd(t *testing.T) {
-	client := newApp(t, keyring.New[user]())
+	parallel(t)
+
+	client := newMigratedApp(t, keyring.New[user]())
 
 	columns, err := schema.Columns(client.Context(), "keyring_sessions")
 	if err != nil {
@@ -117,7 +121,9 @@ func TestTheSessionsTableHasEveryColumnTheMigrationsAdd(t *testing.T) {
 }
 
 func TestNullableColumnsAreNullableAndTheRestArent(t *testing.T) {
-	client := newApp(t, keyring.New[user]())
+	parallel(t)
+
+	client := newMigratedApp(t, keyring.New[user]())
 
 	columns, err := schema.Columns(client.Context(), "keyring_pending_changes")
 	if err != nil {
@@ -139,6 +145,8 @@ func TestNullableColumnsAreNullableAndTheRestArent(t *testing.T) {
 // nothing else is. The PHP package's suite checks that each of its
 // migrations has a twin there.
 func TestEveryMigrationIsRegisteredUnderItsFilesName(t *testing.T) {
+	parallel(t)
+
 	files, err := filepath.Glob("migrations/*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +173,8 @@ func TestEveryMigrationIsRegisteredUnderItsFilesName(t *testing.T) {
 // PHP one has from Laravel's first migration: Keyring adds Laravel's,
 // where it's missing, so resets and changes have it.
 func TestPasswordResetTokensIsCreatedWhereTheApplicationHasNone(t *testing.T) {
+	parallel(t)
+
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
 	if database == "" {
 		database = "sqlite::memory:"

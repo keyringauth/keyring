@@ -173,6 +173,8 @@ func (s failingRelease) ReleaseLock(ctx context.Context, name, owner string) (bo
 }
 
 func TestARouteThatRanKeepsItsAnswerWhenTheSessionLockCantBeLetGo(t *testing.T) {
+	parallel(t)
+
 	var ran atomic.Bool
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/blocking", func(r *web.Request) *web.Response {
@@ -341,6 +343,8 @@ func TestAClientThatGoesAwayWhileWaitingForTheSessionLockStopsWaiting(t *testing
 }
 
 func TestARouteThatBlocksTheSessionFailsWhereNothingTakesTheLock(t *testing.T) {
+	parallel(t)
+
 	var ran atomic.Bool
 	client := newApp(t, quick(), apiRoutes(func(route *routing.Router) {
 		route.Post("/blocking", func(r *web.Request) *web.Response {
@@ -375,6 +379,8 @@ func (s failingOwnerRelease) ReleaseLock(ctx context.Context, name, owner string
 }
 
 func TestAChangeToTheUsersSessionsStandsWhenTheirLockCantBeLetGo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Cache = failingOwnerRelease{cache.NewMemoryStore()}
 	}))

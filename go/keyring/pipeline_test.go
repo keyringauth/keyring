@@ -71,6 +71,8 @@ func rename(t testing.TB, client interface{ Context() context.Context }, email, 
 }
 
 func TestTheDefaultStepsAreThePHPPackagesInOrder(t *testing.T) {
+	parallel(t)
+
 	k := quick()
 	newApp(t, k)
 
@@ -84,6 +86,8 @@ func TestTheDefaultStepsAreThePHPPackagesInOrder(t *testing.T) {
 }
 
 func TestStepsGoBeforeAfterAndInPlaceOfOthers(t *testing.T) {
+	parallel(t)
+
 	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.
 			After(keyring.StepResolveDevice, refuseBlocked{}).
@@ -100,6 +104,8 @@ func TestStepsGoBeforeAfterAndInPlaceOfOthers(t *testing.T) {
 }
 
 func TestChangesAddUpAndLeaveTheStepsTheyWereGivenAlone(t *testing.T) {
+	parallel(t)
+
 	var given keyring.Steps[user]
 	k := quick().
 		Pipeline(func(steps keyring.Steps[user]) keyring.Steps[user] {
@@ -121,6 +127,8 @@ func TestChangesAddUpAndLeaveTheStepsTheyWereGivenAlone(t *testing.T) {
 }
 
 func TestAStepIsNamedByItsTypeUnlessItSaysOtherwise(t *testing.T) {
+	parallel(t)
+
 	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, refuseBlocked{}, &generic[int]{}, stepFunc{name: "Named"})
 	})
@@ -132,6 +140,8 @@ func TestAStepIsNamedByItsTypeUnlessItSaysOtherwise(t *testing.T) {
 }
 
 func TestChangesKeyringRefusesStopTheApplicationBooting(t *testing.T) {
+	parallel(t)
+
 	for name, test := range map[string]struct {
 		change func(steps keyring.Steps[user]) keyring.Steps[user]
 		says   string
@@ -197,6 +207,8 @@ func TestChangesKeyringRefusesStopTheApplicationBooting(t *testing.T) {
 }
 
 func TestTheStepsAreKnownBeforeKeyringIsRegistered(t *testing.T) {
+	parallel(t)
+
 	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, stepFunc{name: "Mine"}).DangerouslyRemove(keyring.StepAssessRisk)
 	})
@@ -211,6 +223,8 @@ func TestTheStepsAreKnownBeforeKeyringIsRegistered(t *testing.T) {
 }
 
 func TestChangingThePipelineAfterRegisterPanics(t *testing.T) {
+	parallel(t)
+
 	k := quick()
 	newApp(t, k)
 
@@ -244,6 +258,8 @@ func TestDangerousChangesAreListedAndWarnedOfAsKeyringBoots(t *testing.T) {
 }
 
 func TestAStepOfTheApplicationsOwnRefusesARightPasswordAsAWrongOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, refuseBlocked{})
 	}))
@@ -271,6 +287,8 @@ func TestAStepOfTheApplicationsOwnRefusesARightPasswordAsAWrongOne(t *testing.T)
 }
 
 func TestAStepsRefusalCountsAgainstTheLimitsAsAWrongProofDoes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, refuseBlocked{})
 	}, func(cfg *keyring.Config) {
@@ -291,6 +309,8 @@ func TestAStepsRefusalCountsAgainstTheLimitsAsAWrongProofDoes(t *testing.T) {
 }
 
 func TestAStepRunsForAPasskeyAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, refusing(func(c *keyring.StepContext[user]) bool {
 			return c.Factor == "passkey" && c.Identifying
@@ -314,6 +334,8 @@ func TestAStepRunsForAPasskeyAlone(t *testing.T) {
 }
 
 func TestAStepRunsForEachAnswerAtTheChallenge(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, refusing(func(c *keyring.StepContext[user]) bool {
 			return c.Factor == "totp" && !c.Identifying && len(c.Attempt.Verifications) == 2
@@ -334,6 +356,8 @@ func TestAStepRunsForEachAnswerAtTheChallenge(t *testing.T) {
 }
 
 func TestAStepRunsForAConfirm(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, refusing(func(c *keyring.StepContext[user]) bool {
 			return c.Attempt.Purpose == keyring.PurposeConfirm
@@ -349,6 +373,8 @@ func TestAStepRunsForAConfirm(t *testing.T) {
 }
 
 func TestAStepsErrorFailsTheVerificationWithIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, failingStep{})
 	}))
@@ -368,6 +394,8 @@ func (failingStep) Handle(*web.Request, *keyring.StepContext[user]) error {
 }
 
 func TestWithoutTheDeviceStepNoBrowserIsNew(t *testing.T) {
+	parallel(t)
+
 	seen := &shown{}
 	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.Remove(keyring.StepResolveDevice)
@@ -383,6 +411,8 @@ func TestWithoutTheDeviceStepNoBrowserIsNew(t *testing.T) {
 }
 
 func TestAStepThatReplacesTheDeviceStepResolvesTheDevice(t *testing.T) {
+	parallel(t)
+
 	seen := &shown{}
 	own := ownDeviceStep{}
 	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
@@ -418,6 +448,8 @@ func (ownDeviceStep) Handle(r *web.Request, c *keyring.StepContext[user]) error 
 }
 
 func TestADangerouslyRemovedRiskLockCheckIsGivenUpNotAskedFor(t *testing.T) {
+	parallel(t)
+
 	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.DangerouslyRemove(keyring.StepEnsureNotRiskLocked)
 	})
@@ -431,6 +463,8 @@ func TestADangerouslyRemovedRiskLockCheckIsGivenUpNotAskedFor(t *testing.T) {
 }
 
 func TestADangerouslyReplacedCheckThatMarksItselfLetsASignInComplete(t *testing.T) {
+	parallel(t)
+
 	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.DangerouslyReplace(keyring.StepEnsureNotRiskLocked, stepFunc{name: "OwnRiskLock", handle: func(c *keyring.StepContext[user]) {
 			c.RiskLockChecked = true
@@ -481,6 +515,8 @@ func TestAVerificationACheckDidntRunForIsRefusedAndLogged(t *testing.T) {
 }
 
 func TestTheFinalGateWaitsForTheAnswerThatCompletesTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(forgettingTheRiskLock))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -526,6 +562,8 @@ func TestTheFinalGateRefusesAConfirmToo(t *testing.T) {
 }
 
 func TestAStepCantLowerWhatAConfirmAsks(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepDetermineRequirement, stepFunc{name: "Lenient", handle: func(c *keyring.StepContext[user]) {
 			lenient := keyring.AAL1.Requirement()
@@ -547,6 +585,8 @@ func TestAStepCantLowerWhatAConfirmAsks(t *testing.T) {
 }
 
 func TestASignInWithoutTheRequirementStepIsAskedOfThePolicy(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.DangerouslyRemove(keyring.StepDetermineRequirement)
 	}))
@@ -566,6 +606,8 @@ func TestASignInWithoutTheRequirementStepIsAskedOfThePolicy(t *testing.T) {
 }
 
 func TestADangerouslyReplacedRequirementStepDecidesTheRequirement(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.DangerouslyReplace(keyring.StepDetermineRequirement, stepFunc{name: "Lenient", handle: func(c *keyring.StepContext[user]) {
 			lenient := keyring.AAL1.Requirement()
@@ -578,6 +620,8 @@ func TestADangerouslyReplacedRequirementStepDecidesTheRequirement(t *testing.T) 
 }
 
 func TestTheRequirementStepSaysWhatItDecided(t *testing.T) {
+	parallel(t)
+
 	var decided []bool
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepDetermineRequirement, stepFunc{name: "Looking", handle: func(c *keyring.StepContext[user]) {
@@ -596,6 +640,8 @@ func TestTheRequirementStepSaysWhatItDecided(t *testing.T) {
 }
 
 func TestAStepsDeviceAndStepUpAreKeptForTheNextAnswer(t *testing.T) {
+	parallel(t)
+
 	var stepUps []bool
 	client := newApp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.Replace(keyring.StepAssessRisk, stepFunc{name: "Once", handle: func(c *keyring.StepContext[user]) {

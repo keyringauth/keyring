@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -128,6 +129,18 @@ func Keyring(cfg *keyring.Config) {
 	// account, and on one signed-in user's presses, still apply.
 	cfg.Limits.PerIP = 10_000
 	cfg.Limits.GuestForms = 10_000
+	// How long every refused sign in takes at least: Keyring's half a
+	// second, unless KEYRING_CONTRACT_TIMEBOX gives another, such as the
+	// 50ms contract/bin/run-go sets. The suite never times an answer, and
+	// it refuses hundreds of sign ins, so the default's waits were most of
+	// a run.
+	if timebox := os.Getenv("KEYRING_CONTRACT_TIMEBOX"); timebox != "" {
+		parsed, err := time.ParseDuration(timebox)
+		if err != nil || parsed <= 0 {
+			panic("KEYRING_CONTRACT_TIMEBOX is " + timebox + ": set it to a duration longer than zero, such as 50ms")
+		}
+		cfg.Timebox = parsed
+	}
 	// The keyring-login-options limiter on passkey options, which the PHP
 	// app raises to 10,000 a minute too.
 	cfg.Limits.LoginOptions = 10_000

@@ -189,6 +189,8 @@ func verificationLinkIn(email *mail.Email, root string) string {
 var linkShape = regexp.MustCompile(`^/email/verify/[0-9]+/[0-9a-f]{40}\?expires=[0-9]+&signature=[0-9a-f]{64}$`)
 
 func TestANewAddressIsReceivedMailedALinkAndCantSignInUntilItsFollowed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -232,6 +234,8 @@ func TestANewAddressIsReceivedMailedALinkAndCantSignInUntilItsFollowed(t *testin
 }
 
 func TestATakenAddressGetsTheSameAnswerAndIsMailedThatSomeoneTried(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}))
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -257,6 +261,8 @@ func TestATakenAddressGetsTheSameAnswerAndIsMailedThatSomeoneTried(t *testing.T)
 }
 
 func TestTheNoteToATakenAddressLinksToResetThePasswordWhereThereIsOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}), webRoutes(func(route *routing.Router) {
 		route.Get("/forgot-password", ok).Name("password.request")
 	}))
@@ -272,6 +278,8 @@ func TestTheNoteToATakenAddressLinksToResetThePasswordWhereThereIsOne(t *testing
 }
 
 func TestAnAddressRegisteredTwiceBeforeItsVerifiedIsMailedAnotherLink(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}))
 	fake := mailtest.New(client)
 
@@ -290,6 +298,8 @@ func TestAnAddressRegisteredTwiceBeforeItsVerifiedIsMailedAnotherLink(t *testing
 }
 
 func TestEmailsToAnAddressAreCappedLikeAnyNotice(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, func(cfg *keyring.Config) { cfg.Limits.Notices = 2 }))
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -305,6 +315,8 @@ func TestEmailsToAnAddressAreCappedLikeAnyNotice(t *testing.T) {
 }
 
 func TestARefusedFormIsRefusedOnEachField(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}))
 	fake := mailtest.New(client)
 
@@ -317,6 +329,8 @@ func TestARefusedFormIsRefusedOnEachField(t *testing.T) {
 }
 
 func TestAPasswordBcryptWouldCutShortIsRefusedWhateverTheActionsRules(t *testing.T) {
+	parallel(t)
+
 	for _, reveal := range []bool{false, true} {
 		configure := func(cfg *keyring.Config) { cfg.Registration.RevealTaken = reveal }
 		client := newApp(t, registering(registrar{lax: true}, configure))
@@ -338,6 +352,8 @@ func TestAPasswordBcryptWouldCutShortIsRefusedWhateverTheActionsRules(t *testing
 }
 
 func TestTheActionGetsThePasswordInNFC(t *testing.T) {
+	parallel(t)
+
 	var seen map[string]any
 	client := newApp(t, registering(registrar{seen: &seen}))
 	form := registration("ada@example.test")
@@ -367,6 +383,8 @@ func TestARefusedFormTakesTheTimeboxToo(t *testing.T) {
 }
 
 func TestAnActionThatFailsIsReportedAndAnsweredTheSame(t *testing.T) {
+	parallel(t)
+
 	failed := errors.New("the users table is on fire")
 	client := newApp(t, registering(registrar{create: func(context.Context, map[string]any) (*user, error) { return nil, failed }}))
 	fake := mailtest.New(client)
@@ -379,6 +397,8 @@ func TestAnActionThatFailsIsReportedAndAnsweredTheSame(t *testing.T) {
 }
 
 func TestAUniqueViolationForAnAddressStillFreeIsAnErrorLikeAnyOther(t *testing.T) {
+	parallel(t)
+
 	// The action inserts another row with the address before its own, so
 	// the index refuses the second, and both roll back: the address is
 	// still free when Keyring looks again, so the violation was no race.
@@ -434,6 +454,8 @@ func (a takenRegistrar) Taken(ctx context.Context, email string) (bool, error) {
 }
 
 func TestAnAddressTakenSinceItWasLookedForIsAnsweredAsTaken(t *testing.T) {
+	parallel(t)
+
 	// The first look says the address is free, as it would be if another
 	// request registered it between the look and the insert, and the
 	// users table's unique index refuses the insert. The second look sees
@@ -480,6 +502,8 @@ func TestAnAddressTakenSinceItWasLookedForIsAnsweredAsTaken(t *testing.T) {
 }
 
 func TestAnActionsOwnTakenAddressesAreTaken(t *testing.T) {
+	parallel(t)
+
 	reserved := takenRegistrar{taken: func(_ context.Context, email string) (bool, error) {
 		return email == "reserved@example.test", nil
 	}}
@@ -540,6 +564,8 @@ func (u foldedUsers) FindForLogin(ctx context.Context, login string) (*user, err
 }
 
 func TestATakenAddressIsMailedAtTheAddressItsAccountHasAndOnlyThat(t *testing.T) {
+	parallel(t)
+
 	foldedTaken := takenRegistrar{taken: func(ctx context.Context, email string) (bool, error) {
 		found, err := foldedUsers{}.FindForLogin(ctx, email)
 
@@ -574,6 +600,8 @@ func TestATakenAddressIsMailedAtTheAddressItsAccountHasAndOnlyThat(t *testing.T)
 }
 
 func TestAnAccountWaitingForItsLinkIsFoundByItsAddressNotItsUsername(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, func(cfg *keyring.Config) { cfg.Username = "name" }))
 	fake := mailtest.New(client)
 	unverifiedUser(t, client, "ada@example.test")
@@ -598,6 +626,8 @@ func TestATakenAddressTakesTheTimeboxToo(t *testing.T) {
 }
 
 func TestAValidationErrorFromTheActionsCreateIsTheForms(t *testing.T) {
+	parallel(t)
+
 	refusing := registrar{create: func(context.Context, map[string]any) (*user, error) {
 		return nil, &web.InputError{Fields: validation.Errors{{Field: "name", Messages: []string{"That name is not allowed."}}}}
 	}}
@@ -612,6 +642,8 @@ func TestAValidationErrorFromTheActionsCreateIsTheForms(t *testing.T) {
 }
 
 func TestAnActionWhoseCreatePanicsIsReportedAndAnsweredTheSame(t *testing.T) {
+	parallel(t)
+
 	panicking := registrar{create: func(ctx context.Context, input map[string]any) (*user, error) {
 		if _, err := insertUser(ctx, input); err != nil {
 			return nil, err
@@ -632,6 +664,8 @@ func TestAnActionWhoseCreatePanicsIsReportedAndAnsweredTheSame(t *testing.T) {
 }
 
 func TestAnOpenActionWhoseCreatePanicsIsReportedWithItsStack(t *testing.T) {
+	parallel(t)
+
 	panicking := registrar{create: func(context.Context, map[string]any) (*user, error) {
 		panic("the users table is on fire")
 	}}
@@ -660,6 +694,8 @@ func (u failingUsers) FindForLogin(context.Context, string) (*user, error) {
 }
 
 func TestATakenAddressWhoseHolderCantBeFoundIsReportedAndAnsweredTheSame(t *testing.T) {
+	parallel(t)
+
 	taken := takenRegistrar{taken: func(context.Context, string) (bool, error) { return true, nil }}
 
 	for _, users := range []failingUsers{{}, {panics: true}} {
@@ -679,6 +715,8 @@ func TestATakenAddressWhoseHolderCantBeFoundIsReportedAndAnsweredTheSame(t *test
 }
 
 func TestALabelOfSeveralWordsIsLaravelsInTheTakenMessage(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing, func(cfg *keyring.Config) { cfg.Email = "email_address" }).
 		CreateUsersWith(takenRegistrar{
 			registrar: registrar{create: func(context.Context, map[string]any) (*user, error) { return nil, errors.New("not reached") }},
@@ -787,6 +825,8 @@ func TestARegisteredListenerDoesntHoldUpTheNextRequestOnTheConnection(t *testing
 }
 
 func TestRevealingTakenAddressesSaysSoBesideTheFormsOtherErrors(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -807,6 +847,8 @@ func TestRevealingTakenAddressesSaysSoBesideTheFormsOtherErrors(t *testing.T) {
 }
 
 func TestRevealingTakenAddressesSignsANewUserInStraightAway(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -828,6 +870,8 @@ func TestRevealingTakenAddressesSignsANewUserInStraightAway(t *testing.T) {
 }
 
 func TestRegistrationIsOnlyThereOnceItsTurnedOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	browser(client, "Browser 1").GetJSON("/register").AssertNotFound()
@@ -839,6 +883,8 @@ func TestRegistrationIsOnlyThereOnceItsTurnedOn(t *testing.T) {
 }
 
 func TestSettingsRegistrationCantWorkWithStopTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	type unverifiable struct {
 		authenticatable
 		ID            int64

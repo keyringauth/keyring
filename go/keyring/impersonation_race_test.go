@@ -78,6 +78,8 @@ func assertGivesNoCookies(t testing.TB, client *laraveltest.Client, res *webtest
 // this one gives it no cookies, and doesn't clear the cache, which
 // Chromium waits on. It still ends the session it was sent with.
 func TestARequestThatLostTheEndJustNowLeavesTheBrowsersSessionAndEndsItsOwn(t *testing.T) {
+	parallel(t)
+
 	store := session.NewMemoryStore(24 * time.Hour)
 	client := impersonatingApp(t, impersonation(&gate{}), keptSessions(store)...)
 	b, _ := started(t, client, false)
@@ -95,6 +97,8 @@ func TestARequestThatLostTheEndJustNowLeavesTheBrowsersSessionAndEndsItsOwn(t *t
 // Not a time a request could have claimed it at, or one long before this
 // request was sent: signed out on a new session, as before.
 func TestARequestThatLostTheEndIsSignedOutOnANewSessionWhenTheClaimIsntJustNow(t *testing.T) {
+	parallel(t)
+
 	for name, claim := range map[string]func(now int64) any{
 		"the claim of an older version": func(int64) any { return true },
 		"a word":                        func(int64) any { return "soon" },
@@ -119,6 +123,8 @@ func TestARequestThatLostTheEndIsSignedOutOnANewSessionWhenTheClaimIsntJustNow(t
 // Without Keyring's watch on the session, nothing would keep its cookies
 // off the answer, so it clears the cache too, as before.
 func TestARequestThatLostTheEndJustNowIsSignedOutAsBeforeWithOverlappingRequestsOff(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Sessions.OverlappingRequests = false
 	}), keptSessions(session.NewMemoryStore(24*time.Hour))...)
@@ -135,6 +141,8 @@ func TestARequestThatLostTheEndJustNowIsSignedOutAsBeforeWithOverlappingRequests
 
 // A sign out signs out, whatever ended the impersonation on its way.
 func TestASignOutSignsOutRatherThanGoingBackWhenTheImpersonationIsOverByThen(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 	client.Travel(61 * time.Minute)
@@ -158,6 +166,8 @@ func TestASignOutSignsOutRatherThanGoingBackWhenTheImpersonationIsOverByThen(t *
 // the admin: the browser may keep that one's session cookie, so the
 // session it went back to ends too.
 func TestASignOutThatLostTheEndSignsOutTheSessionAnotherRequestWentBackTo(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 	b, _ := started(t, client, false)
 	copied := copyOf(t, client, b.GetJSON("/user/sessions").AssertOK().Cookie(sessionCookie(client)), "Admin's browser")
@@ -175,6 +185,8 @@ func TestASignOutThatLostTheEndSignsOutTheSessionAnotherRequestWentBackTo(t *tes
 // A listed route signs out on any method but GET, HEAD and OPTIONS, as the
 // PHP package's does: a page load, or a link from another site, goes back.
 func TestASignOutRouteSignsOutOnAnyMethodButGetHeadAndOptions(t *testing.T) {
+	parallel(t)
+
 	for method, signsOut := range map[string]bool{
 		"POST": true, "PUT": true, "PATCH": true, "DELETE": true,
 		"GET": false, "HEAD": false, "OPTIONS": false,
@@ -206,6 +218,8 @@ func TestASignOutRouteSignsOutOnAnyMethodButGetHeadAndOptions(t *testing.T) {
 // A route of the application's own in Impersonation.SignOutRoutes signs
 // out as Keyring's POST /logout does; one that isn't goes back.
 func TestARouteOfTheApplicationsOwnInSignOutRoutesSignsOutRatherThanGoingBack(t *testing.T) {
+	parallel(t)
+
 	for name, c := range map[string]struct {
 		routes   []string
 		signsOut bool

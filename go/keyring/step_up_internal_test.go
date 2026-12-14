@@ -22,6 +22,8 @@ func settled(now int64, verifications ...verification) proved {
 }
 
 func TestARecoveryCodeAloneNeverReachesAAL1(t *testing.T) {
+	t.Parallel()
+
 	type assurance = RequireAssurance[struct{ authenticatable }]
 	recovery := verification{Factor: "recovery", Authenticator: new("codes"), Categories: []string{possession}, At: 100}
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 100}
@@ -48,6 +50,8 @@ func TestARecoveryCodeAloneNeverReachesAAL1(t *testing.T) {
 }
 
 func TestAskingMoreOfTheLevelTakesAKeyThatWasProved(t *testing.T) {
+	t.Parallel()
+
 	type assurance = RequireAssurance[struct{ authenticatable }]
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 100}
 	totp := verification{Factor: "totp", Authenticator: new("app"), Categories: []string{possession}, At: 100}
@@ -79,6 +83,8 @@ func TestAskingMoreOfTheLevelTakesAKeyThatWasProved(t *testing.T) {
 }
 
 func TestEachLevelLapsesOnItsOwnClock(t *testing.T) {
+	t.Parallel()
+
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 0}
 	totp := verification{Factor: "totp", Authenticator: new("app"), Categories: []string{possession}, At: 0}
 
@@ -111,6 +117,8 @@ func TestEachLevelLapsesOnItsOwnClock(t *testing.T) {
 }
 
 func TestAFreshVerificationAsksForTheBestTheAccountCanGive(t *testing.T) {
+	t.Parallel()
+
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	cfg := Config{EstablishedAfter: 7 * 24 * time.Hour}
 	k := &Keyring[struct{ authenticatable }]{config: cfg}
@@ -150,6 +158,8 @@ func TestAFreshVerificationAsksForTheBestTheAccountCanGive(t *testing.T) {
 }
 
 func TestTheConfirmPageOffersWhatBringsTheConfirmCloser(t *testing.T) {
+	t.Parallel()
+
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	password := authenticator{ID: "password", Factor: "password", virtual: true}
 	totp := authenticator{ID: "app", Factor: "totp"}
@@ -194,6 +204,8 @@ func TestTheConfirmPageOffersWhatBringsTheConfirmCloser(t *testing.T) {
 }
 
 func TestTheStricterOfTwoRequirementsAsksForBoth(t *testing.T) {
+	t.Parallel()
+
 	stricter := aal1().withoutRecoveryCodes().atLeast(aal2().freshlyProved())
 
 	if stricter.Factors != 2 || !slices.Equal(stricter.Categories, []string{possession}) || stricter.AcceptsRecoveryCodes || !stricter.Fresh {
@@ -210,6 +222,8 @@ func TestTheStricterOfTwoRequirementsAsksForBoth(t *testing.T) {
 }
 
 func TestALapsedLevelTakesTheOnesAboveAlong(t *testing.T) {
+	t.Parallel()
+
 	// AAL2 may go unused for less time than AAL3 here, so only taking AAL3
 	// along with it lapses AAL3 at once.
 	cfg := Config{Sessions: Sessions{Idle: 2 * time.Hour, Absolute: 30 * 24 * time.Hour}}
@@ -235,6 +249,8 @@ func TestALapsedLevelTakesTheOnesAboveAlong(t *testing.T) {
 }
 
 func TestAFreshVerificationAsksForSomethingTheUserHasWhenTheyHaveIt(t *testing.T) {
+	t.Parallel()
+
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	k := &Keyring[struct{ authenticatable }]{config: Config{EstablishedAfter: 7 * 24 * time.Hour}}
 	password := authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true}

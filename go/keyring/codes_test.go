@@ -250,6 +250,8 @@ func sha1Hex(text string) string {
 }
 
 func TestAnEmailedCodeIsSentAndKeptAsThePHPPackageKeepsIt(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -302,6 +304,8 @@ func TestAnEmailedCodeIsSentAndKeptAsThePHPPackageKeepsIt(t *testing.T) {
 }
 
 func TestAPasswordAndAnEmailedCodeSignInAtAAL1(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	step := addStep(t, client, id, "email-code", nil, 0)
@@ -353,6 +357,8 @@ func TestAPasswordAndAnEmailedCodeSignInAtAAL1(t *testing.T) {
 }
 
 func TestFiveWrongCodesAcrossNewCodesEndTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil, func(cfg *keyring.Config) { cfg.Limits.PerAccount, cfg.Limits.Codes = 100, 10 })
 	id := createUser(t, client, "taylor@example.test")
 	addStep(t, client, id, "email-code", nil, 0)
@@ -380,6 +386,8 @@ func TestFiveWrongCodesAcrossNewCodesEndTheSignIn(t *testing.T) {
 }
 
 func TestACopyOfTheSessionFromBeforeItRanOutOfGuessesIsSentNothing(t *testing.T) {
+	parallel(t)
+
 	// On the cookie driver, a copy of the session is a copy of what it
 	// held: the sign in as it was before its guesses ran out.
 	client, fake := codingWith(t, []laraveltest.Option{laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"})},
@@ -404,6 +412,8 @@ func TestACopyOfTheSessionFromBeforeItRanOutOfGuessesIsSentNothing(t *testing.T)
 }
 
 func TestAnAccountIsSentThreeCodesInHalfAnHourInEachBucket(t *testing.T) {
+	parallel(t)
+
 	// Longer than the step-up's sixteen minutes, so every bucket is still
 	// full when the next is used.
 	client, fake := coding(t, &texts{}, nil, withDevices, func(cfg *keyring.Config) { cfg.Limits.CodesPer = 30 * time.Minute })
@@ -458,6 +468,8 @@ func TestAnAccountIsSentThreeCodesInHalfAnHourInEachBucket(t *testing.T) {
 }
 
 func TestWithoutDevicesABrowserThatFinishedASignInHasCodesOfItsOwn(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	createUser(t, client, "abigail@example.test")
@@ -528,6 +540,8 @@ func TestSendsAtOnceGetExactlyTheLimit(t *testing.T) {
 }
 
 func TestTheApplicationsCodeFactorIsAddedWithThePasswordAndSignsInThroughItsSender(t *testing.T) {
+	parallel(t)
+
 	sender := &texts{}
 	client, _ := coding(t, sender, nil)
 	id := createUser(t, client, "taylor@example.test")
@@ -576,6 +590,8 @@ func TestTheApplicationsCodeFactorIsAddedWithThePasswordAndSignsInThroughItsSend
 }
 
 func TestAStepToAnAddressOfItsOwnAddedWithoutThePasswordWaitsToBeEstablished(t *testing.T) {
+	parallel(t)
+
 	sender := &texts{}
 	client, _ := coding(t, sender, nil)
 	id := createUser(t, client, "taylor@example.test")
@@ -598,6 +614,8 @@ func TestAStepToAnAddressOfItsOwnAddedWithoutThePasswordWaitsToBeEstablished(t *
 }
 
 func TestAnEstablishedStepToAnAddressOfItsOwnIsFrozenLikeAFactor(t *testing.T) {
+	parallel(t)
+
 	phone := "+44 3"
 	client, _ := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
@@ -615,6 +633,8 @@ func TestAnEstablishedStepToAnAddressOfItsOwnIsFrozenLikeAFactor(t *testing.T) {
 }
 
 func TestACodeOnlyProvesTheMethodItWasSentTo(t *testing.T) {
+	parallel(t)
+
 	sender := &texts{}
 	client, _ := coding(t, sender, func(f *keyring.CodeFactor[user]) { f.SentToAnAddress = false })
 	id := createUser(t, client, "taylor@example.test")
@@ -634,6 +654,8 @@ func TestACodeOnlyProvesTheMethodItWasSentTo(t *testing.T) {
 }
 
 func TestASendersFailureFailsTheRequest(t *testing.T) {
+	parallel(t)
+
 	sender := &texts{fail: errors.New("the gateway is down")}
 	client, _ := coding(t, sender, nil)
 	id := createUser(t, client, "taylor@example.test")
@@ -647,6 +669,8 @@ func TestASendersFailureFailsTheRequest(t *testing.T) {
 }
 
 func TestAnEnrollmentRunsOutOfGuessesAndItsCodeAfterTenMinutes(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -678,6 +702,8 @@ func TestAnEnrollmentRunsOutOfGuessesAndItsCodeAfterTenMinutes(t *testing.T) {
 }
 
 func TestACodeOnlyConfirmsTheEnrollmentItWasSentFor(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	first := withPassword(t, client)
@@ -696,6 +722,8 @@ func TestACodeOnlyConfirmsTheEnrollmentItWasSentFor(t *testing.T) {
 }
 
 func TestAOnePerUserFactorIsntBegunWhileTheFreezeHoldsTheOldOne(t *testing.T) {
+	parallel(t)
+
 	sender := &texts{}
 	phone := "+44 7"
 	client, _ := coding(t, sender, func(f *keyring.CodeFactor[user]) { f.OnePerUser = true })
@@ -719,6 +747,8 @@ func TestAOnePerUserFactorIsntBegunWhileTheFreezeHoldsTheOldOne(t *testing.T) {
 }
 
 func TestACodeFactorsProofOptionsAreRefusedOnTheProof(t *testing.T) {
+	parallel(t)
+
 	client, _ := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	addStep(t, client, id, "email-code", nil, 30)
@@ -735,6 +765,8 @@ func TestACodeFactorsProofOptionsAreRefusedOnTheProof(t *testing.T) {
 }
 
 func TestAnEmailedCodeIsOnePerUserAndANewOneReplacesIt(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	old := addStep(t, client, id, "email-code", nil, 0)
@@ -757,6 +789,8 @@ func TestAnEmailedCodeIsOnePerUserAndANewOneReplacesIt(t *testing.T) {
 }
 
 func TestAStepUpAsksForTheCodeOnTheConfirmPage(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	addStep(t, client, id, "email-code", nil, 0)
@@ -778,6 +812,8 @@ func TestAStepUpAsksForTheCodeOnTheConfirmPage(t *testing.T) {
 }
 
 func TestSendingWithoutASignInOrForAFactorThatSendsNothingIsRefused(t *testing.T) {
+	parallel(t)
+
 	client, fake := coding(t, &texts{}, nil)
 	id := createUser(t, client, "taylor@example.test")
 	browser(client, "Nobody").PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertUnprocessable().AssertJSONPath("page", "login")
@@ -794,6 +830,8 @@ func TestSendingWithoutASignInOrForAFactorThatSendsNothingIsRefused(t *testing.T
 }
 
 func TestWithEmailedCodesOffAUserWhoHasOneCantSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(managingAuthenticators))
 	id := createUser(t, client, "taylor@example.test")
 	addStep(t, client, id, "email-code", nil, 0)
@@ -805,6 +843,8 @@ func TestWithEmailedCodesOffAUserWhoHasOneCantSignIn(t *testing.T) {
 }
 
 func TestAddingAStepForgetsTheBrowsersThatSignedInWithoutIt(t *testing.T) {
+	parallel(t)
+
 	// With devices, the known device; without, the proof a finished sign
 	// in left in the browser.
 	for _, devices := range []bool{true, false} {
@@ -838,6 +878,8 @@ func testAddingAStepForgetsTheBrowsers(t *testing.T, devices func(cfg *keyring.C
 }
 
 func TestRegisterRefusesACodeFactorThatCantWork(t *testing.T) {
+	parallel(t)
+
 	for _, factor := range []keyring.CodeFactor[user]{
 		{Key: "Text", DefaultName: "Text", Sender: &texts{}},
 		{Key: "totp", DefaultName: "Text", Sender: &texts{}},

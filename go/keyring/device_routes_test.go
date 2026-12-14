@@ -63,6 +63,8 @@ func giveRememberToken(t testing.TB, client *laraveltest.Client, id int64) {
 var rfc3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$`)
 
 func TestTheDevicesListShowsEachDeviceWithItsSessions(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -108,6 +110,8 @@ func TestTheDevicesListShowsEachDeviceWithItsSessions(t *testing.T) {
 }
 
 func TestTheDevicesListCountsOnlyTheSessionsStillOpenOnEach(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	first := browser(client, "Browser 1")
@@ -132,6 +136,8 @@ func TestTheDevicesListCountsOnlyTheSessionsStillOpenOnEach(t *testing.T) {
 }
 
 func TestTheDevicesListLeavesOutDevicesSignedOutAndOtherUsers(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	createUser(t, client, "other@example.test")
@@ -151,6 +157,8 @@ func TestTheDevicesListLeavesOutDevicesSignedOutAndOtherUsers(t *testing.T) {
 }
 
 func TestADeviceIsTrustedUntilItsTrustRunsOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -172,6 +180,8 @@ func TestADeviceIsTrustedUntilItsTrustRunsOut(t *testing.T) {
 }
 
 func TestADevicesLocationIsListedAndNamesThePlaceItWasNear(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -199,6 +209,8 @@ func TestADevicesLocationIsListedAndNamesThePlaceItWasNear(t *testing.T) {
 }
 
 func TestAGuestIsToldToSignInForTheDevicesList(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 
 	browser(client, "Browser 1").GetJSON("/user/devices").
@@ -207,6 +219,8 @@ func TestAGuestIsToldToSignInForTheDevicesList(t *testing.T) {
 }
 
 func TestWithDevicesOffThereAreNoDeviceRoutes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -220,6 +234,8 @@ func TestWithDevicesOffThereAreNoDeviceRoutes(t *testing.T) {
 }
 
 func TestSigningOutAnotherDeviceEndsItsSessionsAlone(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, quick(withDevices), announcements(&announced))
 	client.FreezeSecond()
@@ -288,6 +304,8 @@ func TestSigningOutAnotherDeviceEndsItsSessionsAlone(t *testing.T) {
 }
 
 func TestSigningOutThisDeviceSignsThisBrowserOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -316,6 +334,8 @@ func TestSigningOutThisDeviceSignsThisBrowserOut(t *testing.T) {
 }
 
 func TestSigningOutThisDeviceSendsABrowserToLogIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -327,6 +347,8 @@ func TestSigningOutThisDeviceSendsABrowserToLogIn(t *testing.T) {
 }
 
 func TestSomeoneElsesDeviceAndOneThatDoesntExistAreA404OnRecord(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	stranger := createUser(t, client, "stranger@example.test")
 	id := createUser(t, client, "taylor@example.test")
@@ -366,6 +388,8 @@ func TestSomeoneElsesDeviceAndOneThatDoesntExistAreA404OnRecord(t *testing.T) {
 }
 
 func TestSigningOutEveryOtherDeviceKeepsThisOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	mine := signedInBrowser(t, client, "Browser 1")
@@ -395,6 +419,8 @@ func TestSigningOutEveryOtherDeviceKeepsThisOne(t *testing.T) {
 }
 
 func TestSigningDevicesOutNeedsAFreshVerificationButListingThemDoesnt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -415,6 +441,8 @@ func TestSigningDevicesOutNeedsAFreshVerificationButListingThemDoesnt(t *testing
 }
 
 func TestSigningOutEveryOtherDeviceIsLimitedWithSigningOutEverywhereElse(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -441,6 +469,8 @@ func TestSigningOutEveryOtherDeviceIsLimitedWithSigningOutEverywhereElse(t *test
 }
 
 func TestSigningOneDeviceOutIsntLimitedAsSigningOutEverywhereElseIs(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Limits.SessionChanges = 1
 	}))
@@ -502,6 +532,8 @@ func TestAFailedSignOutOfADeviceStillGivesANewRememberToken(t *testing.T) {
 }
 
 func TestAReportedDeviceEndsItsSessionsAsReported(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	id := createUser(t, client, "taylor@example.test")
 	signedInBrowser(t, client, "Browser 1")
@@ -559,6 +591,8 @@ func TestADeviceWhoseOwnerCantBeLoadedStillHasItsSessionsEnded(t *testing.T) {
 }
 
 func TestDeviceRevokedNamesTheDeviceAndWhereItWas(t *testing.T) {
+	parallel(t)
+
 	var dispatched []keyring.DeviceRevoked[user]
 	client := newApp(t, quick(withDevices), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e keyring.DeviceRevoked[user]) error {

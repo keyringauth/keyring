@@ -6,6 +6,8 @@ import (
 )
 
 func TestAPasskeyWouldProveWhatThePHPPackageCountsItFor(t *testing.T) {
+	t.Parallel()
+
 	meta := func(raw string) *string { return &raw }
 
 	for name, c := range map[string]struct {
@@ -47,6 +49,8 @@ func TestAPasskeyWouldProveWhatThePHPPackageCountsItFor(t *testing.T) {
 }
 
 func TestAPasskeyIsOnlyUnregisteredWithPasskeysOff(t *testing.T) {
+	t.Parallel()
+
 	on := []authenticator{{Factor: "passkey"}, {Factor: "totp"}}
 	off := []authenticator{{Factor: "passkey", unknown: true}, {Factor: "security-key", unknown: true}}
 
@@ -59,6 +63,8 @@ func TestAPasskeyIsOnlyUnregisteredWithPasskeysOff(t *testing.T) {
 }
 
 func TestThePasskeyIsOfferedBeforeEveryOtherFactor(t *testing.T) {
+	t.Parallel()
+
 	sorted := offerOrder([]authenticator{{Factor: "password"}, {Factor: "totp"}, {Factor: "passkey"}, {Factor: "recovery"}})
 	if sorted[0].Factor != "passkey" || sorted[1].Factor != "totp" {
 		t.Errorf("the order is %v", sorted)

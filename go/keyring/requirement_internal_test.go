@@ -14,6 +14,8 @@ var (
 )
 
 func TestAPasswordAloneIsAAL1AndASecondFactorMakesItAAL2(t *testing.T) {
+	t.Parallel()
+
 	if got := assuranceOf([]verification{passwordProved}); got != 1 {
 		t.Errorf("a password alone is AAL%d", got)
 	}
@@ -37,6 +39,8 @@ func TestAPasswordAloneIsAAL1AndASecondFactorMakesItAAL2(t *testing.T) {
 }
 
 func TestAAL2LimitedToAPasswordAsksForThePasswordAlone(t *testing.T) {
+	t.Parallel()
+
 	limited := aal2().limitedTo([]verification{passwordProved})
 
 	if limited.Factors != 1 || len(limited.Categories) != 0 || !limited.isMetBy([]verification{passwordProved}) {
@@ -45,6 +49,8 @@ func TestAAL2LimitedToAPasswordAsksForThePasswordAlone(t *testing.T) {
 }
 
 func TestTheDefaultPolicyAsksForASecondFactorOnceTheUserHasOne(t *testing.T) {
+	t.Parallel()
+
 	// The application's clock, which reachable reads.
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	cfg := Config{}
@@ -69,6 +75,8 @@ func TestTheDefaultPolicyAsksForASecondFactorOnceTheUserHasOne(t *testing.T) {
 var emailSignedIn = verification{Factor: "email-code", Categories: []string{address}, At: 1, SignsIn: true}
 
 func TestAnEmailSignInMeetsARequirementForOneFactorOfAnyKindAloneAndAddsNothingBesideAFactor(t *testing.T) {
+	t.Parallel()
+
 	if got := assuranceOf([]verification{emailSignedIn}); got != 1 {
 		t.Errorf("an email sign in alone is AAL%d", got)
 	}
@@ -89,6 +97,8 @@ func TestAnEmailSignInMeetsARequirementForOneFactorOfAnyKindAloneAndAddsNothingB
 }
 
 func TestAnEmailSignInProgressesARequirementOnlyWhereItWouldBeTheOneFactor(t *testing.T) {
+	t.Parallel()
+
 	if !aal1().wouldProgress(nil, emailSignedIn) {
 		t.Error("an email sign in doesn't progress AAL1 from nothing")
 	}
@@ -101,6 +111,8 @@ func TestAnEmailSignInProgressesARequirementOnlyWhereItWouldBeTheOneFactor(t *te
 }
 
 func TestAnEmailSignInIsNeverPlannedFor(t *testing.T) {
+	t.Parallel()
+
 	limited := aal2().limitedTo([]verification{emailSignedIn, totpProved})
 
 	if limited.Factors != 1 || !limited.isMetBy([]verification{totpProved}) {
@@ -109,6 +121,8 @@ func TestAnEmailSignInIsNeverPlannedFor(t *testing.T) {
 }
 
 func TestAnEmailSignInNeverStandsInForAFactorTheUserHasBesidesAPassword(t *testing.T) {
+	t.Parallel()
+
 	factors2, steps2 := aal1(), aal1()
 	factors2.Factors = 2
 	steps2.Steps = 2
@@ -132,6 +146,8 @@ func TestAnEmailSignInNeverStandsInForAFactorTheUserHasBesidesAPassword(t *testi
 }
 
 func TestStepsIfEnrolledTakeAnEmailSignInInPlaceOfThePasswordAndNeverAskForIt(t *testing.T) {
+	t.Parallel()
+
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	cfg := Config{}
 	password := authenticator{ID: "password", Factor: "password", virtual: true}

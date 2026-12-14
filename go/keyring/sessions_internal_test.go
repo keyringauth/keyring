@@ -146,6 +146,8 @@ func TestAChangeThatPanicsLetsGoOfTheLockItMarkedAsHeld(t *testing.T) {
 // What a nested change ended rolls back with the transaction of the change
 // holding the lock, and isn't announced.
 func TestWhatANestedChangeEndedRollsBackWithTheHoldersTransaction(t *testing.T) {
+	t.Parallel()
+
 	held := &heldLock{own: &[]endedRecord{}}
 	held.add([]endedRecord{{id: "a"}})
 	mark := held.mark()

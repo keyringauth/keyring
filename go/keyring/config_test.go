@@ -12,6 +12,8 @@ import (
 )
 
 func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name, setting string
 		change        func(cfg *keyring.Config)
@@ -102,6 +104,8 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 }
 
 func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
+	parallel(t)
+
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Limits.PerIP, cfg.Limits.Consecutive, cfg.Limits.ConsecutiveElsewhere = 0, 0, 0
 		cfg.Sessions.Max, cfg.Sessions.Idle, cfg.Sessions.RememberIdle = 0, 0, 0
@@ -121,6 +125,8 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 }
 
 func TestALastLoginMethodCookieLifetimeOfAMinuteStartsAndIsntCheckedWithTheFeatureOff(t *testing.T) {
+	parallel(t)
+
 	for _, change := range []func(cfg *keyring.Config){
 		func(cfg *keyring.Config) {
 			cfg.Features.LastLoginMethod = true
@@ -135,6 +141,8 @@ func TestALastLoginMethodCookieLifetimeOfAMinuteStartsAndIsntCheckedWithTheFeatu
 }
 
 func TestALastLoginMethodCookieAnotherCookieHasStopsTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	for _, name := range []string{"laravel_session", "my_device", "__Host-known_device", "remembered_session", "__Secure-remembered_session", "known_browser"} {
 		k := keyring.New[user](func(cfg *keyring.Config) {
 			cfg.Features.LastLoginMethod = true
@@ -159,6 +167,8 @@ func TestALastLoginMethodCookieAnotherCookieHasStopsTheApplicationStarting(t *te
 }
 
 func TestWithDevicesOffTheirSettingsArentChecked(t *testing.T) {
+	parallel(t)
+
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Features.Devices = false
 		cfg.Devices.ReportLinkFor = 0
@@ -171,6 +181,8 @@ func TestWithDevicesOffTheirSettingsArentChecked(t *testing.T) {
 }
 
 func TestWithNoIdleLimitASessionUnusedForLongCarriesOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = 0
 	}), laraveltest.Env(map[string]string{"SESSION_LIFETIME": "100000"}))
@@ -187,6 +199,8 @@ func TestWithNoIdleLimitASessionUnusedForLongCarriesOn(t *testing.T) {
 }
 
 func TestAUserTypeKeyringCantReadStopsTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	type noEmail struct {
 		authenticatable
 		ID       int64

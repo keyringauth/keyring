@@ -354,6 +354,8 @@ func assertBack(t testing.TB, res *webtest.Response) {
 }
 
 func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 	own := sessionRows(t, client)[0]
@@ -429,6 +431,8 @@ func TestStartingSignsInAsTheUserOnARecordThatProvedNothingAndStoppingComesBack(
 }
 
 func TestABannerSaysWhoIsImpersonatingAndUntilWhen(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 
@@ -449,6 +453,8 @@ func TestABannerSaysWhoIsImpersonatingAndUntilWhen(t *testing.T) {
 }
 
 func TestItEndsBackToTheAdminOnceTheApplicationNoLongerAllowsIt(t *testing.T) {
+	parallel(t)
+
 	say := &gate{}
 	client := impersonatingApp(t, impersonation(say))
 	b, p := started(t, client, false)
@@ -482,6 +488,8 @@ func TestAGateThatPanicsWhileItRunsCountsAsANo(t *testing.T) {
 }
 
 func TestAGateThatPanicsBeforeItStartsIsAnErrorStartingNothing(t *testing.T) {
+	parallel(t)
+
 	say := &gate{}
 	client := impersonatingApp(t, impersonation(say))
 	b, p := admitted(t, client, false)
@@ -499,6 +507,8 @@ func TestAGateThatPanicsBeforeItStartsIsAnErrorStartingNothing(t *testing.T) {
 }
 
 func TestNobodyMayImpersonateUntilTheApplicationSaysWho(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(nil))
 	b, p := admitted(t, client, false)
 
@@ -511,6 +521,8 @@ func TestNobodyMayImpersonateUntilTheApplicationSaysWho(t *testing.T) {
 }
 
 func TestTheImpersonationRoutesAreOnlyThereWithTheFeatureOn(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Features.Impersonation = false
 	}))
@@ -524,6 +536,8 @@ func TestTheImpersonationRoutesAreOnlyThereWithTheFeatureOn(t *testing.T) {
 }
 
 func TestAnIDNobodyHasIsRefusedAsOneThatMayNotBeImpersonated(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 	other := createUser(t, client, "admin@second.test")
@@ -555,6 +569,8 @@ func TestAnIDNobodyHasIsRefusedAsOneThatMayNotBeImpersonated(t *testing.T) {
 }
 
 func TestARefusedStartFromAPageIsA403Page(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, _ := admitted(t, client, false)
 	other := createUser(t, client, "admin@second.test")
@@ -569,6 +585,8 @@ func TestARefusedStartFromAPageIsA403Page(t *testing.T) {
 }
 
 func TestAPasswordTheAdminChangedMeanwhileSignsOutOnTheWayBack(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 	hashed, err := hash.Make(client.Context(), "another password entirely")
@@ -589,6 +607,8 @@ func TestAPasswordTheAdminChangedMeanwhileSignsOutOnTheWayBack(t *testing.T) {
 }
 
 func TestAUserWhoCanNoLongerBeLoadedSignsOut(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 	if _, err := db.Table("users").Where("id", "=", p.taylor).Delete(client.Context()); err != nil {
@@ -612,6 +632,8 @@ func TestAUserWhoCanNoLongerBeLoadedSignsOut(t *testing.T) {
 }
 
 func TestAnAdminAboveAAL1IsSignedOutWhereSessionsEndOnLapse(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
 	}))
@@ -625,6 +647,8 @@ func TestAnAdminAboveAAL1IsSignedOutWhereSessionsEndOnLapse(t *testing.T) {
 }
 
 func TestAStopFromTheApplicationWithNothingToGoBackToSignsOutAndSaysNobodyCameBack(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
 	}))
@@ -637,6 +661,8 @@ func TestAStopFromTheApplicationWithNothingToGoBackToSignsOutAndSaysNobodyCameBa
 }
 
 func TestTheAdminsOwnSessionDoesntIdleOutWhileTheyAreBusy(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Impersonation.Lifetime = 3 * time.Hour
 		cfg.Sessions.Idle = 30 * time.Minute
@@ -652,6 +678,8 @@ func TestTheAdminsOwnSessionDoesntIdleOutWhileTheyAreBusy(t *testing.T) {
 }
 
 func TestTheImpersonatedSessionCanBeLeftOutOfTheUsersList(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Impersonation.ShowInSessions = new(false)
 	}))
@@ -675,6 +703,8 @@ func TestTheImpersonatedSessionCanBeLeftOutOfTheUsersList(t *testing.T) {
 }
 
 func TestTheUserEndingTheSessionFromTheirListSendsTheAdminBack(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 	own := browser(client, "Taylor's browser")
@@ -695,6 +725,8 @@ func TestTheUserEndingTheSessionFromTheirListSendsTheAdminBack(t *testing.T) {
 }
 
 func TestRunningOutGoesBackToTheAdmin(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 
@@ -707,6 +739,8 @@ func TestRunningOutGoesBackToTheAdmin(t *testing.T) {
 }
 
 func TestTheUsersRememberTokenIsLeftAloneWhenSigningOutWhileImpersonating(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 	if _, err := db.Table("users").Where("id", "=", p.taylor).Update(client.Context(), db.Values{"remember_token": "tayl0r"}); err != nil {
@@ -739,6 +773,8 @@ func TestTheUsersRememberTokenIsLeftAloneWhenSigningOutWhileImpersonating(t *tes
 }
 
 func TestSigningOutWhileImpersonatingTakesBackTheRememberCookiesAndChangesNoToken(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, true)
 	token := rememberToken(t, client, p.admin)
@@ -768,6 +804,8 @@ func TestSigningOutWhileImpersonatingTakesBackTheRememberCookiesAndChangesNoToke
 }
 
 func TestASignOutThatCantEndTheAdminsSessionStillSignsOutAndChangesTheirToken(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, true)
 	token := rememberToken(t, client, p.admin)
@@ -790,6 +828,8 @@ func TestASignOutThatCantEndTheAdminsSessionStillSignsOutAndChangesTheirToken(t 
 }
 
 func TestTheUserChangingTheirPasswordSendsTheAdminBackRemembered(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -840,6 +880,8 @@ func TestTheUserChangingTheirPasswordSendsTheAdminBackRemembered(t *testing.T) {
 }
 
 func TestTheApplicationsOwnFreshnessAndLevelAreRefusedWhileImpersonating(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, _ := started(t, client, false)
 
@@ -855,6 +897,8 @@ func TestTheApplicationsOwnFreshnessAndLevelAreRefusedWhileImpersonating(t *test
 }
 
 func TestEveryChangeToHowTheUserSignsInIsRefusedWhileImpersonating(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 
@@ -870,6 +914,8 @@ func TestEveryChangeToHowTheUserSignsInIsRefusedWhileImpersonating(t *testing.T)
 }
 
 func TestAHeldUserAndOneWhoHasToEnrollAreLetThroughWhileImpersonated(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.PasswordChangeURL = "/settings/password"
 	}))
@@ -885,6 +931,8 @@ func TestAHeldUserAndOneWhoHasToEnrollAreLetThroughWhileImpersonated(t *testing.
 }
 
 func TestAStartFromASessionWithNoRecordIsRefusedAsUnregistered(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Impersonation.Middleware = []web.Middleware{}
 	}))
@@ -897,6 +945,8 @@ func TestAStartFromASessionWithNoRecordIsRefusedAsUnregistered(t *testing.T) {
 }
 
 func TestTheApplicationsOwnRouteStartsAndStops(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 
@@ -908,6 +958,8 @@ func TestTheApplicationsOwnRouteStartsAndStops(t *testing.T) {
 }
 
 func TestTheApplicationsOwnStartAsksWhatTheMiddlewareAsksFirst(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -931,6 +983,8 @@ func TestTheApplicationsOwnStartAsksWhatTheMiddlewareAsksFirst(t *testing.T) {
 }
 
 func TestStoppingComesBackWithTheSecondFactorToProveAgain(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, _ := started(t, client, false)
 	b.DeleteJSON("/impersonate").AssertOK()
@@ -941,6 +995,8 @@ func TestStoppingComesBackWithTheSecondFactorToProveAgain(t *testing.T) {
 }
 
 func TestAStartThatCantBeLoggedTakesItsRecordBack(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 	if _, err := db.Exec(client.Context(), "drop table keyring_events"); err != nil {
@@ -961,6 +1017,8 @@ func TestAStartThatCantBeLoggedTakesItsRecordBack(t *testing.T) {
 }
 
 func TestAStartWhoseRecordCantBeSavedLeavesTheAdminWhereTheyWere(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 	refuseInserts(t, client, "new.impersonator_id is not null")
@@ -1001,6 +1059,8 @@ func refuseInserts(t testing.TB, client *laraveltest.Client, condition string) {
 }
 
 func TestACopyFromBeforeAStartIsRefusedOnceAndTheImpersonationItCantReachEnds(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -1032,6 +1092,8 @@ func TestACopyFromBeforeAStartIsRefusedOnceAndTheImpersonationItCantReachEnds(t 
 }
 
 func TestACopyThatFindsItOverAfterAStopLeavesItToTheStop(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -1069,6 +1131,8 @@ func TestACopyThatFindsItOverAfterAStopLeavesItToTheStop(t *testing.T) {
 // A browser that never got the stop's answer isn't left on a session that
 // keeps ending.
 func TestACopySentLongAfterAStopIsSignedOutOnANewSession(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -1091,6 +1155,8 @@ func TestACopySentLongAfterAStopIsSignedOutOnANewSession(t *testing.T) {
 }
 
 func TestAllowsImpersonationAsksTheSameAsAStart(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 
@@ -1099,6 +1165,8 @@ func TestAllowsImpersonationAsksTheSameAsAStart(t *testing.T) {
 }
 
 func TestAGuestCantStartOne(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	taylor := createUser(t, client, "taylor@example.test")
 

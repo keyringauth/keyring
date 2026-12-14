@@ -80,6 +80,8 @@ func resetLinkIn(email *mail.Email, root string) string {
 }
 
 func TestTheForgotPasswordPageShowsAFlashedStatus(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 
 	browser(client, "Browser 1").GetJSON("/forgot-password").AssertOK().AssertExactJSON(map[string]any{
@@ -89,6 +91,8 @@ func TestTheForgotPasswordPageShowsAFlashedStatus(t *testing.T) {
 }
 
 func TestAnAddressWithAnAccountIsEmailedALinkAndOneWithoutGetsTheSameAnswer(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -141,6 +145,8 @@ func TestAnAddressWithAnAccountIsEmailedALinkAndOneWithoutGetsTheSameAnswer(t *t
 }
 
 func TestAnotherLinkIsntSentWithinAMinute(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -170,6 +176,8 @@ func TestAnotherLinkIsntSentWithinAMinute(t *testing.T) {
 }
 
 func TestSomethingThatIsntAnAddressIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	b := browser(client, "Browser 1")
 
@@ -196,6 +204,8 @@ func TestSomethingThatIsntAnAddressIsRefused(t *testing.T) {
 }
 
 func TestALinkThePHPSideStoredResetsThePasswordOnceAndSignsEverySessionOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, withDevices))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -252,6 +262,8 @@ func TestALinkThePHPSideStoredResetsThePasswordOnceAndSignsEverySessionOut(t *te
 }
 
 func TestAResetLinkIsRefusedLikeAnyBadOneAndTheLinkStillWorks(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -285,6 +297,8 @@ func TestAResetLinkIsRefusedLikeAnyBadOneAndTheLinkStillWorks(t *testing.T) {
 }
 
 func TestAResetLinkOlderThanResetLinkForIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -310,6 +324,8 @@ func TestARefusedResetTakesTheTimebox(t *testing.T) {
 }
 
 func TestAResetLiftsTheLockOfFailuresInARowOnThePassword(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, tight))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -327,6 +343,8 @@ func TestAResetLiftsTheLockOfFailuresInARowOnThePassword(t *testing.T) {
 }
 
 func TestAResetUnlinksIdentityProvidersAndKeepsASecondFactor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -382,6 +400,8 @@ func TestAResetUnlinksIdentityProvidersAndKeepsASecondFactor(t *testing.T) {
 }
 
 func TestANewPasswordBcryptCantTakeIsRefusedOnceTheTokenIsAcceptedWithEveryRuleItBreaks(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{saving: func(input map[string]any) string { return input["password"].(string) }}))
 	createUser(t, client, "taylor@example.test")
 	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
@@ -399,6 +419,8 @@ func TestANewPasswordBcryptCantTakeIsRefusedOnceTheTokenIsAcceptedWithEveryRuleI
 }
 
 func TestAResetActionThatFailsAfterSavingStillSignsEverySessionOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{then: errors.New("an observer failed")}))
 	createUser(t, client, "taylor@example.test")
 	earlier := signedInBrowser(t, client, "Browser 1")
@@ -428,6 +450,8 @@ func TestAResetActionThatFailsAfterSavingStillSignsEverySessionOut(t *testing.T)
 }
 
 func TestAResetActionThatReturnsWithoutSavingIsAnError(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{skip: true}))
 	createUser(t, client, "taylor@example.test")
 	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
@@ -436,6 +460,8 @@ func TestAResetActionThatReturnsWithoutSavingIsAnError(t *testing.T) {
 }
 
 func TestAResetVerifiesTheAddressWhereRegistrationHidesWhoHasAnAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.Features.Registration = true
 		cfg.Features.EmailVerification = true
@@ -462,6 +488,8 @@ func TestAResetVerifiesTheAddressWhereRegistrationHidesWhoHasAnAccount(t *testin
 }
 
 func TestAnAddressIsFoundByItsOwnColumnWhenUsersSignInByAnother(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) { cfg.Username = "name" }))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -481,6 +509,8 @@ func TestAnAddressIsFoundByItsOwnColumnWhenUsersSignInByAnother(t *testing.T) {
 }
 
 func TestAResetLinkGoesFromTheLinkRootAndUnderThePrefix(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.Prefix = "/account"
 		cfg.LinkRoot = func(context.Context) string { return "https://mail.example.test" }
@@ -557,6 +587,8 @@ func (u addressChangingUsers) FindForLogin(ctx context.Context, login string) (*
 // (and, where registration hides who has an account, verified) by a link
 // never sent to it.
 func TestAResetIsRefusedOnceTheAccountsAddressHasChanged(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.Features.Registration = true
 		cfg.Features.EmailVerification = true
@@ -608,6 +640,8 @@ func movingAddress(ctx context.Context) error {
 // but proves nothing about the address the account has now: where
 // registration hides who has an account, it isn't verified.
 func TestAResetWhoseActionChangesTheAddressDoesntVerifyIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{before: func(ctx context.Context) {
 		if err := movingAddress(ctx); err != nil {
 			panic(err)
@@ -647,6 +681,8 @@ func (p listeningFirst) Register(app *laravel.Registrar) error {
 }
 
 func TestAResetWhoseAddressAListenerAheadChangesDoesntVerifyIt(t *testing.T) {
+	parallel(t)
+
 	ahead := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		first := listeningFirst{laravel.ListenAtDispatch(func(ctx context.Context, _ keyring.PasswordReset[user]) error {
 			return movingAddress(ctx)
@@ -669,6 +705,8 @@ func TestAResetWhoseAddressAListenerAheadChangesDoesntVerifyIt(t *testing.T) {
 // A read back that fails after the action failed too is reported, as
 // PHP's rescue() reports it, the action's failure being the one returned.
 func TestAResetsFailedReadBackAfterAFailedActionIsReported(t *testing.T) {
+	parallel(t)
+
 	armed := &atomic.Bool{}
 	client := newApp(t, passwords(passwordAction{then: errors.New("an observer failed"), after: func(context.Context) { armed.Store(true) }}).
 		FindUsersWith(unreadableUsers{armed: armed}))
@@ -683,6 +721,8 @@ func TestAResetsFailedReadBackAfterAFailedActionIsReported(t *testing.T) {
 // returned, as the PHP package's savedOver(unreadable: $wrote): every
 // session is signed out and the link used up, and the reset fails.
 func TestAResetSavedButNotReadBackStillSignsEverySessionOut(t *testing.T) {
+	parallel(t)
+
 	armed := &atomic.Bool{}
 	client := newApp(t, passwords(passwordAction{after: func(context.Context) { armed.Store(true) }}).
 		FindUsersWith(unreadableUsers{armed: armed}))
@@ -706,6 +746,8 @@ func TestAResetSavedButNotReadBackStillSignsEverySessionOut(t *testing.T) {
 // A field of several words is named in messages as Laravel names it, with
 // spaces: "email address" for email_address.
 func TestMessagesNameAFieldAsLaravelDoes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.Email = "email_address"
 		cfg.Username = "user_name"

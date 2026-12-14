@@ -6,6 +6,8 @@ import (
 )
 
 func TestAddressesFoldAsThePHPPackageFoldsThem(t *testing.T) {
+	t.Parallel()
+
 	// Each made by the PHP package's PendingChange::fold(), as the Rust
 	// crate checks them.
 	for address, folded := range map[string]string{
@@ -35,6 +37,8 @@ func TestAddressesFoldAsThePHPPackageFoldsThem(t *testing.T) {
 }
 
 func TestTheLookupHashIsThePHPPackages(t *testing.T) {
+	t.Parallel()
+
 	// hash_hmac('sha256', 'taylor@example.com', hash_hkdf('sha256', $key,
 	// 32, 'keyring:reserved-addresses')), by PHP.
 	hashed, err := keyedHash([]byte("0123456789abcdef0123456789abcdef"), reservedPurpose, foldedAddress("Tàylor@Example.com "))
@@ -47,6 +51,8 @@ func TestTheLookupHashIsThePHPPackages(t *testing.T) {
 }
 
 func TestTheFoldTableIsSortedAndItsRangesApart(t *testing.T) {
+	t.Parallel()
+
 	for i, r := range foldTable {
 		if r.first > r.last || i > 0 && foldTable[i-1].last >= r.first {
 			t.Fatalf("range %d (%#x-%#x) is out of order", i, r.first, r.last)
@@ -55,6 +61,8 @@ func TestTheFoldTableIsSortedAndItsRangesApart(t *testing.T) {
 }
 
 func TestTokensAreKeptAsTheirSHA256(t *testing.T) {
+	t.Parallel()
+
 	// hash('sha256', 'confirm'), as the PHP package's hashToken().
 	if hashChangeToken("confirm") != "3f267c2ab422e502bad8e60ff9e55666ec59b725e561bf1629c48a1578a08c79" {
 		t.Errorf("the token's hash is %s", hashChangeToken("confirm"))
@@ -72,6 +80,8 @@ func TestTokensAreKeptAsTheirSHA256(t *testing.T) {
 }
 
 func TestLinksSayWhenTheyRunOutAsCarbonDoes(t *testing.T) {
+	t.Parallel()
+
 	for left, said := range map[int64]string{
 		0: "1 second from now", 1: "1 second from now", 59: "59 seconds from now", 60: "1 minute from now",
 		24*60*60 - 1: "23 hours from now", 24 * 60 * 60: "1 day from now", 8 * 24 * 60 * 60: "1 week from now",

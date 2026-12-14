@@ -164,6 +164,8 @@ func TestSigningOutEverywhereElseTwiceAtOnceOnTheCookieDriver(t *testing.T) {
 }
 
 func TestARequestSentWithAReplacedIDLaterStartsOnAFreshSession(t *testing.T) {
+	parallel(t)
+
 	store := session.NewMemoryStore(time.Hour)
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "kept"}),
 		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
@@ -225,6 +227,8 @@ func TestARequestSentWhileTheSignInRunsCountsAsSentAlongsideHoweverLongItTakes(t
 }
 
 func TestARequestSentAlongsideGivesTheBrowserNoCookieThatWouldUndoTheNewSession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Get("/cookies", func(r *web.Request) *web.Response {
 			return web.Text("cookies").
@@ -248,6 +252,8 @@ func TestARequestSentAlongsideGivesTheBrowserNoCookieThatWouldUndoTheNewSession(
 }
 
 func TestReplacedIDsAreKeptAsThePHPPackageKeepsThem(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/regenerate", func(r *web.Request) *web.Response {
 			r.Session().Regenerate()
@@ -292,6 +298,8 @@ func replacedRecordOf(t testing.TB, client *laraveltest.Client, id string) map[s
 }
 
 func TestEachWayKeyringReplacesASessionRemembersItAsKeyrings(t *testing.T) {
+	parallel(t)
+
 	ways := map[string]func(t *testing.T, client *laraveltest.Client, id int64) (*laraveltest.Client, func() *webtest.Response){
 		"signing in": func(t *testing.T, client *laraveltest.Client, id int64) (*laraveltest.Client, func() *webtest.Response) {
 			b := browser(client, "Browser 1")
@@ -351,6 +359,8 @@ func TestEachWayKeyringReplacesASessionRemembersItAsKeyrings(t *testing.T) {
 }
 
 func TestARememberCookieDoesntSignInARequestSentBeforeTheSessionGotANewID(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/remember-me", func(r *web.Request) *web.Response {
 			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
@@ -429,6 +439,8 @@ func (s replacedDown) CompareAndSwap(ctx context.Context, key string, old, value
 }
 
 func TestSessionsAreSavedAsLaravelForGoSavesThemWhileTheCacheIsDown(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Cache = replacedDown{cache.NewMemoryStore()}
 	}))

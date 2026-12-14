@@ -77,6 +77,8 @@ func TestACacheThatKeepsNothingIsWarnedOf(t *testing.T) {
 }
 
 func TestSigningOutWarnsOfACacheThatKeepsNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"CACHE_STORE": "discard"}))
 	createUser(t, client, consoleEmail)
 

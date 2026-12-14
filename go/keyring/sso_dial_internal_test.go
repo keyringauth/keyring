@@ -44,6 +44,8 @@ func counting(t *testing.T) (*httptest.Server, *atomic.Int32) {
 }
 
 func TestAnEndpointThatRebindsToAnInwardAddressIsRefusedWhenItsConnectedTo(t *testing.T) {
+	t.Parallel()
+
 	const endpoint = "http://idp.example.test/token"
 	server, hits := counting(t)
 
@@ -77,6 +79,8 @@ func TestAnEndpointThatRebindsToAnInwardAddressIsRefusedWhenItsConnectedTo(t *te
 }
 
 func TestAKeyringRequestInAPublicOnlyContextGoesOverThePublicTransport(t *testing.T) {
+	t.Parallel()
+
 	server, hits := counting(t)
 	send := func(ctx context.Context) error {
 		s := ssoGet(server.URL + "/jwks")
@@ -98,6 +102,8 @@ func TestAKeyringRequestInAPublicOnlyContextGoesOverThePublicTransport(t *testin
 }
 
 func TestAProxyOnAnInwardAddressIsStillConnectedTo(t *testing.T) {
+	t.Parallel()
+
 	// A proxy looks the name up itself, and is the application's own.
 	server, hits := counting(t)
 	proxy, _ := url.Parse(server.URL)
@@ -116,6 +122,8 @@ func TestAProxyOnAnInwardAddressIsStillConnectedTo(t *testing.T) {
 }
 
 func TestOnlyPublicAddressesAreConnectedToOverThePublicTransport(t *testing.T) {
+	t.Parallel()
+
 	for address, refused := range map[string]bool{
 		"127.0.0.1:443":          true,
 		"10.0.0.1:443":           true,
@@ -140,6 +148,8 @@ func TestOnlyPublicAddressesAreConnectedToOverThePublicTransport(t *testing.T) {
 }
 
 func TestAnEndpointLetThroughOnlyForBeingPublicIsFetchedOverThePublicTransport(t *testing.T) {
+	t.Parallel()
+
 	provider := func(issuer string, private bool) *oidc {
 		return &oidc{oauth2: oauth2{name: "idp", config: SSOProvider{PrivateEndpoints: private}}, issuer: issuer}
 	}

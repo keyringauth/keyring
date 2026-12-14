@@ -42,6 +42,8 @@ func (u namelessUser) AuthPassword() string { return textOf(u.Password) }
 func (u namelessUser) AuthRememberToken() string { return textOf(u.RememberToken) }
 
 func TestAnImpersonatorWithNoNameIsNamedByWhatTheySignInWith(t *testing.T) {
+	parallel(t)
+
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
 	if database == "" {
 		database = "sqlite::memory:"
@@ -76,6 +78,8 @@ func TestAnImpersonatorWithNoNameIsNamedByWhatTheySignInWith(t *testing.T) {
 }
 
 func TestARefusalsErrorAnswersAsKeyringsRouteDoesAndSaysNothingOfWhy(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 
@@ -96,6 +100,8 @@ func TestARefusalsErrorAnswersAsKeyringsRouteDoesAndSaysNothingOfWhy(t *testing.
 }
 
 func TestARefusalSaysWhyToTheApplicationsOwnCode(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := admitted(t, client, false)
 	other := createUser(t, client, "admin@second.test")
@@ -119,6 +125,8 @@ func TestARefusalSaysWhyToTheApplicationsOwnCode(t *testing.T) {
 }
 
 func TestWithTheFeatureOffOrNoSayTheRefusalSaysSo(t *testing.T) {
+	parallel(t)
+
 	// One application at a time: on PostgreSQL, each holds its database
 	// transaction until its test ends.
 	t.Run("off", func(t *testing.T) {
@@ -245,6 +253,8 @@ func TestAnEndThatCantEndTheAdminsSessionLeavesItForTheNextRequest(t *testing.T)
 }
 
 func TestAComebackIsAtTheLevelTheAdminsSessionStillHolds(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = 30 * time.Minute
 		cfg.Impersonation.Lifetime = 3 * time.Hour
@@ -344,6 +354,8 @@ func TestAResumeLandingWhileTheParkedSessionEndsIsFollowedAndAReuse(t *testing.T
 }
 
 func TestKeyringsOwnRouteRefusesACopyFromBeforeAStartToo(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -402,6 +414,8 @@ func TestAStartThatCantTakeTheAdminsLockFailsAndStartsNothing(t *testing.T) {
 }
 
 func TestTheImpersonationLastsNoLongerThanASession(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Sessions.Absolute = 30 * time.Minute
 		cfg.Impersonation.Lifetime = time.Hour
@@ -418,6 +432,8 @@ func TestTheImpersonationLastsNoLongerThanASession(t *testing.T) {
 }
 
 func TestAUserWhoMayNotSignInIsNeitherImpersonatedNorKeptSo(t *testing.T) {
+	parallel(t)
+
 	var kept atomic.Bool
 	k := impersonation(&gate{}).AllowSignInWhen(func(_ context.Context, u *user) bool {
 		return !kept.Load() || u.Email != "taylor@example.test"
@@ -443,6 +459,8 @@ func TestAUserWhoMayNotSignInIsNeitherImpersonatedNorKeptSo(t *testing.T) {
 }
 
 func TestAnImpersonatedSessionNeitherCountsNorEndsUnderTheSessionLimit(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Sessions.Max = 1
 	}))
@@ -470,6 +488,8 @@ func TestAnImpersonatedSessionNeitherCountsNorEndsUnderTheSessionLimit(t *testin
 }
 
 func TestTheRequestRiskSignalsDontRunWhileImpersonating(t *testing.T) {
+	parallel(t)
+
 	k := impersonation(&gate{}).RiskSignals(found{signal: "request", score: 90, asked: true, at: []keyring.Checkpoint{keyring.CheckpointRequest}})
 	client := impersonatingApp(t, k)
 	b, _ := started(t, client, false)
@@ -531,6 +551,8 @@ func TestSigningInAsSomeoneWhileImpersonatingEndsTheImpersonationFirst(t *testin
 }
 
 func TestAnAttemptWhileImpersonatingSignsNobodyIn(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}))
 	b, p := started(t, client, false)
 	createUser(t, client, "jess@example.test")
@@ -591,6 +613,8 @@ func TestASessionTheApplicationEmptiesWhileImpersonatingEndsWhatItParked(t *test
 }
 
 func TestSettingsAssignedWholeStillShowTheSessionToTheUser(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Impersonation = keyring.Impersonation{Lifetime: 2 * time.Hour}
 	}))
@@ -604,6 +628,8 @@ func TestSettingsAssignedWholeStillShowTheSessionToTheUser(t *testing.T) {
 }
 
 func TestAStartWhoseSessionCantBeSavedEndsItsRecord(t *testing.T) {
+	parallel(t)
+
 	var failing atomic.Bool
 	client := impersonatingApp(t, impersonation(&gate{}), failingSessions(&failing)...)
 	b, p := admitted(t, client, false)

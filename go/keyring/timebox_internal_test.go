@@ -6,6 +6,8 @@ import (
 )
 
 func TestWhatsLeftOfTheTimeboxCountsDownFromTheStart(t *testing.T) {
+	t.Parallel()
+
 	box := startTimebox(500 * time.Millisecond)
 
 	if got := box.remainingAt(box.started); got != 500*time.Millisecond {
