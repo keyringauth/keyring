@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Keyring;
 
+use Carbon\CarbonInterface;
+use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
@@ -32,6 +34,12 @@ class UserKeyring
 
     /** @var Collection<int, Authenticator>|null */
     protected ?Collection $stored = null;
+
+    /** The user's row in keyring_sign_in_changes, or false until it's been looked up. */
+    protected SignInChange|false|null $change = false;
+
+    /** The moment isEstablished() goes by, when it isn't now. */
+    protected ?CarbonInterface $at = null;
 
     public function __construct(
         public readonly Authenticatable&Model $user,
@@ -176,9 +184,9 @@ class UserKeyring
      * steps to an address of their own, like a code by text message
      * (AddressStep::bringsItsOwnAddress()), recovery codes and the password
      * can be anything else. An emailed code always is, and so is a
-     * password, unless it's the account's first and was set from a session
-     * that long ago or less (see PasswordChanges::change()): whoever holds
-     * a copy of the session could have chosen that one.
+     * password, unless it was set from a session without typing the one
+     * before it, that long ago or less (see PasswordChanges::change()):
+     * whoever holds a copy of the session could have chosen that one.
      */
     public function isEstablished(Authenticator $authenticator): bool
     {
@@ -189,7 +197,7 @@ class UserKeyring
         }
 
         return $authenticator->created_at === null
-            || $authenticator->created_at->lte(Duration::ago(config('keyring.authenticator_changes.established_after')));
+            || $authenticator->created_at->lte(($this->at ?? now())->copy()->subSeconds(Duration::seconds(config('keyring.authenticator_changes.established_after'))));
     }
 
     /**
@@ -199,7 +207,211 @@ class UserKeyring
      */
     public function established(): static
     {
-        return $this->without(...$this->all()->reject($this->isEstablished(...))->all());
+        return $this->only($this->isEstablished(...));
+    }
+
+    /**
+     * The keyring with only what the account counts on, which decides what
+     * a confirm asks of its owner, and is all that can answer it: what's
+     * established, and what was added with the password typed while that
+     * was all that guarded the account. Anything else that's newer may have
+     * been added by whoever holds a copy of a session. It signs in, and
+     * that's all. Recovery codes are kept: a confirm only takes one of a
+     * new set beside another factor.
+     *
+     * An account that's younger has nothing established to sign in with.
+     * It counts on what it began with: the oldest that signs in alone, and
+     * what was there before that. A step like an emailed code isn't that,
+     * and nor is an account at a provider the app no longer has. Nor is
+     * what was there already when the account last lost something it
+     * counted on, which forceRemove() can leave: that was new beside it.
+     */
+    public function counted(): static
+    {
+        $counted = $this->only($this->countsByItself(...));
+
+        if ($counted->canSignIn()) {
+            return $counted;
+        }
+
+        $lostAt = $this->signInChange()?->changed_at;
+        $isFirst = fn (Authenticator $authenticator) => $authenticator->created_at !== null && ($lostAt === null || $authenticator->created_at->gt($lostAt));
+
+        $began = $this->all()
+            ->filter(fn (Authenticator $authenticator) => $isFirst($authenticator) && $this->startsSignIn($authenticator))
+            ->min(fn (Authenticator $authenticator) => $authenticator->created_at?->getTimestamp());
+
+        return $this->only(fn (Authenticator $authenticator) => $this->countsByItself($authenticator)
+            || $authenticator->created_at === null
+            || ($began !== null && $isFirst($authenticator) && $authenticator->created_at->getTimestamp() <= $began));
+    }
+
+    /**
+     * Whether the account counts on it: one of counted().
+     */
+    public function counts(Authenticator $authenticator): bool
+    {
+        return $this->counted()->all()->contains(fn (Authenticator $counted) => $counted->isVirtual() || $authenticator->isVirtual()
+            ? $counted->isVirtual() && $authenticator->isVirtual() && $counted->factor === $authenticator->factor
+            : $counted->id === $authenticator->id);
+    }
+
+    /**
+     * Whether losing it is a change to be careful after, refused while the
+     * account is frozen (AuthenticatorChanges::frozen()): a factor, recovery
+     * codes with some left, the password, or a step to an address of its
+     * own (AddressStep::bringsItsOwnAddress()), which the owner's sign ins
+     * go through as they would a factor. Once it's established, or for an
+     * account with nothing established, when it's what that began with. Not
+     * an emailed code, which goes to the account's own address, nor an
+     * account at a provider the app no longer has.
+     *
+     * @internal
+     */
+    public function countsOn(Authenticator $authenticator): bool
+    {
+        $isGuarded = array_any($this->wouldProve($authenticator)->categories, fn (Category $category) => $category->authenticates())
+            || AddressStep::bringsItsOwnAddress($authenticator->factor(), $authenticator);
+
+        return $isGuarded && ($this->isEstablished($authenticator) || (! $this->established()->canSignIn() && $this->counts($authenticator)));
+    }
+
+    /**
+     * Whether it counts whatever else is on the account.
+     */
+    protected function countsByItself(Authenticator $authenticator): bool
+    {
+        return $authenticator->factor === RecoveryCodes::KEY
+            || $this->isEstablished($authenticator)
+            || ($authenticator->meta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD) !== true && $this->addsFactorsWithPassword());
+    }
+
+    /**
+     * Whether choosing another password, or removing it, takes the one
+     * there is. One set from a session without typing the one before it may
+     * not be the owner's to know until it's established, unless it's all
+     * the account counts on.
+     */
+    public function takesCurrentPassword(): bool
+    {
+        return $this->counted()->of(Password::KEY)->isNotEmpty();
+    }
+
+    /**
+     * Whether something new would have to take the place of what's lost, as
+     * the only way in or the only second factor, when this is what's left:
+     * the account doesn't count on that yet. $replaced says something new
+     * comes in its place that isn't in $left.
+     *
+     * @internal
+     */
+    public function wouldRestOnNew(UserKeyring $left, bool $replaced = false): bool
+    {
+        $counted = $this->counted();
+        $stays = $left->only($left->countsByItself(...));
+
+        return ($counted->canSignIn() && ! $stays->canSignIn() && ($replaced || $left->canSignIn()))
+            || ($counted->possessions()->isNotEmpty() && $stays->possessions()->isEmpty() && ($replaced || $left->possessions()->isNotEmpty()));
+    }
+
+    /**
+     * Everything that proves something the user has, without recovery codes.
+     *
+     * @internal
+     *
+     * @return Collection<int, Authenticator>
+     */
+    public function possessions(): Collection
+    {
+        return $this->withoutFallbacks()->all()
+            ->filter(fn (Authenticator $authenticator) => in_array(Category::Possession, $this->wouldProve($authenticator)->categories, true))
+            ->values();
+    }
+
+    /**
+     * What a password reset takes off the account besides its identity
+     * providers: the second factors and steps that weren't established $ago
+     * seconds ago, and the recovery codes that back up nothing without
+     * them. Nothing beside a second factor that was: the password alone
+     * couldn't have added one there, and they may be what the owner has
+     * left.
+     *
+     * @internal
+     *
+     * @return Collection<int, Authenticator>
+     */
+    public function goesWithReset(int $ago): Collection
+    {
+        $then = $this->asOf(now()->subSeconds($ago));
+
+        if ($then->established()->possessions()->isNotEmpty()) {
+            return new Collection;
+        }
+
+        $isOld = fn (Authenticator $authenticator) => $authenticator->isVirtual() || $authenticator->factor === SingleSignOn::KEY || $then->isEstablished($authenticator);
+        $left = $this->only($isOld);
+
+        return $this->all()
+            ->filter(fn (Authenticator $authenticator) => ! $isOld($authenticator) || ($authenticator->factor === RecoveryCodes::KEY && ! $left->hasFactorToRecover()))
+            ->values();
+    }
+
+    /**
+     * The keyring with what's on the account now, and isEstablished() as
+     * it was at that moment.
+     */
+    protected function asOf(CarbonInterface $at): static
+    {
+        $this->all();
+
+        return clone ($this, ['at' => $at]);
+    }
+
+    /**
+     * The verifications of something in this keyring.
+     *
+     * @internal
+     *
+     * @param  list<Verification>  $verifications
+     * @return list<Verification>
+     */
+    public function verificationsOf(array $verifications): array
+    {
+        return array_values(array_filter($verifications, fn (Verification $verification) => $this->all()->contains(
+            fn (Authenticator $authenticator) => $verification->authenticator === null
+                ? $authenticator->isVirtual() && $authenticator->factor === $verification->factor
+                : $authenticator->id === $verification->authenticator,
+        )));
+    }
+
+    /**
+     * The keyring without recovery codes that aren't established.
+     *
+     * @internal
+     */
+    public function withoutNewRecoveryCodes(): static
+    {
+        return $this->only(fn (Authenticator $authenticator) => $authenticator->factor !== RecoveryCodes::KEY || $this->isEstablished($authenticator));
+    }
+
+    /**
+     * The user's row of what changed in how they sign in, looked up once.
+     *
+     * @internal
+     */
+    public function signInChange(): ?SignInChange
+    {
+        return $this->change === false
+            ? $this->change = SignInChange::query()->ownedBy($this->user)->first()
+            : $this->change;
+    }
+
+    /**
+     * @param  Closure(Authenticator): bool  $keep
+     */
+    protected function only(Closure $keep): static
+    {
+        return clone ($this, ['authenticators' => $this->all()->filter($keep)->values()]);
     }
 
     /**
@@ -243,19 +455,14 @@ class UserKeyring
      * for, as a factor and nothing more until it's established. Except one
      * AuthenticatorChanges::add() saved without the password checked for it
      * (ADDED_WITHOUT_PASSWORD): one added before the account had a password,
-     * or while its only one was a first one set from a session, proves
+     * or while its only one was new from a session, proves
      * nothing about who added it, whatever the password is now. A factor
      * your own code saves some other way, as an import does, isn't marked.
      */
     public function reachable(Requirement $requirement): Requirement
     {
         $keyring = $this->withoutFallbacks();
-        $vouched = $keyring->addsFactorsWithPassword();
-        $counted = $keyring->without(...$keyring->all()
-            ->reject(fn (Authenticator $authenticator) => $keyring->isEstablished($authenticator)
-                || ($vouched && $authenticator->meta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD) !== true))
-            ->all());
-        $provable = array_values($counted->all()->map($keyring->provableNow(...))->all());
+        $provable = array_values($keyring->only($keyring->countsByItself(...))->all()->map($keyring->provableNow(...))->all());
 
         // An emailed code that signs in isn't a step: it stands in for the
         // password, so it never makes the whole of a requirement reachable,
@@ -345,13 +552,18 @@ class UserKeyring
     /**
      * What verifying the authenticator would prove: as its factor says
      * now, except that a single sign-on link knows whether it can ever
-     * count as recent (SingleSignOn::wouldProve()).
+     * count as recent (SingleSignOn::wouldProve()), and proves nothing at a
+     * provider the app no longer has.
      */
     protected function wouldProve(Authenticator $authenticator): Verification
     {
         $factor = $authenticator->factor();
 
-        return $factor instanceof SingleSignOn ? $factor->wouldProve($authenticator) : Verification::of($authenticator);
+        return match (true) {
+            ! $factor instanceof SingleSignOn => Verification::of($authenticator),
+            $factor->hasProvider($authenticator) => $factor->wouldProve($authenticator),
+            default => Verification::of($authenticator, categories: [], authenticatedAt: Verification::UNKNOWN),
+        };
     }
 
     /**
@@ -417,28 +629,31 @@ class UserKeyring
      */
     public function withoutPassword(): static
     {
-        $keyring = clone $this;
-        $keyring->authenticators = $this->all()->reject(fn (Authenticator $other) => $other->factor === Password::KEY)->values();
-
-        return $keyring;
+        return $this->only(fn (Authenticator $other) => $other->factor !== Password::KEY);
     }
 
     /**
-     * Whether any authenticator can start a login on its own.
+     * Whether any authenticator can start a login on its own. Not an
+     * account at an identity provider the app no longer has.
      */
     public function canSignIn(): bool
     {
-        return $this->all()->contains(function (Authenticator $authenticator) {
-            $factor = $authenticator->factor();
+        return $this->all()->contains($this->startsSignIn(...));
+    }
 
-            return $factor instanceof PrimaryFactor && $factor->startsLogin();
-        });
+    protected function startsSignIn(Authenticator $authenticator): bool
+    {
+        $factor = $authenticator->factor();
+
+        return $factor instanceof PrimaryFactor && $factor->startsLogin()
+            && (! $factor instanceof SingleSignOn || $factor->hasProvider($authenticator));
     }
 
     public function refresh(): static
     {
         $this->authenticators = null;
         $this->stored = null;
+        $this->change = false;
 
         return $this;
     }
@@ -460,14 +675,15 @@ class UserKeyring
     }
 
     /**
-     * Give the password the date it was set, where that's on record: a
-     * first password set from a session (PasswordChanges::change()), until
-     * a reset proves the address. Any other has none, and is established.
+     * Give the password the date it was set, where that's on record: one
+     * set from a session without typing the one before it
+     * (PasswordChanges::change()), until a reset proves the address. Any
+     * other has none, and is established.
      */
     protected function datePassword(Authenticator $authenticator): void
     {
         if ($authenticator->isVirtual() && $authenticator->factor === Password::KEY) {
-            $authenticator->created_at = SignInChange::query()->ownedBy($this->user)->first()?->password_set_at;
+            $authenticator->created_at = $this->signInChange()?->password_set_at;
         }
     }
 }

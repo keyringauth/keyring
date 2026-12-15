@@ -176,6 +176,17 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
     }
 
     /**
+     * Whether the app still has the provider the link was made with, and it
+     * can be built.
+     *
+     * @internal
+     */
+    public function hasProvider(Authenticator $authenticator): bool
+    {
+        return $this->freshnessOf($authenticator->meta('provider')) !== null;
+    }
+
+    /**
      * The freshness of the provider configured under the name, or null
      * when there's none or it can't be built.
      */
