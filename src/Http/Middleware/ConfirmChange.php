@@ -30,6 +30,10 @@ class ConfirmChange
     {
         $keyring = Keyring::for(Keyring::user());
 
+        // The password routes aren't there for someone the app doesn't let
+        // have one, whatever they'd confirm with.
+        abort_if($what === 'password' && ! Keyring::allowsPassword($keyring->user), 404);
+
         $isNew = $what === 'password'
             ? Keyring::hasPassword($keyring->user) && ! $keyring->takesCurrentPassword()
             : $this->isNew($keyring, $request->route('authenticator'));
