@@ -404,7 +404,7 @@
         "add(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor, Keyring\\Models\\Authenticator $authenticator, ?Illuminate\\Http\\Request $request = null, bool $ignoreFreeze = false, bool $passwordConfirmed = false, bool $proved = false): ?array",
         "confirmPassword(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor, Illuminate\\Http\\Request $request, ?string $password): void",
         "ensureMayAdd(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor): void",
-        "ensurePasswordMayGo(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): bool",
+        "ensurePasswordMayGo(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, bool $proved = false): bool",
         "find(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id): Keyring\\Models\\Authenticator",
         "forceRemove(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id): array",
         "forceRemoveAll(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): array",

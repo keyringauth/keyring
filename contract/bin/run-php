@@ -105,14 +105,6 @@ failed() {
 # them. Those that need signing in by mail aren't here: the usual app skips
 # them, and KEYRING_CONTRACT_EMAIL_SIGN_IN=1 with the file named runs them.
 pending=(
-    "PHP doesn't follow this for confirming yet|nor does that password keep the intruder's key on the account"
-    "PHP doesn't follow this for confirming yet|what's new goes before anything is added, and a password doesn't wait for it"
-    "PHP doesn't follow this for passwords and resets yet|a passkey added with a leaked password doesn't outlive a reset"
-    "PHP doesn't follow this for passwords and resets yet|a reset link works whatever the intruder does with the password"
-    "PHP doesn't follow this for passwords and resets yet|a password that a copied session set is the owner's to replace"
-    "PHP doesn't follow this for passwords and resets yet|each password that the old one wasn't typed for has a week of its own"
-    "PHP doesn't follow this for passwords and resets yet|a password that a copied session set is the owner's to take off"
-    "PHP doesn't follow this for passwords and resets yet|sample 52"
     "PHP doesn't follow this for another address yet|a copied session can't give the account another address, whatever it proved"
     "PHP doesn't follow this for another address yet|that leaves a young account what it began with"
     "PHP doesn't follow this for another address yet|whoever reads the old mail gets no further with it than a reset would"

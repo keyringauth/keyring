@@ -364,7 +364,7 @@ class AuthenticatorChanges
      *
      * @throws SignInChangesFrozen
      */
-    protected function ensureMayLose(Authenticatable&Model $user, UserKeyring $keyring, iterable $lost, bool $ignoreFreeze, bool $proved = false, ?Closure $restsOnNew = null): bool
+    protected function ensureMayLose(Authenticatable&Model $user, UserKeyring $keyring, iterable $lost, bool $ignoreFreeze, bool $proved = false, ?Closure $restsOnNew = null, string $key = 'authenticator'): bool
     {
         $destructive = collect($lost)->contains($keyring->countsOn(...));
 
@@ -372,7 +372,7 @@ class AuthenticatorChanges
             $provable = $restsOnNew === null || ! $restsOnNew();
 
             if (! $proved || ! $provable) {
-                throw new SignInChangesFrozen($freeze, provable: $provable);
+                throw new SignInChangesFrozen($freeze, $key, $provable);
             }
         }
 
@@ -465,7 +465,7 @@ class AuthenticatorChanges
         // for once the removal is otherwise allowed.
         $checkedHash = $password !== null && $password !== ''
             && ($owned = $this->owned($user, $id)) !== null
-            && $this->leavesNoSecondFactor($this->keyring->for($user), $owned)
+            && $this->takesPasswordToLose($this->keyring->for($user), $owned)
             && $this->ensurePasswordStandsAlone($user, $password)
                 ? (string) $user->getAuthPassword()
                 : null;
@@ -504,7 +504,7 @@ class AuthenticatorChanges
             // now, removing what's now the last second factor asks for one.
             $passwordStillChecked = $checkedHash !== null && hash_equals($checkedHash, (string) $stored->getAuthPassword());
 
-            if (! $passwordStillChecked && $this->leavesNoSecondFactor($keyring, $authenticator) && $this->hasPassword($user)) {
+            if (! $passwordStillChecked && $this->takesPasswordToLose($keyring, $authenticator)) {
                 throw $this->passwordToRemove();
             }
 
@@ -539,17 +539,17 @@ class AuthenticatorChanges
     /**
      * Whether the user's password may go, asked under the user's lock by
      * PasswordChanges::remove(), with the rules a removal goes by: refused
-     * while the account is frozen when the account counts on the password
-     * (an established one), and when what's left couldn't sign in and meet
-     * the policy ("last_factor"). Returns whether losing it is destructive,
-     * so the freeze starts over once it's gone.
+     * while the account is frozen when the account counts on the password,
+     * unless it's $proved, as remove() has it, and when what's left couldn't
+     * sign in and meet the policy ("last_factor"). Returns whether losing it
+     * is destructive, so the freeze starts over once it's gone.
      *
      * @internal
      *
      * @throws SignInChangesFrozen
      * @throws ValidationException
      */
-    public function ensurePasswordMayGo(Authenticatable&Model $user): bool
+    public function ensurePasswordMayGo(Authenticatable&Model $user, bool $proved = false): bool
     {
         $keyring = $this->keyring->for($user);
         $password = $keyring->of(Password::KEY)->first();
@@ -559,13 +559,8 @@ class AuthenticatorChanges
             return false; // @codeCoverageIgnore
         }
 
-        $destructive = $keyring->countsOn($password);
-
-        if ($destructive && ($freeze = $this->frozen($user)) !== null) {
-            throw new SignInChangesFrozen($freeze, 'password');
-        }
-
         $left = $keyring->withoutPassword();
+        $destructive = $this->ensureMayLose($user, $keyring, [$password], ignoreFreeze: false, proved: $proved, restsOnNew: fn () => $keyring->wouldRestOnNew($left), key: 'password');
         $policy = $this->keyring->policy($user, Attempt::start(Purpose::Login, $user));
 
         if (! $left->canSignIn() || (! $policy->onlyIfEnrolled && ! $left->canMeet($policy))) {
@@ -740,9 +735,16 @@ class AuthenticatorChanges
         return [$remaining->without(...$cascade), $cascade];
     }
 
-    protected function leavesNoSecondFactor(UserKeyring $keyring, Authenticator $authenticator): bool
+    /**
+     * Whether losing it leaves the password on its own, which has to be
+     * typed for that. Not one the account doesn't count on yet: its owner
+     * may not be who set it.
+     */
+    protected function takesPasswordToLose(UserKeyring $keyring, Authenticator $authenticator): bool
     {
-        return $keyring->hasSecondFactor() && ! $this->leftAfter($keyring, $authenticator)[0]->hasSecondFactor();
+        return $keyring->takesCurrentPassword()
+            && $keyring->hasSecondFactor()
+            && ! $this->leftAfter($keyring, $authenticator)[0]->hasSecondFactor();
     }
 
     /**

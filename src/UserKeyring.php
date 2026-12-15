@@ -334,7 +334,7 @@ class UserKeyring
      * seconds ago, and the recovery codes that back up nothing without
      * them. Nothing beside a second factor that was: the password alone
      * couldn't have added one there, and they may be what the owner has
-     * left.
+     * left. It goes by what's stored, and needs nothing else of the account.
      *
      * @internal
      *
@@ -342,29 +342,19 @@ class UserKeyring
      */
     public function goesWithReset(int $ago): Collection
     {
-        $then = $this->asOf(now()->subSeconds($ago));
+        $stored = clone ($this, ['authenticators' => $this->stored()->filter(fn (Authenticator $authenticator) => $this->keyring->hasFactor($authenticator->factor))->values()]);
+        $then = clone ($stored, ['at' => now()->subSeconds($ago)]);
 
         if ($then->established()->possessions()->isNotEmpty()) {
             return new Collection;
         }
 
-        $isOld = fn (Authenticator $authenticator) => $authenticator->isVirtual() || $authenticator->factor === SingleSignOn::KEY || $then->isEstablished($authenticator);
-        $left = $this->only($isOld);
+        $isOld = fn (Authenticator $authenticator) => $authenticator->factor === SingleSignOn::KEY || $then->isEstablished($authenticator);
+        $left = $stored->only($isOld);
 
-        return $this->all()
+        return $stored->all()
             ->filter(fn (Authenticator $authenticator) => ! $isOld($authenticator) || ($authenticator->factor === RecoveryCodes::KEY && ! $left->hasFactorToRecover()))
             ->values();
-    }
-
-    /**
-     * The keyring with what's on the account now, and isEstablished() as
-     * it was at that moment.
-     */
-    protected function asOf(CarbonInterface $at): static
-    {
-        $this->all();
-
-        return clone ($this, ['at' => $at]);
     }
 
     /**
