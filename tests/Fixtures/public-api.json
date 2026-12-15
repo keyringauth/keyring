@@ -368,6 +368,7 @@
     "user": [
         "all(): Illuminate\\Support\\Collection",
         "answers(Keyring\\Models\\Authenticator $authenticator, ?Keyring\\Enums\\Purpose $purpose = null): bool",
+        "beganWith(Carbon\\CarbonInterface $at): Illuminate\\Support\\Collection",
         "canConfirm(Keyring\\Login\\Requirement $requirement, array $proved = []): bool",
         "canMeet(Keyring\\Login\\Requirement $requirement): bool",
         "canSignIn(): bool",

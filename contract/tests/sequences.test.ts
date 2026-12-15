@@ -33,12 +33,13 @@ type Method = { id?: string } & ({ kind: 'app', secret: string } | { kind: 'key'
  * needs one of them is skipped, and says so.
  */
 const has = async (method: 'get' | 'delete', path: string) => (await new Browser()[method](path)).status === 401
+const MAILED = 'signing in by mail'
 const FEATURES: Record<string, boolean> = {
   'another address': await has('get', '/user/email'),
   'no password': await has('delete', '/user/password'),
   // The header that makes the suite's provider another one, as the app may have by then.
   'other providers': !JSON.stringify((await new Browser().get('/login', { 'X-Keyring-Test-Provider': 'gone' })).body?.props?.providers ?? []).includes(`"${PROVIDER}"`),
-  'signing in by mail': Boolean((await new Browser().get('/login')).body?.props?.emailSignIn),
+  [MAILED]: Boolean((await new Browser().get('/login')).body?.props?.emailSignIn),
 }
 
 const word = () => `saffron kettle ${crypto.randomUUID().slice(0, 8)}`
@@ -586,7 +587,10 @@ const PENDING = new Map((process.env.KEYRING_CONTRACT_PENDING ?? '').split('\n')
 describe('sequences', () => {
   for (const { name, needs = [], account, intruder, steps } of sequences as { name: string, needs?: string[], account: string, intruder: string, steps: [string, boolean][] }[]) {
     const missing = needs.filter(need => !FEATURES[need])
-    const why = missing.length > 0 ? `there's no "${missing.join('" or "')}" here` : PENDING.get(name)
+    const why = missing.length > 0 ? `there's no "${missing.join('" or "')}" here`
+      // It gives every account another way in, which the rest don't count on.
+      : FEATURES[MAILED] && !needs.includes(MAILED) ? 'this is for an app without signing in by mail'
+      : PENDING.get(name)
 
     test.skipIf(why !== undefined)(`${name} (${account}, ${intruder})${why !== undefined ? `, as ${why}` : ''}`, async () => {
       const story = new Story()

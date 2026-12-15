@@ -305,11 +305,16 @@ describe('after a sign-in method the account counted on is removed', function ()
             ->until->toIso8601String()->toBe(now()->addDays(7)->toIso8601String());
     });
 
-    it('is forgotten by keyring:prune once it holds nothing back', function () {
+    it('is forgotten by keyring:prune once it holds nothing back, and no email change from before it can be undone', function () {
         $this->artisan('keyring:prune')->assertSuccessful();
         expect(SignInChange::query()->count())->toBe(1);
 
         $this->travel(7)->days();
+        $this->artisan('keyring:prune')->assertSuccessful();
+        expect(SignInChange::query()->count())->toBe(1);
+
+        // A change is confirmed within a day, and undone within a week of that.
+        $this->travel(1)->day();
         $this->travel(1)->second();
 
         $this->artisan('keyring:prune')->assertSuccessful();

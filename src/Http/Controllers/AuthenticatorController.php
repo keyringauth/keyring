@@ -248,8 +248,10 @@ class AuthenticatorController
     /**
      * A challenge for one of the user's established authenticators of this
      * factor to answer, to make one change while the account is frozen:
-     * "remove" an authenticator (its ID as "target"), "rename" one to
-     * "name", or "replace" a factor's (its key). The change's own request
+     * "remove" an authenticator (its ID as "target") or the password
+     * ("password"), "rename" one to "name", or "replace" a factor's (its
+     * key). Or, frozen or not, to change the "email" to the address that's
+     * the "target" without the current one's agreement. The change's own request
      * then sends the answer as "proof". For a key, it's the options its
      * browser signs.
      */

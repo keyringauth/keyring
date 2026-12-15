@@ -214,11 +214,13 @@ return [
     | Extra middleware for the routes that change how someone signs in: their
     | authenticators, devices, password and email address (on top of being
     | signed in to Keyring's guard). By default they need a recent
-    | verification.
+    | verification. The routes that only end something, such as another
+    | session, use keyring.owner in place of keyring.fresh, for as long.
     |
     | An authenticator, or a set of recovery codes, is established once the
     | account has had it for "established_after". Until then it signs in
-    | like any other, but doesn't make noDowngrade() ask for a passkey.
+    | like any other, but doesn't make noDowngrade() ask for a passkey, and
+    | doesn't confirm a change by itself. 0 turns all of this off.
     | While the account has a factor that isn't established yet, or lost or
     | replaced something that was within that time, it can't remove,
     | rename or replace established ones. So whoever got into a session
@@ -486,9 +488,9 @@ return [
     |
     | An email change can be confirmed from its emailed link for
     | "confirmable_for", and undone from the old address for "revertable_for".
-    | A second factor only lets a change skip the old address's confirmation
-    | once the account has had it for "established_after", and undoing a
-    | change removes the sign-in methods newer than that.
+    | Undoing one removes the sign-in methods newer than the
+    | "established_after" of "authenticator_changes". The one here is
+    | deprecated: it only still counts where it's longer than that.
     |
     */
 

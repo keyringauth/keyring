@@ -358,6 +358,27 @@ class UserKeyring
     }
 
     /**
+     * What a younger account began with, as it was at that moment: an undo
+     * of what was asked for then leaves it, as it may be all that its owner
+     * has. None where something was established to sign in with, or where
+     * the account lost something it counted on since: then what's left may
+     * not be the owner's.
+     *
+     * @internal
+     *
+     * @return Collection<int, Authenticator>
+     */
+    public function beganWith(CarbonInterface $at): Collection
+    {
+        $lostAt = $this->signInChange()?->changed_at;
+        $then = clone ($this->only(fn (Authenticator $authenticator) => $authenticator->isVirtual() || $authenticator->created_at?->lte($at) === true), ['at' => $at]);
+
+        return $then->established()->canSignIn() || $lostAt?->gte($at) === true
+            ? new Collection
+            : $then->counted()->all()->reject(fn (Authenticator $authenticator) => $authenticator->isVirtual())->values();
+    }
+
+    /**
      * The verifications of something in this keyring.
      *
      * @internal

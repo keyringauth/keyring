@@ -493,7 +493,7 @@ it('asks the current address to confirm when the second factor was only just add
     expect(PendingChange::query()->latest('id')->first()->current_token)->not->toBeNull();
 });
 
-it('waives the current address confirmation for a second factor that predates the session', function () {
+it('asks the current address to confirm, also where a second factor predates the session', function () {
     $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
 
     $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
@@ -501,7 +501,7 @@ it('waives the current address confirmation for a second factor that predates th
 
     $this->postJson(route('keyring.email.store'), ['email' => 'new@example.com'])->assertOk();
 
-    expect(PendingChange::query()->latest('id')->first()->current_token)->toBeNull();
+    expect(PendingChange::query()->latest('id')->first()->current_token)->not->toBeNull();
 });
 
 it('still asks the current address when the second factor is too new to be the owner\'s for certain', function () {
@@ -571,16 +571,6 @@ it('treats an address a soft deleted account still holds as taken', function () 
 
     Notification::assertSentTo(new AnonymousNotifiable, EmailAddressInUse::class, fn ($n, $c, $to) => $to->routes['mail'] === 'gone@example.com');
     Notification::assertNotSentTo(new AnonymousNotifiable, ConfirmEmailChange::class);
-});
-
-it('waives it in a test acting as a session verified with that second factor', function () {
-    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
-
-    $this->actingAs($this->user)->verifiedWith($totp)->postJson(route('keyring.email.store'), ['email' => 'new@example.com'])->assertOk();
-    expect(PendingChange::query()->latest('id')->first()->current_token)->toBeNull();
-
-    $this->actingAs($this->user)->withAssurance(Assurance::AAL2)->postJson(route('keyring.email.store'), ['email' => 'newer@example.com'])->assertOk();
-    expect(PendingChange::query()->latest('id')->first()->current_token)->not->toBeNull();
 });
 
 it('keeps the revert link working after signing out everywhere else cancels the change', function () {

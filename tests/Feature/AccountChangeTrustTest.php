@@ -2,15 +2,20 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password as PasswordBroker;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Changes\EmailChanges;
 use Keyring\Changes\PasswordChanges;
 use Keyring\Enums\Assurance;
+use Keyring\Enums\EmailConfirmation;
 use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Exceptions\SignInChangesFrozen;
 use Keyring\Facades\Keyring;
@@ -23,6 +28,10 @@ use Keyring\Http\Middleware\RequireFreshVerification;
 use Keyring\Http\Middleware\RequireOwner;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
+use Keyring\Models\PendingChange;
+use Keyring\Models\SignInChange;
+use Keyring\Notifications\ConfirmEmailChange;
+use Keyring\Notifications\EmailChangeNotice;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Support\ChangesMiddleware;
 use Keyring\Testing\FakeIdentityProvider;
@@ -302,8 +311,8 @@ it('lets an old passkey sign for removing a password that counts, and nothing ne
     Notification::fake();
     $key = new VirtualAuthenticator;
     $this->user->forceFill(['password' => 'password'])->saveQuietly();
-    ['credential_id' => $id, 'credential' => $record] = passkeyRow($this->user, $key);
-    $old = Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create(['credential_id' => $id, 'public_key' => $record]);
+    $old = keyFor($this->user, $key);
+    $old->forceFill(['created_at' => now()->subMonth()])->save();
     $this->actingAs($this->user->fresh())->verifiedWith($old);
     $this->getJson(route('keyring.sessions.index'))->assertOk();
 
@@ -335,4 +344,160 @@ function resetWithLink(string $new): TestResponse
 function passwordOf(User $user): Authenticator
 {
     return $user->fresh()->keyring->of(Password::KEY)->sole();
+}
+
+describe('another address', function () {
+    beforeEach(function () {
+        Notification::fake();
+        $this->new->delete();
+        $this->key = new VirtualAuthenticator;
+        $this->old = keyFor($this->user, $this->key);
+        $this->old->forceFill(['created_at' => now()->subMonth()])->save();
+        $this->actingAs($this->user)->verifiedWith($this->link, $this->old);
+        $this->getJson(route('keyring.sessions.index'))->assertOk();
+    });
+
+    it('takes a signature of an old passkey in the current one\'s place, for the address it names', function () {
+        askForAddress('New@example.com', ['factor' => 'passkey', 'credential' => signFor('new@example.com', $this->key)])->assertOk();
+
+        $this->getJson(route('keyring.email.show'))->assertJsonPath('pending.email', 'new@example.com')->assertJsonPath('pending.needsCurrentConfirmation', false);
+    });
+
+    it('refuses a signature for another address, or another change', function (string $action, string $target) {
+        $options = $this->postJson(route('keyring.authenticators.proof-options', 'passkey'), ['action' => $action, 'target' => $target])->assertOk()->json('options');
+
+        askForAddress('new@example.com', ['factor' => 'passkey', 'credential' => $this->key->assert($options)])->assertJsonValidationErrors('proof');
+
+        expect(PendingChange::query()->count())->toBe(0);
+    })->with([
+        'another address' => ['email', 'other@example.com'],
+        'another change' => ['remove', 'new@example.com'],
+    ]);
+
+    it('takes no signature of a passkey that\'s new', function () {
+        $this->old->forceFill(['created_at' => now()->subDays(6)])->save();
+
+        $this->postJson(route('keyring.authenticators.proof-options', 'passkey'), ['action' => 'email', 'target' => 'new@example.com'])
+            ->assertJsonValidationErrors('proof');
+    });
+
+    it('takes no code from an authenticator app, also where one may sign for other changes', function () {
+        config(['keyring.authenticator_changes.skip_with_totp' => true]);
+        $app = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+
+        askForAddress('new@example.com', ['factor' => 'totp', 'code' => totpCode($app->secret)])->assertJsonValidationErrors('proof');
+
+        expect(PendingChange::query()->count())->toBe(0);
+    });
+
+    it('takes a signature for an account that has no address, and nothing less', function () {
+        // Otherwise an account has to verify one before it's signed in.
+        config(['keyring.registration.reveal_taken' => true]);
+        Schema::table('users', fn (Blueprint $table) => $table->string('email')->nullable()->change());
+        Keyring::withoutProtection(fn () => $this->user->forceFill(['email' => null, 'email_verified_at' => null])->save());
+
+        askForAddress('new@example.com')->assertJsonValidationErrors('proof');
+        askForAddress('new@example.com', ['factor' => 'passkey', 'credential' => signFor('new@example.com', $this->key)])->assertOk();
+
+        Notification::assertSentOnDemandTimes(EmailChangeNotice::class, 0);
+        $url = null;
+        Notification::assertSentOnDemand(ConfirmEmailChange::class, function (ConfirmEmailChange $mail) use (&$url) {
+            return (bool) $url = $mail->url;
+        });
+        expect(app(EmailChanges::class)->confirm(PendingChange::sole(), Str::afterLast($url, '/')))->toBe(EmailConfirmation::Applied)
+            ->and($this->user->fresh()->email)->toBe('new@example.com');
+    });
+
+    it('is refused for an address nobody verified, signed or not', function () {
+        config(['keyring.registration.reveal_taken' => true]);
+        $this->user->forceFill(['email_verified_at' => null])->saveQuietly();
+
+        askForAddress('new@example.com', ['factor' => 'passkey', 'credential' => signFor('new@example.com', $this->key)])
+            ->assertJsonValidationErrors(['email' => __('keyring::keyring.verify_email_to_change')]);
+    });
+});
+
+describe('undoing another address', function () {
+    beforeEach(function () {
+        Notification::fake();
+        $this->new->delete();
+        $this->link->forceFill(['created_at' => now()->subHours(2)])->save();
+        $this->actingAs($this->user)->verifiedWith($this->link);
+    });
+
+    it('leaves what a younger account began with, and takes off the rest', function () {
+        $before = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['created_at' => now()->subHour()]);
+        $revert = askAndGetUndo();
+        $after = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['created_at' => now()->addMinute()]);
+
+        expect(app(EmailChanges::class)->revert(PendingChange::sole(), $revert))->toBeTrue()
+            ->and($this->link->fresh())->not->toBeNull()
+            ->and($before->fresh())->toBeNull()
+            ->and($after->fresh())->toBeNull();
+    });
+
+    it('leaves nothing new once something the account counted on has gone since', function () {
+        $revert = askAndGetUndo();
+        $this->travel(1)->minute();
+        SignInChange::query()->create(['authenticatable_type' => $this->user->getMorphClass(), 'authenticatable_id' => $this->user->getKey(), 'changed_at' => now()]);
+
+        expect(app(EmailChanges::class)->revert(PendingChange::sole(), $revert))->toBeTrue()
+            ->and($this->link->fresh())->toBeNull();
+    });
+
+    it('goes back as far as the longer of the two settings', function (string $deprecated, bool $stays) {
+        config(['keyring.email_changes.established_after' => $deprecated]);
+        $this->link->forceFill(['created_at' => now()->subMonth()])->save();
+        $added = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(10)]);
+        $recent = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(6)]);
+        $revert = askAndGetUndo();
+
+        app(EmailChanges::class)->revert(PendingChange::sole(), $revert);
+
+        expect($added->fresh() !== null)->toBe($stays)->and($recent->fresh())->toBeNull();
+    })->with([
+        'a longer one' => ['14d', false],
+        'a shorter one, which doesn\'t count' => ['1d', true],
+    ]);
+});
+
+/**
+ * A passkey of the user's that this key answers for.
+ */
+function keyFor(User $user, VirtualAuthenticator $key): Authenticator
+{
+    ['credential_id' => $id, 'credential' => $record] = passkeyRow($user, $key);
+
+    return Authenticator::factory()->passkey()->for($user, 'authenticatable')->create(['credential_id' => $id, 'public_key' => $record]);
+}
+
+/**
+ * @return array<string, mixed>
+ */
+function signFor(string $email, VirtualAuthenticator $key): array
+{
+    return $key->assert(test()->postJson(route('keyring.authenticators.proof-options', 'passkey'), ['action' => 'email', 'target' => $email])->assertOk()->json('options'));
+}
+
+/**
+ * @param  array<string, mixed>|null  $proof
+ */
+function askForAddress(string $email, ?array $proof = null): TestResponse
+{
+    return test()->postJson(route('keyring.email.store'), ['email' => $email, ...$proof === null ? [] : ['proof' => $proof]]);
+}
+
+/**
+ * Ask for another address, and read the link that undoes it from the mail.
+ */
+function askAndGetUndo(): string
+{
+    test()->verifiedWith(...test()->user->authenticators()->get());
+    askForAddress('new@example.com')->assertOk();
+    $url = '';
+    Notification::assertSentOnDemand(EmailChangeNotice::class, function (EmailChangeNotice $notice) use (&$url) {
+        return (bool) $url = $notice->revertUrl;
+    });
+
+    return Str::afterLast($url, '/');
 }
