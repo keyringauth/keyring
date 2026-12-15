@@ -10,7 +10,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pipeline\Pipeline;
 use Illuminate\Routing\Router;
-use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Enrollment\EnrollmentStore;
@@ -36,6 +35,7 @@ use Keyring\Pipeline\Context;
 use Keyring\Pipeline\Verifier;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\PendingAuthorizations;
+use Keyring\Support\ChangesMiddleware;
 use LogicException;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
@@ -177,7 +177,7 @@ class SingleSignOnController
         // as the redirect that started it. A confirm needs no recent
         // verification: it's how the user gets one.
         return match ($pending->purpose ?? SingleSignOn::LOGIN) {
-            SingleSignOn::LINK => $this->through($request, ['auth:'.$guard, 'keyring.not-impersonating', ...Arr::wrap(config('keyring.changes_middleware')), 'keyring.throttle'], fn () => $this->link($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to link is for one.'))),
+            SingleSignOn::LINK => $this->through($request, ['auth:'.$guard, 'keyring.not-impersonating', ...ChangesMiddleware::toChange(), 'keyring.throttle'], fn () => $this->link($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to link is for one.'))),
             SingleSignOn::CONFIRM => $this->through($request, ['auth:'.$guard, 'keyring.not-impersonating', 'keyring.throttle'], fn () => $this->confirm($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to confirm is for one.'))),
             default => $this->through($request, ['guest:'.$guard, 'throttle:keyring-login-options'], fn () => $this->login($request, $factor, $provider, $pending)),
         };

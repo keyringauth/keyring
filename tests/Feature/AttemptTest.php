@@ -135,10 +135,10 @@ it('refuses to confirm with a factor that can only start a sign in', function ()
 
 // Nothing changes for such a factor on a fresh verification: it still
 // counts toward what's asked, as it did before identity providers came
-// along. A user who can't give the rest on the confirm page is sent to
-// enroll before being asked for anything, rather than after proving what
-// they could.
-it('sends a user with nothing else the confirm page can ask for to enroll before they prove anything', function () {
+// along. A user who can't give the rest on the confirm page hears that
+// before being asked for anything, rather than after proving what they
+// could.
+it('tells a user with nothing else the confirm page can ask for before they prove anything', function () {
     Route::middleware(['web', 'auth', 'keyring.fresh:15m'])->get('/account', fn () => 'danger zone');
     $this->user->forceFill(['password' => null])->saveQuietly();
     $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
@@ -147,5 +147,5 @@ it('sends a user with nothing else the confirm page can ask for to enroll before
     $this->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertRedirect('/dashboard');
     $this->travel(16)->minutes();
 
-    $this->getJson('/account')->assertForbidden()->assertJsonPath('status', 'enroll-first');
+    $this->getJson('/account')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
 });

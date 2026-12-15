@@ -49,6 +49,7 @@ use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
+use Keyring\Factors\WebAuthn;
 use Keyring\Features;
 use Keyring\Http\Middleware\AuthenticateSession;
 use Keyring\Http\Middleware\RefuseWhileImpersonating;
@@ -80,7 +81,7 @@ beforeEach(function () {
     Route::middleware(['web', 'auth', 'keyring.not-impersonating'])->delete('/account', fn () => 'deleted');
 
     $this->admin = taylor(['name' => 'Ada Admin', 'email' => 'admin@example.com']);
-    $this->totp = Authenticator::factory()->totp()->for($this->admin, 'authenticatable')->create();
+    $this->totp = Authenticator::factory()->totp()->established()->for($this->admin, 'authenticatable')->create();
     $this->user = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password', 'email_verified_at' => now()]);
 
     Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => $impersonator->is($this->admin));
@@ -94,6 +95,15 @@ function adminSignsIn(bool $remember = false): void
 {
     test()->post('/login', ['email' => 'admin@example.com', 'password' => 'password', 'remember' => $remember]);
     test()->post(route('keyring.login.verify', 'totp'), ['code' => totpCode(test()->totp->secret)])->assertRedirect('/dashboard');
+}
+
+/**
+ * A key that's both factors at once, as withAssurance(Assurance::AAL3) has it.
+ */
+function giveSecurityKey(User $user): void
+{
+    Keyring::factors([Password::class, Totp::class, WebAuthn::securityKeys()]);
+    Authenticator::factory()->securityKey()->established()->for($user, 'authenticatable')->create();
 }
 
 function impersonate(Model $user, bool $json = false): TestResponse
@@ -1122,6 +1132,7 @@ describe('stopping', function () {
     // A passkey that verified the user is both factors at once: nothing
     // short of AAL2 is left to keep, so the passkey is asked for again.
     it('keeps nothing of a sign in that was both factors at once', function () {
+        giveSecurityKey($this->admin);
         $this->actingAs($this->admin)->withAssurance(Assurance::AAL3)->withSession([SessionAssurance::SIGNED_IN => Assurance::AAL3->value]);
         $this->get('/whoami')->assertOk();
         impersonate($this->user)->assertRedirect('/dashboard');
@@ -1154,6 +1165,7 @@ describe('stopping', function () {
     // Coming back is at AAL1 at most, and a session there doesn't outlive
     // the level it signed in at, as one "remember me" brings back doesn't.
     it('signs the admin out rather than coming back below the level they signed in at, where sessions end with their level', function (Assurance $level) {
+        giveSecurityKey($this->admin);
         config(['keyring.sessions.end_on_lapse' => true]);
         Event::fake([ImpersonationEnded::class]);
         $this->actingAs($this->admin)->withAssurance($level)->withSession([SessionAssurance::SIGNED_IN => $level->value]);

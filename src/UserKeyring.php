@@ -378,9 +378,7 @@ class UserKeyring
     public function verificationsOf(array $verifications): array
     {
         return array_values(array_filter($verifications, fn (Verification $verification) => $this->all()->contains(
-            fn (Authenticator $authenticator) => $verification->authenticator === null
-                ? $authenticator->isVirtual() && $authenticator->factor === $verification->factor
-                : $authenticator->id === $verification->authenticator,
+            $verification->isOf(...),
         )));
     }
 

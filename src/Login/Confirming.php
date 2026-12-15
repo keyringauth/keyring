@@ -45,8 +45,9 @@ final readonly class Confirming
      *
      * @param  Requirement  $policy  what signing in asks of the user, as far as they can
      * @param  bool  $recently  whether it has to say when they proved it, which some providers never do
+     * @param  Requirement|null  $also  asked as well, such as a level's
      */
-    public function requirement(Requirement $policy, bool $recently = true): Requirement
+    public function requirement(Requirement $policy, bool $recently = true, ?Requirement $also = null): Requirement
     {
         $counted = $this->keyring->counted();
         $owners = $recently ? $counted->freshlyProvable() : $counted;
@@ -57,6 +58,10 @@ final readonly class Confirming
 
         if ($owners->possessions()->isNotEmpty()) {
             $requirement = $requirement->atLeast(Requirement::aal1()->including(Category::Possession));
+        }
+
+        if ($also !== null) {
+            $requirement = $requirement->atLeast($also);
         }
 
         if ($recently) {
@@ -130,7 +135,7 @@ final readonly class Confirming
 
         return $possessions->isEmpty()
             || $this->keyring->counted()->possessions()->isNotEmpty()
-            || $possessions->contains(fn (Authenticator $authenticator) => in_array($authenticator->id, array_column($proved, 'authenticator'), true));
+            || array_any($proved, fn (Verification $verification) => $possessions->contains($verification->isOf(...)));
     }
 
     private function canAnswer(Authenticator $authenticator): bool

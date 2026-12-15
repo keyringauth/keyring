@@ -31,7 +31,7 @@ beforeEach(function () {
  */
 function addPasskey(VirtualAuthenticator $key): TestResponse
 {
-    test()->actingAs(test()->user)->withAssurance(Assurance::AAL2);
+    test()->actingAs(test()->user)->verifiedWith(...test()->user->authenticators()->get());
 
     $options = test()->postJson(route('keyring.authenticators.store', 'passkey'), ['password' => 'password'])->assertOk()->json('enrollment.options');
     $response = test()->postJson(route('keyring.authenticators.confirm', 'passkey'), ['credential' => $key->register($options)]);

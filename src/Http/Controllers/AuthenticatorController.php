@@ -144,8 +144,8 @@ class AuthenticatorController
                 $factor,
                 $authenticator,
                 $request,
-                ignoreFreeze: $enrollment->state(static::PROVED) === true,
                 passwordConfirmed: $enrollment->state(static::PASSWORD_CONFIRMED) === true,
+                proved: $enrollment->state(static::PROVED) === true,
             ));
         } catch (Throwable $e) {
             // Asked of the database: a model keeps saying it exists after
@@ -231,7 +231,7 @@ class AuthenticatorController
         $before = $owned();
 
         try {
-            $this->skippable($request, fn () => $this->changes->remove($this->keyring->user(), $authenticator, Input::get($request, 'password'), ignoreFreeze: $proved));
+            $this->skippable($request, fn () => $this->changes->remove($this->keyring->user(), $authenticator, Input::get($request, 'password'), proved: $proved));
         } catch (Throwable $e) {
             if ($before && ! $owned()) {
                 rescue(fn () => $this->signOutOthers($request));

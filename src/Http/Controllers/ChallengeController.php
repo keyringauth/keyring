@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Keyring\Contracts\SendsCodes;
+use Keyring\Enums\Confirms;
 use Keyring\Enums\Purpose;
 use Keyring\Enums\RefusalReason;
 use Keyring\Events\FactorChallenged;
@@ -70,6 +71,11 @@ class ChallengeController
 
         if ($options->isEmpty()) {
             $this->attempts->forget($purpose);
+
+            // Nothing the account counts on can, and nothing they add could.
+            if ($attempt->confirms !== null) {
+                return $this->stepUp->cannotConfirm($request);
+            }
 
             // With nothing to confirm with, coming back here would only loop.
             // Once enrolled, they carry on to the page the confirm was for,
@@ -313,10 +319,12 @@ class ChallengeController
      * page without being sent there. That visit is how Laravel's
      * password.confirm sends users, which asks for a recent proof, so only
      * what can be proved recently counts (Requirement::freshlyProved()): not
-     * a link at an identity provider whose sign ins are never fresh.
+     * a link at an identity provider whose sign ins are never fresh. And
+     * only what the account counts on, as for any confirm that it's the
+     * owner.
      */
     protected function confirming(Request $request): Attempt
     {
-        return $this->stepUp->begin($request, Requirement::aal1()->withoutRecoveryCodes()->freshlyProved());
+        return $this->stepUp->begin($request, Requirement::aal1()->withoutRecoveryCodes()->freshlyProved(), confirms: Confirms::Visit);
     }
 }

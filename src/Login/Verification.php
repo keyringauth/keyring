@@ -118,6 +118,19 @@ final readonly class Verification
     }
 
     /**
+     * Whether it's of this authenticator: by its ID, or by its factor for
+     * one that names none, as a password's does.
+     *
+     * @internal
+     */
+    public function isOf(Authenticator $authenticator): bool
+    {
+        return $this->authenticator === null
+            ? $this->factor === $authenticator->factor
+            : $this->authenticator === $authenticator->id;
+    }
+
+    /**
      * The provider's claims are only there when it made them, so a
      * verification of any other factor keeps the shape it always had.
      *

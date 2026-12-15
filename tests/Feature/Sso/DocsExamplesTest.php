@@ -223,7 +223,7 @@ it('signs nobody up with an address Google verified once but isn\'t the authorit
     'an empty hd' => [['hd' => '']],
 ]);
 
-it('has a user who only has GitHub enroll first, and confirm with a round trip once GitHub is opted into one', function () {
+it('tells a user who only has GitHub that they can\'t confirm, and has them confirm with a round trip once GitHub is opted into one', function () {
     // "Step-Up"
     Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
     $github = FakeIdentityProvider::github()->register('github');
@@ -232,7 +232,7 @@ it('has a user who only has GitHub enroll first, and confirm with a round trip o
     Authenticator::factory()->sso('github', '583231', GitHubProvider::ISSUER)->for($user, 'authenticatable')->create();
 
     $this->actingAs($user)->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
-    $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'enroll-first');
+    $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
 
     config(['keyring.sso.providers.github.freshness' => 'round_trip']);
 

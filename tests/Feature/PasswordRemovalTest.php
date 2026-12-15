@@ -70,7 +70,7 @@ function otherSessionOf(User $user): string
 
 function removePassword(User $user, array $form = ['current_password' => 'password']): TestResponse
 {
-    return test()->actingAs($user)->withAssurance(Assurance::AAL2)->deleteJson(route('user-password.destroy'), $form);
+    return test()->actingAs($user)->verifiedWith(...$user->authenticators)->deleteJson(route('user-password.destroy'), $form);
 }
 
 describe('removing the password', function () {
@@ -182,6 +182,7 @@ describe('removing the password', function () {
     });
 
     it('is a 404 for an account with no password', function () {
+        establishedPasskey($this->user);
         $this->user->forceFill(['password' => null])->saveQuietly();
 
         removePassword($this->user->fresh())->assertNotFound();
@@ -291,7 +292,7 @@ describe('who may have a password', function () {
         establishedPasskey($this->user);
 
         removePassword($this->user)->assertNotFound();
-        $this->actingAs($this->user)->withAssurance(Assurance::AAL2)->putJson(route('user-password.update'), [
+        $this->putJson(route('user-password.update'), [
             'password' => 'a much longer passphrase 1',
             'password_confirmation' => 'a much longer passphrase 1',
         ])->assertNotFound();

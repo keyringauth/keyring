@@ -256,8 +256,9 @@ describe('changing password', function () {
 
     it('lets a user without a password set one with the fresh verification alone', function () {
         $this->user->forceFill(['password' => null])->saveQuietly();
+        $passkey = Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create();
 
-        $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL2)
+        $this->actingAs($this->user->fresh())->verifiedWith($passkey)
             ->putJson(route('user-password.update'), [
                 'password' => 'correct horse battery staple',
                 'password_confirmation' => 'correct horse battery staple',

@@ -945,7 +945,7 @@ describe('linking from a session', function () {
     it('doesn\'t take it beside an established second factor, or without a password to type', function (string $account) {
         match ($account) {
             'established app' => $this->verifiedWith(Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create()),
-            'no password' => $this->user->forceFill(['password' => null])->saveQuietly(),
+            'no password' => $this->verifiedWith(tap(Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create(), fn () => $this->user->forceFill(['password' => null])->saveQuietly())),
         };
 
         $url = $this->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'fake'])->assertOk()->json('enrollment.url');
@@ -1084,7 +1084,8 @@ describe('unlinking', function () {
 
     it('keeps the last way in for a user whose only way in is the provider', function () {
         $this->user->forceFill(['password' => null])->saveQuietly();
-        $link = linkFor($this->user);
+        $link = Authenticator::factory()->sso('fake', SSO_SUBJECT)->established()->for($this->user, 'authenticatable')->create();
+        $this->verifiedWith($link);
 
         $this->deleteJson(route('keyring.authenticators.destroy', $link->id))->assertJsonValidationErrors(['authenticator' => __('keyring::keyring.last_factor')]);
 
@@ -1428,7 +1429,7 @@ describe('a session that sets the first password or adds a factor', function () 
         Keyring::require(Requirement::aal2()->ifEnrolled());
         $this->user->forceFill(['password' => null])->saveQuietly();
         $this->link = Authenticator::factory()->sso()->established()->for($this->user, 'authenticatable')->create();
-        $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+        $this->actingAs($this->user)->verifiedWith($this->link);
     });
 
     it('sets a password that adding a factor doesn\'t take, so the app it adds is never asked for', function () {

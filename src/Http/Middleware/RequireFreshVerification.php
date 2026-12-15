@@ -12,14 +12,14 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Requires the user to have verified within a window, e.g. keyring.fresh:15m,
- * with the strongest combination their account can give, and at least what
- * signing in would ask of them: both factors for a user with two, and the
- * key for a user with one that can't leave its device. Adding a sign-in
- * method takes proving the best the account already has.
- * Users with a possession factor always use one, and a recovery code only
- * counts beside another factor. The window is fixed from the moment of
- * verification and doesn't slide with activity. StepUp::freshRequirement()
- * says what's asked.
+ * with what their account counts on (UserKeyring::counted()), and as much
+ * of that as signing in would ask of them: both factors for a user with
+ * two. A sign-in method that's new signs in, and confirms nothing by
+ * itself. Users with a possession factor always use one, and a recovery
+ * code only counts beside another factor. The window is fixed from the
+ * moment of verification and doesn't slide with activity.
+ * StepUp::freshRequirement() says what's asked. Something that only ends
+ * what somebody else may have takes less: keyring.owner (RequireOwner).
  */
 class RequireFreshVerification
 {

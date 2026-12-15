@@ -96,9 +96,9 @@ function removeHeldPassword(User $user, string $how): void
         expect(app(PasswordChanges::class)->forceRemove($user->fresh()))->toBeTrue();
     } else {
         Keyring::factors([PasswordFactor::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class]);
-        Authenticator::factory()->passkey()->for($user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+        $passkey = Authenticator::factory()->passkey()->established()->for($user, 'authenticatable')->create();
 
-        test()->actingAs($user->fresh())->withAssurance(Assurance::AAL2)
+        test()->actingAs($user->fresh())->verifiedWith($passkey)
             ->deleteJson(route('user-password.destroy'), ['current_password' => 'the leaked passphrase'])
             ->assertOk();
         test()->post('/logout');
@@ -361,9 +361,9 @@ it('keeps the hold through a reset to the same password, without telling the lin
 it('sets a first password for an account that had none, whatever the current password field holds', function () {
     Event::fake([PasswordChanged::class]);
     $this->user->forceFill(['password' => null])->saveQuietly();
-    Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create();
+    $passkey = Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create();
 
-    $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL2)->putJson(route('user-password.update'), [
+    $this->actingAs($this->user->fresh())->verifiedWith($passkey)->putJson(route('user-password.update'), [
         'current_password' => 'a much longer passphrase 1',
         'password' => 'a much longer passphrase 1',
         'password_confirmation' => 'a much longer passphrase 1',
@@ -527,8 +527,9 @@ describe('the password a hold was placed over', function () {
 
     it('is refused when a user who removed their password sets it again', function (string $removal) {
         removeHeldPassword($this->user, $removal);
+        $passkey = $this->user->authenticators()->first() ?? Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create();
 
-        $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL2)->putJson(route('user-password.update'), [
+        $this->actingAs($this->user->fresh())->verifiedWith($passkey)->putJson(route('user-password.update'), [
             'password' => 'the leaked passphrase',
             'password_confirmation' => 'the leaked passphrase',
         ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_held')]);

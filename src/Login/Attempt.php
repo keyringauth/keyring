@@ -8,6 +8,7 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
+use Keyring\Enums\Confirms;
 use Keyring\Enums\Purpose;
 use Keyring\Exceptions\AttemptExpired;
 use Keyring\Facades\Keyring;
@@ -29,9 +30,11 @@ use Keyring\UserKeyring;
  */
 final class Attempt
 {
-    /** Whether the verifications so far meet the requirement. */
+    /** Whether the verifications so far meet the requirement, and for a confirm that it's the owner, show that. */
     public bool $complete {
-        get => $this->requirement?->isMetBy($this->verifications) ?? false;
+        get => $this->requirement !== null && ($this->confirms === null
+            ? $this->requirement->isMetBy($this->verifications)
+            : new Confirming($this->keyring())->isMet($this->requirement, $this->verifications, $this->confirms));
     }
 
     public bool $expired {
@@ -65,6 +68,15 @@ final class Attempt
 
     /** Whether a code ran out of guesses, so the user has to start again. */
     public bool $exhausted = false;
+
+    /**
+     * What a confirm that it's the owner is for, which only what the
+     * account counts on can answer. Null for a sign in, and for a step-up
+     * to a level.
+     *
+     * @internal
+     */
+    public ?Confirms $confirms = null;
 
     /**
      * @param  list<Verification>  $verifications
@@ -172,6 +184,19 @@ final class Attempt
         return $this->resolvedKeyring ??= Keyring::for($this->user());
     }
 
+    /**
+     * Use the user and their keyring that have been loaded already.
+     *
+     * @internal
+     */
+    public function with(UserKeyring $keyring): self
+    {
+        $this->resolvedUser = $keyring->user;
+        $this->resolvedKeyring = $keyring;
+
+        return $this;
+    }
+
     public function record(Verification $verification): void
     {
         $this->verifications[] = $verification;
@@ -188,7 +213,9 @@ final class Attempt
     {
         return $this->requirement === null
             ? new Collection
-            : $this->keyring()->usefulFor($this->requirement, $this->verifications, $this->purpose);
+            : ($this->confirms === null
+                ? $this->keyring()->usefulFor($this->requirement, $this->verifications, $this->purpose)
+                : new Confirming($this->keyring())->options($this->requirement, $this->verifications, $this->confirms));
     }
 
     /**
@@ -251,6 +278,7 @@ final class Attempt
             'step_up' => $this->stepUp,
             'exhausted' => $this->exhausted,
             'carried' => $this->carried,
+            ...$this->confirms === null ? [] : ['confirms' => $this->confirms->value],
         ];
     }
 
@@ -305,6 +333,7 @@ final class Attempt
         $attempt->stepUp = $data['step_up'] ?? false;
         $attempt->exhausted = $data['exhausted'] ?? false;
         $attempt->carried = $data['carried'] ?? 0;
+        $attempt->confirms = isset($data['confirms']) ? Confirms::from($data['confirms']) : null;
 
         return $attempt;
     }

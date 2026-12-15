@@ -214,6 +214,19 @@ class SessionAssurance
     }
 
     /**
+     * Those, and what can't say when it was proved (Verification::UNKNOWN),
+     * such as a sign in through an identity provider whose sign ins are
+     * never fresh, by when it was checked: that they came back from it
+     * since then.
+     *
+     * @return list<Verification>
+     */
+    public function provedOrCameBackSince(int $timestamp): array
+    {
+        return array_values(array_filter($this->all(), fn (Verification $verification) => ($verification->provedAtIfKnown() ?? $verification->at) >= $timestamp));
+    }
+
+    /**
      * The highest level the session holds right now. Given a timestamp, the
      * highest it holds from what was proved since then alone, each level
      * still on its own clock: a level that lapsed isn't rebuilt from what

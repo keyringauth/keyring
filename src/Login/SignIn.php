@@ -216,7 +216,9 @@ class SignIn
         // A copy of the session from before must not carry on signed in
         // beside the one that just proved more.
         $this->sessions->rotate($request);
-        $this->assurance->confirm($attempt->verifications, $attempt->added());
+        // Laravel's own password.confirm takes it as the owner's say, which
+        // only what the account counts on can be.
+        $this->assurance->confirm($attempt->verifications, $attempt->keyring()->counted()->verificationsOf($attempt->added()));
         $this->sessions->elevate($request, $this->assurance->level());
 
         Confirmed::dispatch($attempt->user(), $attempt);

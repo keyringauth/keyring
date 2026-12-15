@@ -842,9 +842,11 @@ describe('signing in with an emailed code', function () {
     it('can\'t be added or removed: every user has it', function () {
         // One begun while codes were a step after the password.
         Keyring::factors([Password::class, EmailCode::asExtraStep()]);
+        $this->user->forceFill(['password' => 'password'])->saveQuietly();
         $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
         $this->postJson(route('keyring.authenticators.store', 'email-code'))->assertOk();
         Keyring::factors([EmailCode::asSignIn()]);
+        $this->verifiedWith($this->user->keyring->refresh()->of(EmailCode::KEY)->sole());
 
         $this->postJson(route('keyring.authenticators.store', 'email-code'))->assertNotFound();
         $this->postJson(route('keyring.authenticators.confirm', 'email-code'), ['code' => emailedSignIn($this->user)['code']])->assertNotFound();

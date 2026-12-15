@@ -273,7 +273,7 @@ describe('enrolling', function () {
         $this->user->forceFill(['password' => null])->saveQuietly();
         $this->actingAs($this->user)->withSession(['url.intended' => 'http://localhost/account']);
 
-        $this->get(route('keyring.confirm.challenge'), NAVIGATE)->assertRedirect('/settings/security');
+        $this->get(route('keyring.confirm.challenge'), NAVIGATE)->assertForbidden();
 
         expect(session()->has(Detours::ENROLLMENT))->toBeFalse();
     });
@@ -292,7 +292,7 @@ describe('enrolling', function () {
         });
         $this->get('/sso')->assertOk();
 
-        $this->get(route('keyring.confirm.challenge'), NAVIGATE)->assertRedirect('/settings/security');
+        $this->get(route('keyring.confirm.challenge'), NAVIGATE)->assertForbidden();
 
         expect(session()->has(Detours::ENROLLMENT))->toBeFalse();
     });
