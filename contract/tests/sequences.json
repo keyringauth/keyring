@@ -1,0 +1,1578 @@
+[
+  {
+    "name": "a passkey added with a leaked password doesn't outlive a reset",
+    "account": "a password",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",true],
+      ["intruder adds intruder's new key",true],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["intruder signs in with intruder's new key",false],
+      ["owner signs in with password",true],
+      ["owner signs out everyone else",true]
+    ]
+  },
+  {
+    "name": "an owner without a password removes what they didn't add",
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new app",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with provider",true],
+      ["owner signs out everyone else",true],
+      ["owner removes intruder's new app",true],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
+    "name": "something new doesn't keep a copied session going",
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new app",true],
+      ["twenty minutes pass",true],
+      ["intruder adds intruder's new key",false],
+      ["intruder sets a password",false],
+      ["intruder signs out everyone else",false]
+    ]
+  },
+  {
+    "name": "nor does a new passkey, which is two factors by itself",
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["twenty minutes pass",true],
+      ["intruder adds intruder's new app",false],
+      ["intruder signs out everyone else",false],
+      ["intruder removes app",false],
+      ["intruder signs in with intruder's new key",true],
+      ["intruder signs out everyone else",false],
+      ["intruder adds intruder's new app",false]
+    ]
+  },
+  {
+    "name": "two old factors still confirm beside a passkey that nobody noticed for a week",
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["a week passes",true],
+      ["owner signs in with password",true],
+      ["owner removes intruder's new key",true],
+      ["owner signs out everyone else",true],
+      ["intruder signs in with intruder's new key",false]
+    ]
+  },
+  {
+    "name": "after a key is swapped the password alone is no way in",
+    "account": "a password and a passkey",
+    "intruder": "the password",
+    "steps": [
+      ["owner adds owner's new key",true],
+      ["owner signs to remove key",false],
+      ["intruder signs in with password",false],
+      ["a week passes",true],
+      ["owner signs in with owner's new key",true],
+      ["owner removes key",true],
+      ["intruder signs in with password",false],
+      ["owner signs in with owner's new key",true]
+    ]
+  },
+  {
+    "name": "a swap doesn't leave an account resting on what somebody else added",
+    "account": "a passkey alone",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["owner signs in with key",true],
+      ["owner adds owner's new key",true],
+      ["owner signs to remove key",false],
+      ["owner removes intruder's new key",true],
+      ["a week passes",true],
+      ["owner signs in with owner's new key",true],
+      ["owner removes key",true]
+    ]
+  },
+  {
+    "name": "what a young account began with can't be taken away",
+    "account": "a new account with a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["intruder removes provider",false],
+      ["owner signs in with provider",true],
+      ["owner signs out everyone else",true],
+      ["owner removes intruder's new key",true],
+      ["intruder signs in with intruder's new key",false]
+    ]
+  },
+  {
+    "name": "someone who lost their phone gets in after a reset",
+    "account": "a password and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses app",true],
+      ["owner signs in with password",true],
+      ["owner makes new codes",true],
+      ["owner adds owner's new app",true],
+      ["a day passes",true],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "a stolen phone isn't all that a reset leaves",
+    "account": "a passkey alone",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["owner signs in with codes",false],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "a reset link works whatever the intruder does with the password",
+    "account": "a password",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",true],
+      ["owner asks for a reset link",true],
+      ["intruder changes the password",true],
+      ["owner resets the password",true],
+      ["intruder signs in with password",false],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "a password that a copied session set is the owner's to replace",
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder sets a password",true],
+      ["owner signs in with provider",true],
+      ["owner changes the password",true],
+      ["intruder signs in with password",false],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "nor does that password keep the intruder's key on the account",
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["intruder sets a password",true],
+      ["owner signs in with provider",true],
+      ["owner removes intruder's new key",true],
+      ["owner changes the password",true],
+      ["owner signs out everyone else",true],
+      ["intruder signs in with password",false],
+      ["intruder signs in with intruder's new key",false]
+    ]
+  },
+  {
+    "name": "new codes and a provider of their own don't confirm for an intruder",
+    "account": "a provider and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder makes new codes",true],
+      ["intruder adds intruder's new provider",true],
+      ["twenty minutes pass",true],
+      ["intruder signs in with intruder's new provider",true],
+      ["intruder adds intruder's new key",false],
+      ["intruder signs out everyone else",false]
+    ]
+  },
+  {
+    "name": "each password that the old one wasn't typed for has a week of its own",
+    "account": "a provider",
+    "intruder": "nobody",
+    "steps": [
+      ["owner sets a password",true],
+      ["six days and 23 hours pass",true],
+      ["owner signs in with provider",true],
+      ["owner changes the password",true],
+      ["a day passes",true],
+      ["owner signs in with provider",true],
+      ["owner removes provider",false],
+      ["owner changes the password",true],
+      ["a week passes",true],
+      ["owner signs in with password",true],
+      ["owner removes provider",true]
+    ]
+  },
+  {
+    "name": "new recovery codes don't keep a lost phone on the account",
+    "account": "a password and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses app",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["owner makes new codes",true],
+      ["owner removes app",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "a new phone does, until it's off again",
+    "account": "a password and a passkey",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses key",true],
+      ["owner signs in with password",true],
+      ["owner adds owner's new key",true],
+      ["owner removes key",false],
+      ["owner removes owner's new key",true],
+      ["owner removes key",true],
+      ["owner adds owner's new key",true],
+      ["owner signs in with owner's new key",true]
+    ]
+  },
+  {
+    "name": "of two that were lost, the second goes after a week",
+    "account": "a provider, an app and a passkey",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses app",true],
+      ["owner loses key",true],
+      ["owner signs in with provider",true],
+      ["owner removes key",true],
+      ["owner removes app",false],
+      ["a week passes",true],
+      ["owner signs in with provider",true],
+      ["owner removes app",true]
+    ]
+  },
+  {
+    "name": "the only password there is takes typing it, however new it is",
+    "needs": ["other providers"],
+    "account": "a provider that's gone, and a password of six days",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["intruder changes the password",false],
+      ["owner signs in with password",true],
+      ["owner removes intruder's new key",true],
+      ["owner changes the password",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "adding takes a proof of just now",
+    "needs": ["other providers"],
+    "account": "a provider that never says when",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder signs out everyone else",true],
+      ["intruder adds intruder's new key",false],
+      ["intruder sets a password",false],
+      ["owner signs in with provider",true],
+      ["owner signs out everyone else",true],
+      ["owner adds owner's new key",false]
+    ]
+  },
+  {
+    "name": "another password ends the other sessions",
+    "account": "a password",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",true],
+      ["owner changes the password",true],
+      ["intruder signs out everyone else",false],
+      ["owner signs out everyone else",true]
+    ]
+  },
+  {
+    "name": "so does signing them out",
+    "account": "a password",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",true],
+      ["owner signs out everyone else",true],
+      ["intruder signs out everyone else",false],
+      ["intruder signs in with password",true]
+    ]
+  },
+  {
+    "name": "a reset ends every session, and the link is used up",
+    "account": "a password",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",true],
+      ["owner asks for a reset link",true],
+      ["twenty minutes pass",true],
+      ["owner resets the password",true],
+      ["intruder signs out everyone else",false],
+      ["owner signs out everyone else",false],
+      ["owner resets the password",false]
+    ]
+  },
+  {
+    "name": "a reset link is over by the next day",
+    "account": "a password",
+    "intruder": "nobody",
+    "steps": [
+      ["owner asks for a reset link",true],
+      ["a day passes",true],
+      ["owner resets the password",false]
+    ]
+  },
+  {
+    "name": "a reset takes off a provider, and its password counts at once",
+    "account": "a provider and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["owner signs in with provider",false],
+      ["owner signs in with password",true],
+      ["owner removes app",true],
+      ["owner makes new codes",false]
+    ]
+  },
+  {
+    "name": "old recovery codes are gone with new ones",
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder makes new codes",true],
+      ["owner signs out everyone else",true],
+      ["owner loses app",true],
+      ["owner signs in with password",false]
+    ]
+  },
+  {
+    "name": "and stay when something is added",
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["owner loses app",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "what's new goes before anything is added, and a password doesn't wait for it",
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new app",true],
+      ["intruder sets a password",true],
+      ["owner signs in with provider",true],
+      ["owner changes the password",true],
+      ["owner adds owner's new key",false],
+      ["owner removes intruder's new app",true],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
+    "name": "nobody signs with a passkey they lost",
+    "account": "a provider, an app and a passkey",
+    "intruder": "nobody",
+    "steps": [
+      ["owner signs in with provider",true],
+      ["owner adds owner's new key",true],
+      ["owner loses key",true],
+      ["owner signs to remove key",false],
+      ["owner removes key",false],
+      ["owner removes owner's new key",true],
+      ["owner removes key",true]
+    ]
+  },
+  {
+    "name": "a copied session can't give the account another address, whatever it proved",
+    "needs": ["another address"],
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder asks for another address",true],
+      ["owner asks for a reset link",true],
+      ["intruder resets the password",false],
+      ["owner resets the password",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "the old address takes back what an intruder asked for, and what they added",
+    "needs": ["another address"],
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["intruder asks for another address",true],
+      ["owner undoes the other address",true],
+      ["intruder signs in with intruder's new key",false],
+      ["intruder signs out everyone else",false],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "that leaves a young account what it began with",
+    "needs": ["another address"],
+    "account": "a new account with a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder asks for another address",true],
+      ["owner undoes the other address",true],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "it takes off what came before and after, also beside an older second factor",
+    "needs": ["another address"],
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["intruder asks for another address",true],
+      ["intruder adds intruder's new provider",true],
+      ["owner undoes the other address",true],
+      ["intruder signs in with intruder's new key",false],
+      ["intruder signs in with intruder's new provider",false],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "and what the session that asked had added eight days before",
+    "needs": ["another address"],
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["a week passes",true],
+      ["a day passes",true],
+      ["intruder asks for another address",true],
+      ["owner undoes the other address",true],
+      ["owner signs in with provider",true],
+      ["intruder signs in with intruder's new key",false]
+    ]
+  },
+  {
+    "name": "but not an older provider, nor a password, which a reset is for",
+    "needs": ["another address"],
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder sets a password",true],
+      ["intruder asks for another address",true],
+      ["owner undoes the other address",true],
+      ["owner signs in with provider",true],
+      ["intruder signs in with password",true],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["intruder signs in with password",false],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "whoever reads the old mail gets no further with it than a reset would",
+    "needs": ["another address"],
+    "account": "a password and an app",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner asks for another address",true],
+      ["owner lets the address go",true],
+      ["intruder undoes the other address",true],
+      ["intruder asks for a reset link",true],
+      ["intruder resets the password",true],
+      ["intruder signs in with password",false],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "a link that went to the old address is no use after it",
+    "needs": ["another address"],
+    "account": "a password and an app",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner asks for a reset link",true],
+      ["owner asks for another address",true],
+      ["owner lets the address go",true],
+      ["intruder resets the password",false],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "taking off the password ends the other sessions, and begins a week",
+    "needs": ["no password"],
+    "account": "a password and a provider",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",true],
+      ["owner signs in with provider",true],
+      ["owner removes password",true],
+      ["intruder signs out everyone else",false],
+      ["intruder signs in with password",false],
+      ["owner adds owner's new key",true],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "a week without the password begins with it",
+    "needs": ["no password"],
+    "account": "a password and a passkey",
+    "intruder": "nobody",
+    "steps": [
+      ["owner signs in with key",true],
+      ["owner removes password",true],
+      ["owner makes new codes",false],
+      ["a week passes",true],
+      ["owner signs in with key",true],
+      ["owner makes new codes",true]
+    ]
+  },
+  {
+    "name": "a password that a copied session set is the owner's to take off",
+    "needs": ["no password"],
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder sets a password",true],
+      ["owner signs in with provider",true],
+      ["owner removes password",true],
+      ["intruder signs in with password",false],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "a password waits a week like anything else that counts",
+    "needs": ["no password"],
+    "account": "a password and a passkey",
+    "intruder": "the password",
+    "steps": [
+      ["owner adds owner's new app",true],
+      ["owner removes password",false],
+      ["a week passes",true],
+      ["owner signs in with key",true],
+      ["owner removes password",true],
+      ["intruder signs in with password",false],
+      ["owner removes key",false],
+      ["owner signs in with key",true]
+    ]
+  },
+  {
+    "name": "a mailed code takes off what a copied session added",
+    "needs": ["no password","signing in by mail"],
+    "account": "only an address",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with a mailed code",true],
+      ["owner removes intruder's new key",true],
+      ["owner signs out everyone else",true],
+      ["intruder signs in with intruder's new key",false],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
+    "name": "a reset leaves new codes beside an old app, also where there was no password",
+    "needs": ["no password","signing in by mail"],
+    "account": "an address and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner signs in with a mailed code",true],
+      ["owner makes new codes",true],
+      ["owner loses app",true],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["owner signs in with password",true],
+      ["owner removes app",true]
+    ]
+  },
+  {
+    "name": "a mailed code doesn't get past a second factor",
+    "needs": ["no password","signing in by mail"],
+    "account": "an address and an app",
+    "intruder": "the mailbox",
+    "steps": [
+      ["intruder signs in with a mailed code",false],
+      ["owner signs in with a mailed code",true],
+      ["twenty minutes pass",true],
+      ["owner adds owner's new key",true],
+      ["intruder signs in with a mailed code",false]
+    ]
+  },
+  {
+    "name": "sample 1",
+    "needs": ["other providers"],
+    "account": "a provider that never says when",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["a week passes",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with provider",true],
+      ["owner signs out everyone else",true]
+    ]
+  },
+  {
+    "name": "sample 2",
+    "account": "a provider and a password of six days",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner changes the password",true],
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true]
+    ]
+  },
+  {
+    "name": "sample 3",
+    "account": "a password and an app of yesterday",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner loses app",true],
+      ["owner signs in with password",true],
+      ["intruder makes new codes",false],
+      ["owner adds owner's new app",true],
+      ["intruder changes the password",false],
+      ["owner removes owner's new app",true],
+      ["intruder removes app",false],
+      ["a day passes",true],
+      ["twenty minutes pass",true]
+    ]
+  },
+  {
+    "name": "sample 4",
+    "account": "a password and an app of yesterday",
+    "intruder": "a copied session",
+    "steps": [
+      ["owner adds owner's new app",true],
+      ["owner removes app",true],
+      ["owner makes new codes",true],
+      ["owner removes owner's new app",true],
+      ["a week passes",true],
+      ["owner asks for a reset link",true],
+      ["a day passes",true],
+      ["owner asks for a reset link",true],
+      ["owner makes new codes",false]
+    ]
+  },
+  {
+    "name": "sample 5",
+    "account": "a provider and an app",
+    "intruder": "a code from the app",
+    "steps": [
+      ["six days and 23 hours pass",true],
+      ["owner resets the password",false],
+      ["owner adds owner's new app",true],
+      ["six days and 23 hours pass",true],
+      ["owner sets a password",true],
+      ["owner adds owner's new key",true],
+      ["owner signs to remove app",false],
+      ["twenty minutes pass",true],
+      ["owner loses app",true]
+    ]
+  },
+  {
+    "name": "sample 6",
+    "account": "a password and an app",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["owner adds owner's new key",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with owner's new key",true],
+      ["owner changes the password",true],
+      ["owner signs in with password",true],
+      ["a week passes",true],
+      ["owner signs in with owner's new key",true],
+      ["owner removes app",true],
+      ["owner adds owner's new app",true]
+    ]
+  },
+  {
+    "name": "sample 7",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "the mailbox",
+    "steps": [
+      ["a day passes",true],
+      ["intruder resets the password",false],
+      ["owner signs in with provider",true],
+      ["owner asks for a reset link",true],
+      ["twenty minutes pass",true],
+      ["owner removes provider",false],
+      ["a week passes",true],
+      ["a week passes",true],
+      ["six days and 23 hours pass",true]
+    ]
+  },
+  {
+    "name": "sample 8",
+    "account": "a password and a passkey",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["six days and 23 hours pass",true],
+      ["owner asks for a reset link",true],
+      ["owner signs in with password",true],
+      ["owner resets the password",true],
+      ["owner signs in with password",true],
+      ["owner removes key",true],
+      ["owner adds owner's new key",true],
+      ["owner resets the password",false],
+      ["a week passes",true]
+    ]
+  },
+  {
+    "name": "sample 9",
+    "account": "a passkey alone",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner signs in with key",true],
+      ["a week passes",true],
+      ["owner resets the password",false],
+      ["owner loses key",true],
+      ["six days and 23 hours pass",true],
+      ["owner adds owner's new key",false],
+      ["intruder removes key",false],
+      ["owner removes key",false],
+      ["owner signs out everyone else",false]
+    ]
+  },
+  {
+    "name": "sample 10",
+    "account": "a password and an app of yesterday",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["owner adds owner's new app",true],
+      ["owner loses owner's new app",true],
+      ["owner makes new codes",true],
+      ["owner signs in with password",true],
+      ["a day passes",true],
+      ["owner asks for a reset link",true],
+      ["owner signs out everyone else",true],
+      ["owner makes new codes",true],
+      ["a week passes",true]
+    ]
+  },
+  {
+    "name": "sample 11",
+    "account": "a password and an app",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["a week passes",true],
+      ["a week passes",true],
+      ["owner asks for a reset link",true],
+      ["a week passes",true],
+      ["a day passes",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
+    "name": "sample 12",
+    "account": "a provider and a password of six days",
+    "intruder": "a copied session",
+    "steps": [
+      ["owner signs in with provider",true],
+      ["owner signs in with provider",true],
+      ["owner adds owner's new app",true],
+      ["owner signs in with provider",true],
+      ["owner signs in with password",true],
+      ["six days and 23 hours pass",true],
+      ["intruder signs out everyone else",false],
+      ["owner removes provider",false],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "sample 13",
+    "account": "a password and an app of yesterday",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["a day passes",true],
+      ["six days and 23 hours pass",true],
+      ["owner asks for a reset link",true],
+      ["six days and 23 hours pass",true],
+      ["owner adds owner's new app",true],
+      ["owner loses owner's new app",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["six days and 23 hours pass",true]
+    ]
+  },
+  {
+    "name": "sample 14",
+    "needs": ["other providers"],
+    "account": "a provider that's gone, and a password of six days",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner signs in with password",true],
+      ["owner signs in with password",true],
+      ["owner makes new codes",false],
+      ["owner signs out everyone else",true],
+      ["owner removes gone",true],
+      ["a day passes",true],
+      ["twenty minutes pass",true],
+      ["a week passes",true],
+      ["intruder resets the password",false]
+    ]
+  },
+  {
+    "name": "sample 15",
+    "account": "a provider and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["owner adds owner's new key",true],
+      ["owner resets the password",false],
+      ["owner adds owner's new app",true],
+      ["owner signs out everyone else",true],
+      ["owner asks for a reset link",true],
+      ["owner removes app",false],
+      ["owner resets the password",true],
+      ["a day passes",true],
+      ["six days and 23 hours pass",true]
+    ]
+  },
+  {
+    "name": "sample 16",
+    "account": "a new account with a provider",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["six days and 23 hours pass",true],
+      ["a day passes",true],
+      ["owner signs in with provider",true],
+      ["owner adds owner's new app",true],
+      ["owner signs out everyone else",true],
+      ["owner signs in with provider",true],
+      ["owner resets the password",false],
+      ["owner makes new codes",true]
+    ]
+  },
+  {
+    "name": "sample 17",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["owner removes provider",false],
+      ["owner asks for a reset link",true],
+      ["owner sets a password",true],
+      ["owner adds owner's new app",true],
+      ["owner removes owner's new app",true],
+      ["owner adds owner's new key",true],
+      ["owner loses owner's new key",true],
+      ["owner changes the password",true]
+    ]
+  },
+  {
+    "name": "sample 18",
+    "account": "a provider and an app",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["owner makes new codes",true],
+      ["owner signs in with provider",true],
+      ["twenty minutes pass",true],
+      ["owner removes app",true],
+      ["owner removes provider",false],
+      ["owner adds owner's new key",true],
+      ["owner adds owner's new app",true],
+      ["owner removes provider",false]
+    ]
+  },
+  {
+    "name": "sample 19",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["owner signs in with provider",true],
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true],
+      ["owner removes provider",false],
+      ["twenty minutes pass",true],
+      ["a day passes",true],
+      ["owner sets a password",false],
+      ["a day passes",true]
+    ]
+  },
+  {
+    "name": "sample 20",
+    "account": "a password and an app",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["a week passes",true],
+      ["intruder changes the password",false],
+      ["intruder makes new codes",false],
+      ["owner resets the password",false],
+      ["owner removes app",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "sample 21",
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["a week passes",true],
+      ["owner loses app",true],
+      ["owner signs out everyone else",true],
+      ["owner adds owner's new key",true],
+      ["owner adds owner's new app",true],
+      ["owner resets the password",false],
+      ["owner signs in with owner's new key",true],
+      ["owner signs in with owner's new key",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "sample 22",
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["six days and 23 hours pass",true],
+      ["intruder removes intruder's new key",false],
+      ["intruder removes provider",false],
+      ["intruder sets a password",false],
+      ["owner signs in with provider",true],
+      ["intruder adds intruder's new app",false],
+      ["owner removes provider",false],
+      ["owner adds owner's new key",false]
+    ]
+  },
+  {
+    "name": "sample 23",
+    "account": "a passkey alone",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner signs in with key",true],
+      ["owner adds owner's new app",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["owner loses owner's new app",true],
+      ["owner signs in with key",true],
+      ["intruder removes key",false],
+      ["owner signs in with key",true]
+    ]
+  },
+  {
+    "name": "sample 24",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "the mailbox",
+    "steps": [
+      ["six days and 23 hours pass",true],
+      ["six days and 23 hours pass",true],
+      ["owner makes new codes",true],
+      ["a day passes",true],
+      ["intruder asks for a reset link",true],
+      ["owner loses app",true],
+      ["a week passes",true],
+      ["intruder asks for a reset link",true],
+      ["a day passes",true]
+    ]
+  },
+  {
+    "name": "sample 25",
+    "account": "a provider and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner removes app",true],
+      ["owner signs in with provider",true],
+      ["six days and 23 hours pass",true],
+      ["owner removes provider",false],
+      ["owner signs in with provider",true],
+      ["owner sets a password",true],
+      ["owner removes provider",false],
+      ["owner removes provider",false],
+      ["six days and 23 hours pass",true]
+    ]
+  },
+  {
+    "name": "sample 26",
+    "needs": ["other providers"],
+    "account": "a provider that never says when",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner asks for a reset link",true],
+      ["a day passes",true],
+      ["a day passes",true],
+      ["twenty minutes pass",true],
+      ["a day passes",true],
+      ["owner sets a password",false],
+      ["owner signs in with provider",true],
+      ["intruder resets the password",false],
+      ["intruder asks for a reset link",true]
+    ]
+  },
+  {
+    "name": "sample 27",
+    "account": "a password and an app of yesterday",
+    "intruder": "nobody",
+    "steps": [
+      ["owner signs in with password",true],
+      ["owner signs in with password",true],
+      ["owner signs in with password",true],
+      ["owner changes the password",true],
+      ["twenty minutes pass",true],
+      ["owner removes app",true],
+      ["six days and 23 hours pass",true],
+      ["owner adds owner's new key",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "sample 28",
+    "account": "a passkey alone",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["intruder signs in with intruder's new key",true],
+      ["twenty minutes pass",true],
+      ["a week passes",true],
+      ["owner signs in with key",true],
+      ["owner removes key",true],
+      ["owner adds owner's new app",false],
+      ["owner sets a password",false],
+      ["twenty minutes pass",true]
+    ]
+  },
+  {
+    "name": "sample 29",
+    "account": "a provider",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["owner signs in with provider",true],
+      ["owner asks for a reset link",true],
+      ["owner signs in with provider",true],
+      ["owner adds owner's new key",true],
+      ["owner signs in with owner's new key",true],
+      ["owner signs in with owner's new key",true],
+      ["owner adds owner's new app",true]
+    ]
+  },
+  {
+    "name": "sample 30",
+    "account": "a password and an app of yesterday",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner adds owner's new key",true],
+      ["owner signs in with owner's new key",true],
+      ["owner signs in with owner's new key",true],
+      ["a week passes",true],
+      ["twenty minutes pass",true],
+      ["a week passes",true],
+      ["a day passes",true],
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true]
+    ]
+  },
+  {
+    "name": "sample 31",
+    "account": "a password and an app",
+    "intruder": "the password",
+    "steps": [
+      ["owner removes app",true],
+      ["intruder signs in with password",true],
+      ["owner changes the password",true],
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true],
+      ["owner resets the password",true]
+    ]
+  },
+  {
+    "name": "sample 32",
+    "account": "a password",
+    "intruder": "the password",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["owner changes the password",true],
+      ["a week passes",true],
+      ["six days and 23 hours pass",true],
+      ["owner adds owner's new app",true],
+      ["owner signs in with password",true],
+      ["owner changes the password",true]
+    ]
+  },
+  {
+    "name": "sample 33",
+    "account": "a passkey alone",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["owner adds owner's new key",true],
+      ["intruder signs in with key",true],
+      ["intruder signs out everyone else",true],
+      ["a day passes",true],
+      ["intruder makes new codes",false],
+      ["intruder makes new codes",false],
+      ["intruder adds intruder's new app",true],
+      ["intruder removes intruder's new app",true],
+      ["a week passes",true]
+    ]
+  },
+  {
+    "name": "sample 34",
+    "account": "a password and an app",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner adds owner's new app",true],
+      ["owner changes the password",true],
+      ["owner signs out everyone else",true],
+      ["six days and 23 hours pass",true],
+      ["owner removes owner's new app",true],
+      ["owner loses app",true],
+      ["owner asks for a reset link",true],
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true]
+    ]
+  },
+  {
+    "name": "sample 35",
+    "account": "a provider and a password of six days",
+    "intruder": "a copied session",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["owner adds owner's new app",true],
+      ["owner resets the password",false],
+      ["owner makes new codes",true],
+      ["owner loses owner's new app",true],
+      ["six days and 23 hours pass",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with provider",true],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "sample 36",
+    "account": "a password and an app",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",false],
+      ["owner signs in with password",true],
+      ["owner signs out everyone else",true],
+      ["intruder signs in with password",false],
+      ["owner resets the password",false],
+      ["owner adds owner's new key",true],
+      ["owner signs in with password",true],
+      ["owner signs in with owner's new key",true],
+      ["six days and 23 hours pass",true]
+    ]
+  },
+  {
+    "name": "sample 37",
+    "account": "a provider",
+    "intruder": "nobody",
+    "steps": [
+      ["owner signs in with provider",true],
+      ["owner removes provider",false],
+      ["owner signs in with provider",true],
+      ["owner makes new codes",false],
+      ["owner adds owner's new key",true],
+      ["owner signs in with provider",true],
+      ["owner signs in with owner's new key",true],
+      ["owner asks for a reset link",true],
+      ["owner makes new codes",true]
+    ]
+  },
+  {
+    "name": "sample 38",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "the mailbox",
+    "steps": [
+      ["six days and 23 hours pass",true],
+      ["owner sets a password",true],
+      ["owner loses app",true],
+      ["intruder resets the password",false],
+      ["owner makes new codes",false],
+      ["owner asks for a reset link",true],
+      ["owner signs in with provider",true],
+      ["owner signs in with provider",true],
+      ["owner signs out everyone else",true]
+    ]
+  },
+  {
+    "name": "sample 39",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["owner sets a password",true],
+      ["twenty minutes pass",true],
+      ["six days and 23 hours pass",true],
+      ["owner signs in with provider",true],
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["a day passes",true],
+      ["owner loses app",true]
+    ]
+  },
+  {
+    "name": "sample 40",
+    "account": "a password and an app of yesterday",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner loses app",true],
+      ["owner asks for a reset link",true],
+      ["owner signs in with password",true],
+      ["owner signs in with password",true],
+      ["owner makes new codes",true],
+      ["owner makes new codes",true],
+      ["owner signs out everyone else",true],
+      ["owner signs in with password",true],
+      ["owner signs out everyone else",true]
+    ]
+  },
+  {
+    "name": "sample 41",
+    "account": "a password and a passkey",
+    "intruder": "the password",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner signs in with key",true],
+      ["owner makes new codes",true],
+      ["owner signs in with key",true],
+      ["a week passes",true],
+      ["owner loses key",true],
+      ["owner signs out everyone else",true],
+      ["owner removes key",true],
+      ["owner asks for a reset link",true]
+    ]
+  },
+  {
+    "name": "sample 42",
+    "account": "a provider and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["owner sets a password",true],
+      ["owner signs out everyone else",true],
+      ["owner changes the password",true],
+      ["owner signs in with provider",true],
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["a week passes",true]
+    ]
+  },
+  {
+    "name": "sample 43",
+    "needs": ["other providers"],
+    "account": "a provider that's gone, and a password of six days",
+    "intruder": "nobody",
+    "steps": [
+      ["owner signs in with password",true],
+      ["owner adds owner's new key",true],
+      ["owner signs out everyone else",true],
+      ["owner removes owner's new key",true],
+      ["a week passes",true],
+      ["owner adds owner's new key",true],
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true]
+    ]
+  },
+  {
+    "name": "sample 44",
+    "account": "a provider and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner makes new codes",true],
+      ["owner asks for a reset link",true],
+      ["owner removes provider",false],
+      ["owner resets the password",true],
+      ["a day passes",true],
+      ["a week passes",true],
+      ["twenty minutes pass",true],
+      ["a day passes",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "sample 45",
+    "account": "a password and a passkey",
+    "intruder": "the password",
+    "steps": [
+      ["six days and 23 hours pass",true],
+      ["owner adds owner's new key",true],
+      ["owner signs in with password",true],
+      ["owner removes owner's new key",true],
+      ["owner loses key",true],
+      ["owner makes new codes",true],
+      ["intruder signs in with password",false],
+      ["twenty minutes pass",true],
+      ["intruder signs in with password",false]
+    ]
+  },
+  {
+    "name": "sample 46",
+    "account": "a provider and a password of six days",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner signs in with provider",true],
+      ["owner signs in with provider",true],
+      ["owner signs in with provider",true],
+      ["a day passes",true],
+      ["owner signs in with password",true],
+      ["owner signs in with provider",true],
+      ["intruder resets the password",false],
+      ["owner asks for a reset link",true],
+      ["intruder resets the password",true]
+    ]
+  },
+  {
+    "name": "sample 47",
+    "account": "a password and a passkey",
+    "intruder": "nobody",
+    "steps": [
+      ["owner signs in with password",true],
+      ["owner adds owner's new app",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["owner loses key",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["owner asks for a reset link",true]
+    ]
+  },
+  {
+    "name": "sample 48",
+    "account": "a password and an app of yesterday",
+    "intruder": "the password",
+    "steps": [
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true],
+      ["owner removes app",true],
+      ["owner signs in with password",true],
+      ["owner adds owner's new app",true],
+      ["a week passes",true],
+      ["intruder signs in with password",false],
+      ["owner loses owner's new app",true],
+      ["owner asks for a reset link",true]
+    ]
+  },
+  {
+    "name": "sample 49",
+    "needs": ["other providers"],
+    "account": "a provider that never says when",
+    "intruder": "the mailbox",
+    "steps": [
+      ["a week passes",true],
+      ["intruder asks for a reset link",true],
+      ["owner signs in with provider",true],
+      ["owner removes provider",false],
+      ["intruder resets the password",true],
+      ["six days and 23 hours pass",true],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "sample 50",
+    "account": "a provider and a password of six days",
+    "intruder": "a copied session",
+    "steps": [
+      ["six days and 23 hours pass",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner removes provider",true],
+      ["a week passes",true],
+      ["owner adds owner's new app",true],
+      ["six days and 23 hours pass",true],
+      ["owner removes owner's new app",true]
+    ]
+  },
+  {
+    "name": "sample 51",
+    "account": "a password and an app of yesterday",
+    "intruder": "a stolen phone",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["six days and 23 hours pass",true],
+      ["a day passes",true],
+      ["owner makes new codes",true],
+      ["owner signs in with password",true],
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner resets the password",false]
+    ]
+  },
+  {
+    "name": "sample 52",
+    "account": "a password and an app of yesterday",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses app",true],
+      ["owner signs in with password",true],
+      ["owner signs in with password",true],
+      ["owner asks for a reset link",true],
+      ["owner signs in with password",true],
+      ["owner changes the password",true],
+      ["owner resets the password",true],
+      ["a day passes",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "sample 53",
+    "account": "a password and a passkey",
+    "intruder": "the mailbox",
+    "steps": [
+      ["owner signs in with key",true],
+      ["owner signs in with password",true],
+      ["owner makes new codes",true],
+      ["owner signs in with password",true],
+      ["owner signs in with password",true],
+      ["owner adds owner's new app",true],
+      ["owner signs in with password",true],
+      ["six days and 23 hours pass",true],
+      ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "sample 54",
+    "needs": ["other providers"],
+    "account": "a provider that's gone, and a password of six days",
+    "intruder": "nobody",
+    "steps": [
+      ["a week passes",true],
+      ["owner removes gone",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner adds owner's new key",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with owner's new key",true]
+    ]
+  },
+  {
+    "name": "sample 55",
+    "account": "a password and a passkey",
+    "intruder": "a copied session",
+    "steps": [
+      ["owner signs in with key",true],
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true],
+      ["owner removes key",true],
+      ["owner signs out everyone else",true],
+      ["owner signs out everyone else",true],
+      ["owner signs in with password",true],
+      ["twenty minutes pass",true],
+      ["owner resets the password",false]
+    ]
+  },
+  {
+    "name": "sample 56",
+    "needs": ["other providers"],
+    "account": "a provider that never says when",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["owner signs out everyone else",true],
+      ["owner asks for a reset link",true],
+      ["owner removes provider",false],
+      ["a day passes",true],
+      ["owner signs out everyone else",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner asks for a reset link",true],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "sample 57",
+    "needs": ["other providers"],
+    "account": "a provider that's gone, and a password of six days",
+    "intruder": "nobody",
+    "steps": [
+      ["owner removes gone",true],
+      ["a week passes",true],
+      ["owner signs out everyone else",true],
+      ["owner resets the password",false],
+      ["owner signs in with password",true],
+      ["a day passes",true],
+      ["owner makes new codes",false],
+      ["six days and 23 hours pass",true],
+      ["twenty minutes pass",true]
+    ]
+  },
+  {
+    "name": "sample 58",
+    "account": "a new account with a provider",
+    "intruder": "a stale copied session",
+    "steps": [
+      ["a day passes",true],
+      ["owner adds owner's new app",true],
+      ["twenty minutes pass",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with provider",true],
+      ["owner signs out everyone else",true],
+      ["owner removes owner's new app",true],
+      ["owner signs in with provider",true],
+      ["owner sets a password",true]
+    ]
+  },
+  {
+    "name": "sample 59",
+    "account": "a provider",
+    "intruder": "nobody",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner resets the password",false],
+      ["twenty minutes pass",true],
+      ["owner signs in with provider",true],
+      ["six days and 23 hours pass",true],
+      ["owner signs in with provider",true],
+      ["owner makes new codes",false],
+      ["owner signs in with provider",true],
+      ["a week passes",true]
+    ]
+  },
+  {
+    "name": "sample 60",
+    "account": "a password and an app of yesterday",
+    "intruder": "the password",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner makes new codes",true],
+      ["owner changes the password",true],
+      ["owner loses app",true],
+      ["owner resets the password",false],
+      ["owner removes app",true],
+      ["owner adds owner's new app",true],
+      ["owner signs in with password",true],
+      ["owner signs out everyone else",true]
+    ]
+  }
+]

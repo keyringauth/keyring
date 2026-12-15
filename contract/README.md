@@ -1,6 +1,6 @@
 # Keyring's HTTP Contract
 
-A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package passes it, and so must any other implementation, such as the Rust one in `rust/`, which passes all of it.
+A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package passes it, and so must any other implementation, such as the Rust one in `rust/`. The newest file, [`sequences.test.ts`](#who-can-change-an-account-sequencestestts), is ahead of them: `bin/run-php` lists what the PHP package doesn't pass of it yet, and the Rust and Go ports don't run it yet.
 
 - [Running It](#running-it)
 - [Environment Variables](#environment-variables)
@@ -12,6 +12,7 @@ A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, st
 - [The Fake Identity Provider](#the-fake-identity-provider)
 - [The Clock Header](#the-clock-header)
 - [The Signals Header](#the-signals-header)
+- [The Provider Header](#the-provider-header)
 - [Bearer Tokens](#bearer-tokens)
 - [What's Covered](#whats-covered)
 - [Details an Implementation Must Match](#details-an-implementation-must-match)
@@ -26,7 +27,7 @@ composer install
 contract/bin/run-php
 ```
 
-`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Then it does the same with a second app in [email sign-in mode](#email-sign-in-mode) for `tests/email-sign-in`, and a third in [passwordless mode](#passwordless-mode) for `tests/passwordless`. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file (against the app its directory says) and `contract/bin/run-php --randomize` shuffles the order. With no files named, each app's run goes again over [bearer tokens](#bearer-tokens): the session tests listed in `bin/bearer-files` on the usual app, and each mode's directory on that mode's app, as `run-rust` and `run-go` do too. When a test fails, it prints the server's log. `composer contract` runs it too.
+`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Then it does the same with a second app in [email sign-in mode](#email-sign-in-mode) for `tests/email-sign-in`, and a third in [passwordless mode](#passwordless-mode) for `tests/passwordless`. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file (against the app its directory says) and `contract/bin/run-php --randomize` shuffles the order. With no files named, each app's run goes again over [bearer tokens](#bearer-tokens): the session tests listed in `bin/bearer-files` on the usual app, and each mode's directory on that mode's app, as `run-rust` and `run-go` do too. When a test fails, it prints the server's log. `composer contract` runs it too. With no files named, it skips the [sequences](#who-can-change-an-account-sequencestestts) the package doesn't pass yet, which the script lists, each with why. `contract/bin/run-php tests/sequences.test.ts` runs those as well.
 
 Against the Rust crate in `rust/`, the same way:
 
@@ -35,7 +36,7 @@ Against the Rust crate in `rust/`, the same way:
 contract/bin/run-rust
 ```
 
-`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. It needs cargo, `python3` (to find a free port) and `curl` (to wait for the app). Unless the arguments name files, it runs the files the crate is expected to pass, listed in the script: every file in `tests/` so far. A new file goes on the list once the crate passes it, and until then `contract/bin/run-rust tests/that-file.test.ts` runs it. `contract/bin/run-rust --randomize` shuffles them. Its runs, the usual app's, each mode's and their bearer token runs, go side by side, each with an app, SQLite file, port and fake identity provider of its own, as most of a run is waiting on the timebox; each run's output is printed in turn, once it and the runs before it are done, with the server's log after it when a test failed. A run stopped before it finished, as when the script is stopped, has what it printed so far shown then, with the end of its server's log. `bun run test:rust` runs it too. Its contract app has every [hook](#test-hooks).
+`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. It needs cargo, `python3` (to find a free port) and `curl` (to wait for the app). Unless the arguments name files, it runs the files the crate is expected to pass, listed in the script: every file in `tests/` so far but `sequences.test.ts`. A new file goes on the list once the crate passes it, and until then `contract/bin/run-rust tests/that-file.test.ts` runs it. `contract/bin/run-rust --randomize` shuffles them. Its runs, the usual app's, each mode's and their bearer token runs, go side by side, each with an app, SQLite file, port and fake identity provider of its own, as most of a run is waiting on the timebox; each run's output is printed in turn, once it and the runs before it are done, with the server's log after it when a test failed. A run stopped before it finished, as when the script is stopped, has what it printed so far shown then, with the end of its server's log. `bun run test:rust` runs it too. Its contract app has every [hook](#test-hooks).
 
 Against the Go module in `go/`, which passes every file, the same way:
 
@@ -44,7 +45,7 @@ Against the Go module in `go/`, which passes every file, the same way:
 contract/bin/run-go
 ```
 
-`contract/bin/run-go` builds the contract app in `go/contract-app` with Go, at the lowest priority on four cores, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-rust` does, with the same arguments. It needs Go, `python3` and `curl`. Unless the arguments name files, it runs the files the module passes, listed in the script: every file in `tests/` so far. A new file goes on the list once the module passes it, and until then `contract/bin/run-go tests/that-file.test.ts` runs it. The script can also list single tests in those files that the module doesn't pass yet, by their full name: the default run leaves them out and prints each as skipped, so the rest of the file can be on the list. None are listed now. Naming files runs every test in them, as does a `-t` of your own. `bun run test:go` runs it too. Its contract app has every [hook](#test-hooks), registers users and resets and changes passwords with actions like the PHP package's `CreateNewUser`, `ResetUserPassword` and `UpdateUserPassword` stubs, and names devices its own way, as the other contract apps do. It has emailed codes (`Factors.EmailCodes`) and the `text` code factor (`go/contract-app/factors/texts.go`), its `GET /enrolled` and `GET /enrolled/keys` sit behind `RequireEnrollment`, and it has Inertia's middleware and the pages that also serve guests, `GET /welcome` and `GET /docs/{page}`. Its policy, its `RefuseBlocked` pipeline step and who may sign in are in `go/contract-app/policies/policies.go`, and `GET /contract/aal2` and `GET /contract/aal2-device-bound` sit behind `RequireAssurance` in `go/contract-app/routes/web.go`. It has Cloudflare's location headers as its locator (`keyring.CloudflareLocator()`), and every built-in risk signal but `BreachedPassword`, each run only for a request that names it in the [signals header](#the-signals-header) (`go/contract-app/risk/risk.go`). It signs in with the [fake identity provider](#the-fake-identity-provider) as `contract` (`Factors.SingleSignOn`, `keyring.OIDCProvider` in `go/contract-app/bootstrap/app.go`), changes addresses with an action like the PHP package's `ValidateEmailChange` stub, and lets admins impersonate (`Features.Impersonation`, `AllowImpersonationWhen` in the same file).
+`contract/bin/run-go` builds the contract app in `go/contract-app` with Go, at the lowest priority on four cores, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-rust` does, with the same arguments. It needs Go, `python3` and `curl`. Unless the arguments name files, it runs the files the module passes, listed in the script: every file in `tests/` so far but `sequences.test.ts`. A new file goes on the list once the module passes it, and until then `contract/bin/run-go tests/that-file.test.ts` runs it. The script can also list single tests in those files that the module doesn't pass yet, by their full name: the default run leaves them out and prints each as skipped, so the rest of the file can be on the list. None are listed now. Naming files runs every test in them, as does a `-t` of your own. `bun run test:go` runs it too. Its contract app has every [hook](#test-hooks), registers users and resets and changes passwords with actions like the PHP package's `CreateNewUser`, `ResetUserPassword` and `UpdateUserPassword` stubs, and names devices its own way, as the other contract apps do. It has emailed codes (`Factors.EmailCodes`) and the `text` code factor (`go/contract-app/factors/texts.go`), its `GET /enrolled` and `GET /enrolled/keys` sit behind `RequireEnrollment`, and it has Inertia's middleware and the pages that also serve guests, `GET /welcome` and `GET /docs/{page}`. Its policy, its `RefuseBlocked` pipeline step and who may sign in are in `go/contract-app/policies/policies.go`, and `GET /contract/aal2` and `GET /contract/aal2-device-bound` sit behind `RequireAssurance` in `go/contract-app/routes/web.go`. It has Cloudflare's location headers as its locator (`keyring.CloudflareLocator()`), and every built-in risk signal but `BreachedPassword`, each run only for a request that names it in the [signals header](#the-signals-header) (`go/contract-app/risk/risk.go`). It signs in with the [fake identity provider](#the-fake-identity-provider) as `contract` (`Factors.SingleSignOn`, `keyring.OIDCProvider` in `go/contract-app/bootstrap/app.go`), changes addresses with an action like the PHP package's `ValidateEmailChange` stub, and lets admins impersonate (`Features.Impersonation`, `AllowImpersonationWhen` in the same file).
 
 Against any other server, start it yourself and point the suite at it:
 
@@ -70,6 +71,7 @@ The suite reads:
 | `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the test of the session cookie's attributes in `requests.test.ts` reads it. |
 | `KEYRING_CONTRACT_TRANSPORT` | `bearer` to have every browser a test makes hold its session in a [bearer token](#bearer-tokens) rather than cookies. Defaults to `cookie`. The run scripts set it for their second pass. |
 | `KEYRING_CONTRACT_IDP` | Where the suite serves its [fake identity provider](#the-fake-identity-provider), such as `http://127.0.0.1:43210`: the provider's issuer, on a free port of `127.0.0.1`. `bin/run-php`, `bin/run-rust` and `bin/run-go` pick one. Without it, the single sign-on tests fail and the rest run. |
+| `KEYRING_CONTRACT_PENDING` | The [sequences](#who-can-change-an-account-sequencestestts) to skip, a line each as `why\|name`. `bin/run-php` sets it to the ones the PHP package doesn't pass yet. |
 
 The PHP contract app reads three, which `bin/run-php` sets:
 
@@ -101,7 +103,7 @@ The Go contract app reads the same three, which `bin/run-go` sets with Laravel f
 
 ## What a Contract App Must Be
 
-A contract app serves the implementation over HTTP, bound to `127.0.0.1`, configured as follows, with the [test hooks](#test-hooks) and [clock header](#the-clock-header) added. The PHP one is `workbench/`: `workbench/bootstrap.php` creates it in testbench's Laravel skeleton, and `workbench/app/Providers/ContractServiceProvider.php` sets it up like `tests/TestCase.php` does.
+A contract app serves the implementation over HTTP, bound to `127.0.0.1`, configured as follows, with the [test hooks](#test-hooks), [clock header](#the-clock-header) and [provider header](#the-provider-header) added. The PHP one is `workbench/`: `workbench/bootstrap.php` creates it in testbench's Laravel skeleton, and `workbench/app/Providers/ContractServiceProvider.php` sets it up like `tests/TestCase.php` does.
 
 - Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props, and an Inertia visit its page object.
@@ -338,6 +340,19 @@ X-Keyring-Test-Signals: new_device,new_country
 ```
 
 The contract app runs a risk signal only for a request whose `X-Keyring-Test-Signals` header names it, so a test turns on just the signals it's about, and no other test sees one fire. The names, comma-separated: `new_device`, `new_country`, `impossible_travel`, `repeated_factor_failures`, `success_after_failures`, `credential_stuffing`, `inactive_account`, `recently_changed_recovery` and `session_fingerprint_changed`. The PHP app wraps each signal in `workbench/app/Risk/OnlyWhenAsked.php`, the Rust app in `rust/contract-app/src/risk.rs`, and the Go app in `go/contract-app/risk/risk.go`.
+
+## The Provider Header
+
+```
+X-Keyring-Test-Provider: never
+```
+
+The contract app's identity provider is another one for a request with this header:
+
+- `never`: one that never says when someone signed in there (its freshness is `never`), as Google doesn't.
+- `gone`: the app has a provider named `another` in place of `contract`, as one that stopped using it would. `GET /login` then lists that one, which is how the suite tells that an app has this header.
+
+A request without it, or with anything else in it, has the usual provider. The PHP app's is `Workbench\App\Http\Middleware\OtherProvider`, which changes the request's config. The Rust and Go apps don't have it yet.
 
 ## Bearer Tokens
 
@@ -752,6 +767,19 @@ Every request sends `Keyring-Session: bearer`, and `Authorization: Bearer <token
 - `GET /user/sessions` lists the bearer session beside the cookie ones, current to its client.
 - `POST /logout` is a `204` with a new guest token, and the old token is a guest's. Signing out everywhere else from a cookie session, or revoking the bearer session from its list, makes the token's next request the `signed-out` `401`, which carries a new guest token. A rotation (`PUT /user/password`) and a step-up (`POST /confirm/password`) each give a new token and sign out a copy of the old one. `DELETE /user/sessions` from the bearer client gives it a new token, still signed in, and signs the cookie session out.
 - `POST /impersonate/{user}` over bearer is a `403` `{ "status": "impersonation-refused" }`, logged as `impersonation_refused` with `meta.reason` `bearer`. It's refused before any step-up: a session whose two factors are more than 15 minutes old, or that signed in with a password alone, gets the same `403` rather than the `423` or `enroll-first` a cookie session gets first.
+
+### Who can change an account (`sequences.test.ts`)
+
+`sequences.json` has accounts, and what their owner and somebody else do to each, step by step. A test is one of them, and checks whether each step works:
+
+- `account` is what it begins with. Its methods are thirty days old unless it says otherwise, and `a new account` is five minutes old. The owner has just signed in.
+- `intruder` is the one thing that somebody else has.
+- `steps` are what each means to do, with whether it works. Confirming it's them isn't a step: whoever is asked to does so with what they have.
+- `needs` is there when it takes something that not every app has: `another address` (`/user/email`), `no password` (`DELETE /user/password`), `signing in by mail` ([email sign-in mode](#email-sign-in-mode)) or `other providers` (the [provider header](#the-provider-header)). One that needs what the app doesn't have is skipped, and says so.
+
+The ones with a name are about one thing each, and the samples are random.
+
+Three need signing in by mail, so the usual app skips them. `KEYRING_CONTRACT_EMAIL_SIGN_IN=1 contract/bin/run-php -t "a mailed code|old app, also" tests/sequences.test.ts` runs those. The others are for the usual app: with signing in by mail, an account has one more way in, and some steps go differently.
 
 ## Details an Implementation Must Match
 
