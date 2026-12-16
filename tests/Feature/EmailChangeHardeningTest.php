@@ -596,9 +596,9 @@ it('keeps the revert link working after signing out everywhere else cancels the 
 it('keeps the revert link working after the change is cancelled', function () {
     $change = requestChange($this->user, 'attacker@example.com');
     $tokens = tokensFor('attacker@example.com', 'taylor@example.com');
-    $planted = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create();
+    $planted = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['meta' => [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]]);
 
-    $this->deleteJson(route('keyring.email.destroy'))->assertOk();
+    $this->withAssurance(Assurance::AAL1)->deleteJson(route('keyring.email.destroy'))->assertOk();
 
     expect(confirmBoth($change->fresh(), $tokens))->toBe(EmailConfirmation::Invalid)
         ->and(app(EmailChanges::class)->revert($change->fresh(), $tokens['revert']))->toBeTrue()

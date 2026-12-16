@@ -500,6 +500,27 @@ describe('another address', function () {
         $this->getJson(route('keyring.sessions.index'))->assertOk();
     });
 
+    it('is called off by what the account counts on, and nothing less', function () {
+        askForAddress('new@example.com')->assertOk();
+        provedNothingBut($this->new);
+        $this->deleteJson(route('keyring.email.destroy'))->assertStatus(423);
+        expect(PendingChange::sole()->isPending())->toBeTrue();
+
+        provedNothingBut($this->link, $this->old);
+        $this->deleteJson(route('keyring.email.destroy'))->assertOk();
+        expect(PendingChange::sole()->isPending())->toBeFalse();
+    });
+
+    it('is called off by whoever has only what a younger account began with, or a provider that never says when', function (string $freshness, int $daysAgo) {
+        config(['keyring.sso.providers.fake.freshness' => $freshness]);
+        $this->new->delete();
+        $this->user->authenticators()->whereKeyNot($this->link->id)->delete();
+        $this->link->forceFill(['created_at' => now()->subDays($daysAgo)])->save();
+        $this->withSession([SessionAssurance::KEY => [$this->link->id => Verification::of($this->link, authenticatedAt: $freshness === 'never' ? Verification::UNKNOWN : null)->toArray()]]);
+
+        $this->deleteJson(route('keyring.email.destroy'))->assertOk();
+    })->with(['young' => ['reauthenticate', 1], 'never says when' => ['never', 30], 'both' => ['never', 1]]);
+
     it('takes a signature of an old passkey in the current one\'s place, for the address it names', function () {
         askForAddress('New@example.com', ['factor' => 'passkey', 'credential' => signFor('new@example.com', $this->key)])->assertOk();
 

@@ -165,6 +165,12 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
             Route::delete('/user/devices', [DeviceController::class, 'destroyOthers'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('keyring.devices.destroy-others');
             Route::delete('/user/devices/{device}', [DeviceController::class, 'destroy'])->name('keyring.devices.destroy');
         }
+
+        // Any session may have asked for it, so a copy of one mustn't be
+        // all it takes to keep the owner from another address.
+        if (Features::enabled(Features::emailChanges())) {
+            Route::delete('/user/email', [EmailChangeController::class, 'destroy'])->name('keyring.email.destroy');
+        }
     });
 
     // Where that depends on what it's about, ConfirmChange picks between
@@ -191,7 +197,6 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
 
     if (Features::enabled(Features::emailChanges())) {
         Route::get('/user/email', [EmailChangeController::class, 'show'])->name('keyring.email.show');
-        Route::delete('/user/email', [EmailChangeController::class, 'destroy'])->middleware('keyring.not-impersonating')->name('keyring.email.destroy');
     }
 
     // The verification link is an emailed link like the ones below: its GET
