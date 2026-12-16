@@ -4,7 +4,9 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
-## Unreleased
+## From 0.8.0 to 0.8.1
+
+The Rust crate and the Go module in 0.8.1 need Laravel for Rust 0.4.0 and Laravel for Go v0.4.0. A `0.8` range takes 0.8.1, so move to the new framework release with it, as below, or pin `=0.8.0` (`go get keyringauth.com/go@v0.8.0` in Go) until you're ready. Nothing changes for the PHP and browser packages.
 
 ### Laravel for Rust 0.4 in the Rust Crate
 

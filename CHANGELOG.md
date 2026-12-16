@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v0.8.1 - 2026-12-16
 
 ### Rust
 
