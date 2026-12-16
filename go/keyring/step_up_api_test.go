@@ -461,7 +461,7 @@ func TestStepUpAPIFailsClosedOnUnregisteredFactorAndImpersonation(t *testing.T) 
 	// Impersonating browser gets 403 impersonating.
 	admin := browser(client, "Admin Browser")
 	signIn(admin, "admin@example.com", password).AssertOK()
-	admin.PostJSON("/impersonate/2", nil).AssertOK()
+	admin.PostJSON("/impersonate/"+itoa(taylorID), nil).AssertOK()
 	admin.GetJSON("/authorize").AssertStatus(http.StatusForbidden).AssertJSONPath("status", "impersonating")
 
 	// Unregistered factor on Taylor's account fails closed on Meets and UnlessMet.

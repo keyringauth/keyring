@@ -711,7 +711,7 @@ func TestSessionsAPISignOutWhileImpersonating(t *testing.T) {
 
 	adminBrowser := browser(client, "Admin Browser")
 	signIn(adminBrowser, "admin@example.com", password).AssertOK()
-	adminBrowser.PostJSON("/impersonate/2", nil).AssertOK()
+	adminBrowser.PostJSON("/impersonate/"+itoa(taylorID), nil).AssertOK()
 
 	// SignOut(r, false) while impersonating signs out only this browser,
 	// ends the impersonator's parked session, and leaves Taylor's remember token untouched.
