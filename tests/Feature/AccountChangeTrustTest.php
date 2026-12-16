@@ -452,6 +452,48 @@ describe('a lost phone, after new recovery codes', function () {
     });
 });
 
+it('counts at exactly a week, and is frozen until then', function (int $seconds, bool $counts) {
+    $this->new->forceFill(['created_at' => now()->subDays(7)->addSeconds($seconds)])->save();
+
+    expect($this->user->fresh()->keyring->counts($this->new->fresh()))->toBe($counts)
+        ->and(app(AuthenticatorChanges::class)->frozen($this->user) === null)->toBe($counts);
+})->with(['a second short' => [1, false], 'exactly' => [0, true], 'a second over' => [-1, true]]);
+
+it('takes a sign-in method without a date for an old one', function () {
+    $this->new->timestamps = false;
+    $this->new->forceFill(['created_at' => null])->save();
+
+    expect($this->user->fresh()->keyring->counts($this->new->fresh()))->toBeTrue()
+        ->and($this->user->fresh()->keyring->goesWithReset(3600))->toBeEmpty();
+});
+
+it('answers for an unfinished enrollment only after the full check, and never counts it', function () {
+    $unfinished = Authenticator::factory()->totp()->unconfirmed()->for($this->user, 'authenticatable')->create();
+    provedOnly($this->link);
+
+    $this->deleteJson(route('keyring.authenticators.destroy', $unfinished->id))->assertStatus(423);
+    expect($this->user->fresh()->keyring->counted()->all()->contains('id', $unfinished->id))->toBeFalse();
+});
+
+it('forgets what support took off in every session that proved it', function () {
+    $app = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+    provedNothingBut($this->link, $app);
+    app(AuthenticatorChanges::class)->forceRemove($this->user, $app->id);
+
+    expect(app(SessionAssurance::class)->all())->toHaveCount(1);
+});
+
+it('doesn\'t take a confirm for ending something for one for a change', function () {
+    Notification::fake();
+    provedOnly($this->link);
+
+    $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk();
+    $this->postJson(route('keyring.authenticators.store', 'passkey'))->assertStatus(423);
+    $this->putJson(route('user-password.update'), ['password' => 'a much longer passphrase', 'password_confirmation' => 'a much longer passphrase'])->assertStatus(423);
+    $this->postJson(route('keyring.email.store'), ['email' => 'new@example.com'])->assertStatus(423);
+    $this->patchJson(route('keyring.authenticators.update', $this->new->id), ['name' => 'Mine'])->assertStatus(423);
+});
+
 it('asks for a fresh verification before saying an authenticator isn\'t theirs', function () {
     $this->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
 
