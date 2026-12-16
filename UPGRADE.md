@@ -4,6 +4,29 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Laravel for Rust 0.4 in the Rust Crate
+
+The Rust crate now needs Laravel for Rust 0.4.0, pinned exactly as before. Change your application's pin to `laravel-rust = "=0.4.0"`, then work through the v0.4.0 section of Laravel for Rust's [upgrade guide](https://docs.rs/crate/laravel-rust/0.4.0/source/docs/upgrade.md). For Keyring:
+
+- **Keyring's tables don't change.** `laravel::str::Ulid` is now lowercase, and Keyring already stored its IDs that way. Your own tables keyed by ULIDs may need the guide's lowercasing migration.
+- **Remembered browsers sign in again once.** Laravel for Rust now checks the expiry inside each "remember me" cookie, and cookies made by 0.3 have none. A browser remembered before the upgrade is asked to sign in again when its session ends.
+- **A user provider of your own implements `find_by_email`, if your users sign in by a username.** Registration, password resets, emailed sign in and email changes now look users up with `UserProvider::find_by_email`. Laravel for Rust's default calls `find_for_login` when `LOGIN_FIELD` is `"email"` and fails otherwise, so a provider for `#[auth(username)]` users needs its own, or those routes answer `500`.
+- **Set the remember cookie's lifetime.** If you copied `.with_auth()` from the docs, set `auth.session::<Users>().remember_for(keyring.sessions.absolute)`, as [Installation](docs/rust/installation.md) now shows, so a remembered browser lasts as long as Keyring's session record.
+- **Your own sign outs are seen at once.** `auth.logout()` and `auth.logout_current_device()` in your own handlers now end Keyring's session record as Laravel for Rust dispatches `LoggedOut` or `CurrentDeviceLoggedOut`, not once the handler returns. If you worked around the old timing, such as signing out last in a handler that also signs someone in, you can drop it.
+- **Laravel for Rust's auth events now fire for Keyring's flows.** A listener of yours for `laravel::auth::events` hears Keyring's sign ins, sign outs, failures, lockouts, registrations, verifications and resets now. If it did something Keyring's own events also trigger, such as sending a welcome email on `Registered`, check it doesn't do it twice.
+
+### Laravel for Go v0.4.0 in the Go Module
+
+The Go module needs `go.laravel.com` v0.4.0. Run `go get go.laravel.com@v0.4.0`, and work through the v0.4.0 section of Laravel for Go's upgrade guide, `docs/upgrade.md` in the module. For Keyring:
+
+- **A user provider of your own implements `FindByEmail`.** Keyring's password resets look users up with `auth.Users.FindByEmail`. Laravel for Go's own providers have it.
+- **Remembered browsers sign in again once.** Laravel for Go now checks the expiry inside each "remember me" cookie, and cookies made by v0.3.0 have none, so a browser remembered before the upgrade is asked to sign in again when its session ends. Laravel for Go's own upgrade guide doesn't mention this.
+- **Your own sign outs are seen at once.** `auth.Logout` and `auth.LogoutCurrentDevice` in your own handlers now end Keyring's session record as Laravel for Go dispatches `auth.LoggedOut` or `auth.CurrentDeviceLoggedOut`, not once the handler returns.
+- **Laravel for Go's auth events now fire for Keyring's flows.** A listener of yours for `go.laravel.com/auth`'s events hears Keyring's sign ins, sign outs, failures, lockouts, registrations, verifications and resets now. If it did something Keyring's own `Registered`, `Verified` or `PasswordReset` also trigger, check it doesn't do it twice.
+- **`r.OnFinish` is `r.AfterResponse`.** Laravel for Go renamed it. Keyring doesn't call it, but your own code might.
+
 ## From 0.7.1 to 0.8.0
 
 ### Change the Version You Depend On

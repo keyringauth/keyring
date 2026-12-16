@@ -19,7 +19,7 @@ The crate is version 0.8.0 and early. It's on crates.io, and its API will change
 ## Requirements
 
 - Rust 1.99 or later.
-- `laravel-rust` `=0.3.0` exactly, since Laravel for Rust makes no promises between 0.x releases.
+- `laravel-rust` `=0.4.0` exactly, since Laravel for Rust makes no promises between 0.x releases.
 - A database driver, chosen with one of the crate's `sqlite`, `postgres` or `mysql` features. Keyring needs `laravel-rust`'s `database` feature, which it refuses without a driver, so each of them turns on `laravel-rust`'s matching `database-*` feature. None is on by default, and the crate doesn't build without one.
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia, optional, through the crate's `inertia` feature. Without it, Keyring renders views. See [Pages](sign-in-flow.md#pages).
@@ -33,7 +33,7 @@ Depend on the crate from crates.io, along with `laravel-rust` and a database dri
 
 ```toml
 [dependencies]
-laravel-rust = "=0.3.0"
+laravel-rust = "=0.4.0"
 laravel-keyring = { version = "0.8", features = ["inertia", "postgres"] }
 ```
 
@@ -51,8 +51,9 @@ laravel::Application::configure()
     .with_services(|app| {
         app.singleton(|_| async { Ok(Users) });
     })
-    .with_auth(|auth, _| {
-        auth.session::<Users>();
+    .with_auth(|auth, config| {
+        let keyring = config.section::<KeyringConfig>();
+        auth.session::<Users>().remember_for(keyring.sessions.absolute);
     })
     .with_config(|config, _| {
         let keyring = config.section_mut::<KeyringConfig>();

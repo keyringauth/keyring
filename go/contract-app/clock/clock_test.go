@@ -54,7 +54,7 @@ func newHeldApp(t *testing.T, after chan<- time.Time, held hold) *laraveltest.Cl
 					panic("boom")
 				})
 				route.Get("/slow", func(r *web.Request) *web.Response {
-					r.OnFinish(func() {
+					r.AfterResponse(func() {
 						held.started <- struct{}{}
 						<-held.proceed
 					})
@@ -62,7 +62,7 @@ func newHeldApp(t *testing.T, after chan<- time.Time, held hold) *laraveltest.Cl
 					return web.JSON(map[string]any{"now": date.Now(r).Unix()})
 				})
 				route.Get("/now", func(r *web.Request) *web.Response {
-					r.OnFinish(func() { after <- date.Now(r) })
+					r.AfterResponse(func() { after <- date.Now(r) })
 
 					return web.JSON(map[string]any{"now": date.Now(r).Unix()})
 				})

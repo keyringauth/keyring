@@ -220,6 +220,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Migrations(migrations.All...)
 	app.Commands(k.commands()...)
 	app.Schedule(k.schedule)
+	app.Listeners(k.authSessionListeners()...)
 	app.Listeners(k.securityLogListeners()...)
 	// After the security log's, so a notice that can't be sent never keeps
 	// an entry from being written.
@@ -237,6 +238,10 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.
 	app.Listeners(laravel.ListenAtDispatch(k.verifiedByReset))
+	// After Keyring's own listeners, so an application listener on Laravel's
+	// auth events that fails can't keep Keyring's security log or notices
+	// from running.
+	app.Listeners(k.authEventForwarders()...)
 	// Tidying up after model.Delete(ctx, user), once the delete commits.
 	app.Listeners(laravel.Listen(k.userModelDeleted))
 

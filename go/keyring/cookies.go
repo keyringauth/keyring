@@ -22,8 +22,9 @@ import (
 // Wherever the application is served over HTTPS they're Secure too, and,
 // unless the application named them, named with the prefix that has the
 // browser hold them to it. auth.Session's remember cookie isn't Keyring's:
-// when Keyring takes it back, it's made as the guard makes it
-// (takeBackGuardsCookie).
+// the guard takes it back itself (auth.LogoutCurrentDevice), and when
+// Keyring has the browser keep it, it's made as the guard makes it
+// (keepGuardsCookie).
 
 // cookieJar holds the cookies Keyring gives the browser during a request,
 // for the response: Keyring decides them deep in a sign in, which has no

@@ -370,7 +370,7 @@ The emails go out after the answer:
 - an account that was never verified gets another link,
 - a taken address gets the `already_registered` email.
 
-Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). There's no Laravel `Registered` event.
+Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)), not from a listener on Laravel for Rust's `Registered` event, which it dispatches for your own listeners once the user is created.
 
 If your `create()` fails with anything other than `InvalidInput`, Keyring reports it and gives the same answer.
 
@@ -434,7 +434,7 @@ With it on, a new user is signed in straight away with nothing proved.
 The response sends `Clear-Site-Data: "cache", "storage"`. It leaves cookies alone, so the device survives.
 
 > [!NOTE]
-> Signing out uses Laravel for Rust's `Auth::logout`, which gives the user a new remember token. So their other remembered browsers are signed out too. See [Signing In and Out](differences.md#signing-in-and-out).
+> Explicit sign-outs (`POST /logout`) use Laravel for Rust's `Auth::logout`, which gives the user a new remember token. Automatic sign-outs (such as an expired or revoked session) and impersonation sign-outs use `Auth::logout_current_device`, leaving other remembered browsers signed in. See [Signing In and Out](differences.md#signing-in-and-out).
 
 To sign out from your own code, call `Sessions::sign_out()`. It returns the user who was signed out, or `None`, and dispatches `LoggedOut`:
 
@@ -444,9 +444,9 @@ use laravel_keyring::Sessions;
 let user = Sessions::<Users>::sign_out(&auth, &session, &request, false).await?;
 ```
 
-Pass `true` as the last argument to leave the remember token alone. Only do that where you answer straight away (see [Services for Your Own Code](differences.md#services-for-your-own-code)).
+Pass `true` as the last argument to sign out only this browser (`Auth::logout_current_device`), leaving the user's remember token alone.
 
-Your own `auth.logout()` ends the session's record too, once the handler returns, but only on routes in the `web` group.
+Your own `auth.logout()` and `auth.logout_current_device()` end the session's record (and any active impersonation) as soon as Laravel for Rust dispatches `LoggedOut` or `CurrentDeviceLoggedOut`, on routes in the `web` group.
 
 ## The Verification Pipeline
 
@@ -722,4 +722,4 @@ Keyring dispatches these events, from `laravel_keyring::events`:
 
 They're dispatched at the same points in every port. They carry plain values rather than the request or models. `FactorFailed` has the `username` that was typed, and `Lockout` and `Attempting` the factor. See [Events](events.md).
 
-Laravel's `Login`, `Logout`, `Registered`, `Failed`, `Lockout` and `PasswordReset` events aren't dispatched, as Laravel for Rust has none of them.
+Keyring also dispatches Laravel for Rust's `LoggedIn`, `UserAuthenticated`, `LoggedOut`, `CurrentDeviceLoggedOut`, `LoginFailed`, `LoginThrottled`, `Registered`, `EmailVerified`, `PasswordResetLinkSent` and `PasswordReset` events (`laravel::auth::events`). See [Laravel's Auth Events](events.md#laravels-auth-events).

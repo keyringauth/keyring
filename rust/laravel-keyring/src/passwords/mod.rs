@@ -437,7 +437,7 @@ where
     // password it was sent: the password the session holds is gone either
     // way, so it carries on under the new hash before it's refused.
     if !checked.is_empty() && matches(change.current, Some(&after_hash)).await {
-        failures.note(auth.login(&saved).await);
+        failures.note(crate::auth_events::in_own_login(auth.login(&saved)).await);
         failures.note(sessions::rotate(&account, session, unix_now()).await);
         failures.into_result()?;
 
@@ -507,7 +507,7 @@ async fn changed_over<P>(
     // Laravel for Rust's guard keeps a fingerprint of the password hash in the
     // session, and signs out every session whose fingerprint is of another:
     // this one carries on under the new one.
-    failures.note(auth.login(saved).await);
+    failures.note(crate::auth_events::in_own_login(auth.login(saved)).await);
 
     // The session moves on from the record the sign-out kept, so a copy of
     // its cookie doesn't stay signed in there.

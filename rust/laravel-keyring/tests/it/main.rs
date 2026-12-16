@@ -12,6 +12,7 @@ mod support;
 mod accounts;
 mod app_rules;
 mod assurance;
+mod auth_events;
 mod authenticators;
 mod bearer_tokens;
 mod cache_registry;

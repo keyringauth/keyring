@@ -300,7 +300,7 @@ where
     let others = match actions.email_taken(user, email).await? {
         Some(taken) => taken,
         None => users
-            .find_for_login(email)
+            .find_by_email(email)
             .await?
             .is_some_and(|found| found.auth_id().to_i64().ok() != Some(account.id)),
     };

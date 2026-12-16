@@ -24,7 +24,7 @@ mod primary;
 mod reasons;
 mod register;
 mod respond;
-mod session;
+pub(crate) mod session;
 mod sessions;
 mod sign_in_link;
 mod sso;
@@ -696,7 +696,7 @@ async fn sign_out_if_ended<U: Authenticatable>(
         .is_none_or(|record| record.revoked_at.is_some());
 
     if ended && auth.check().await? {
-        login::sign_out(auth, session, reason).await?;
+        login::sign_out_current_device(auth, session, reason).await?;
     }
 
     Ok(())
@@ -955,8 +955,8 @@ where
         // left alone, as the cookies are the impersonator's.
         let ended = crate::impersonation::signed_out::<U>(&session, &request).await;
         let signed_out = crate::impersonation::sign_out_browser(
+            &auth,
             &session,
-            &request,
             EndReason::LoggedOut,
             login::unix_now(),
         )

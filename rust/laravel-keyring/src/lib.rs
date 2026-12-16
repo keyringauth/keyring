@@ -48,6 +48,7 @@ pub mod actions;
 mod announce;
 mod api;
 mod assurance;
+mod auth_events;
 mod changes;
 pub mod codes;
 pub mod config;
