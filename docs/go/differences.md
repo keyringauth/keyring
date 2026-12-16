@@ -51,7 +51,6 @@ These need something Laravel for Go doesn't have (see [What Laravel for Go Would
 These have nothing in the way, and aren't done yet:
 
 - **Security keys and attestation.** Only `none` attestation is checked. There's no `packed` or `fido-u2f`, no attestation roots, no AAGUID lists, no `requireAttestation()` or `allowOnly()`, and no second key factor (`WebAuthn::securityKeys()->as(...)`). So no key is ever attested, and nothing reaches AAL3.
-- **Four security emails.** `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` aren't sent yet. Their log entries and events are there, and `Notifications.Off` takes their names.
 - **The activity page** (`activity()` and `unlistedActivityTypes()`), and `recordIpsUsing()`.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
@@ -284,12 +283,12 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Replacing one** is a function in `Notifications.Mail` or `Notifications.AccountMail` returning a `mail.Mailable`.
 - **Greeting the reader by name** is `GreetUsing()`, given the user, or `nil` and the address where the PHP package gives an `AnonymousNotifiable`, and returning a string, `""` for none, where the PHP callback returns a string, a `Stringable` or `null`. With no name an email has no greeting, rather than Laravel's "Hello!", which only Laravel's notification layout has. The function runs in the request, for the queued security notices too, and one that panics is reported where a PHP callback that throws is. The greeting is English only. Keyring's own reset and verification links keep Laravel's wording without a greeting, as in the PHP package; `Notifications.AccountMail` gets it as `AccountEmail.Greeting`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name).
 - **Times in emails** are always English, Carbon's `llll` as an `en` app writes it, since there's no locale, and in UTC unless `TimezoneUsing` gives the user's own. The function is given the user, and isn't asked for a copy to a bare address, which is in UTC, where the PHP package hands it an `AnonymousNotifiable`. It runs in the request, as the email is rendered there. There's no `notice_time` format to change: write your own email to show the time another way. See [Times in Emails](security-log-and-emails.md#times-in-emails).
-- **Security emails are queued** after commit. **Account emails** (the reset link, the verification link and `already_registered`) are sent with the mailer in the background, never queued, as the PHP package sends them in the request: a reset token never sits in the jobs table.
+- **Security emails are queued** after commit. `account_locked` is queued off the request's goroutine (`r.Background`), so a sync queue doesn't delay a refused sign-in response. **Account emails** (the reset link, the verification link and `already_registered`) go straight to the mailer in the background, never queued. That way a reset token never sits in the jobs table.
+- **Turning notices on and off.** `Notifications.Off` turns any type off, and `Notifications.On` turns on types that start off (`clone_suspected`).
 - **Subjects** are those of the Laravel the PHP package runs on: "Reset your password" and "Verify your email address". The Rust crate uses Laravel's older wording.
 - **A taken address at registration** is mailed at the address its account has, and only when that's the address typed once both are normalised. The PHP package and the Rust crate mail the typed address, which on a collation that ignores accents tells another mailbox that an address is registered.
 - **`registered` and `registration-received`** name the login page by its route, wherever you placed Keyring's routes.
 - **The 429 for another verification link** counts down as the sign-in lockout does.
-- See [Not Available Yet](#not-available-yet) for the four security emails not sent yet.
 
 ### Passwords
 

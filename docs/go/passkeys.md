@@ -129,7 +129,7 @@ A key is kept with `attestationType` `none`, an empty trust path and its AAGUID 
 
 ## Counters and Cloned Keys
 
-As in the PHP package: a counter that didn't go up suggests a clone, so Keyring refuses that sign in and dispatches `CloneSuspected`, logged as a critical `clone_suspected` entry, before `FactorFailed`. Synced passkeys usually report zero, so this check doesn't apply to them. The `clone_suspected` [security email](security-log-and-emails.md#security-emails) isn't sent yet.
+As in the PHP package: a counter that didn't go up suggests a clone, so Keyring refuses that sign in and dispatches `CloneSuspected`, logged as a critical `clone_suspected` entry, before `FactorFailed`. Synced passkeys usually report zero, so this check doesn't apply to them. To also email the user, add `"clone_suspected"` to [`Notifications.On`](security-log-and-emails.md#security-emails).
 
 ## Signing In Without a Username
 

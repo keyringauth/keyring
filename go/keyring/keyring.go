@@ -196,7 +196,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		laravel.ListenAtDispatch(k.noticedPasswordRemoval),
 		laravel.ListenAtDispatch(k.noticedPasswordOutcome),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
+		laravel.ListenAtDispatch(k.noticedFactorFailed), laravel.ListenAtDispatch(k.noticedRecoveryCodeUsed),
 		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
+		laravel.ListenAtDispatch(k.noticedClone), laravel.ListenAtDispatch(k.noticedAccountLocked),
 		laravel.ListenAtDispatch(k.noticedEmailChange), laravel.ListenAtDispatch(k.noticedEmailChangeRevert),
 	)
 	// After the notice, as the PHP package's VerificationLink listener

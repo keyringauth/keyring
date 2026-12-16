@@ -25,7 +25,7 @@ There's no installer to accept defaults from. `keyring:install` with nothing nam
 
 - the password, authenticator apps, recovery codes and passkeys as sign-in methods, where the PHP installer's default is the password alone,
 - every feature off but the security log, where the PHP installer turns on registration, resets, email verification and password changes, since each runs code of yours,
-- eight of the eleven security emails the PHP page lists: second factor failed, recovery code used and account locked aren't sent yet (see [Differences From PHP](differences.md#not-available-yet)),
+- every security email the PHP page lists (`clone_suspected` starts off until listed in `Notifications.On`),
 - no risk signals, where the PHP installer adds three,
 - the same rate limits, timebox, session registry and session limits as the PHP package.
 
@@ -92,7 +92,6 @@ The rows are the PHP page's, with these differences:
 |---|---|
 | 6.2.8 The password is verified exactly as received | Deviates, as in the PHP package: every password is put in NFC form before it's hashed or checked. Your actions get the form's passwords already normalised. |
 | 6.3.3 Multi-factor authentication is required | Needs setup: `RequireEnrollment`, as above. |
-| 6.3.5 Users are notified of suspicious authentication attempts | Partly: the emails for a failed second factor, a recovery code used and a locked account aren't sent yet. The log entries are written, and "was this you?" alerts show at the next sign in. |
 | 6.5.5 Code lifetimes | Deviates, as in the PHP package: set `Factors.TotpWindow` to `0` to meet it exactly. |
 
 ### V7 Session Management
