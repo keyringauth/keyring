@@ -334,6 +334,19 @@ class UserKeyring
     }
 
     /**
+     * The keyring without what shows that the user has something, and that
+     * the page for $purpose can't ask for (answers()): they'd be kept
+     * waiting for it.
+     *
+     * @internal
+     */
+    public function withPossessionsToAnswer(Purpose $purpose): static
+    {
+        return $this->only(fn (Authenticator $authenticator) => $this->answers($authenticator, $purpose)
+            || ! in_array(Category::Possession, $this->wouldProve($authenticator)->categories, true));
+    }
+
+    /**
      * What a password reset takes off the account besides its identity
      * providers: the second factors and steps that weren't established $ago
      * seconds ago, and the recovery codes that back up nothing without

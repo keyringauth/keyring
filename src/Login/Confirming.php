@@ -41,7 +41,8 @@ final readonly class Confirming
     /**
      * What it takes of what the account counts on. A recovery code stands
      * in for a lost factor beside another, and isn't offered as the whole
-     * of it.
+     * of it. Something they have that the confirm page can't ask for isn't
+     * waited for.
      *
      * @param  Requirement  $policy  what signing in asks of the user, as far as they can
      * @param  bool  $recently  whether it has to say when they proved it, which some providers never do
@@ -50,7 +51,7 @@ final readonly class Confirming
     public function requirement(Requirement $policy, bool $recently = true, ?Requirement $also = null): Requirement
     {
         $counted = $this->keyring->counted();
-        $owners = $recently ? $counted->freshlyProvable() : $counted;
+        $owners = ($recently ? $counted->freshlyProvable() : $counted)->withPossessionsToAnswer(Purpose::Confirm);
 
         // Together they must still be something the account can prove, or
         // it could never add anything again.
@@ -140,7 +141,7 @@ final readonly class Confirming
         $possessions = $this->keyring->possessions()->filter($this->canAnswer(...));
 
         return $possessions->isEmpty()
-            || $this->keyring->counted()->possessions()->isNotEmpty()
+            || $this->keyring->counted()->possessions()->contains($this->canAnswer(...))
             || array_any($proved, fn (Verification $verification) => $possessions->contains($verification->isOf(...)));
     }
 

@@ -395,6 +395,7 @@
         "unregistered(): array",
         "usefulFor(Keyring\\Login\\Requirement $requirement, array $verifications, ?Keyring\\Enums\\Purpose $purpose = null): Illuminate\\Support\\Collection",
         "verificationsOf(array $verifications): array",
+        "withPossessionsToAnswer(Keyring\\Enums\\Purpose $purpose): static",
         "without(Keyring\\Models\\Authenticator ...$authenticators): static",
         "withoutFallbacks(): static",
         "withoutNewRecoveryCodes(): static",

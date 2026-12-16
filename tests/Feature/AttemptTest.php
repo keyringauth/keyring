@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Enums\Assurance;
+use Keyring\Enums\Category;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
@@ -165,3 +166,22 @@ it('starts a confirm again once what it still waited for is off the account', fu
     $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertOk();
 });
 
+it('confirms beside a way in that shows the user has something, and that no page can ask for', function () {
+    Keyring::factors([Password::class, Totp::class, new class extends SingleSignOn
+    {
+        public function key(): string
+        {
+            return 'badge';
+        }
+
+        public function categories(Authenticator $authenticator): array
+        {
+            return [Category::Possession];
+        }
+    }]);
+    $user = $this->user;
+    $this->actingAs($user)->withAssurance(Assurance::AAL1);
+
+    $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk();
+    $this->putJson(route('user-password.update'), ['current_password' => 'password', 'password' => 'a much longer passphrase', 'password_confirmation' => 'a much longer passphrase'])->assertOk();
+});
