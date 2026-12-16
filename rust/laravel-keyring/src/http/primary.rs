@@ -18,8 +18,8 @@ use super::{config, home, refused};
 use crate::account::Account;
 use crate::events;
 use crate::login::authenticators::{self, Authenticator};
-use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Refusal, attempts};
+use crate::login::throttle::{self, Check, Throttled};
+use crate::login::{self, AfterFirst, Factor, Refusal, attempts};
 use crate::primary::PrimaryFactor;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
@@ -49,11 +49,16 @@ where
 
 /// `GET /login/{factor}/options`: what the browser needs to start a sign
 /// in with a primary factor that names its own user, as the PHP package's
-/// `options()` for a `DiscoverableFactor`, under `options`. Passkeys have
-/// their own route. A `404` for any factor that isn't discoverable. It
-/// counts against the login options' limit first, as the PHP package's
-/// `throttle:keyring-login-options` does on the route.
-pub(super) async fn options<U>(auth: Auth<U>, request: Request) -> laravel::Result<Response>
+/// `options()` for a `DiscoverableFactor`, under `options`: a standalone
+/// passkey factor in `webauthn.passkeys`, or a custom discoverable primary
+/// factor. Passkeys have their own route too. A `404` for any factor that
+/// isn't discoverable. It counts against the login options' limit first, as
+/// the PHP package's `throttle:keyring-login-options` does on the route.
+pub(super) async fn options<U>(
+    auth: Auth<U>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
 where
     U: Authenticatable,
 {
@@ -63,11 +68,16 @@ where
         return Ok(home(&config).into_response());
     }
 
+    let key = request.route("factor").unwrap_or_default().to_owned();
+    let factor = Factor::from_key(&key);
+    if config.registers(&factor) && config.webauthn.is_passkey(&factor) {
+        return super::passkey::options_for(&auth, &session, &request, factor).await;
+    }
+
     super::forms::limit_login_options::<U>(&request, &config, None, "keyring.login.options")
         .await?;
 
-    let key = request.route("factor").unwrap_or_default();
-    let Some(registered) = crate::primary::find::<U>(key).await? else {
+    let Some(registered) = crate::primary::find::<U>(&key).await? else {
         return Err(laravel::abort(404));
     };
     let Some(options) = registered.factor.login_options(&request).await? else {
@@ -78,9 +88,10 @@ where
 }
 
 /// A sign in with the primary factor `key`, as the PHP package's
-/// `Keyring::attempt()` takes any: the password and passkeys as their own
-/// routes sign in, single sign-on with no identity as one nobody linked, and
-/// a first factor of the application's own. A `404` for any other factor.
+/// `Keyring::attempt()` takes any: the password and passkeys (including
+/// standalone passkey factors in `webauthn.passkeys`) as their own routes
+/// sign in, single sign-on with no identity as one nobody linked, and a
+/// first factor of the application's own. A `404` for any other factor.
 pub(crate) async fn sign_in_with_key<P>(
     auth: &Auth<P::User>,
     users: &P,
@@ -92,20 +103,59 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    match Factor::from_key(key) {
-        Factor::Password => super::sign_in_with_password::<P>(auth, users, session, request).await,
-        Factor::Passkey => super::sign_in_with_passkey::<P>(auth, users, session, request).await,
-        Factor::Sso if crate::sso::enabled(&config()) => {
-            sign_in_with_no_identity::<P::User>(session, request).await
-        }
-        Factor::Primary(key) => match crate::primary::find::<P::User>(&key).await? {
-            Some(registered) => {
-                sign_in_with_factor::<P>(auth, users, session, request, &registered).await
+    Box::pin(async move {
+        let factor = Factor::from_key(key);
+        let is_custom_passkey =
+            matches!(factor, Factor::Key(_)) && config().webauthn.is_passkey(&factor);
+        let sso_enabled = matches!(factor, Factor::Sso) && crate::sso::enabled(&config());
+
+        match factor {
+            Factor::Password => {
+                Box::pin(super::sign_in_with_password::<P>(
+                    auth, users, session, request,
+                ))
+                .await
             }
-            None => Err(laravel::abort(404)),
-        },
-        _ => Err(laravel::abort(404)),
-    }
+            Factor::Passkey => {
+                super::passkey::sign_in_with_passkey_factor::<P>(
+                    auth,
+                    users,
+                    session,
+                    request,
+                    Factor::Passkey,
+                )
+                .await
+            }
+            Factor::Key(key) if is_custom_passkey => {
+                super::passkey::sign_in_with_passkey_factor::<P>(
+                    auth,
+                    users,
+                    session,
+                    request,
+                    Factor::Key(key),
+                )
+                .await
+            }
+            Factor::Sso if sso_enabled => {
+                Box::pin(sign_in_with_no_identity::<P::User>(session, request)).await
+            }
+            Factor::Primary(key) => match crate::primary::find::<P::User>(&key).await? {
+                Some(registered) => {
+                    Box::pin(sign_in_with_factor::<P>(
+                        auth,
+                        users,
+                        session,
+                        request,
+                        &registered,
+                    ))
+                    .await
+                }
+                None => Err(laravel::abort(404)),
+            },
+            _ => Err(laravel::abort(404)),
+        }
+    })
+    .await
 }
 
 /// Single sign-on at `POST /login/sso`, which no provider sent back: its
@@ -135,7 +185,7 @@ async fn sign_in_with_no_identity<U: Authenticatable>(
             limits,
             &config.limits,
             &factor,
-            async || Ok(None),
+            async || Ok(Check::Failed),
             async || {
                 events::dispatch(events::FactorFailed::<U> {
                     attempt: None,
@@ -281,7 +331,7 @@ where
                 let Some(found) =
                     identify::<P>(registered, request, &input, session, &config).await?
                 else {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 };
                 let Found {
                     user,
@@ -309,7 +359,7 @@ where
                 crate::faked::record(factor.key(), right).await;
 
                 if !right {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 }
 
                 if !authenticator.is_virtual() {
@@ -341,7 +391,7 @@ where
 
                 // A risk lock, risk denying it, or a step of the
                 // application's own refuses it now, as after a password.
-                let Some(passed) = login::after_first_factor::<P>(
+                let passed = match login::after_first_factor::<P>(
                     request,
                     &config,
                     &user,
@@ -351,10 +401,16 @@ where
                     session,
                 )
                 .await?
-                else {
-                    refused.store(true, Ordering::Relaxed);
+                {
+                    AfterFirst::Passed(passed) => *passed,
+                    AfterFirst::Failed => {
+                        refused.store(true, Ordering::Relaxed);
 
-                    return Ok(None);
+                        return Ok(Check::Failed);
+                    }
+                    AfterFirst::LockedOut(retry_after) => {
+                        return Ok(Check::LockedOut(retry_after));
+                    }
                 };
 
                 // One Keyring can't check would be skipped, so the sign in
@@ -366,7 +422,7 @@ where
                     return Err(login::unavailable(&field));
                 }
 
-                Ok(Some((user, proof, passed)))
+                Ok(Check::Verified((user, proof, passed)))
             },
             async || {
                 if refused.load(Ordering::Relaxed) {

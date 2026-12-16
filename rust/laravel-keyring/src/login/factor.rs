@@ -99,8 +99,19 @@ impl Factor {
     pub fn starts_sign_in(&self) -> bool {
         match self {
             Self::Password | Self::Passkey | Self::Sso | Self::Primary(_) => true,
+            Self::Key(key) => super::key_factors::is_passkey(key),
             // While the codes sign in on their own.
             Self::EmailCode => crate::config::EmailCodes::signs_in_now(),
+            _ => false,
+        }
+    }
+
+    /// Whether this factor is a discoverable passkey factor (`passkey` or one
+    /// of `webauthn.passkeys`).
+    pub(crate) fn is_passkey(&self) -> bool {
+        match self {
+            Self::Passkey => true,
+            Self::Key(key) => super::key_factors::is_passkey(key),
             _ => false,
         }
     }
@@ -194,6 +205,7 @@ impl Factor {
     pub fn priority(&self) -> i32 {
         match self {
             Self::Passkey => 100,
+            Self::Key(key) if super::key_factors::is_passkey(key) => 100,
             Self::SecurityKey | Self::Key(_) => 90,
             Self::Totp => 60,
             Self::Password => 40,

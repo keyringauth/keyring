@@ -398,3 +398,351 @@ async fn a_key_factor_with_another_factors_key_stops_the_application_booting() {
 
     assert!(error.to_string().contains("[totp]"), "{error}");
 }
+
+/// Default passkeys, a standalone passkey factor under `staff-passkey`, and a
+/// second-factor-only security key under `backup-key`.
+fn with_staff_passkeys() -> Application {
+    configured(|keyring| {
+        keyring
+            .webauthn
+            .passkeys
+            .push(KeyFactor::new("staff-passkey", KeyProfile::passkeys()));
+        keyring
+            .webauthn
+            .keys
+            .push(KeyFactor::new("backup-key", KeyProfile::security_keys()));
+        keyring.features.update_passwords = true;
+    })
+}
+
+#[laravel::test(app = with_staff_passkeys)]
+async fn a_standalone_passkey_factor_enrolls_and_signs_in_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::testing::VirtualAuthenticator;
+
+    assert!(has_factor("staff-passkey"));
+    assert!(registered_factors().contains(&"staff-passkey".to_owned()));
+
+    let id = user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    // Security keys in webauthn.keys still cannot start sign-in.
+    let mut guest = Browser::new(&app, "Guest");
+    guest
+        .get("/login/backup-key/options")
+        .await
+        .assert_not_found();
+    guest
+        .post("/login/backup-key", json!({ "credential": {} }))
+        .await
+        .assert_not_found();
+
+    // Enroll a standalone staff-passkey (Ed25519) without a name -> defaults to "Passkey".
+    let begun = browser
+        .post(
+            "/user/authenticators/staff-passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await;
+    begun
+        .assert_ok()
+        .assert_json_path("factor", "staff-passkey");
+    let opts = begun.json()["enrollment"]["options"].clone();
+    assert_eq!(opts["authenticatorSelection"]["residentKey"], "required");
+    assert_eq!(opts["authenticatorSelection"]["requireResidentKey"], true);
+    assert_eq!(
+        opts["authenticatorSelection"]["userVerification"],
+        "required"
+    );
+    assert!(
+        opts["authenticatorSelection"]
+            .get("authenticatorAttachment")
+            .is_none()
+    );
+
+    let mut staff_key = VirtualAuthenticator::eddsa();
+    let confirmed = browser
+        .post(
+            "/user/authenticators/staff-passkey/confirm",
+            json!({ "credential": staff_key.register(&opts) }),
+        )
+        .await;
+    confirmed
+        .assert_ok()
+        .assert_json_path("authenticator.factor", "staff-passkey")
+        .assert_json_path("authenticator.name", "Passkey");
+    let staff_id = confirmed.json()["authenticator"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Sign in alone (usernameless) via GET /login/staff-passkey/options + POST /login/staff-passkey.
+    let mut staff_browser = Browser::new(&app, "Staff browser");
+    let login_opts = staff_browser
+        .get("/login/staff-passkey/options")
+        .await
+        .assert_ok()
+        .json()["options"]
+        .clone();
+    staff_browser
+        .post(
+            "/login/staff-passkey",
+            json!({ "credential": staff_key.assert(&login_opts) }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    assert!(staff_browser.signed_in().await);
+    staff_browser.get("/aal2").await.assert_no_content();
+
+    // Also enroll a regular passkey to verify factor isolation and separate session option keys.
+    let regular_opts = browser
+        .post(
+            "/user/authenticators/passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+    let mut regular_key = VirtualAuthenticator::new();
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": regular_key.register(&regular_opts), "name": "Personal" }),
+        )
+        .await
+        .assert_ok();
+    let regular_id = db::query!(
+        "SELECT id FROM keyring_authenticators WHERE authenticatable_id = {id} AND factor = 'passkey'"
+    )
+    .scalar::<String>()
+    .await?
+    .unwrap();
+
+    // Requesting /login/passkey/options does not overwrite pending /login/staff-passkey/options,
+    // and credentials cannot cross between factors.
+    let mut isolated = Browser::new(&app, "Isolated");
+    let staff_opts = isolated
+        .get("/login/staff-passkey/options")
+        .await
+        .assert_ok()
+        .json()["options"]
+        .clone();
+    let passkey_opts = isolated
+        .get("/login/passkey/options")
+        .await
+        .assert_ok()
+        .json()["options"]
+        .clone();
+
+    // Wrong factor: staff key against /login/passkey is refused.
+    isolated
+        .post(
+            "/login/passkey",
+            json!({ "credential": staff_key.assert(&passkey_opts) }),
+        )
+        .await
+        .assert_unprocessable();
+    assert!(!isolated.signed_in().await);
+
+    // Wrong factor: regular passkey against /login/staff-passkey is refused.
+    let staff_opts_2 = isolated
+        .get("/login/staff-passkey/options")
+        .await
+        .assert_ok()
+        .json()["options"]
+        .clone();
+    isolated
+        .post(
+            "/login/staff-passkey",
+            json!({ "credential": regular_key.assert(&staff_opts_2) }),
+        )
+        .await
+        .assert_unprocessable();
+    assert!(!isolated.signed_in().await);
+
+    // Original staff_opts issued before /login/passkey/options is still valid!
+    isolated
+        .post(
+            "/login/staff-passkey",
+            json!({ "credential": staff_key.assert(&staff_opts) }),
+        )
+        .await
+        .assert_ok();
+    assert!(isolated.signed_in().await);
+
+    // Remove the regular passkey, travel past the 7-day new-authenticator freeze,
+    // sign in with staff-passkey, and verify the user can remove their password
+    // because staff-passkey is a standalone sign-in method, and then cannot
+    // remove their last staff-passkey.
+    staff_browser
+        .delete(&format!("/user/authenticators/{regular_id}"))
+        .await
+        .assert_ok();
+    app.travel(std::time::Duration::from_secs(8 * 86_400));
+    let mut after_freeze = Browser::new(&app, "After freeze");
+    let opts = after_freeze
+        .get("/login/staff-passkey/options")
+        .await
+        .assert_ok()
+        .json()["options"]
+        .clone();
+    after_freeze
+        .post(
+            "/login/staff-passkey",
+            json!({ "credential": staff_key.assert(&opts) }),
+        )
+        .await
+        .assert_ok();
+    after_freeze
+        .delete_with("/user/password", json!({ "current_password": PASSWORD }))
+        .await
+        .assert_ok();
+    after_freeze
+        .delete(&format!("/user/authenticators/{staff_id}"))
+        .await
+        .assert_unprocessable();
+
+    Ok(())
+}
+
+static HW_MAKER: std::sync::LazyLock<laravel_keyring::testing::VirtualManufacturer> =
+    std::sync::LazyLock::new(laravel_keyring::testing::VirtualManufacturer::new);
+
+fn with_attested_hardware_passkeys() -> Application {
+    let root = HW_MAKER.root.clone();
+
+    configured(move |keyring| {
+        keyring.webauthn.passkeys.push(KeyFactor::new(
+            "hardware-passkey",
+            KeyProfile {
+                require_attestation: true,
+                ..KeyProfile::passkeys()
+            },
+        ));
+        keyring.webauthn.attestation_roots = vec![root];
+    })
+}
+
+#[laravel::test(app = with_attested_hardware_passkeys)]
+async fn an_attested_standalone_passkey_factor_signs_in_at_aal3(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::testing::{AttestationFormat, VirtualAuthenticator};
+
+    let _ = user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    let opts = browser
+        .post(
+            "/user/authenticators/hardware-passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+
+    // Unattested key is refused.
+    let mut plain = VirtualAuthenticator::eddsa();
+    browser
+        .post(
+            "/user/authenticators/hardware-passkey/confirm",
+            json!({ "credential": plain.register(&opts) }),
+        )
+        .await
+        .assert_unprocessable();
+
+    // Attested Ed25519 key is accepted and signs in alone at AAL3.
+    let opts = browser
+        .post(
+            "/user/authenticators/hardware-passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+    let model = *uuid::Uuid::parse_str("2fc0579f-8113-47ea-b116-bb5a8db9202a")
+        .unwrap()
+        .as_bytes();
+    let mut attested = VirtualAuthenticator::eddsa()
+        .aaguid(model)
+        .attested_by(&HW_MAKER, AttestationFormat::Packed);
+    browser
+        .post(
+            "/user/authenticators/hardware-passkey/confirm",
+            json!({ "credential": attested.register(&opts), "name": "YubiKey" }),
+        )
+        .await
+        .assert_ok();
+
+    let mut login = Browser::new(&app, "AAL3 browser");
+    let login_opts = login
+        .get("/login/hardware-passkey/options")
+        .await
+        .assert_ok()
+        .json()["options"]
+        .clone();
+    login
+        .post(
+            "/login/hardware-passkey",
+            json!({ "credential": attested.assert(&login_opts) }),
+        )
+        .await
+        .assert_ok();
+    login.get("/aal3").await.assert_no_content();
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_passkey_factor_configurations_stop_the_application_booting() {
+    // Colliding with a built-in factor.
+    let app = support::configure(|keyring| {
+        keyring
+            .webauthn
+            .passkeys
+            .push(KeyFactor::new("passkey", KeyProfile::passkeys()));
+    })
+    .create();
+    let error = app.boot().await.expect_err("duplicate passkey can't boot");
+    assert!(error.to_string().contains("[passkey]"), "{error}");
+
+    // Duplicate across webauthn.keys and webauthn.passkeys.
+    let app = support::configure(|keyring| {
+        keyring
+            .webauthn
+            .keys
+            .push(KeyFactor::new("shared-key", KeyProfile::security_keys()));
+        keyring
+            .webauthn
+            .passkeys
+            .push(KeyFactor::new("shared-key", KeyProfile::passkeys()));
+    })
+    .create();
+    let error = app
+        .boot()
+        .await
+        .expect_err("duplicate across keys and passkeys can't boot");
+    assert!(error.to_string().contains("[shared-key]"), "{error}");
+
+    // Limiting AAGUIDs without requiring attestation.
+    let app = support::configure(|keyring| {
+        keyring.webauthn.passkeys.push(KeyFactor::new(
+            "aaguid-passkey",
+            KeyProfile {
+                aaguids: Some(vec!["2fc0579f-8113-47ea-b116-bb5a8db9202a".into()]),
+                ..KeyProfile::passkeys()
+            },
+        ));
+    })
+    .create();
+    let error = app
+        .boot()
+        .await
+        .expect_err("passkey limiting AAGUIDs without attestation can't boot");
+    assert!(error.to_string().contains("require_attestation"), "{error}");
+}

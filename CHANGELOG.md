@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased
+
+### Rust
+
+- **Ed25519 (`EdDSA`) passkeys (`Rust`):** `laravel-keyring` now verifies Ed25519 (`EdDSA`, COSE algorithm `-8`) passkey registrations (with both `none` and `packed` attestation) and assertions directly with `ed25519-dalek` using strict canonical-key verification, matching the PHP and Go implementations. `webauthn.algorithms` now defaults to `["ES256", "EdDSA"]`, `rust/contract-app` includes `EdDSA`, `VirtualAuthenticator::eddsa()` registers and signs in end-to-end, `PasskeyRecord::eddsa_key()` builds Ed25519 records for tests, and `keyring:import` imports Ed25519 passkeys cleanly (and suggests adding `"EdDSA"` if unlisted).
+- **Pipeline step lockout (`Rust`):** Custom pipeline steps can now call `context.lockout(retry_after)` to lock out an attempt (`429`, `Lockout` event, and `locked_out` security log entry without counting a failure or dispatching `FactorFailed`), matching PHP's `$context->lockout()`.
+- **Standalone custom passkey factors (`Rust`):** `webauthn.passkeys` and `KeyProfile::passkeys()` let applications register additional standalone passkey factors that enroll and sign in alone at `GET /login/{factor}/options` and `POST /login/{factor}` with isolated session options and credential scoping, matching PHP's `WebAuthn::passkeys()->as(...)`.
+- **Passkey sign-in stack headroom (`Rust`):** Large async sub-futures on the passkey sign-in path (`passkeys::verify`, `login::complete`, `http::passkey::sign_in_with_passkey_factor`, and `http::primary::sign_in_with_key`) are now boxed so debug builds keep ample stack headroom.
+
 ## v0.8.0 - 2026-12-13
 
 ### Rust

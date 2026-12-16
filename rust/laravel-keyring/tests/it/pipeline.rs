@@ -759,3 +759,222 @@ async fn a_device_signed_out_mid_sign_in_is_no_longer_shown_and_the_browser_isnt
 fn signed_out_now() -> laravel::time::civil::DateTime {
     laravel::time::tz::Offset::UTC.to_datetime(laravel::now().timestamp())
 }
+
+/// Locks out any factor matching `factor` with `retry_after`, optionally
+/// returning `Flow::Next` to prove `context.lockout()` alone halts the
+/// pipeline.
+#[derive(Debug)]
+struct LockOutStep {
+    factor: &'static str,
+    retry_after: Option<std::time::Duration>,
+    return_next: bool,
+}
+
+impl Step for LockOutStep {
+    fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            if context.factor == self.factor {
+                let flow = context.lockout(self.retry_after);
+                return Ok(if self.return_next { Flow::Next } else { flow });
+            }
+            Ok(Flow::Next)
+        })
+    }
+}
+
+/// Records whether any step after the lockout step ran.
+#[derive(Debug)]
+struct MarkReached(&'static AtomicBool);
+
+impl Step for MarkReached {
+    fn handle<'a>(&'a self, _context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(Flow::Next)
+        })
+    }
+}
+
+static REACHED_AFTER_LOCKOUT: AtomicBool = AtomicBool::new(false);
+
+fn locking_out_for_sixty_seconds() -> Application {
+    with(
+        |keyring| {
+            // Very low failure limit so any accidental failure count would
+            // lock the account immediately on a second attempt.
+            keyring.limits.consecutive = Some(1);
+        },
+        |provider| {
+            provider.pipeline(|steps| {
+                steps
+                    .before(
+                        pipeline::DETERMINE_REQUIREMENT,
+                        LockOutStep {
+                            factor: "password",
+                            retry_after: Some(std::time::Duration::from_secs(60)),
+                            return_next: false,
+                        },
+                    )
+                    .before(
+                        pipeline::DETERMINE_REQUIREMENT,
+                        LockOutStep {
+                            factor: "passkey",
+                            retry_after: Some(std::time::Duration::from_secs(60)),
+                            return_next: false,
+                        },
+                    )
+                    .before(
+                        pipeline::DETERMINE_REQUIREMENT,
+                        MarkReached(&REACHED_AFTER_LOCKOUT),
+                    )
+            })
+        },
+    )
+}
+
+#[laravel::test(app = locking_out_for_sixty_seconds)]
+async fn a_step_can_lock_out_an_attempt_without_counting_a_failure(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::events::{AccountLocked, FactorVerified};
+
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+
+    let events = event::fake()
+        .only::<FactorFailed<User>>()
+        .only::<AccountLocked<User>>()
+        .only::<FactorVerified<User>>();
+
+    REACHED_AFTER_LOCKOUT.store(false, Ordering::SeqCst);
+
+    // Password sign-in locked out for 60s.
+    let mut browser = Browser::new(&app, "Browser 1");
+    let answer = browser.sign_in(EMAIL, PASSWORD).await;
+    answer
+        .assert_status(429)
+        .assert_json_path("reason", "throttled")
+        .assert_json_path(
+            "errors.email.0",
+            "Too many login attempts. Please try again in 60 seconds.",
+        );
+    assert!(!browser.signed_in().await);
+    assert!(!REACHED_AFTER_LOCKOUT.load(Ordering::SeqCst));
+    events.assert_dispatched::<FactorVerified<User>>();
+    events.assert_not_dispatched::<FactorFailed<User>>();
+    events.assert_not_dispatched::<AccountLocked<User>>();
+
+    // Passkey sign-in locked out for 60s too.
+    let opts = browser.get("/login/passkey/options").await.json()["options"].clone();
+    let passkey_answer = browser
+        .post("/login/passkey", json!({ "credential": key.assert(&opts) }))
+        .await;
+    passkey_answer
+        .assert_status(429)
+        .assert_json_path("reason", "throttled")
+        .assert_json_path(
+            "errors.credential.0",
+            "Too many login attempts. Please try again in 60 seconds.",
+        );
+    assert!(!browser.signed_in().await);
+    assert!(!REACHED_AFTER_LOCKOUT.load(Ordering::SeqCst));
+    events.assert_not_dispatched::<FactorFailed<User>>();
+    events.assert_not_dispatched::<AccountLocked<User>>();
+
+    // Security log recorded both lockouts (dispatched via the real Lockout event).
+    let log_count = db::query!("SELECT COUNT(*) FROM keyring_events WHERE type = 'locked_out'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(log_count, Some(2));
+
+    // A second password attempt is still throttled (not permanently locked),
+    // proving consecutive failures were not incremented.
+    let again = browser.sign_in(EMAIL, PASSWORD).await;
+    again
+        .assert_status(429)
+        .assert_json_path("reason", "throttled");
+
+    Ok(())
+}
+
+fn locking_out_indefinitely_on_totp_and_confirm() -> Application {
+    with(
+        |_| {},
+        |provider| {
+            provider.pipeline(|steps| {
+                steps.before(
+                    pipeline::DETERMINE_REQUIREMENT,
+                    LockOutStep {
+                        factor: "totp",
+                        retry_after: None,
+                        return_next: true,
+                    },
+                )
+            })
+        },
+    )
+}
+
+#[laravel::test(app = locking_out_indefinitely_on_totp_and_confirm)]
+async fn a_step_locking_out_a_second_factor_answers_factor_locked_even_when_returning_next(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::events::Lockout;
+
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+
+    let events = event::fake().only::<Lockout>();
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+
+    let answer = browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await;
+    answer
+        .assert_status(429)
+        .assert_json_path("reason", "factor_locked");
+    assert_eq!(answer.header("retry-after"), None);
+    assert!(!browser.signed_in().await);
+
+    events.assert_dispatched_where(|e: &Lockout| e.factor == "totp" && e.retry_after.is_none());
+
+    Ok(())
+}
+
+fn locking_out_confirm_password() -> Application {
+    with(
+        |_| {},
+        |provider| {
+            provider.pipeline(|steps| {
+                steps.before(
+                    pipeline::DETERMINE_REQUIREMENT,
+                    LockOutStep {
+                        factor: "password",
+                        retry_after: None,
+                        return_next: false,
+                    },
+                )
+            })
+        },
+    )
+}
+
+#[laravel::test(app = locking_out_confirm_password)]
+async fn a_step_locking_out_a_primary_factor_answers_account_locked(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let answer = browser.sign_in(EMAIL, PASSWORD).await;
+    answer
+        .assert_status(429)
+        .assert_json_path("reason", "account_locked");
+    assert_eq!(answer.header("retry-after"), None);
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}

@@ -89,28 +89,137 @@ async fn a_virtual_passkey_registers_and_signs_in(app: Application) -> laravel::
     Ok(())
 }
 
-// This crate can't check Ed25519 signatures (see the README's differences),
-// so an EdDSA key is never offered, and never added.
+fn taking_only_es256() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec!["ES256".into()];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+fn taking_only_eddsa() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec!["EdDSA".into()];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
 #[laravel::test(app = app)]
-async fn an_eddsa_key_is_refused(app: Application) -> laravel::Result<()> {
+async fn an_eddsa_key_registers_and_signs_in_by_default(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;
     let mut key = VirtualAuthenticator::eddsa();
 
     let mut browser = signed_in(&app).await;
-    let options = options(&mut browser, "passkey").await;
-    assert!(
-        !options["pubKeyCredParams"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({ "type": "public-key", "alg": -8 }))
-    );
+    let opts = options(&mut browser, "passkey").await;
+    assert_eq!(offered(&opts), [-7, -8]);
+
     browser
         .post(
             "/user/authenticators/passkey/confirm",
-            json!({ "credential": key.register(&options) }),
+            json!({ "credential": key.register(&opts) }),
+        )
+        .await
+        .assert_ok();
+
+    // Twice, the count going up each time.
+    for _ in 0..2 {
+        let mut passkey = sign_in_with(&app, |options| key.assert(options)).await;
+        passkey.last().assert_ok();
+        assert!(passkey.signed_in().await);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_only_es256)]
+async fn an_eddsa_key_is_refused_unless_eddsa_is_listed(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualAuthenticator::eddsa();
+
+    let mut browser = signed_in(&app).await;
+    let opts = options(&mut browser, "passkey").await;
+    assert_eq!(offered(&opts), [-7]);
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.register(&opts) }),
         )
         .await
         .assert_status(422);
+
+    // An already-stored Ed25519 key is also refused once EdDSA is removed.
+    let mut stored = VirtualAuthenticator::eddsa();
+    stored.add_to(id).await?;
+    let mut passkey = sign_in_with(&app, |options| stored.assert(options)).await;
+    passkey.last().assert_status(422);
+    assert!(!passkey.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_only_eddsa)]
+async fn an_eddsa_answer_is_checked_as_any_other(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut key = VirtualAuthenticator::eddsa();
+    let mut browser = signed_in(&app).await;
+    assert_eq!(offered(&options(&mut browser, "passkey").await), [-8]);
+    assert_eq!(register(&mut browser, "passkey", &mut key).await, 200);
+
+    // From another origin.
+    let mut elsewhere = sign_in_with(&app, |options| {
+        key.assert_from(options, "https://evil.test")
+    })
+    .await;
+    elsewhere.last().assert_status(422);
+    assert!(!elsewhere.signed_in().await);
+
+    // Tampered signature.
+    let mut tampered_sig = sign_in_with(&app, |options| {
+        let mut answer = key.assert(options);
+        let mut sig = URL_SAFE_NO_PAD
+            .decode(answer["response"]["signature"].as_str().unwrap())
+            .unwrap();
+        sig[0] ^= 0xff;
+        answer["response"]["signature"] = json!(URL_SAFE_NO_PAD.encode(sig));
+        answer
+    })
+    .await;
+    tampered_sig.last().assert_status(422);
+    assert!(!tampered_sig.signed_in().await);
+
+    // Tampered authenticator data.
+    let mut forged = sign_in_with(&app, |options| {
+        let mut answer = key.assert(options);
+        let mut data = URL_SAFE_NO_PAD
+            .decode(answer["response"]["authenticatorData"].as_str().unwrap())
+            .unwrap();
+        data[36] ^= 1;
+        answer["response"]["authenticatorData"] = json!(URL_SAFE_NO_PAD.encode(data));
+        answer
+    })
+    .await;
+    forged.last().assert_status(422);
+    assert!(!forged.signed_in().await);
+
+    assert!(
+        sign_in_with(&app, |options| key.assert(options))
+            .await
+            .signed_in()
+            .await
+    );
+
+    // A count that didn't go up.
+    key.rewind_counter();
+    let mut cloned = sign_in_with(&app, |options| key.assert(options)).await;
+    cloned.last().assert_status(422);
+    assert!(!cloned.signed_in().await);
+
+    // A key that claims another origin from the start fails to register.
+    let mut wrong = VirtualAuthenticator::eddsa().origin("https://evil.test");
+    assert_eq!(register(&mut browser, "passkey", &mut wrong).await, 422);
 
     Ok(())
 }
@@ -212,7 +321,7 @@ async fn an_ml_dsa_key_is_refused_unless_its_algorithm_is_listed(
     user(EMAIL).await?;
     let mut browser = signed_in(&app).await;
 
-    assert_eq!(offered(&options(&mut browser, "passkey").await), [-7]);
+    assert_eq!(offered(&options(&mut browser, "passkey").await), [-7, -8]);
 
     for mut key in [
         VirtualAuthenticator::ml_dsa(44),
@@ -428,7 +537,15 @@ async fn a_key_added_directly_signs_in(app: Application) -> laravel::Result<()> 
             .signed_in()
             .await
     );
-    assert!(VirtualAuthenticator::eddsa().add_to(id).await.is_err());
+    let mut eddsa = VirtualAuthenticator::eddsa();
+    let added = eddsa.add_to(id).await?;
+    assert_eq!(added.factor, "passkey");
+    assert!(
+        sign_in_with(&app, |options| eddsa.assert(options))
+            .await
+            .signed_in()
+            .await
+    );
 
     Ok(())
 }
@@ -684,4 +801,190 @@ async fn a_stored_ml_dsa_key_cant_sign_in_once_its_algorithm_is_removed(
 #[should_panic(expected = "ML-DSA comes at level 44, 65 or 87, not 128")]
 fn ml_dsa_comes_at_three_levels() {
     VirtualAuthenticator::ml_dsa(128);
+}
+
+fn replace_registered_cose_key(answer: &mut Value, cose_key: &[u8]) {
+    let object = URL_SAFE_NO_PAD
+        .decode(answer["response"]["attestationObject"].as_str().unwrap())
+        .unwrap();
+    let Cbor::Map(mut object) = serde_cbor_2::from_slice::<Cbor>(&object).unwrap() else {
+        panic!("an attestation object is a map");
+    };
+    let Some(Cbor::Bytes(auth_data)) = object.get(&Cbor::Text("authData".into())) else {
+        panic!("an attestation object has authenticator data");
+    };
+    let cred_len = usize::from(u16::from_be_bytes([auth_data[53], auth_data[54]]));
+    let mut replaced = auth_data[..55 + cred_len].to_vec();
+    replaced.extend_from_slice(cose_key);
+    object.insert(Cbor::Text("authData".into()), Cbor::Bytes(replaced));
+    answer["response"]["attestationObject"] =
+        json!(URL_SAFE_NO_PAD.encode(serde_cbor_2::to_vec(&Cbor::Map(object)).unwrap()));
+}
+
+#[laravel::test(app = app)]
+async fn malformed_eddsa_cose_keys_are_refused_at_registration(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    // Ed448 (crv = 7), wrong x length (31 bytes), non-canonical y (p = 2^255 - 19),
+    // small-order point (all zeros), and duplicate CBOR map key in COSE key.
+    let mut non_canonical = [0xff_u8; 32];
+    non_canonical[0] = 0xed;
+    non_canonical[31] = 0x7f;
+
+    let mut ed448 = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x07, 0x21, 0x58, 0x20];
+    ed448.extend_from_slice(&[7; 32]);
+
+    let mut short_x = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x1f];
+    short_x.extend_from_slice(&[7; 31]);
+
+    let mut non_canonical_key = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+    non_canonical_key.extend_from_slice(&non_canonical);
+
+    let mut small_order = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+    small_order.extend_from_slice(&[0; 32]);
+
+    let mut duplicate_map_key = vec![
+        0xa5, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x20, 0x06, 0x21, 0x58, 0x20,
+    ];
+    duplicate_map_key.extend_from_slice(&[7; 32]);
+
+    for (label, bad_cose) in [
+        ("ed448", ed448),
+        ("short x", short_x),
+        ("non-canonical", non_canonical_key),
+        ("small order", small_order),
+        ("duplicate map key", duplicate_map_key),
+    ] {
+        app.travel(Duration::from_secs(61));
+        let opts = options(&mut browser, "passkey").await;
+        let mut key = VirtualAuthenticator::eddsa();
+        let mut answer = key.register(&opts);
+        replace_registered_cose_key(&mut answer, &bad_cose);
+
+        let response = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": answer }),
+            )
+            .await;
+        assert_eq!(response.status(), 422, "expected 422 for {label}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_the_maker)]
+async fn an_eddsa_key_attests_with_packed_attestation(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let model = *uuid::Uuid::parse_str(MODEL).unwrap().as_bytes();
+
+    // EdDSA is offered even when attestation is required.
+    assert_eq!(
+        offered(&options(&mut browser, "security-key").await),
+        [-7, -8]
+    );
+
+    let mut key = VirtualAuthenticator::eddsa()
+        .aaguid(model)
+        .attested_by(&MAKER, AttestationFormat::Packed);
+    assert_eq!(register(&mut browser, "security-key", &mut key).await, 200);
+
+    let row = db::query!(
+        "SELECT attestation, aaguid FROM keyring_authenticators WHERE factor = 'security-key'"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(
+        row.try_get::<Option<String>>("attestation")?.as_deref(),
+        Some("basic")
+    );
+    assert_eq!(
+        row.try_get::<Option<String>>("aaguid")?.as_deref(),
+        Some(MODEL)
+    );
+
+    // Signs in on the challenge page as a hardware-attested second factor.
+    let mut next = Browser::new(&app, "Browser 2");
+    next.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    let challenge = next.get("/login/challenge").await;
+    challenge.assert_ok();
+    let opts = challenge.json()["props"]["challenge"]["options"].clone();
+    next.post(
+        "/login/challenge/security-key",
+        json!({ "credential": key.assert(&opts) }),
+    )
+    .await
+    .assert_ok();
+    assert!(next.signed_in().await);
+
+    // Untrusted root, self-attested, unattested, and tampered packed sig are refused.
+    app.travel(Duration::from_secs(61));
+    let stranger = VirtualManufacturer::new();
+    let mut untrusted = VirtualAuthenticator::eddsa()
+        .aaguid(model)
+        .attested_by(&stranger, AttestationFormat::Packed);
+    assert_eq!(
+        register(&mut browser, "security-key", &mut untrusted).await,
+        422
+    );
+
+    let mut self_attested = VirtualAuthenticator::eddsa().self_attested();
+    assert_eq!(
+        register(&mut browser, "security-key", &mut self_attested).await,
+        422
+    );
+
+    let mut plain = VirtualAuthenticator::eddsa();
+    assert_eq!(
+        register(&mut browser, "security-key", &mut plain).await,
+        422
+    );
+
+    app.travel(Duration::from_secs(61));
+    let opts = options(&mut browser, "security-key").await;
+    let mut tampered = VirtualAuthenticator::eddsa()
+        .aaguid(model)
+        .attested_by(&MAKER, AttestationFormat::Packed);
+    let mut answer = tampered.register(&opts);
+    let raw_obj = URL_SAFE_NO_PAD
+        .decode(answer["response"]["attestationObject"].as_str().unwrap())
+        .unwrap();
+    let Cbor::Map(mut obj) = serde_cbor_2::from_slice::<Cbor>(&raw_obj).unwrap() else {
+        panic!("attestation object is a map");
+    };
+    if let Some(Cbor::Map(stmt)) = obj.get_mut(&Cbor::Text("attStmt".into()))
+        && let Some(Cbor::Bytes(sig)) = stmt.get_mut(&Cbor::Text("sig".into()))
+    {
+        sig[0] ^= 0xff;
+    }
+    answer["response"]["attestationObject"] =
+        json!(URL_SAFE_NO_PAD.encode(serde_cbor_2::to_vec(&Cbor::Map(obj)).unwrap()));
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": answer }),
+        )
+        .await
+        .assert_status(422);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_the_layered_maker)]
+async fn an_eddsa_key_attests_through_an_intermediate(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let model = *uuid::Uuid::parse_str(MODEL).unwrap().as_bytes();
+
+    let mut key = VirtualAuthenticator::eddsa()
+        .aaguid(model)
+        .attested_by(&LAYERED, AttestationFormat::Packed);
+    assert_eq!(register(&mut browser, "security-key", &mut key).await, 200);
+
+    Ok(())
 }

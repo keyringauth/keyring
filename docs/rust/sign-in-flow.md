@@ -538,7 +538,9 @@ The context holds:
 
 `context.user::<User>()` gives the user. There's no `authenticator`, `verification` or `outcome`.
 
-`Flow::Fail` refuses the verification as a wrong proof is refused. It counts toward the rate limits, but doesn't dispatch `FactorFailed`. A step can't answer with a lockout.
+`Flow::Fail` refuses the verification as a wrong proof is refused. It counts toward the rate limits, but doesn't dispatch `FactorFailed`.
+
+`context.lockout(retry_after)` locks the attempt out instead, matching PHP's `$context->lockout()`. Pass `Some(Duration)` for a timed lockout (`429` `throttled`), or `None` for an indefinite lock (`429` `account_locked` or `factor_locked`). It dispatches `Lockout`, writes a `locked_out` security log entry, and releases the attempt's rate limits without counting a failure or dispatching `FactorFailed`.
 
 Every verification runs the steps:
 

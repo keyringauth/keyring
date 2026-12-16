@@ -299,9 +299,8 @@ fn is_record(record: &Map<String, Value>) -> bool {
 /// be accepted, and whose they are: laravel/passkeys offers RS256, which
 /// Keyring only takes when the app lists it. The PHP package's wording,
 /// naming `KeyringConfig` where it names `config/keyring.php`. An ML-DSA
-/// key is taken once the app lists its algorithm, as ES256 and RS256 are.
-/// This crate can't check EdDSA whatever the list says, so listing it isn't
-/// offered as the fix.
+/// key is taken once the app lists its algorithm, as ES256, EdDSA and RS256
+/// are.
 pub(super) fn refusal(config: &KeyringConfig, algorithm: &str, users: &[i64]) -> String {
     let count = users.len();
     let passkeys = format!(
@@ -317,7 +316,7 @@ pub(super) fn refusal(config: &KeyringConfig, algorithm: &str, users: &[i64]) ->
     let why = if listed && algorithm == "RS256" {
         "the RSA key is shorter than webauthn.minimum_rsa_bits in KeyringConfig allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey".to_owned()
     } else if !listed
-        && (matches!(algorithm, "ES256" | "RS256")
+        && (matches!(algorithm, "ES256" | "EdDSA" | "RS256")
             || crate::login::ml_dsa::MlDsa::named(algorithm).is_some())
     {
         format!(
@@ -436,17 +435,14 @@ mod tests {
     }
 
     #[test]
-    fn eddsa_is_never_offered_as_a_fix() {
-        let unlisted = KeyringConfig::default();
-        let mut listed = KeyringConfig::default();
-        listed.webauthn.algorithms = vec!["ES256".into(), "EdDSA".into()];
+    fn an_unlisted_eddsa_key_is_sent_to_the_list() {
+        let mut config = KeyringConfig::default();
+        config.webauthn.algorithms = vec!["ES256".into()];
 
-        for config in [unlisted, listed] {
-            assert_eq!(
-                refusal(&config, "EdDSA", &[4]),
-                "1 imported passkey signing with EdDSA will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 4."
-            );
-        }
+        assert_eq!(
+            refusal(&config, "EdDSA", &[4]),
+            "1 imported passkey signing with EdDSA will be refused at sign in: EdDSA isn't in webauthn.algorithms. Add \"EdDSA\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey. User 4."
+        );
     }
 
     #[test]

@@ -25,14 +25,17 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_cbor_2::Value as Cbor;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use webauthn_attestation_ca::AttestationCaListBuilder;
 use webauthn_rs_core::proto::{
     AttestationConveyancePreference, COSEAlgorithm, COSEKeyType, ParsedAttestationData,
-    RegisterPublicKeyCredential, RegistrationState, UserVerificationPolicy,
+    RegisterPublicKeyCredential, RegistrationState, SerialisableAttestationData,
+    UserVerificationPolicy,
 };
 
 use super::authenticators::Authenticator;
 use super::cbor;
+use super::ed_dsa;
 use super::factor::Factor;
 use super::ml_dsa;
 use super::passkeys::{self, Issued};
@@ -47,9 +50,8 @@ const RS1: i128 = -65535;
 const LONGEST_CHAIN: usize = 6;
 
 /// The algorithms keys may use, by the names `webauthn.algorithms` gives
-/// them, that webauthn-rs-core checks. EdDSA is left out: webauthn-rs-core
-/// can't verify Ed25519 signatures. ML-DSA is checked by this crate
-/// instead: see [`offered`].
+/// them, that webauthn-rs-core checks. EdDSA and ML-DSA are checked by this
+/// crate instead: see [`offered`].
 pub(crate) fn algorithms(config: &KeyringConfig) -> Vec<COSEAlgorithm> {
     config
         .webauthn
@@ -64,8 +66,8 @@ pub(crate) fn algorithms(config: &KeyringConfig) -> Vec<COSEAlgorithm> {
 }
 
 /// The COSE numbers of every algorithm `webauthn.algorithms` lists that
-/// this crate can check, in its order, the first preferred. EdDSA is left
-/// out. A profile's creation options offer [`offered_to`] these.
+/// this crate can check, in its order, the first preferred. A profile's
+/// creation options offer [`offered_to`] these.
 pub(crate) fn offered(config: &KeyringConfig) -> Vec<i128> {
     config
         .webauthn
@@ -73,6 +75,7 @@ pub(crate) fn offered(config: &KeyringConfig) -> Vec<i128> {
         .iter()
         .filter_map(|name| match name.as_str() {
             "ES256" => Some(COSEAlgorithm::ES256 as i128),
+            "EdDSA" => Some(ed_dsa::ALGORITHM),
             "RS256" => Some(COSEAlgorithm::RS256 as i128),
             name => ml_dsa::MlDsa::named(name).map(ml_dsa::MlDsa::cose),
         })
@@ -111,9 +114,8 @@ pub(crate) fn check_settings(config: &KeyringConfig) -> laravel::Result<()> {
 
     if offered(config).is_empty() {
         return Err(laravel::Error::msg(
-            "Keyring has no algorithm to check WebAuthn signatures with. List ES256, RS256, \
-             ML-DSA-44, ML-DSA-65 or ML-DSA-87 in KeyringConfig::webauthn.algorithms: this crate \
-             can't check EdDSA.",
+            "Keyring has no algorithm to check WebAuthn signatures with. List ES256, EdDSA, \
+             RS256, ML-DSA-44, ML-DSA-65 or ML-DSA-87 in KeyringConfig::webauthn.algorithms.",
         ));
     }
 
@@ -126,6 +128,7 @@ pub(crate) fn check_settings(config: &KeyringConfig) -> laravel::Result<()> {
         webauthn
             .keys
             .iter()
+            .chain(webauthn.passkeys.iter())
             .map(|keys| (Factor::Key(keys.key.clone()), Some(keys.profile.clone()))),
     );
 
@@ -134,12 +137,12 @@ pub(crate) fn check_settings(config: &KeyringConfig) -> laravel::Result<()> {
             continue;
         };
 
-        if profile.require_attestation && algorithms(config).is_empty() {
+        if profile.require_attestation && offered_to(config, &profile).is_empty() {
             return Err(laravel::Error::msg(format!(
                 "Keyring can't add a key of the {factor} factor: it asks for attestation, and the \
                  only algorithms listed are ML-DSA, which this crate checks with `none` \
-                 attestation only. List ES256 or RS256 in KeyringConfig::webauthn.algorithms, or \
-                 don't require attestation for it."
+                 attestation only. List ES256, EdDSA or RS256 in \
+                 KeyringConfig::webauthn.algorithms, or don't require attestation for it."
             )));
         }
 
@@ -428,6 +431,46 @@ fn check(
         };
 
         (URL_SAFE_NO_PAD.encode(&made.credential_id), made.counter)
+    } else if ed_dsa::claims(&data.public_key) {
+        // webauthn-rs-core 0.6.2 can't validate or verify Ed25519 keys, so
+        // they're checked here: `none` attestation when none is required, or
+        // `packed` attestation chained to a trusted root when required.
+        if !profile.require_attestation {
+            if !statement.empty {
+                return Registration::Invalid;
+            }
+        } else if !verify_packed_attestation(
+            config,
+            profile,
+            &statement,
+            &data,
+            &answer.response.client_data_json,
+        ) {
+            return Registration::NotAccepted;
+        }
+
+        let Some(challenge) = decode(&options.challenge) else {
+            return Registration::Invalid;
+        };
+        let Some(made) = ed_dsa::register(
+            &answer.raw_id,
+            &answer.response.client_data_json,
+            &statement.auth_data,
+            &data.public_key,
+            &ml_dsa::Expected {
+                client_data_type: "webauthn.create",
+                challenge: &challenge,
+                origins: &passkeys::origins(config),
+                relying_party_id: &passkeys::relying_party_id(config),
+                user_verification: profile.require_user_verification,
+            },
+            ed_dsa::listed(config),
+            &excluded(&options),
+        ) else {
+            return refused();
+        };
+
+        (URL_SAFE_NO_PAD.encode(&made.credential_id), made.counter)
     } else {
         let Some(state) = state(&core, profile, &options, config) else {
             return Registration::Invalid;
@@ -437,7 +480,9 @@ fn check(
             return refused();
         };
 
-        if profile.require_attestation && !vouched_for(config, profile, &statement, &data, &made) {
+        if profile.require_attestation
+            && !vouched_for(config, profile, &statement, &data, &made.attestation.data)
+        {
             return Registration::NotAccepted;
         }
 
@@ -585,6 +630,72 @@ fn excluded(options: &CreationOptions) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Verify a `packed` attestation statement for a key checked outside
+/// webauthn-rs-core (Ed25519): `x5c` with a valid signature over
+/// `authData || sha256(clientDataJSON)`, WebAuthn §8.2.1 certificate
+/// requirements, matching AAGUID extension if present, and a trusted chain.
+fn verify_packed_attestation(
+    config: &KeyringConfig,
+    profile: &KeyProfile,
+    statement: &Statement,
+    data: &AuthenticatorData,
+    client_data: &[u8],
+) -> bool {
+    if statement.format != "packed" || statement.certificates.is_empty() {
+        return false;
+    }
+
+    let Some(alg) = statement.algorithm else {
+        return false;
+    };
+    if alg == RS1 || COSEAlgorithm::try_from(alg).is_err() {
+        return false;
+    }
+    let Some(signature) = statement.signature.as_deref() else {
+        return false;
+    };
+
+    let Ok(attestation) = ParsedAttestationData::try_from(SerialisableAttestationData::Basic(
+        statement.certificates.clone(),
+    )) else {
+        return false;
+    };
+    let ParsedAttestationData::Basic(ref certs) = attestation else {
+        return false;
+    };
+    let Some(leaf) = certs.first() else {
+        return false;
+    };
+
+    let signed = [
+        statement.auth_data.as_slice(),
+        Sha256::digest(client_data).as_slice(),
+    ]
+    .concat();
+
+    let sig_valid = if alg == ed_dsa::ALGORITHM {
+        ed_dsa::verify_x509(&statement.certificates[0], &signed, signature)
+    } else {
+        webauthn_rs_core::crypto::verify_signature(leaf, signature, &signed).ok() == Some(true)
+    };
+    if !sig_valid {
+        return false;
+    }
+
+    if webauthn_rs_core::attestation::assert_packed_attest_req(leaf).is_err() {
+        return false;
+    }
+    if webauthn_rs_core::attestation::validate_extension::<
+        webauthn_rs_core::attestation::FidoGenCeAaguid,
+    >(leaf, data.aaguid.as_bytes())
+    .is_err()
+    {
+        return false;
+    }
+
+    vouched_for(config, profile, statement, data, &attestation)
+}
+
 /// Whether the attestation shows the key to be a model the profile takes,
 /// as the PHP package's `vouchedFor()` and `claimsMoreThanSigned()` ask:
 /// one it lists, if it lists any, with certificates that chain to one of
@@ -595,7 +706,7 @@ fn vouched_for(
     profile: &KeyProfile,
     statement: &Statement,
     data: &AuthenticatorData,
-    made: &webauthn_rs_core::proto::Credential,
+    attestation: &ParsedAttestationData,
 ) -> bool {
     if let Some(aaguids) = &profile.aaguids
         && !aaguids
@@ -623,7 +734,7 @@ fn vouched_for(
     }
 
     if !matches!(
-        made.attestation.data,
+        attestation,
         ParsedAttestationData::Basic(_)
             | ParsedAttestationData::AttCa(_)
             | ParsedAttestationData::AnonCa(_)
@@ -681,7 +792,7 @@ fn vouched_for(
     let now = SystemTime::UNIX_EPOCH
         + Duration::from_secs(u64::try_from(super::unix_now()).unwrap_or_default());
 
-    webauthn_rs_core::attestation::verify_attestation_ca_chain(&made.attestation.data, &roots, now)
+    webauthn_rs_core::attestation::verify_attestation_ca_chain(attestation, &roots, now)
         .is_ok_and(|root| root.is_some())
 }
 
@@ -873,6 +984,8 @@ struct Statement {
     certificates: Vec<Vec<u8>>,
     /// `alg`, the algorithm the statement is signed with.
     algorithm: Option<i128>,
+    /// `sig`, the statement's signature bytes.
+    signature: Option<Vec<u8>>,
     /// Whether `attStmt` is empty, as `none` has it.
     empty: bool,
 }
@@ -907,15 +1020,20 @@ impl Statement {
         let certificates = match statement.get(&Cbor::Text("x5c".to_owned())) {
             Some(Cbor::Array(certificates)) => certificates
                 .iter()
-                .filter_map(|certificate| match certificate {
+                .map(|certificate| match certificate {
                     Cbor::Bytes(der) => Some(der.clone()),
                     _ => None,
                 })
-                .collect(),
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         let algorithm = match statement.get(&Cbor::Text("alg".to_owned())) {
             Some(Cbor::Integer(algorithm)) => Some(*algorithm),
+            _ => None,
+        };
+        let signature = match statement.get(&Cbor::Text("sig".to_owned())) {
+            Some(Cbor::Bytes(sig)) => Some(sig.clone()),
             _ => None,
         };
 
@@ -924,6 +1042,7 @@ impl Statement {
             auth_data: auth_data.clone(),
             certificates,
             algorithm,
+            signature,
             empty: statement.is_empty(),
         })
     }
@@ -1080,14 +1199,17 @@ mod tests {
             "ML-DSA-44".into(),
         ];
 
-        assert_eq!(offered(&config), [-49, -7, -50, -257, -48]);
-        assert_eq!(offered(&KeyringConfig::default()), [-7]);
+        assert_eq!(offered(&config), [-49, -8, -7, -50, -257, -48]);
+        assert_eq!(offered(&KeyringConfig::default()), [-7, -8]);
     }
 
     #[test]
-    fn ml_dsa_alone_is_enough_to_start() {
+    fn ml_dsa_or_eddsa_alone_is_enough_to_start() {
         let mut config = KeyringConfig::default();
         config.webauthn.algorithms = vec!["ML-DSA-65".into()];
+        assert!(check_settings(&config).is_ok());
+
+        config.webauthn.algorithms = vec!["EdDSA".into()];
         assert!(check_settings(&config).is_ok());
 
         config.webauthn.algorithms = vec!["ML-DSA-128".into()];
@@ -1102,7 +1224,7 @@ mod tests {
     #[test]
     fn settings_no_key_could_meet_stop_the_application() {
         let mut config = KeyringConfig::default();
-        config.webauthn.algorithms = vec!["EdDSA".into()];
+        config.webauthn.algorithms = vec![];
         assert!(check_settings(&config).is_err());
 
         let mut config = KeyringConfig::default();
@@ -1126,11 +1248,16 @@ mod tests {
     #[test]
     fn ml_dsa_isnt_offered_where_attestation_is_required() {
         let mut config = KeyringConfig::default();
-        config.webauthn.algorithms = vec!["ML-DSA-65".into(), "ES256".into(), "ML-DSA-44".into()];
+        config.webauthn.algorithms = vec![
+            "ML-DSA-65".into(),
+            "ES256".into(),
+            "EdDSA".into(),
+            "ML-DSA-44".into(),
+        ];
 
         assert_eq!(
             offered_to(&config, &KeyProfile::security_keys()),
-            [-49, -7, -48]
+            [-49, -7, -8, -48]
         );
         assert_eq!(
             offered_to(
@@ -1140,14 +1267,14 @@ mod tests {
                     ..KeyProfile::security_keys()
                 }
             ),
-            [-7]
+            [-7, -8]
         );
     }
 
     #[test]
     fn attestation_with_only_ml_dsa_listed_stops_the_application() {
         let mut config = KeyringConfig::default();
-        config.webauthn.algorithms = vec!["ML-DSA-65".into(), "EdDSA".into()];
+        config.webauthn.algorithms = vec!["ML-DSA-65".into()];
         config.webauthn.security_keys = Some(KeyProfile {
             require_attestation: true,
             ..KeyProfile::security_keys()
@@ -1160,7 +1287,7 @@ mod tests {
                 .contains("the only algorithms listed are ML-DSA")
         );
 
-        config.webauthn.algorithms.push("RS256".into());
+        config.webauthn.algorithms.push("EdDSA".into());
         assert!(check_settings(&config).is_ok());
 
         // A factor that doesn't add keys asks nothing of them.
