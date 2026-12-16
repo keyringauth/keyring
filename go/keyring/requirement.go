@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"go.laravel.com/date"
@@ -289,21 +290,30 @@ type authenticator struct {
 	IsDefault bool `db:"is_default"`
 	// virtual is whether it has no row of its own, as the password.
 	virtual bool
-	// CredentialID is a passkey's credential ID, base64url without
-	// padding, and Transports the JSON list of the ways the browser said
-	// it can reach it. Nil for any other factor.
+	// CredentialID is a WebAuthn key's credential ID, base64url without
+	// padding, Transports the JSON list of the ways the browser said it can
+	// reach it, and Attestation the verified attestation type (such as
+	// "basic") kept when enrolled under a factor requiring attestation. Nil
+	// for any other factor.
 	CredentialID *string `db:"credential_id"`
 	Transports   *string `db:"transports"`
+	Attestation  *string `db:"attestation"`
 	// remaining is how many codes a set of recovery codes has left, and
 	// codeUsed whether one of them has been used, read from its secret and
 	// meta as it's loaded. Nothing for any other factor.
 	remaining int
 	codeUsed  bool
-	// verifiesUser is whether a passkey counts as something the user is
+	// isKey is whether this authenticator belongs to an enabled WebAuthn key
+	// factor (passkey, security-key, or custom WebAuthn.Keys).
+	isKey bool
+	// verifiesUser is whether a WebAuthn key counts as something the user is
 	// as well as something they have, as the PHP package's WebAuthn
 	// categories(): when the factor asks the key to verify the user, or
 	// the key did when it was added. Read as it's loaded.
 	verifiesUser bool
+	// attested is whether this key counts as attested right now: its factor
+	// requires attestation and its stored attestation column is non-empty.
+	attested bool
 	// unknown is whether it's of a factor this application doesn't have:
 	// one Keyring for Go can't check yet, passkeys or emailed codes turned
 	// off, or a code factor the application doesn't have.
@@ -327,14 +337,23 @@ type authenticator struct {
 	freshness SSOFreshness
 }
 
+// isWebAuthnKey reports whether a belongs to an enabled WebAuthn key factor.
+func (a authenticator) isWebAuthnKey() bool {
+	return !a.unknown && (a.isKey || a.Factor == "passkey" || a.Factor == "security-key")
+}
+
 // categories is what verifying it proves, as the PHP package's factors'
 // categories(): a set of recovery codes that's used up proves nothing,
-// so it isn't offered, nor counted as a factor.
+// so it isn't offered, nor counted as a factor. An authenticator of a
+// factor this application doesn't have proves nothing either.
 func (a authenticator) categories() []string {
+	if a.unknown {
+		return []string{}
+	}
 	if a.Factor == "recovery" && a.remaining == 0 {
 		return []string{}
 	}
-	if a.Factor == "passkey" && !a.verifiesUser {
+	if a.isWebAuthnKey() && !a.verifiesUser {
 		return []string{possession}
 	}
 
@@ -343,8 +362,12 @@ func (a authenticator) categories() []string {
 
 // baseCategories is what its factor proves, before what's particular to
 // it (a used-up set of recovery codes, a passkey that doesn't verify the
-// user).
+// user). An authenticator of a factor this application doesn't have proves
+// nothing.
 func (a authenticator) baseCategories() []string {
+	if a.unknown {
+		return nil
+	}
 	if a.proves != nil {
 		return a.proves
 	}
@@ -417,7 +440,7 @@ func loadUnconfirmed(ctx context.Context, cfg Config, owner account) ([]authenti
 // emailed codes sign in, for forced removal to take away too.
 func loadAllStored(ctx context.Context, cfg Config, owner account) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
 		Where("authenticatable_id", "=", owner.id).
 		OrderBy("id").
 		Get[storedAuthenticator](ctx)
@@ -438,7 +461,7 @@ func loadAllStored(ctx context.Context, cfg Config, owner account) ([]authentica
 
 func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, confirmed bool) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
 		Where("authenticatable_id", "=", owner.id).
 		OrderBy("id").
 		Get[storedAuthenticator](ctx)
@@ -498,8 +521,10 @@ func (row storedAuthenticator) read(ctx context.Context, cfg Config) authenticat
 		row.remaining = len(recoveryHashes(ctx, row.Secret))
 		row.codeUsed = metaValue(row.Meta, recoveryUsedAt) != nil
 	}
-	if row.Factor == "passkey" {
-		row.verifiesUser = cfg.WebAuthn.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
+	if profile, _, ok := cfg.webAuthnProfile(row.Factor); ok {
+		row.isKey = true
+		row.verifiesUser = profile.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
+		row.attested = profile.RequireAttestation && row.Attestation != nil && strings.TrimSpace(*row.Attestation) != ""
 	}
 	proves, known := cfg.categoriesOf(row.Factor)
 	row.unknown = !known
@@ -531,13 +556,14 @@ func unregistered(authenticators []authenticator) []string {
 // wouldProve is what verifying the authenticator would prove, now.
 func (a authenticator) wouldProve(now int64) verification {
 	v := verification{Factor: a.Factor, Categories: a.categories(), At: now, SignsIn: a.signsIn}
-	if a.Factor == "passkey" {
+	if a.isWebAuthnKey() {
 		// Bound to the origin by the browser, so phishing resistant, and
 		// unable to leave its device when it said it may not sync.
-		// Unknown counts as synced. Attested only for a factor that asks
-		// for attestation, which passkeys don't.
+		// Unknown counts as synced. Attested only when the factor requires
+		// attestation and the key was enrolled with a verified attestation.
 		v.PhishingResistant = true
 		v.DeviceBound = metaValue(a.Meta, "backup_eligible") == false
+		v.Attested = a.attested
 	}
 	if !a.virtual {
 		id := a.ID

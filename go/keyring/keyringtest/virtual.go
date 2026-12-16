@@ -39,8 +39,10 @@ import (
 //	credential := key.Register(t, res.JSON[...]().Enrollment.Options)
 //	answer := key.Assert(t, loginOptions)
 //
-// It registers with a "none" attestation, the only kind Keyring for Go
-// reads, so it can't attest who made it.
+// By default it registers with a "none" attestation. Use [VirtualManufacturer]
+// (or [VirtualAuthenticator.AttestedBy]) for "packed" or "fido-u2f"
+// attestation chaining to a test root, or [VirtualAuthenticator.SelfAttested]
+// for self-attested "packed" statements.
 type VirtualAuthenticator struct {
 	// Origin is where it says it is. Empty, it's the application's first
 	// WebAuthn origin once [VirtualAuthenticator.AddTo] adds it there
@@ -65,12 +67,17 @@ type VirtualAuthenticator struct {
 	CorruptSignature bool
 	// Transports are the ways it says the browser can reach it.
 	Transports []string
+	// AAGUID is the 16-byte authenticator model identifier embedded in
+	// attested credential data during registration.
+	AAGUID [16]byte
 
-	id         []byte
-	appOrigin  string
-	key        crypto.Signer
-	counter    uint32
-	userHandle []byte
+	id              []byte
+	appOrigin       string
+	key             crypto.Signer
+	counter         uint32
+	userHandle      []byte
+	attestationMode string
+	maker           *VirtualManufacturer
 }
 
 // NewVirtualAuthenticator is a P-256 passkey that verifies the user and
@@ -141,6 +148,32 @@ func (v *VirtualAuthenticator) CredentialID() string {
 	return webauthn.Encode(v.id)
 }
 
+// AttestedBy configures v to register with an attestation statement certified
+// by maker using format ([AttestationPacked] or [AttestationFidoU2F]).
+func (v *VirtualAuthenticator) AttestedBy(maker *VirtualManufacturer, format AttestationFormat) *VirtualAuthenticator {
+	v.maker = maker
+	v.attestationMode = string(format)
+
+	return v
+}
+
+// SelfAttested configures v to register with a self-attested "packed"
+// attestation statement (signed by its own credential key, with no x5c).
+func (v *VirtualAuthenticator) SelfAttested() *VirtualAuthenticator {
+	v.maker = nil
+	v.attestationMode = "self"
+
+	return v
+}
+
+// WithAAGUID sets v's AAGUID from an RFC 4122 UUID string (or "" for all
+// zeros).
+func (v *VirtualAuthenticator) WithAAGUID(aaguid string) *VirtualAuthenticator {
+	v.AAGUID = parseAAGUID(aaguid)
+
+	return v
+}
+
 // Register answers navigator.credentials.create() for these options,
 // such as the enrollment options POST /user/authenticators/passkey gives,
 // with the JSON PublicKeyCredential.toJSON() gives.
@@ -154,11 +187,74 @@ func (v *VirtualAuthenticator) Register(t testing.TB, options map[string]any) ma
 	}
 	v.userHandle = handle
 	rp, _ := options["rp"].(map[string]any)
+	rpID := stringOf(rp["id"])
 	clientData := v.clientData(t, "webauthn.create", stringOf(options["challenge"]))
-	authData := v.authenticatorData(stringOf(rp["id"]), true)
+	clientHash := sha256.Sum256(clientData)
+	authData := v.authenticatorData(rpID, true)
+
+	var fmtName string
+	var attStmt []byte
+	switch v.attestationMode {
+	case "self":
+		alg, ok := webauthn.AlgorithmNamed(v.Algorithm)
+		if !ok {
+			t.Fatalf("keyringtest: unknown algorithm %q", v.Algorithm)
+		}
+		sig := v.sign(t, slices.Concat(authData, clientHash[:]))
+		fmtName = "packed"
+		attStmt = cborMap(
+			cborText("alg"), cborInt(alg),
+			cborText("sig"), cborBytes(sig),
+		)
+	case string(AttestationPacked):
+		if v.maker == nil {
+			t.Fatal("keyringtest: packed attestation requires a VirtualManufacturer")
+		}
+		attKey, chain := v.maker.Certify(v.AAGUID)
+		sig := signP256(t, attKey, slices.Concat(authData, clientHash[:]))
+		x5c := make([][]byte, len(chain))
+		for i, der := range chain {
+			x5c[i] = cborBytes(der)
+		}
+		fmtName = "packed"
+		attStmt = cborMap(
+			cborText("alg"), cborInt(webauthn.ES256),
+			cborText("sig"), cborBytes(sig),
+			cborText("x5c"), cborArray(x5c...),
+		)
+	case string(AttestationFidoU2F):
+		if v.maker == nil {
+			t.Fatal("keyringtest: fido-u2f attestation requires a VirtualManufacturer")
+		}
+		ecKey, ok := v.key.(*ecdsa.PrivateKey)
+		if !ok {
+			t.Fatalf("keyringtest: fido-u2f attestation requires an ES256 key, got %s", v.Algorithm)
+		}
+		pub, err := ecKey.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		attKey, chain := v.maker.Certify(v.AAGUID)
+		rpHash := sha256.Sum256([]byte(rpID))
+		signed := slices.Concat([]byte{0x00}, rpHash[:], clientHash[:], v.id, pub)
+		sig := signP256(t, attKey, signed)
+		x5c := make([][]byte, len(chain))
+		for i, der := range chain {
+			x5c[i] = cborBytes(der)
+		}
+		fmtName = "fido-u2f"
+		attStmt = cborMap(
+			cborText("sig"), cborBytes(sig),
+			cborText("x5c"), cborArray(x5c...),
+		)
+	default:
+		fmtName = "none"
+		attStmt = cborMap()
+	}
+
 	attestation := cborMap(
-		cborText("fmt"), cborText("none"),
-		cborText("attStmt"), cborMap(),
+		cborText("fmt"), cborText(fmtName),
+		cborText("attStmt"), attStmt,
 		cborText("authData"), cborBytes(authData),
 	)
 
@@ -233,10 +329,20 @@ func (v *VirtualAuthenticator) PublicKey() []byte {
 	return nil
 }
 
-// AddTo adds the key for user as if they'd registered it, through k's
-// application, and returns the row: a passkey that verifies the user if it
-// does, syncing if it does. The answers it gives from then on sign in.
+// AddTo adds the key for user as if they'd registered it as a passkey, through
+// k's application, and returns the row: verifying the user if it does, syncing
+// if it does. The answers it gives from then on sign in.
 func (v *VirtualAuthenticator) AddTo[U auth.Authenticatable](k *Keyring[U], user *U) Authenticator {
+	k.t.Helper()
+
+	return v.AddToAs(k, user, "passkey")
+}
+
+// AddToAs adds the key for user under factor (such as "passkey",
+// "security-key", or a custom WebAuthn key factor) as if they'd registered it
+// through k's application, and returns the row. If v is attested by a
+// [VirtualManufacturer], its attestation is recorded as "basic".
+func (v *VirtualAuthenticator) AddToAs[U auth.Authenticatable](k *Keyring[U], user *U, factor string) Authenticator {
 	k.t.Helper()
 
 	ctx := k.client.Context()
@@ -247,9 +353,22 @@ func (v *VirtualAuthenticator) AddTo[U auth.Authenticatable](k *Keyring[U], user
 	v.userHandle = handle
 	v.appOrigin = appOrigin(ctx, k.k.Config().WebAuthn.Origins)
 	synced := v.Synced
+	aaguid := webauthn.FormatAAGUID(v.AAGUID[:])
 	record := keyring.PasskeyRecord{
 		CredentialID: v.id, PublicKey: v.PublicKey(), UserHandle: handle, Transports: slices.Clone(v.Transports),
 		Counter: v.counter, UserVerified: v.UserVerification, BackupEligible: synced, BackedUp: synced && !v.NotBackedUp,
+		AAGUID: aaguid,
+	}
+	var attestation any
+	if v.maker != nil && (v.attestationMode == string(AttestationPacked) || v.attestationMode == string(AttestationFidoU2F)) {
+		_, chain := v.maker.Certify(v.AAGUID)
+		trustPath := make([]string, len(chain))
+		for i, der := range chain {
+			trustPath[i] = webauthn.FormatPEM(der)
+		}
+		record.AttestationType = "basic"
+		record.TrustPath = trustPath
+		attestation = "basic"
 	}
 	stored, err := record.JSON()
 	if err != nil {
@@ -263,16 +382,23 @@ func (v *VirtualAuthenticator) AddTo[U auth.Authenticatable](k *Keyring[U], user
 	}{record.UserVerified, record.BackupEligible, record.BackedUp})
 	transports, _ := json.Marshal(record.Transports)
 
+	name := "Security key"
+	if factor == "passkey" {
+		name = "Passkey"
+	}
 	now := date.Now(ctx).UTC().Truncate(time.Second)
-	added := Authenticator{ID: strings.ToLower(str.ULID()), Factor: "passkey", UserID: idOf(user)}
-	err = db.Table("keyring_authenticators").Insert(ctx, db.Values{
+	added := Authenticator{ID: strings.ToLower(str.ULID()), Factor: factor, UserID: idOf(user)}
+	row := db.Values{
 		"id": added.ID, "authenticatable_type": k.k.Config().AuthenticatableType, "authenticatable_id": added.UserID,
-		"factor": "passkey", "name": "Passkey", "credential_id": v.CredentialID(), "public_key": stored,
-		"sign_count": int64(v.counter), "aaguid": "00000000-0000-0000-0000-000000000000",
+		"factor": factor, "name": name, "credential_id": v.CredentialID(), "public_key": stored,
+		"sign_count": int64(v.counter), "aaguid": aaguid,
 		"transports": string(transports), "meta": string(meta),
 		"confirmed_at": now, "created_at": now, "updated_at": now,
-	})
-	if err != nil {
+	}
+	if attestation != nil {
+		row["attestation"] = attestation
+	}
+	if err := db.Table("keyring_authenticators").Insert(ctx, row); err != nil {
 		k.t.Fatal(err)
 	}
 
@@ -330,7 +456,7 @@ func (v *VirtualAuthenticator) authenticatorData(rpID string, attested bool) []b
 	hash := sha256.Sum256([]byte(rpID))
 	data := slices.Concat(hash[:], []byte{flags}, binary.BigEndian.AppendUint32(nil, count))
 	if attested {
-		data = slices.Concat(data, make([]byte, 16), binary.BigEndian.AppendUint16(nil, uint16(len(v.id))), v.id, v.PublicKey())
+		data = slices.Concat(data, v.AAGUID[:], binary.BigEndian.AppendUint16(nil, uint16(len(v.id))), v.id, v.PublicKey())
 	}
 
 	return data
@@ -358,6 +484,18 @@ func (v *VirtualAuthenticator) sign(t testing.TB, data []byte) []byte {
 	}
 
 	return signature
+}
+
+func signP256(t testing.TB, key *ecdsa.PrivateKey, data []byte) []byte {
+	t.Helper()
+
+	sum := sha256.Sum256(data)
+	sig, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sig
 }
 
 // A little CBOR, as much as an attestation object and a COSE key take.
@@ -391,6 +529,11 @@ func cborBytes(b []byte) []byte {
 
 func cborText(s string) []byte {
 	return append(cborHead(3, uint64(len(s))), s...)
+}
+
+// cborArray is an array of the encoded items given in turn.
+func cborArray(items ...[]byte) []byte {
+	return slices.Concat(append([][]byte{cborHead(4, uint64(len(items)))}, items...)...)
 }
 
 // cborMap is a map of the keys and values given in turn.

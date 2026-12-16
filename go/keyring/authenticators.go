@@ -809,7 +809,10 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 		methods.Authenticators = append(methods.Authenticators, method)
 	}
 	if k.config.Features.ManageAuthenticators && k.AllowsEnrollment(ctx, user) {
-		for _, factor := range append([]string{"passkey", "totp", "recovery"}, append(k.config.codeFactorKeys(), "sso")...) {
+		enrollable := append(k.config.webAuthnFactorKeys(), "totp", "recovery")
+		enrollable = append(enrollable, k.config.codeFactorKeys()...)
+		enrollable = append(enrollable, "sso")
+		for _, factor := range enrollable {
 			// A link to an identity provider, once there's one to link.
 			if !k.enrollable(factor) || factor == "sso" && !k.config.ssoRoutes() {
 				continue

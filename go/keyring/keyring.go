@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -58,9 +59,12 @@ type Keyring[U auth.Authenticatable] struct {
 	// as the application decides it (RememberLastLoginMethodWhen), or nil
 	// for every sign in.
 	lastLoginMethodGate func(r *web.Request, user *U, method string) bool
-	// relying is the site passkeys are checked for, worked out from the
-	// settings and APP_URL as Register runs.
+	// relying is the site passkeys and security keys are checked for, worked
+	// out from the settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
+	// attestationRoots are the PEM roots loaded from WebAuthn.AttestationRoots
+	// as Register runs.
+	attestationRoots []string
 	// enrollmentGate is who may add a sign-in method, as the application
 	// decides it (AllowEnrollmentWhen), or nil for Keyring's own rule.
 	enrollmentGate func(ctx context.Context, user *U) bool
@@ -146,6 +150,23 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		emailCodes := *cfg.Factors.EmailCodes
 		cfg.Factors.EmailCodes = &emailCodes
 	}
+	if cfg.WebAuthn.AAGUIDs != nil {
+		cfg.WebAuthn.AAGUIDs = slices.Clone(cfg.WebAuthn.AAGUIDs)
+	}
+	if cfg.WebAuthn.SecurityKeys != nil {
+		securityKeys := cfg.WebAuthn.SecurityKeys.clone()
+		cfg.WebAuthn.SecurityKeys = &securityKeys
+	}
+	if len(cfg.WebAuthn.Keys) > 0 {
+		copied := make([]KeyFactor, len(cfg.WebAuthn.Keys))
+		for i, kf := range cfg.WebAuthn.Keys {
+			copied[i] = KeyFactor{Key: kf.Key, Profile: kf.Profile.clone()}
+		}
+		cfg.WebAuthn.Keys = copied
+	}
+	if len(cfg.WebAuthn.AttestationRoots) > 0 {
+		cfg.WebAuthn.AttestationRoots = slices.Clone(cfg.WebAuthn.AttestationRoots)
+	}
 	// keyring:aal2 and keyring.fresh:15m, the PHP package's
 	// impersonation.middleware, which need the user type.
 	if cfg.Impersonation.Middleware == nil {
@@ -161,7 +182,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		cfg.primaryFactors = append(cfg.primaryFactors, factor.settings())
 	}
 	steps, refused := k.buildSteps()
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors, cfg.WebAuthn.Keys), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
 		return err
 	}
 	// Known by their keys for the process, as the Rust crate classifies
@@ -172,15 +193,23 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, factor := range k.codeFactors {
 		codeRegistry.Store(factor.Key, struct{}{})
 	}
+	for _, factor := range cfg.WebAuthn.Keys {
+		keyFactorRegistry.Store(factor.Key, struct{}{})
+	}
 	k.steps, k.registered = steps, true
 	warnDangerouslyChanged(steps.dangerous)
-	if cfg.Factors.Passkeys {
+	if cfg.hasWebAuthn() {
 		relying, err := relyingPartyOf(cfg.WebAuthn, app.Config().App.URL)
 		if err != nil {
 			return err
 		}
 		k.relying = relying
 	}
+	roots, err := loadAttestationRoots(cfg.WebAuthn.AttestationRoots)
+	if err != nil {
+		return err
+	}
+	k.attestationRoots = roots
 	k.config = cfg
 
 	app.Services(k)

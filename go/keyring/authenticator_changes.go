@@ -472,7 +472,7 @@ func (k *Keyring[U]) insertAuthenticator(ctx context.Context, owner account, new
 	row := storedAuthenticator{
 		authenticator: authenticator{
 			ID: newULID(), Factor: new.Factor, Name: scrubbedName(new.Name), CreatedAt: &now, IsDefault: isDefault,
-			CredentialID: new.CredentialID, Transports: new.Transports,
+			CredentialID: new.CredentialID, Transports: new.Transports, Attestation: new.Attestation,
 		},
 		Type: owner.kind, ConfirmedAt: &now,
 	}
@@ -507,6 +507,7 @@ func (k *Keyring[U]) insertAuthenticator(ctx context.Context, owner account, new
 		values["public_key"] = new.PublicKey
 		values["sign_count"] = new.SignCount
 		values["aaguid"] = new.AAGUID
+		values["attestation"] = new.Attestation
 		values["transports"] = new.Transports
 	}
 
