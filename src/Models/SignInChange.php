@@ -17,7 +17,8 @@ use Keyring\Support\Duration;
 
 /**
  * When an account last lost or replaced a sign-in method it had for
- * "authenticator_changes.established_after": until that long after, it
+ * "authenticator_changes.established_after", or a password it counted on
+ * that nobody typed for it: until that long after, it
  * can't do so again, and what was there by then isn't what the account began
  * with (UserKeyring::counted()). And when a password was set from a session
  * without typing the one before it, which isn't established until that long

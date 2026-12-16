@@ -146,6 +146,7 @@ it('doesn\'t let a younger account lose what it began with, or anybody take it f
 });
 
 it('doesn\'t take what was new for what the account began with once support takes the rest off', function () {
+    $this->travel(1)->minute();
     app(AuthenticatorChanges::class)->forceRemove($this->user, $this->link->id);
 
     provedOnly($this->new);
@@ -174,6 +175,16 @@ it('refuses a signed change that leaves the account on something new, and offers
         ->and(app(AuthenticatorChanges::class)->remove($this->user, $old->id, ignoreFreeze: true)->id)->toBe($old->id);
 });
 
+it('counts what support gives in the second that it takes the rest off', function () {
+    app(AuthenticatorChanges::class)->forceRemoveAll($this->user);
+    supportSetsPassword($this->user);
+    $this->flushSession();
+    $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL1);
+
+    setPassword('the owner\'s own passphrase', 'support chose this one')->assertOk();
+    $this->postJson(route('keyring.authenticators.store', 'totp'))->assertOk();
+});
+
 it('gives the routes that only end something keyring.owner, for as long as changes_middleware says', function (mixed $configured, array $toTakeAway) {
     config(['keyring.changes_middleware' => $configured]);
 
@@ -186,6 +197,76 @@ it('gives the routes that only end something keyring.owner, for as long as chang
     'one as a string' => ['keyring.fresh', ['keyring.owner']],
     'none' => [[], []],
 ]);
+
+describe('a password that support set over one that counts', function () {
+    beforeEach(function () {
+        Notification::fake();
+        $this->link->delete();
+        $this->user->forceFill(['password' => 'password'])->saveQuietly();
+        $this->new->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
+    });
+
+    it('leaves what was new beside that one new', function () {
+        expect($this->user->fresh()->keyring->counts($this->new))->toBeFalse();
+
+        supportSetsPassword($this->user);
+
+        expect($this->user->fresh()->keyring->counts($this->new))->toBeFalse()
+            ->and($this->user->fresh()->keyring->takesCurrentPassword())->toBeTrue();
+
+        $this->actingAs($this->user->fresh());
+        provedNothingBut($this->new);
+        $this->postJson(route('keyring.authenticators.store', 'passkey'))->assertStatus(423);
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertStatus(423);
+    });
+
+    it('takes that off for the owner', function () {
+        supportSetsPassword($this->user);
+        $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL1);
+
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->new->id), ['password' => 'support chose this one'])->assertOk();
+    });
+
+    it('confirms beside an old second factor', function () {
+        $app = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+        supportSetsPassword($this->user);
+
+        $this->actingAs($this->user->fresh());
+        provedNothingBut($this->new);
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertStatus(423);
+
+        provedOnly($app);
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk();
+    });
+
+    it('leaves nothing new for an undo of another address to spare', function () {
+        $change = new PendingChange(['attribute' => 'email', 'value' => 'new@example.com', 'previous_value' => 'taylor@example.com', 'confirm_token' => PendingChange::hashToken('confirm'), 'current_token' => PendingChange::hashToken('current'), 'revert_token' => PendingChange::hashToken('revert'), 'signed_in_at' => now(), 'expires_at' => now()->addHours(20)]);
+        $change->authenticatable()->associate($this->user)->save();
+        $this->travel(1)->minute();
+        supportSetsPassword($this->user);
+
+        expect(app(EmailChanges::class)->revert($change, 'revert'))->toBeTrue()
+            ->and($this->new->fresh())->toBeNull();
+    });
+
+    it('gives way to a reset by mail, which leaves nothing of that week', function () {
+        supportSetsPassword($this->user);
+        auth()->logout();
+
+        resetWithLink('a brand new passphrase')->assertOk();
+
+        expect($this->new->fresh())->toBeNull()
+            ->and($this->user->fresh()->keyring->takesCurrentPassword())->toBeTrue();
+    });
+
+    it('is no loss where there was none that counted', function () {
+        $this->user->forceFill(['password' => null])->saveQuietly();
+
+        supportSetsPassword($this->user);
+
+        expect($this->user->fresh()->keyring->signInChange()?->changed_at)->toBeNull();
+    });
+});
 
 it('asks for a fresh verification before saying an authenticator isn\'t theirs', function () {
     $this->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
@@ -325,6 +406,26 @@ it('lets an old passkey sign for removing a password that counts, and nothing ne
 
     expect($this->user->fresh()->password)->toBeNull();
 });
+
+/**
+ * Support sets one with a tool of the app's, without the one there was.
+ */
+function supportSetsPassword(User $user): void
+{
+    $user = $user->fresh();
+
+    app(PasswordChanges::class)->change($user, fn () => $user->forceFill(['password' => 'support chose this one'])->save(), null);
+}
+
+/**
+ * The session proved exactly these, just now, and no password.
+ */
+function provedNothingBut(Authenticator|string ...$proved): void
+{
+    $proofs = collect($proved)->map(fn (Authenticator|string $one) => Verification::of(is_string($one) ? Authenticator::virtual(Keyring::factor($one), test()->user, $one) : $one));
+
+    test()->withSession([SessionAssurance::KEY => $proofs->mapWithKeys(fn (Verification $one) => [$one->authenticator ?? $one->factor => $one->toArray()])->all()]);
+}
 
 function setPassword(string $new, ?string $current = null): TestResponse
 {

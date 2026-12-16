@@ -224,7 +224,11 @@ class UserKeyring
      * what was there before that. A step like an emailed code isn't that,
      * and nor is an account at a provider the app no longer has. Nor is
      * what was there already when the account last lost something it
-     * counted on, which forceRemove() can leave: that was new beside it.
+     * counted on, which forceRemove() can leave, or a password set over
+     * one it counted on (PasswordChanges::change()): that was new beside it.
+     * What came in the same second is: support gave it in place of what it
+     * took. A password wins from anything else of that second, as whoever
+     * adds something at the same moment didn't set it.
      */
     public function counted(): static
     {
@@ -235,15 +239,15 @@ class UserKeyring
         }
 
         $lostAt = $this->signInChange()?->changed_at;
-        $isFirst = fn (Authenticator $authenticator) => $authenticator->created_at !== null && ($lostAt === null || $authenticator->created_at->gt($lostAt));
-
-        $began = $this->all()
-            ->filter(fn (Authenticator $authenticator) => $isFirst($authenticator) && $this->startsSignIn($authenticator))
-            ->min(fn (Authenticator $authenticator) => $authenticator->created_at?->getTimestamp());
+        $isFirst = fn (Authenticator $authenticator) => $authenticator->created_at !== null && ($lostAt === null || $authenticator->created_at->gte($lostAt));
+        $first = $this->all()->filter(fn (Authenticator $authenticator) => $isFirst($authenticator) && $this->startsSignIn($authenticator));
+        $began = $first->min(fn (Authenticator $authenticator) => $authenticator->created_at?->getTimestamp());
+        $isPassword = $first->contains(fn (Authenticator $authenticator) => $authenticator->factor === Password::KEY && $authenticator->created_at?->getTimestamp() === $began);
 
         return $this->only(fn (Authenticator $authenticator) => $this->countsByItself($authenticator)
             || $authenticator->created_at === null
-            || ($began !== null && $isFirst($authenticator) && $authenticator->created_at->getTimestamp() <= $began));
+            || ($began !== null && $isFirst($authenticator) && ($authenticator->created_at->getTimestamp() < $began
+                || ($authenticator->created_at->getTimestamp() === $began && (! $isPassword || $authenticator->factor === Password::KEY)))));
     }
 
     /**

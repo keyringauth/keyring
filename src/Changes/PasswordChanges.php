@@ -81,7 +81,9 @@ class PasswordChanges
      * however long the one before it was there: it freezes the account's
      * sign-in methods, an ifEnrolled() policy doesn't ask for it, and adding
      * a factor doesn't take it. A reset, which proves the address, makes the
-     * password established.
+     * password established. Where the account counted on the one before it,
+     * that's lost, as when it's removed: the account is frozen for as long,
+     * and this is what it counts on if it has nothing older to sign in with.
      *
      * The save holds the user's row, and only goes ahead over the password
      * $user was loaded with, the one $current was checked against: a reset
@@ -127,11 +129,15 @@ class PasswordChanges
                 throw Refused::because(RefusalReason::InvalidProof, ['current_password' => __('validation.current_password')]);
             }
 
+            // One that the account counted on is gone then. What was new
+            // beside it mustn't become what the account began with.
+            $isLost = $current === null && $checked !== '' && $this->keyring()->for($user)->takesCurrentPassword();
+
             $write();
 
-            // Under the same hold as the password, so the two go together.
+            // Under the same hold as the password, so they go together.
             if ($current === null) {
-                $this->datePassword($user, now());
+                $this->datePassword($user, now(), $isLost);
             }
         };
 
@@ -488,15 +494,16 @@ class PasswordChanges
 
     /**
      * Note when a password was set from a session without proving the one
-     * before it, or forget it (null): see UserKeyring::isEstablished().
+     * before it, or forget it (null): see UserKeyring::isEstablished(). And
+     * whether that took one the account counted on.
      */
-    protected function datePassword(Authenticatable&Model $user, ?CarbonInterface $at): void
+    protected function datePassword(Authenticatable&Model $user, ?CarbonInterface $at, bool $isLost = false): void
     {
         $owner = ['authenticatable_type' => $user->getMorphClass(), 'authenticatable_id' => $user->getKey()];
 
         $at === null
             ? SignInChange::query()->where($owner)->update(['password_set_at' => null])
-            : SignInChange::query()->updateOrCreate($owner, ['password_set_at' => $at]);
+            : SignInChange::query()->updateOrCreate($owner, ['password_set_at' => $at, ...$isLost ? ['changed_at' => $at] : []]);
     }
 
     /**
