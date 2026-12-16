@@ -11,7 +11,7 @@ The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel fo
 
 ```toml
 [dependencies]
-laravel-rust = "=0.3.0"
+laravel-rust = "=0.4.0"
 laravel-keyring = { version = "0.8", features = ["inertia", "postgres"] }
 ```
 
