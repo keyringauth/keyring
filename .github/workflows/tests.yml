@@ -367,8 +367,8 @@ jobs:
   # job says the pull request needs it, and rust-ok sums them up.
   #
   # Each job keeps a cache of its own, of what its builds share, except
-  # where two jobs build the same thing: this job and rust-databases both
-  # run `cargo test` on the workspace, so they share one cache, which this
+  # where two jobs build the same thing: this job, rust-pgsql and rust-mysql
+  # all run `cargo test` on the workspace, so they share one cache, which this
   # job saves.
   rust:
     needs: changes
@@ -471,24 +471,14 @@ jobs:
   # The crate's tests again on PostgreSQL and MySQL, as the databases job
   # runs the package's. Requests race there on connections of their own,
   # where SQLite runs one writer at a time, so the locks Keyring takes for
-  # those races only show here.
-  rust-databases:
+  # those races only show here. Split into two jobs so each only boots its
+  # own database container, and scoped to `-p laravel-keyring` (the only
+  # workspace crate that reads KEYRING_TEST_DATABASE_URL).
+  rust-pgsql:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The tests' threads: each makes and migrates a copy of the
-          # database of its own, which is slow on MySQL, so it gets 16 of
-          # them rather than setup-rust's 32.
-          - connection: pgsql
-            url: postgres://postgres:password@127.0.0.1:5432/keyring_rust_test
-            threads: 32
-          - connection: mysql
-            url: mysql://root:password@127.0.0.1:3306/keyring_rust_test
-            threads: 16
+    name: rust (pgsql)
     services:
       pgsql:
         image: postgres:18
@@ -497,18 +487,10 @@ jobs:
           POSTGRES_PASSWORD: password
         ports: ['5432:5432']
         options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
-      mysql:
-        image: mysql:8.4
-        env:
-          MYSQL_DATABASE: keyring_rust_test
-          MYSQL_ROOT_PASSWORD: password
-        ports: ['3306:3306']
-        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
     # The tests make numbered copies of this database for themselves, and
     # race on the database itself, which has to exist.
     env:
-      KEYRING_TEST_DATABASE_URL: ${{ matrix.url }}
-    name: rust (${{ matrix.connection }})
+      KEYRING_TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/keyring_rust_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -521,22 +503,48 @@ jobs:
           save: false
       # The doc tests don't touch the database and the rust job runs them,
       # so they're left out here.
-      - run: cargo test --locked --lib --bins --tests
+      - run: cargo test --locked -p laravel-keyring --lib --tests
+        working-directory: rust
+
+  rust-mysql:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    name: rust (mysql)
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: keyring_rust_test
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+    # Each thread makes and migrates a copy of the database of its own, which
+    # is slow on MySQL, so it gets 16 rather than setup-rust's 32.
+    env:
+      KEYRING_TEST_DATABASE_URL: mysql://root:password@127.0.0.1:3306/keyring_rust_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache: rust
+          save: false
+      - run: cargo test --locked -p laravel-keyring --lib --tests
         working-directory: rust
         env:
-          RUST_TEST_THREADS: ${{ matrix.threads }}
+          RUST_TEST_THREADS: 16
 
   # One check for every Rust job, which passes when none of them failed or
   # was cancelled: when they all passed, or the pull request didn't need
   # them and they were skipped. It's the check for main to require in place
-  # of the Rust jobs' own. A skipped matrix job is reported under its
-  # unexpanded name, "rust (${{ matrix.connection }})", so "rust (pgsql)" and
-  # "rust (mysql)" would wait for ever on a pull request that skips them.
-  # It runs even when the run is cancelled, and fails then, so a run
-  # cancelled by hand can't leave it skipped, which would pass. A run a
-  # newer push replaced shows it failed on its own, older commit.
+  # of the Rust jobs' own. It runs even when the run is cancelled, and fails
+  # then, so a run cancelled by hand can't leave it skipped, which would
+  # pass. A run a newer push replaced shows it failed on its own, older
+  # commit.
   rust-ok:
-    needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-databases, e2e-rust]
+    needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-pgsql, rust-mysql, e2e-rust]
     if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:
@@ -643,7 +651,7 @@ jobs:
       # listed in the script. It needs python3 and curl, which the runner has.
       - run: contract/bin/run-go --randomize
 
-  # The Go port's tests again on PostgreSQL and MySQL, as rust-databases
+  # The Go port's tests again on PostgreSQL and MySQL, as rust-pgsql and rust-mysql
   # runs the crate's.
   go-databases:
     needs: changes
