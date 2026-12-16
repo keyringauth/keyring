@@ -12,8 +12,6 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
 	"go.laravel.com/middleware"
@@ -54,7 +52,7 @@ func lastMethodApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.O
 	}, with...)
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{k},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},

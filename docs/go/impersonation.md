@@ -317,7 +317,7 @@ As in the PHP package: the start and end are logged on both accounts as `imperso
 
 `keyring.ImpersonationStarted[U]` (`Impersonator`, `User`, `Handle`) and `keyring.ImpersonationEnded[U]` (`Impersonator`, `User`, `Reason`, `Returned`, `Handle`) fire as the PHP package's events. `Handle` is the impersonated session's, as the user's sessions list knows it. The impersonated session's record ends as `impersonation_ended`, which `RegisteredSessionEnded` gives. See [Events](events.md#sessions-and-devices).
 
-`Impersonation.ShowInActivity` is there for the PHP package's `show_in_activity`, but Keyring for Go has no activity feed yet, so nothing reads it.
+Setting `Impersonation.ShowInActivity` to `new(false)` leaves `impersonation_started` and `impersonation_ended` out of `Keyring.Activity()`. The entries are still written to `keyring_events`.
 
 ## How It Works
 

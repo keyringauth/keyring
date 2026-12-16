@@ -507,7 +507,7 @@ func TestLinkingAgainBringsALinkUpToDate(t *testing.T) {
 
 		b.GetJSON(p.signIn(beginLink(t, b, "idp"), account{subject: "sub-1", email: "taylor@new.example.test"})).AssertOK().AssertJSONPath("status", "authenticator-updated")
 
-		if got := lastLinkMeta(t, client); got != `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor@new.example.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor@new.example.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 		if rows := ssoRows(t, client); len(rows) != 1 {
@@ -521,7 +521,7 @@ func TestLinkingAgainBringsALinkUpToDate(t *testing.T) {
 
 		b.GetJSON(p.signIn(beginLink(t, b, "quick"), account{subject: "sub-1", email: "taylor@new.example.test"})).AssertOK().AssertJSONPath("status", "authenticator-updated")
 
-		if got := lastLinkMeta(t, client); got != `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor@new.example.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor@new.example.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 	})

@@ -47,11 +47,15 @@ type eventRow struct {
 func events(t testing.TB, client *laraveltest.Client) []eventRow {
 	t.Helper()
 
+	as := textCast(client.Context())
 	rows, err := db.Select[eventRow](client.Context(), `select id, authenticatable_type, authenticatable_id, type, severity,
-		factor, device_id, ip, user_agent, request_id, cast(meta as text) as meta, cast(seen_at as text) as seen_at,
-		cast(created_at as text) as created_at from keyring_events order by id`)
+		factor, device_id, ip, user_agent, request_id, cast(meta as `+as+`) as meta, cast(seen_at as `+as+`) as seen_at,
+		cast(created_at as `+as+`) as created_at from keyring_events order by id`)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i := range rows {
+		rows[i].Meta = compactJSON(client.Context(), rows[i].Meta)
 	}
 
 	return rows
@@ -559,7 +563,7 @@ func TestDetailsAreKeptAsThePHPPackageWritesThem(t *testing.T) {
 
 	rows := events(t, client)
 	want := `{"path":"\/user\/sessions","name":"Caf\u00e9 \ud83d\ude00 <b>&","scrubbed":"a?b","none":[],"nothing":null,"nested":{"count":2,"on":true},"empty":[]}`
-	if got := text(rows[0].Meta); got != want {
+	if got := text(rows[0].Meta); !sameJSON(client.Context(), got, want) {
 		t.Errorf("the details are kept as\n%s\nwant\n%s", got, want)
 	}
 	if rows[1].Meta != nil {
@@ -638,7 +642,7 @@ func TestWithoutTheTableEntriesGoToTheApplicationsLog(t *testing.T) {
 
 func TestAnEntryTheTableWontTakeIsLoggedAndStopsNothing(t *testing.T) {
 	capture := captureLog(t)
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	createUser(t, client, "taylor@example.test")
 	if err := schema.Drop(client.Context(), "keyring_events"); err != nil {
 		t.Fatal(err)
@@ -653,7 +657,7 @@ func TestAnEntryTheTableWontTakeIsLoggedAndStopsNothing(t *testing.T) {
 
 func TestAFailedWriteLeavesTheCallersTransactionUsable(t *testing.T) {
 	captureLog(t)
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	createUser(t, client, "taylor@example.test")
 	if err := schema.Drop(client.Context(), "keyring_events"); err != nil {
 		t.Fatal(err)

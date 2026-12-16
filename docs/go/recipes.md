@@ -170,7 +170,14 @@ cfg.LinkRoot = func(ctx context.Context) string {
 
 ## Storing Less About Requests
 
-Not available yet: there's no `recordIpsUsing()`, so the log, the emails, the sessions and the devices keep `r.IP()`, or what `ClientIP` gives. See [What's Stored](security-log-and-emails.md#whats-stored).
+`RecordIPsUsing` decides what Keyring stores for an address across the security log, emails, sessions and devices. Rate limits always use the real client IP:
+
+```go
+k := keyring.New[models.User]().
+	RecordIPsUsing(func(_ *web.Request) string { return "" })
+```
+
+Returning `""` stores no address at all. See [What's Stored](security-log-and-emails.md#whats-stored) for keeping a shortened address instead.
 
 ## Accounts an Admin Approves
 

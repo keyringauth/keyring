@@ -154,7 +154,7 @@ func verifiedAt(t testing.TB, client *laraveltest.Client, email string) *string 
 	type row struct {
 		At *string `db:"at"`
 	}
-	found, err := db.SelectOne[row](client.Context(), "select cast(email_verified_at as text) as at from users where email = ?", email)
+	found, err := db.SelectOne[row](client.Context(), "select cast(email_verified_at as "+textCast(client.Context())+") as at from users where email = ?", email)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,8 +584,8 @@ func TestATakenAddressIsMailedAtTheAddressItsAccountHasAndOnlyThat(t *testing.T)
 	if len(fake.Emails()) != 0 {
 		t.Fatalf("%d emails were sent for an address nobody has", len(fake.Emails()))
 	}
-	if userCount(t, client, "victim@exämple.test") != 0 {
-		t.Error("the address was registered")
+	if total, err := db.Table("users").Count(client.Context()); err != nil || total != 1 {
+		t.Errorf("the address was registered (%d users, %v)", total, err)
 	}
 
 	// The account's own, typed in another case, is mailed at the address

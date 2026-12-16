@@ -12,8 +12,6 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
 
@@ -54,7 +52,7 @@ func TestAnImpersonatorWithNoNameIsNamedByWhatTheySignInWith(t *testing.T) {
 		cfg.Impersonation.Middleware = []web.Middleware{}
 	}).AllowImpersonationWhen(func(context.Context, *namelessUser, *namelessUser) bool { return true })
 	client := laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{k},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
@@ -193,7 +191,7 @@ func TestAStartThatCantHandTheBrowserOverPutsItBackAndLogsTheEnd(t *testing.T) {
 func TestGoingBackThatFailsOnceTheGuardsCookieIsKeptTakesItBack(t *testing.T) {
 	parallel(t)
 
-	client := impersonatingApp(t, impersonation(&gate{}))
+	client := impersonatingApp(t, impersonation(&gate{}), withDDL)
 	b, p := started(t, client, true)
 	refuseEnding(t, client, "new.user_id = '"+itoa(p.admin)+"' and new.replaced_by is not null")
 
@@ -245,7 +243,7 @@ func TestAnEndThatCantEndTheAdminsSessionLeavesItForTheNextRequest(t *testing.T)
 	var ended []keyring.ImpersonationEnded[user]
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
-	}), listening(&ended))
+	}), listening(&ended), withDDL)
 	b, p := started(t, client, false)
 	refuseEnding(t, client, "new.user_id = '"+itoa(p.admin)+"' and new.revoked_at is not null")
 
@@ -256,7 +254,7 @@ func TestAnEndThatCantEndTheAdminsSessionLeavesItForTheNextRequest(t *testing.T)
 	}
 
 	drop := "drop trigger keyring_refuse_ending on keyring_sessions"
-	if onSQLite() {
+	if onSQLite() || isMySQL(client.Context()) {
 		drop = "drop trigger keyring_refuse_ending"
 	}
 	if _, err := db.Exec(client.Context(), drop); err != nil {

@@ -240,7 +240,7 @@ func TestASignInByAnAuthSessionOfTheApplicationsOwnInsideKeyringsIsRecordedAtOnc
 	// With the cookie driver the session is the cookie, so a copy of the
 	// sign in's own, kept from before the browser signed out, comes back
 	// signed in: it has to carry the record that signing out ended.
-	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn), withDDL)
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
 
@@ -261,7 +261,7 @@ func TestASignInByAnAuthSessionOfTheApplicationsOwnInsideKeyringsIsRecordedAtOnc
 func TestASignInByAnAuthSessionOfTheApplicationsOwnThatCantBeRecordedIsSignedOut(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn), withDDL)
 	createUser(t, client, "taylor@example.test")
 	refuseRecording(t, client)
 	b := browser(client, "Browser 1")

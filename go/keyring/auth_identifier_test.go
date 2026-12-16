@@ -11,8 +11,6 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -64,7 +62,7 @@ func misidentifiedApp(t testing.TB) *laraveltest.Client {
 	}).AllowImpersonationWhen(func(context.Context, *misidentified, *misidentified) bool { return true })
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{k},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},

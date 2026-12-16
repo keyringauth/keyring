@@ -406,7 +406,7 @@ func TestUserDeletedToleratesPartialFailure(t *testing.T) {
 	k := quick(func(cfg *keyring.Config) {
 		cfg.Features.ResetPasswords = true
 	}).ResetPasswordsWith(noopResetter{})
-	client := newApp(t, k)
+	client := newApp(t, k, withDDL)
 	client.FreezeSecond()
 
 	id := createUser(t, client, "taylor@example.com")

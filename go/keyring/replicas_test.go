@@ -6,8 +6,6 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 
 	keyring "keyringauth.com/go"
@@ -34,7 +32,7 @@ func replicated(t testing.TB, writer, reader string, with ...laraveltest.Option)
 	}
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{quick()},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},

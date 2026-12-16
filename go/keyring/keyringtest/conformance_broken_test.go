@@ -152,6 +152,14 @@ func TestMissingAnnouncementColumnsFailTheirCheck(t *testing.T) {
 		if _, err := db.Exec(client.Context(), "alter table keyring_sessions drop column announce_after"); err != nil {
 			t.Fatal(err)
 		}
+		// On MySQL, ALTER TABLE implicitly commits, so restore the column
+		// for subsequent tests sharing RefreshDatabase's database.
+		if dialect := db.From(client.Context()).Dialect(); dialect == db.MySQL || dialect == db.MariaDB {
+			pool := db.From(client.Context()).Pool()
+			t.Cleanup(func() {
+				_, _ = pool.ExecContext(context.Background(), "alter table keyring_sessions add announce_after int unsigned null")
+			})
+		}
 
 		return client
 	}

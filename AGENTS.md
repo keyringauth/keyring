@@ -76,19 +76,12 @@ These rules are non-negotiable for every PR:
 These are the known gaps not blocked by upstream frameworks. Keep this list and `docs/{go,rust}/differences.md` updated as items are closed.
 
 ### Go Port (`go/keyring`, see `docs/go/differences.md#not-available-yet`)
-- [ ] **WebAuthn attestation & security keys (AAL3):** `packed` and `fido-u2f` attestation verification, attestation roots, AAGUID lists, `requireAttestation()`, `allowOnly()`, second key factors (`WebAuthn::securityKeys()->as(...)`), plus `keyringtest` helpers (`securityKey`, `attested`, `VirtualManufacturer`).
-- [ ] **Four missing security emails:** `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`.
-- [ ] **Programmatic session & step-up APIs:** `Sessions` (`signOutEverywhere`, `stillSignedIn`, `revoke`, `list`), `SessionRegistry`, `StepUp`, and `SessionAssurance`.
-- [ ] **Activity feed & IP recording:** `activity()`, `unlistedActivityTypes()`, `recordIpsUsing()`, and wiring `Impersonation.ShowInActivity`.
-- [ ] **Deleted-user cleanup:** helper/hook parity with `HasKeyring`'s `deleted` listener (signing out with `account_deleted`, clearing reset links, removing authenticators, devices, and log entries).
-- [ ] **Extensibility & factor parity:** per-factor `Keyring.Unlock(user, factor)`, code factor own rate limits / categories / `credential_id`, reusable OAuth 2.0 / OIDC driver bases, custom non-code second factors, and `fixIncorrectEdDSAKey`.
+- [ ] **Extensibility & factor parity:** code factor own rate limits / categories / `credential_id`, reusable OAuth 2.0 / OIDC driver bases, custom non-code second factors, and `fixIncorrectEdDSAKey`.
 - [ ] **Unrecorded-device sign-in email & recalled sessions:** email for app-initiated `auth.Login` on an unrecorded device, and marking recalled sessions on routes outside `AuthenticateSession`.
-- [ ] **MySQL support & CI coverage:** verify schema compatibility (`timestamp` vs `datetime`) and add MySQL to `go-databases` in CI.
+- [ ] **MariaDB CI coverage:** SQLite, PostgreSQL, and MySQL 8.4 are covered; MariaDB `uuid` column compatibility is unchecked.
 
 ### Rust Port (`rust/laravel-keyring`, see `docs/rust/differences.md#not-available-yet`)
-- [ ] **Ed25519 (`EdDSA`) passkeys:** registration and assertion verification (via the custom verification path used for ML-DSA if `webauthn-rs-core` still lacks Ed25519 verification).
-- [ ] **Pipeline lockout & second standalone passkey factor:** `$context->lockout()` equivalent in pipeline steps, and a second passkey factor that signs in alone (`WebAuthn::passkeys()->as(...)`).
-- [ ] **Passkey sign-in stack headroom:** audit and box heavy futures on the passkey sign-in path so debug builds have comfortable stack margin.
+- [ ] **Dangerously replacing/removing core pipeline steps:** `EnsureNotThrottled`, `VerifyFactor`, and `CompleteAttempt` remain fixed places rather than replaceable steps.
 
 ### Cross-Port
 - [ ] **Transaction observers for session revocation announcements (Rust & Go):** defer revoked-session announcements until transaction commit and drop on rollback (matching PHP's `whenDurable()`), using Laravel for Rust/Go 0.4+ transaction observers.

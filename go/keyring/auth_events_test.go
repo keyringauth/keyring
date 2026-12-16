@@ -199,7 +199,7 @@ func TestAppLogoutCurrentDeviceCyclesRememberTokenWhenRegistryFails(t *testing.T
 
 			return web.NoContent()
 		})
-	}))
+	}), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
 	rememberMe(t, b)
@@ -470,7 +470,7 @@ func TestTheAppsOwnListenersArentToldOfALoginThatCouldntBeRecorded(t *testing.T)
 	// Listeners of the application's own, registered after Keyring's.
 	var loggedIn []auth.LoggedIn[user]
 	var authenticated []auth.UserAuthenticated[user]
-	client := newApp(t, quick(), webRoutes(ownSignInAs), listening(&loggedIn), listening(&authenticated))
+	client := newApp(t, quick(), webRoutes(ownSignInAs), listening(&loggedIn), listening(&authenticated), withDDL)
 	createUser(t, client, "taylor@example.test")
 	refuseRecording(t, client)
 	b := browser(client, "Browser 1")
@@ -499,7 +499,7 @@ func TestTheAppsOwnListenersArentToldOfALoginThatCouldntBeRecorded(t *testing.T)
 func TestAnAppsOwnLoginAsSomeoneElseChangesTheTokenOfWhoeverTheRecordWas(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick(), webRoutes(ownSignInAs))
+	client := newApp(t, quick(), webRoutes(ownSignInAs), withDDL)
 	taylor := createUser(t, client, "taylor@example.test")
 	jess := createUser(t, client, "jess@example.test")
 	// Jess is remembered on a browser of her own.

@@ -753,7 +753,7 @@ func TestGoogle(t *testing.T) {
 		client, google := setUp(t)
 
 		answered(linkedAt(t, client, google, "google", "taylor@example.test", account{subject: "42", email: "taylor@gmail.test", claims: map[string]any{"iss": "accounts.google.com"}})).AssertOK()
-		if got := lastLinkMeta(t, client); got != `{"provider":"google","issuer":"https:\/\/accounts.google.com","subject":"42","email":"taylor@gmail.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"google","issuer":"https:\/\/accounts.google.com","subject":"42","email":"taylor@gmail.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 		b := browser(client, "Elsewhere")
@@ -876,7 +876,7 @@ func TestMicrosoft(t *testing.T) {
 		client, ms := setUp(t, "")
 		answered(linkedAt(t, client, ms, "ms", "taylor@example.test", asTenant("42", contoso, nil), inContoso)).AssertOK()
 
-		if got := lastLinkMeta(t, client); got != `{"provider":"ms","issuer":"https:\/\/login.microsoftonline.com\/`+contoso+`\/v2.0","subject":"42","email":"taylor@contoso.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"ms","issuer":"https:\/\/login.microsoftonline.com\/`+contoso+`\/v2.0","subject":"42","email":"taylor@contoso.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 		signInAs(t, client, ms, asTenant("42", contoso, nil), contoso).AssertOK()
@@ -1090,7 +1090,7 @@ func TestGitHub(t *testing.T) {
 
 		res, _ := link(t, client, gh)
 		res.AssertOK()
-		if got := lastLinkMeta(t, client); got != `{"provider":"gh","issuer":"https:\/\/github.com","subject":"583231","email":"taylor@example.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"gh","issuer":"https:\/\/github.com","subject":"583231","email":"taylor@example.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 		p.fake.AssertSent(func(req *httpclienttest.Request) bool {
@@ -1110,7 +1110,7 @@ func TestGitHub(t *testing.T) {
 
 		res, _ := link(t, client, gh)
 		res.AssertOK()
-		if got := lastLinkMeta(t, client); !strings.HasSuffix(got, `"email":"public@example.test"}`) {
+		if got := lastLinkMeta(t, client); !strings.Contains(got, `"email":"public@example.test"`) {
 			t.Errorf("meta %s", got)
 		}
 		if n := p.sent("https://api.github.com/user/emails"); n != 0 {
@@ -1232,7 +1232,7 @@ func TestWhatAnApplicationsDriverSaysIsHeldToWhatKeyringKnows(t *testing.T) {
 	client := newApp(t, quick(corpOn(forging)), listening(&accepted))
 	corpLinked(t, client, "ada")
 
-	if got := lastLinkMeta(t, client); got != `{"provider":"corp","issuer":"https:\/\/corp.test","subject":"ada","email":null}` {
+	if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"corp","issuer":"https:\/\/corp.test","subject":"ada","email":null}`) {
 		t.Errorf("meta %s", got)
 	}
 	b := browser(client, "Elsewhere")
@@ -1658,7 +1658,7 @@ func TestLinkingTheSameAccountAgainBringsItUpToDate(t *testing.T) {
 
 	res.AssertJSONPath("status", "authenticator-updated").AssertJSONPath("authenticator.email", "new@idp.test")
 	rows := ssoRows(t, client)
-	if len(rows) != 1 || !strings.HasSuffix(*rows[0].Meta, `"email":"new@idp.test"}`) {
+	if len(rows) != 1 || !strings.Contains(text(rows[0].Meta), `"email":"new@idp.test"`) {
 		t.Errorf("rows %+v", rows)
 	}
 }

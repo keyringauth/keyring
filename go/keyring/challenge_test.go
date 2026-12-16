@@ -145,13 +145,14 @@ type authenticatorRow struct {
 func authenticatorOf(t testing.TB, client *laraveltest.Client, id string) authenticatorRow {
 	t.Helper()
 
-	cast := "cast(%s as text)"
+	cast := "cast(%s as " + textCast(client.Context()) + ")"
 	query := "select secret, meta, " + strings.ReplaceAll(cast, "%s", "last_used_at") + " as last_used_at, " +
 		strings.ReplaceAll(cast, "%s", "updated_at") + " as updated_at from keyring_authenticators where id = ?"
 	row, err := db.SelectOne[authenticatorRow](client.Context(), query, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	row.Meta = compactJSON(client.Context(), row.Meta)
 
 	return row
 }
