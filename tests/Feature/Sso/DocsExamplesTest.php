@@ -141,6 +141,8 @@ function signUpWithGoogleRoutes(): void
 }
 
 it('signs people up with a provider from routes of the app\'s own', function () {
+    // What's set within the second of signing up counts as much as that does.
+    $this->freezeSecond();
     $idp = FakeIdentityProvider::google()->register('google');
     reloadRoutes();
 
