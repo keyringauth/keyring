@@ -136,6 +136,20 @@ it('doesn\'t take something new for laravel\'s own password.confirm', function (
     expect(session('auth.password_confirmed_at'))->toBeNull();
 });
 
+it('doesn\'t take one of a new set of recovery codes for it either', function (string $age, bool $takes) {
+    Route::middleware(['web', 'auth', 'keyring:aal2'])->get('/aal2', fn () => 'reached');
+    $this->user->forceFill(['password' => 'password'])->saveQuietly();
+    Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+    $factory = Authenticator::factory()->recoveryCodes();
+    ($age === 'old' ? $factory->established() : $factory)->for($this->user, 'authenticatable')->create();
+    $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL1)->freshAt(now()->subHours(2));
+
+    $this->getJson('/aal2')->assertStatus(423);
+    $this->postJson(route('keyring.confirm.verify', 'recovery'), ['code' => 'aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aa'])->assertOk();
+
+    expect(session('auth.password_confirmed_at') !== null)->toBe($takes);
+})->with(['new' => ['new', false], 'old' => ['old', true]]);
+
 it('doesn\'t let a younger account lose what it began with, or anybody take it for new', function () {
     $this->link->forceFill(['created_at' => now()->subDays(2)])->save();
     provedOnly($this->link, $this->new);
@@ -307,6 +321,46 @@ describe('a provider that isn\'t quite there', function () {
         $keyring = $this->user->fresh()->keyring;
         expect($keyring->without($this->new)->canSignIn())->toBeFalse()
             ->and($keyring->counts($this->link))->toBeTrue();
+    });
+});
+
+describe('a factor the app dropped', function () {
+    beforeEach(function () {
+        Notification::fake();
+        $this->user->forceFill(['password' => 'password'])->saveQuietly();
+        $this->link->delete();
+        $this->new->forceFill(['factor' => 'dropped'])->save();
+        $this->actingAs($this->user->fresh());
+    });
+
+    it('keeps nobody from ending other sessions, and from changing anything', function () {
+        $this->withAssurance(Assurance::AAL1);
+
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk();
+        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertStatus(423);
+    });
+
+    it('is no reason to refuse the confirm for that', function () {
+        $this->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
+
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertStatus(423);
+        $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertOk();
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk();
+
+        // It's no answer to Laravel's own password.confirm, and one for a
+        // change is still refused.
+        expect(session('auth.password_confirmed_at'))->toBeNull();
+        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertStatus(423);
+        $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertUnprocessable();
+    });
+
+    it('goes with a reset when it\'s new, so they can sign in', function () {
+        auth()->logout();
+        $this->flushSession();
+
+        resetWithLink('a brand new passphrase')->assertOk();
+
+        $this->postJson(route('login.store'), ['email' => 'taylor@example.com', 'password' => 'a brand new passphrase'])->assertOk();
     });
 });
 

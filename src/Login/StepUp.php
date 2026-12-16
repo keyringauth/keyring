@@ -177,6 +177,10 @@ class StepUp
      * provider that never says when: coming back from it since then counts.
      * Where nothing it counts on can say when, that's what's asked for.
      *
+     * An authenticator of a factor that isn't registered stands in nobody's
+     * way here: it can't count, and the owner has to be able to end what
+     * somebody else may have.
+     *
      * @internal
      */
     public function unlessOwner(Request $request, int $since): ?Response
@@ -186,13 +190,10 @@ class StepUp
         $policy = $this->policyFor($request, $keyring);
         $recently = $confirming->requirement($policy);
         $ever = $confirming->requirement($policy, recently: false);
+        $proved = $this->assurance->provedOrCameBackSince($since);
 
-        if ($this->checksEvery($keyring->user, $keyring)) {
-            $proved = $this->assurance->provedOrCameBackSince($since);
-
-            if ($confirming->isMet($recently, $proved, Confirms::TakeAway) || $confirming->isMet($ever, $proved, Confirms::TakeAway)) {
-                return null;
-            }
+        if ($confirming->isMet($recently, $proved, Confirms::TakeAway) || $confirming->isMet($ever, $proved, Confirms::TakeAway)) {
+            return null;
         }
 
         return $this->require($request, $confirming->isPossible($recently) ? $recently : $ever, confirms: Confirms::TakeAway, keyring: $keyring);

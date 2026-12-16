@@ -217,8 +217,12 @@ class SignIn
         // beside the one that just proved more.
         $this->sessions->rotate($request);
         // Laravel's own password.confirm takes it as the owner's say, which
-        // only what the account counts on can be.
-        $this->assurance->confirm($attempt->verifications, $attempt->keyring()->counted()->verificationsOf($attempt->added()));
+        // only what the account counts on can be. Nor can a code of a new
+        // set of recovery codes, which may have been made from a copy. Beside
+        // a factor that isn't registered, a confirm only ends something.
+        $this->assurance->confirm($attempt->verifications, $attempt->keyring()->unregistered() !== []
+            ? []
+            : $attempt->keyring()->counted()->withoutNewRecoveryCodes()->verificationsOf($attempt->added()));
         $this->sessions->elevate($request, $this->assurance->level());
 
         Confirmed::dispatch($attempt->user(), $attempt);
