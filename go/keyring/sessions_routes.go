@@ -20,55 +20,17 @@ import (
 // active first, each under its handle, the one asking marked current. A
 // record's own ID never leaves the server.
 func (k *Keyring[U]) listSessions(r *web.Request) *web.Response {
-	user := auth.User[U](r)
-	current := recordOf(r)
-
-	records, err := activeSessions(r, accountOf(k.config, user), unixNow(r), idleOf(k.config))
+	sessions, err := k.ListSessions(r, auth.User[U](r))
 	if err != nil {
 		return web.Fail(err)
-	}
-
-	sessions := make([]listedSession, 0, len(records))
-	for _, record := range records {
-		// One someone else is signed in to as the user is left out with
-		// Impersonation.ShowInSessions off, unless it's the one asking.
-		if record.ImpersonatorID != nil && k.config.Impersonation.ShowInSessions != nil && !*k.config.Impersonation.ShowInSessions && record.ID != current {
-			continue
-		}
-		handles, err := sessionHandles(r, record.origin())
-		if err != nil {
-			return web.Fail(err)
-		}
-
-		// Someone else signed in as the user, with impersonation: what the
-		// record holds is theirs, not the user's, and who it is is said by
-		// name.
-		listed := listedSession{
-			ID:           handles[0],
-			Remembered:   record.Remembered,
-			SignedInAt:   iso8601(record.AuthenticatedAt),
-			LastActiveAt: iso8601(record.LastActivityAt),
-			ExpiresAt:    iso8601(record.ExpiresAt),
-			Current:      record.ID == current,
-			Impersonated: record.ImpersonatorID != nil,
-		}
-		if !listed.Impersonated {
-			if record.UserAgent != nil {
-				listed.Name = nullable(k.describeDevice(r, *record.UserAgent))
-			}
-			listed.IP, listed.Device = record.IP, record.DeviceID
-		} else if listed.Impersonator, err = k.describeImpersonator(r, record); err != nil {
-			return web.Fail(err)
-		}
-		sessions = append(sessions, listed)
 	}
 
 	return web.JSON(map[string]any{"sessions": sessions})
 }
 
-// listedSession is a session as GET /user/sessions lists it, in the PHP
-// package's order.
-type listedSession struct {
+// ListedSession is a session as GET /user/sessions and [Keyring.ListSessions]
+// list it, in the PHP package's JSON key order.
+type ListedSession struct {
 	ID           string  `json:"id"`
 	Name         *string `json:"name"`
 	IP           *string `json:"ip"`
@@ -79,9 +41,14 @@ type listedSession struct {
 	ExpiresAt    string  `json:"expiresAt"`
 	Current      bool    `json:"current"`
 	Impersonated bool    `json:"impersonated"`
-	// Impersonator is who is signed in as the user, {name}, for an
-	// impersonated session whose impersonator is still there.
-	Impersonator any `json:"impersonator"`
+	// Impersonator is who is signed in as the user, for an impersonated
+	// session whose impersonator is still there, or nil.
+	Impersonator *SessionImpersonator `json:"impersonator"`
+}
+
+// SessionImpersonator names who is impersonating a user in a [ListedSession].
+type SessionImpersonator struct {
+	Name *string `json:"name"`
 }
 
 // iso8601 is a Unix time as the PHP package's toIso8601String() writes it,
@@ -271,7 +238,7 @@ func (k *Keyring[U]) signOutEverywhereAnd(ctx context.Context, user *U, except s
 		if err != nil {
 			return 0, err
 		}
-		if record != nil {
+		if record != nil && record.belongsTo(owner) {
 			kept = record.DeviceID
 		}
 	}

@@ -78,6 +78,7 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 			cfg.Features.Devices = true
 			cfg.Devices.ReportLinkFor = 0
 		}},
+		{"Notifications.On", "Notifications.On", func(cfg *keyring.Config) { cfg.Notifications.On = []string{"cloned_key"} }},
 		{"Notifications.Off", "Notifications.Off", func(cfg *keyring.Config) { cfg.Notifications.Off = []string{"new_devices"} }},
 		{"Limits.Codes", "Limits.Codes", func(cfg *keyring.Config) {
 			cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
@@ -117,6 +118,7 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.Limits.Notices, cfg.Limits.NoticesPer = 0, 0
 		// Only read with a code factor on.
 		cfg.Limits.Codes, cfg.Limits.CodesPer = 0, 0
+		cfg.Notifications.On = []string{"clone_suspected"}
 		cfg.Notifications.Off = []string{"new_device", "already_registered"}
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {

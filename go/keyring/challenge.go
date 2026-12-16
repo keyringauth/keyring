@@ -531,6 +531,9 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		return true, nil
 	}
 	failure := FactorFailed[U]{User: user, Factor: factor, Purpose: confirming.Purpose, FirstFactor: confirming.firstFactor()}
+	if first := confirming.firstVerification(); first != nil && first.Authenticator != nil {
+		failure.firstAuthenticator = *first.Authenticator
+	}
 	if shown != nil && !shown.virtual {
 		failure.AuthenticatorID = shown.ID
 	}
