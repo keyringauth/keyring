@@ -141,7 +141,7 @@ As in the PHP package. The security log never holds a password, code, token, sig
 
 ## What Keyring Keeps
 
-The tables are the PHP package's, so what Keyring keeps is what its [list](../security.md#what-keyring-keeps) says. There's no `recordIpsUsing()` yet, so addresses are kept as the request gives them, or as `ClientIP` does.
+The tables are the PHP package's, so what Keyring keeps matches its [list](../security.md#what-keyring-keeps). Call [`RecordIPsUsing`](security-log-and-emails.md#whats-stored) to shorten or omit stored IP addresses.
 
 ## What Your App Must Provide
 

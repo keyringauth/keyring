@@ -39,6 +39,7 @@ Keyring writes each entry as a row in `keyring_events`, from its own events, as 
 | `SecurityLog.ContextKey` | `trace_id` |
 | `SecurityLog.Refusals`, `RefusalsPer` | 20, one hour |
 | `SecurityLog.Alerts` | The PHP package's: `second_factor_failed`, `device_reported`, `email_change_reverted`, `clone_suspected`, `remember_me_reused` and `session_contested` |
+| `SecurityLog.Unlisted` | Empty |
 
 Set these one field at a time. Assigning a whole struct, such as `cfg.Features = keyring.Features{Devices: true}`, leaves `SecurityLog` false and turns the table off, and `cfg.SecurityLog = keyring.SecurityLog{...}` leaves `Alerts` empty and turns the alerts off.
 
@@ -83,17 +84,20 @@ A reset link's token, a verification or "this wasn't me" link's signature, an em
 
 ### Showing Recent Activity
 
-There's no `Keyring::activity()` yet. Read a user's most recent entries from `keyring_events` yourself, newest first. `SecurityEvent` is a row of the table, with `db` tags for each column:
+`Keyring.Activity(ctx, user, limit)` returns a user's most recent entries, newest first. A zero or negative limit defaults to 25:
 
 ```go
-events, err := db.Select[keyring.SecurityEvent](ctx,
-    `select * from keyring_events
-     where authenticatable_type = ? and authenticatable_id = ?
-     order by id desc limit 25`,
-    keyring.From[models.User](ctx).Config().AuthenticatableType, user.ID)
+events, err := keyring.From[models.User](r).Activity(r, user, 25)
+if err != nil {
+    return web.Fail(err)
+}
 ```
 
-`Type` is the `type` column, `Factor`, `IP` and `Meta` are pointers for the nullable columns, and `Meta` is the JSON as stored. Leave out `impersonation_started` and `impersonation_ended` if you turn [`Impersonation.ShowInActivity`](configuration.md#impersonation) off, and any type of your own that's about a user without being something they did, in the query. `Keyring.CountEntries(ctx, user, type, within, since)` counts a user's entries of a type, and `Keyring.AccountsFrom(r, type, within, except)` counts the accounts that had entries of a type from the request's address, as the PHP package's `count()` and `accountsFrom()`.
+Each entry is a `keyring.SecurityEvent` with fields for the table's columns. `Type` is the `type` column, and `Factor`, `IP` and `Meta` are pointers for nullable columns. `Meta` holds the JSON string as stored.
+
+List application entry types that shouldn't appear in a user's activity in `SecurityLog.Unlisted`. `Activity()` leaves them out, while still logging and counting them as usual. Keyring's own entry types are never left out, even if listed.
+
+Turning [`Impersonation.ShowInActivity`](configuration.md#impersonation) off leaves `impersonation_started` and `impersonation_ended` out of `Activity()`. `Keyring.UnlistedActivityTypes()` returns the exact list `Activity()` excludes, for a query of your own. `Keyring.CountEntries(ctx, user, type, within, since)` counts a user's entries of a type, and `Keyring.AccountsFrom(r, type, within, except)` counts accounts with entries of a type from the request's recorded IP.
 
 ### Pruning
 
@@ -101,9 +105,26 @@ events, err := db.Select[keyring.SecurityEvent](ctx,
 
 ### What's Stored
 
-Entries keep the request's address and user agent, cut to one line of at most 500 characters as the PHP package's `UserAgent::from` cuts it. There's no `recordIpsUsing()` yet: the address kept is always `r.IP()`, or what [`ClientIP`](security.md#trusted-proxies) gives, in the log, the emails, the sessions and the devices. See [Differences From PHP](differences.md#the-security-log).
+Entries keep the request's address and user agent, cut to one line of at most 500 characters. To shorten or omit stored addresses, call `RecordIPsUsing` on your `*Keyring`:
 
-The table's addresses and user agents are the request's, which [Trusted Proxies](security.md#trusted-proxies) decides.
+```go
+keyring.New[models.User](configure).RecordIPsUsing(func(r *web.Request) string {
+    // Keep only the /24 for IPv4 addresses.
+    addr, err := netip.ParseAddr(r.IP())
+    if err != nil {
+        return ""
+    }
+    if addr.Is4() {
+        return netip.PrefixFrom(addr, 24).Masked().Addr().String()
+    }
+
+    return netip.PrefixFrom(addr, 48).Masked().Addr().String()
+})
+```
+
+Return `""` to store no IP address at all. `RecordIPsUsing` applies to the security log, security emails, sessions and devices. Rate limits and unnamed refusal limits always use the real client IP.
+
+`Keyring.RecordedIP(r)` returns the address Keyring will store for the request. Addresses and user agents come from the request, which [Trusted Proxies](security.md#trusted-proxies) or [`ClientIP`](security.md#trusted-proxies) decides.
 
 ### Severity
 

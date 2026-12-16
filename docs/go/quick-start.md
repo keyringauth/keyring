@@ -108,12 +108,22 @@ func Web(route *routing.Router, _ *config.Config) {
 
 func security(r *web.Request) *web.Response {
 	user := auth.User[models.User](r)
-	methods, err := keyring.From[models.User](r).SignInMethods(r, user)
+	k := keyring.From[models.User](r)
+
+	methods, err := k.SignInMethods(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	return inertia.Render("settings/security", inertia.Props{"methods": methods})
+	activity, err := k.Activity(r, user, 15)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return inertia.Render("settings/security", inertia.Props{
+		"methods":  methods,
+		"activity": activity,
+	})
 }
 ```
 
@@ -123,8 +133,7 @@ func security(r *web.Request) *web.Response {
 | `methods.enrollable` | The factors a user may add, such as `totp` and `passkey`. Recovery codes only once the account has a factor for them to stand in for. |
 | `methods.passwordToAdd` | Those that take the current password to add. |
 | `methods.frozen`, `methods.hasSecondFactor` | The freeze, and whether the account has a second factor. |
-
-There's no recent activity to show beside them yet: the PHP package's `Keyring::activity()` isn't ported. See [Differences From PHP](differences.md#the-security-log).
+| `activity` | Recent [security log](security-log-and-emails.md#showing-recent-activity) entries from `Keyring.Activity()`. |
 
 The page then uses [`/user/authenticators`](authenticators.md#routes), [`/user/devices`](devices-and-sessions.md#routes), [`/user/sessions`](devices-and-sessions.md#listing-and-ending-sessions), [`PUT /user/password`](protected-changes.md#changing-the-password) and [`POST /user/email`](protected-changes.md#changing-the-email-address). The [browser package](frontend.md#managing-authenticators) wraps the authenticator routes. There's no devices list to pass in: the page loads `GET /user/devices` itself.
 

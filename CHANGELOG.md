@@ -1,5 +1,12 @@
 # Release Notes
 
+## Unreleased
+
+### Go
+
+- **Activity feed and `RecordIPsUsing()` (`Go`):** Added `Keyring.Activity(ctx, user, limit)` (defaulting `limit <= 0` to `25`, ordered newest first) and `Keyring.UnlistedActivityTypes()` for showing a user's recent security log entries, alongside `SecurityLog.Unlisted` (which never hides Keyring's own entry types under any collation spelling) and wiring `Impersonation.ShowInActivity` to hide `impersonation_started` and `impersonation_ended` when set to `false`. Added `Keyring.RecordIPsUsing(fn)` and `Keyring.RecordedIP(r)` to shorten or omit IP addresses stored in the security log, sessions, devices, and security emails while keeping rate limits and unnamed refusal limits on the real client IP.
+- **MySQL 8.4 support and CI coverage (`Go`):** Audited and tested `go/keyring` against MySQL 8.4, including row locks (`FOR UPDATE` with `innodb_lock_wait_timeout`), migrations, and interoperability with PHP's `timestamp` columns. Fixed an unnecessary SSO link metadata update on MySQL caused by MySQL's formatted JSON output, updated the Go test suite to run against `mysql://` URLs via `KEYRING_TEST_DATABASE_URL`, and added MySQL 8.4 matrix coverage to `go-databases` in CI and `bin/ci`.
+
 ## v0.8.0 - 2026-12-13
 
 ### Rust
