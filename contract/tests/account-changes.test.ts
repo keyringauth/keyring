@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { codeFor, signInWithPassword, signUpWithProvider } from '../src/flows'
-import { addTotp, createUser, latestLinkTo, type User } from '../src/hooks'
+import { addTotp, createUser, latestLinkTo, support, type User } from '../src/hooks'
 import { PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
 
@@ -92,6 +92,61 @@ describe('another address', () => {
 
     // It signs in, and doesn't confirm that it's the owner.
     expect((await added.post('/user/authenticators/passkey/proof-options', { action: 'email', target: email })).status).toBe(423)
+  })
+})
+
+describe('taking a sign-in method off', () => {
+  // Support has just taken the phone off that the password could be short beside.
+  test('takes a short password, where the account didn\'t count on what goes', async () => {
+    const user = await createUser({ password: 'short 10!!' })
+    const { secret } = await addTotp(user, { addedDaysAgo: 30 })
+    const here = new Browser()
+    await here.post('/login', { email: user.email, password: user.password })
+    expect((await here.post('/login/challenge/totp', { code: await codeFor(here, secret) })).status).toBe(200)
+    const key = await VirtualPasskey.create()
+    const begun = await here.post('/user/authenticators/passkey')
+    const { id } = (await here.post('/user/authenticators/passkey/confirm', { credential: await key.attest(begun.body.enrollment.options) })).body.authenticator
+
+    const counted = await here.delete(`/user/authenticators/${id}`)
+    expect(counted.status).toBe(200)
+
+    const again = await here.post('/user/authenticators/passkey')
+    const added = (await here.post('/user/authenticators/passkey/confirm', { credential: await (await VirtualPasskey.create()).attest(again.body.enrollment.options) })).body.authenticator
+    await support(user, { removes: 'totp' })
+    const there = new Browser()
+    await signInWithPassword(there, user)
+
+    const wrong = await there.delete(`/user/authenticators/${added.id}`, { password: 'not that one' })
+    expect(wrong.status).toBe(422)
+    expect(Object.keys(wrong.body.errors)).toEqual(['password'])
+    expect((await there.delete(`/user/authenticators/${added.id}`, { password: user.password })).status).toBe(200)
+  })
+})
+
+describe('a confirm', () => {
+  test('starts again once what it still waited for is off the account', async () => {
+    const subject = `account-${crypto.randomUUID()}`
+    const as = { subject, email: `${subject}@idp.test` }
+    const here = new Browser()
+    await signUpWithProvider(here, as)
+    // What's added in the second of the sign-up is what the account began with as well.
+    here.travel(60)
+    const begun = await here.post('/user/authenticators/totp')
+    expect((await here.post('/user/authenticators/totp/confirm', { code: await codeFor(here, begun.body.enrollment.secret) })).status).toBe(200)
+    here.travel(1_000)
+
+    expect((await here.post('/user/authenticators/totp')).status).toBe(423)
+    const shown = await here.get('/confirm')
+    expect(shown.body.props.factor).toBe('sso')
+    const away = await here.get(new URL(shown.body.props.challenge.url).pathname + new URL(shown.body.props.challenge.url).search)
+    expect((await here.get(signIn(away.body.url, { ...as, clock: here.clock }))).status).toBe(202)
+    expect((await here.get('/confirm')).body.props.factor).toBe('totp')
+
+    await support({ email: as.email }, { removes: 'totp' })
+
+    const page = await here.get('/confirm')
+    expect(page.status).toBe(200)
+    expect(page.body.props).toMatchObject({ factor: 'sso', alternatives: [] })
   })
 })
 

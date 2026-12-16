@@ -9,7 +9,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser, type Answer } from '../src/browser'
 import { signUpWithProvider } from '../src/flows'
-import { addRecoveryCodes, addTotp, codesTo, createUser, latestLinkTo, mailTo, type User } from '../src/hooks'
+import { addRecoveryCodes, addTotp, codesTo, createUser, latestLinkTo, mailTo, rename, support, type User } from '../src/hooks'
 import { type Account, PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
 import { totp } from '../src/totp'
@@ -21,6 +21,9 @@ const WAITS: Record<string, number> = { 'twenty minutes pass': 1_200, 'a day pas
 
 /** How long one may take, in milliseconds. A week is a hundred requests for each browser (see wait()), so more than the run scripts give a test. */
 const LONGEST = 180_000
+
+/** What the app has called the suite's provider since. */
+const RENAMED = 'renamed'
 
 type Who = 'owner' | 'intruder'
 
@@ -38,14 +41,16 @@ const FEATURES: Record<string, boolean> = {
   'another address': await has('get', '/user/email'),
   'no password': await has('delete', '/user/password'),
   // The header that makes the suite's provider another one, as the app may have by then.
-  'other providers': !JSON.stringify((await new Browser().get('/login', { 'X-Keyring-Test-Provider': 'gone' })).body?.props?.providers ?? []).includes(`"${PROVIDER}"`),
+  'other providers': (await Promise.all(['gone', RENAMED].map(async provider => JSON.stringify((await new Browser().get('/login', { 'X-Keyring-Test-Provider': provider })).body?.props?.providers ?? [])))).every(providers => !providers.includes(`"${PROVIDER}"`)),
+  // A hook, so it's there when only a POST is right.
+  'a password from support': (await new Browser().get('/_keyring-test/support')).status === 405,
   [MAILED]: Boolean((await new Browser().get('/login')).body?.props?.emailSignIn),
 }
 
 const word = () => `saffron kettle ${crypto.randomUUID().slice(0, 8)}`
 const proofs = (kind: Method['kind']) => ({ app: 'totp', key: 'passkey', provider: 'sso', codes: 'recovery' })[kind]
 
-/** One for which the suite's provider is as X-Keyring-Test-Provider says: one that never says when, or one the app dropped. */
+/** One for which the suite's provider is as X-Keyring-Test-Provider says: one that never says when, one the app dropped, or one with another name by now. */
 class StoryBrowser extends Browser {
   provider: string | null = null
 
@@ -76,6 +81,11 @@ class Story {
   move: { from: string, to: string, agree: string | null, undo: string } | null = null
   provider: string | null = null
   people: Record<Who, Person> = { owner: new Person(), intruder: new Person() }
+
+  /** The suite's provider, as the app knows it. */
+  get providerName(): string {
+    return this.provider === RENAMED ? RENAMED : PROVIDER
+  }
 
   newBrowser(): Browser {
     return Object.assign(new StoryBrowser(), { clock: this.clock, provider: this.provider })
@@ -169,6 +179,8 @@ class Story {
     // Only now, as they could have added nothing with one that never says when.
     if (account.includes('never says when')) {
       this.provider = 'never'
+    } else if (account.includes('under another name')) {
+      this.provider = RENAMED
     } else if (account.includes('that\'s gone')) {
       this.provider = 'gone'
       this.ids.set('gone', this.ids.get('provider')!)
@@ -244,7 +256,7 @@ class Story {
     const method = person.methods.get(name)
 
     if (method?.kind === 'provider') {
-      const away = await browser.get(`/auth/${PROVIDER}/redirect`)
+      const away = await browser.get(`/auth/${this.providerName}/redirect`)
 
       return browser.get(signIn(away.body.url, { ...method.as, clock: browser.clock }))
     }
@@ -344,11 +356,11 @@ class Story {
     const person = this.people[who]
     const factor = proofs(kind)
     const password = person.password ? { password: person.password } : {}
-    let begun = await this.ask(who, browser => browser.post(`/user/authenticators/${factor}`, kind === 'provider' ? { provider: PROVIDER } : {}))
+    let begun = await this.ask(who, browser => browser.post(`/user/authenticators/${factor}`, kind === 'provider' ? { provider: this.providerName } : {}))
 
     // Only where it's asked for.
     if (begun?.status === 422 && begun.body.errors?.password) {
-      begun = await this.ask(who, browser => browser.post(`/user/authenticators/${factor}`, { ...kind === 'provider' ? { provider: PROVIDER } : {}, ...password }))
+      begun = await this.ask(who, browser => browser.post(`/user/authenticators/${factor}`, { ...kind === 'provider' ? { provider: this.providerName } : {}, ...password }))
     }
 
     if (begun?.status !== 200) {
@@ -440,6 +452,33 @@ class Story {
     return worked
   }
 
+  /** Support chose one for the owner, and tells them. It ends every session. */
+  async support(removesAll: boolean): Promise<boolean> {
+    const { owner, intruder } = this.people
+    owner.password = await support({ email: this.email }, { ...removesAll && { removes: 'all' }, setsPassword: true })
+    intruder.password = null
+    owner.browser = intruder.browser = null
+    removesAll && this.has.clear()
+
+    return true
+  }
+
+  /** As an administrator, to see what that user sees, and back. It may ask for a level first, and then for a recent proof of it. */
+  async impersonate(who: Who): Promise<boolean> {
+    await rename({ email: this.email }, 'Admin Robin')
+    const other = await createUser({ name: 'Taylor' })
+    let answer = await this.ask(who, browser => browser.post(`/impersonate/${other.id}`))
+    answer = answer?.status === 423 ? await this.ask(who, browser => browser.post(`/impersonate/${other.id}`)) : answer
+
+    if (answer?.status !== 200) {
+      return false
+    }
+
+    expect((await this.people[who].browser!.delete('/impersonate')).status).toBe(200)
+
+    return true
+  }
+
   /** Ask for one that they read the mail at, and say yes there. */
   async askToMove(who: Who): Promise<boolean> {
     const to = `moved-${crypto.randomUUID()}@example.test`
@@ -493,6 +532,11 @@ class Story {
 
     // A code from an app works once, so each step has a next one.
     await this.wait(31)
+
+    if (step.startsWith('support ')) {
+      return this.support(step.includes('takes everything off'))
+    }
+
     const [, who, what] = step.match(/^(owner|intruder) (.*)$/) as unknown as [string, Who, string]
     const person = this.people[who]
     let match: RegExpMatchArray | null
@@ -540,6 +584,14 @@ class Story {
         return this.setPassword(who)
       case 'asks for another address':
         return this.askToMove(who)
+      case 'cancels the other address': {
+        const worked = (await this.ask(who, browser => browser.delete('/user/email')))?.status === 200
+        this.move = worked ? null : this.move
+
+        return worked
+      }
+      case 'gets into somebody else\'s account':
+        return this.impersonate(who)
       case 'lets the address go':
         return this.move?.agree != null && person.reads.has(this.move.from) && this.follow(this.newBrowser(), this.move.agree)
       case 'undoes the other address': {

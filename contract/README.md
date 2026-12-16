@@ -245,6 +245,22 @@ The email sent to an address, oldest first. The address needn't have an account.
 
 `text` and `html` are the bodies, either of which may be `null`. Tests read links from them, such as `/reset-password/...` and `/email/verify/...`, as full URLs on the app, and emailed codes, from an email with the subject `Your verification code` whose text or HTML has the code as one run of digits after "code is", as `Your verification code is 12345678`. Some email goes out after the answer that caused it, so `mailTo()` in `src/hooks.ts` waits up to two seconds for it.
 
+### `POST /_keyring-test/support`
+
+What an app's own support tool does to someone's account, with the calls the version has for that. Both in the one request, in this order.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+| `removes` | Optional. `all` to take every sign-in method off the account, or a factor, such as `totp`, to take those off. The password isn't one of them. |
+| `setsPassword` | Optional, `true` or `false`. With `true`, it sets another password, without the one there was. Nobody has typed it, so it's new, and the one that it replaces is lost. |
+
+```json
+{ "password": "support-3f9c1b7a42 orchard" }
+```
+
+`password` is `null` when it sets none. Setting one ends every session. The Rust and Go apps don't have this hook yet.
+
 ### `POST /_keyring-test/password-hold`
 
 Holds the user until they choose a new password, as `Keyring::requirePasswordChange()` does.
@@ -350,7 +366,8 @@ X-Keyring-Test-Provider: never
 The contract app's identity provider is another one for a request with this header:
 
 - `never`: one that never says when someone signed in there (its freshness is `never`), as Google doesn't.
-- `gone`: the app has a provider named `another` in place of `contract`, as one that stopped using it would. `GET /login` then lists that one, which is how the suite tells that an app has this header.
+- `gone`: the app has a provider named `another`, with another issuer, in place of `contract`, as one that stopped using it would. `GET /login` then lists that one, which is how the suite tells that an app has this header.
+- `renamed`: it's the same provider, with the same issuer, and the app calls it `renamed`.
 
 A request without it, or with anything else in it, has the usual provider. The PHP app's is `Workbench\App\Http\Middleware\OtherProvider`, which changes the request's config. The Rust and Go apps don't have it yet.
 
@@ -646,7 +663,7 @@ Read through the [mail hook](#post-_keyring-testmail): the new address gets "Con
 - While the change can be undone, registering with the old address is answered as a taken one: "You already have an account", and no verification link.
 - A taken address: the same answer and pending change; the address is mailed "Someone tried to use your email address" with no link, and the current address its notice.
 - A wrong token: `200` `email-change-invalid` naming `login`, logged as `link_refused` (`meta` `{ "link": "email_change_confirm", "reason": "token" }`), and the right one still works. A change that doesn't exist: `404`, for the page and both posts.
-- `DELETE /user/email`: `200` `{ "status": "email-change-cancelled", "message" }`, `pending` is `null`, and the confirm link answers `email-change-invalid`. Changing the password cancels it too.
+- `DELETE /user/email`: `200` `{ "status": "email-change-cancelled", "message" }`, and a `423` without a verification from the last 15 minutes, as for ending a session (the sequences have that one); `pending` is `null`, and the confirm link answers `email-change-invalid`. Changing the password cancels it too.
 - Someone [impersonating](#impersonation-impersonationtestts) the user: `POST` and `DELETE /user/email` are the `403` `{ "status": "impersonating", "message" }`, and `GET /user/email` still answers.
 
 ### Single sign-on (`sso.test.ts`)
@@ -775,7 +792,7 @@ Every request sends `Keyring-Session: bearer`, and `Authorization: Bearer <token
 - `account` is what it begins with. Its methods are thirty days old unless it says otherwise, and `a new account` is five minutes old. The owner has just signed in.
 - `intruder` is the one thing that somebody else has.
 - `steps` are what each means to do, with whether it works. Confirming it's them isn't a step: whoever is asked to does so with what they have.
-- `needs` is there when it takes something that not every app has: `another address` (`/user/email`), `no password` (`DELETE /user/password`), `signing in by mail` ([email sign-in mode](#email-sign-in-mode)) or `other providers` (the [provider header](#the-provider-header)). One that needs what the app doesn't have is skipped, and says so.
+- `needs` is there when it takes something that not every app has: `another address` (`/user/email`), `no password` (`DELETE /user/password`), `signing in by mail` ([email sign-in mode](#email-sign-in-mode)), `a password from support` ([the hook](#post-_keyring-testsupport)) or `other providers` (the [provider header](#the-provider-header)). One that needs what the app doesn't have is skipped, and says so.
 
 The ones with a name are about one thing each, and the samples are random.
 
@@ -791,6 +808,8 @@ What each step comes to:
 - `POST /user/email` leaves `needsCurrentConfirmation` `true`, also for a session that proved a password and an authenticator app. With `proof` `{ "factor": "passkey", "credential" }`, answering the options of `POST /user/authenticators/passkey/proof-options` `{ "action": "email", "target": "<the new address>" }` with a passkey the account has had for a while, it's `false`: the new address alone confirms, and the current one only gets the link to undo it. A proof for another address, or a code from an app, is a `422` on `proof`.
 - `DELETE /user/password` while something new settles in is a `422` with `frozen.skip` `["passkey"]` for a user with an old passkey, and `200` with its `proof` for `{ "action": "remove", "target": "password" }`. It takes no `current_password` for a password that was set without typing the one before it, and nor does `PUT /user/password`.
 - A reset link still works after the password changed, over the new one, and only once.
+- Taking the last second factor off with a password that's too short to stand alone: fine where the account didn't count on what goes, once it's typed right.
+- `GET /confirm`, where what was proved is enough by then, as what the page still waited for is off the account: `200`, and it asks from the start again.
 - A user whose only sign-in method is at a provider that never says when: `POST /user/authenticators/totp` is a `403` `{ "status": "cannot-confirm", "message" }`, and `DELETE /user/sessions` is `200`.
 
 ## Details an Implementation Must Match

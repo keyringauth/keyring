@@ -278,6 +278,185 @@
     ]
   },
   {
+    "name": "a passkey that a copied session added goes with a reset, also beside an older app",
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["intruder signs in with intruder's new key",false],
+      ["owner signs in with password",true],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
+    "name": "a new app beside an older passkey stays",
+    "account": "a password and a passkey",
+    "intruder": "nobody",
+    "steps": [
+      ["owner adds owner's new app",true],
+      ["owner asks for a reset link",true],
+      ["owner resets the password",true],
+      ["owner signs in with password",true],
+      ["owner removes owner's new app",true]
+    ]
+  },
+  {
+    "name": "a used recovery code goes on counting once there are others, so the lost phone goes",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses app",true],
+      ["owner signs in with provider",true],
+      ["owner makes new codes",true],
+      ["owner removes app",true],
+      ["owner signs in with provider",true]
+    ]
+  },
+  {
+    "name": "for as long as any proof does, and one of the others isn't enough for a week",
+    "needs": ["other providers"],
+    "account": "a provider that never says when, and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses app",true],
+      ["owner signs in with provider",true],
+      ["owner makes new codes",true],
+      ["twenty minutes pass",true],
+      ["owner removes app",false],
+      ["owner signs in with provider",true],
+      ["owner removes app",false],
+      ["a week passes",true],
+      ["owner signs in with provider",true],
+      ["owner removes app",true]
+    ]
+  },
+  {
+    "name": "the same where a mailed code signs in",
+    "needs": ["no password","signing in by mail"],
+    "account": "an address and an app",
+    "intruder": "nobody",
+    "steps": [
+      ["owner loses app",true],
+      ["owner signs in with a mailed code",true],
+      ["owner makes new codes",true],
+      ["owner removes app",true],
+      ["owner signs in with a mailed code",true]
+    ]
+  },
+  {
+    "name": "an app that a copied session added gets it into nobody else's account",
+    "account": "a provider",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new app",true],
+      ["intruder gets into somebody else's account",false],
+      ["twenty minutes pass",true],
+      ["owner signs in with provider",true],
+      ["owner gets into somebody else's account",false],
+      ["owner removes intruder's new app",true],
+      ["owner adds owner's new app",true],
+      ["a week passes",true],
+      ["owner signs in with provider",true],
+      ["owner gets into somebody else's account",true]
+    ]
+  },
+  {
+    "name": "nor does a passkey it added, while two old factors do",
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["twenty minutes pass",true],
+      ["intruder signs in with intruder's new key",true],
+      ["intruder gets into somebody else's account",false],
+      ["owner signs in with password",true],
+      ["owner gets into somebody else's account",true],
+      ["owner removes intruder's new key",true]
+    ]
+  },
+  {
+    "name": "and so does an old passkey by itself",
+    "account": "a passkey alone",
+    "intruder": "nobody",
+    "steps": [
+      ["twenty minutes pass",true],
+      ["owner gets into somebody else's account",true],
+      ["owner adds owner's new key",true],
+      ["owner gets into somebody else's account",true]
+    ]
+  },
+  {
+    "name": "a password that support sets makes nothing count that was new beside the one before",
+    "needs": ["a password from support"],
+    "account": "a password",
+    "intruder": "the password",
+    "steps": [
+      ["intruder signs in with password",true],
+      ["intruder adds intruder's new key",true],
+      ["support sets a password",true],
+      ["intruder signs in with intruder's new key",true],
+      ["intruder signs out everyone else",false],
+      ["intruder adds intruder's new app",false],
+      ["owner signs in with password",true],
+      ["owner removes intruder's new key",true],
+      ["owner signs out everyone else",true],
+      ["intruder signs in with intruder's new key",false],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
+    "name": "nor beside an old app, which confirms with that password",
+    "needs": ["a password from support"],
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["support sets a password",true],
+      ["intruder signs in with intruder's new key",true],
+      ["intruder signs out everyone else",false],
+      ["intruder removes app",false],
+      ["owner signs in with password",true],
+      ["owner removes app",false],
+      ["owner removes intruder's new key",true],
+      ["owner signs out everyone else",true]
+    ]
+  },
+  {
+    "name": "what support gives as it takes the rest off counts at once",
+    "needs": ["a password from support"],
+    "account": "a passkey alone",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["support takes everything off and sets a password",true],
+      ["intruder signs in with intruder's new key",false],
+      ["owner signs in with password",true],
+      ["owner changes the password",true],
+      ["owner adds owner's new key",true],
+      ["owner signs out everyone else",true]
+    ]
+  },
+  {
+    "name": "a provider under another name is still the owner's",
+    "needs": ["other providers"],
+    "account": "a provider under another name",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["twenty minutes pass",true],
+      ["intruder signs in with intruder's new key",true],
+      ["intruder signs out everyone else",false],
+      ["intruder adds intruder's new app",false],
+      ["owner signs in with provider",true],
+      ["owner removes intruder's new key",true],
+      ["twenty minutes pass",true],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
     "name": "another password ends the other sessions",
     "account": "a password",
     "intruder": "the password",
@@ -485,6 +664,33 @@
       ["owner asks for a reset link",true],
       ["owner resets the password",true],
       ["owner signs in with password",true]
+    ]
+  },
+  {
+    "name": "something new doesn't stop another address, and what counts does",
+    "needs": ["another address"],
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["twenty minutes pass",true],
+      ["owner signs in with password",true],
+      ["owner asks for another address",true],
+      ["intruder cancels the other address",false],
+      ["owner cancels the other address",true],
+      ["owner asks for another address",true]
+    ]
+  },
+  {
+    "name": "nor does it take more than a young account began with",
+    "needs": ["another address"],
+    "account": "a new account with a provider",
+    "intruder": "nobody",
+    "steps": [
+      ["owner asks for another address",true],
+      ["twenty minutes pass",true],
+      ["owner cancels the other address",true],
+      ["owner undoes the other address",false]
     ]
   },
   {
@@ -840,8 +1046,8 @@
       ["owner asks for a reset link",true],
       ["owner removes app",false],
       ["owner resets the password",true],
-      ["a day passes",true],
-      ["six days and 23 hours pass",true]
+      ["six days and 23 hours pass",true],
+      ["owner signs in with password",true]
     ]
   },
   {

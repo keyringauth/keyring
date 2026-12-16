@@ -197,6 +197,16 @@ export async function rename(user: Pick<User, 'email'>, name: string): Promise<v
 }
 
 /**
+ * Have support change the account in one request, with the calls the
+ * version has for an app's own tools: take every sign-in method off, or
+ * those of one factor, and then set a password without the one there was.
+ * Answers that password, or null.
+ */
+export async function support(user: Pick<User, 'email'>, does: { removes?: 'all' | string, setsPassword?: boolean }): Promise<string | null> {
+  return (await hook<{ password: string | null }>('/support', { email: user.email, ...does })).password
+}
+
+/**
  * A one-time token for the app's own `partner` factor, naming the user:
  * good for one sign in at `POST /login/partner`, within ten minutes.
  */
