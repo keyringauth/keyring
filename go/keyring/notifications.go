@@ -567,7 +567,7 @@ func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string
 	notice.When = at.Format("Mon, Jan 2, 2006 3:04 PM")
 	if describeRequest {
 		notice.Device = cleanLine(k.describeDevice(ctx, userAgentOf(ctx)))
-		if ip := visitorOf(ctx).ip; ip != nil {
+		if ip := k.visitorOf(ctx).ip; ip != nil {
 			notice.IP = *ip
 		}
 		notice.Location = noticeLocation(k.locationOf(ctx))

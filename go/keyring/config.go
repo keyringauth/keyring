@@ -288,9 +288,10 @@ type Impersonation struct {
 	// sessions "sign out everywhere else" ends.
 	ShowInSessions *bool
 	// ShowInActivity is whether an impersonation's start and end are in
-	// the user's activity, as the PHP package's show_in_activity: nil is
-	// on. They're in the security log either way. Keyring for Go has no
-	// activity feed yet, so nothing reads it until one comes.
+	// the user's activity ([Keyring.Activity]), as the PHP package's
+	// show_in_activity: nil is on. They're in the security log either way.
+	// Off, [Keyring.UnlistedActivityTypes] includes impersonation_started
+	// and impersonation_ended.
 	ShowInActivity *bool
 	// Middleware is what starting asks of the impersonator's session, after
 	// the refusal while impersonating already: by default two factors
@@ -829,6 +830,13 @@ type SecurityLog struct {
 	// cfg.SecurityLog = keyring.SecurityLog{...}, leaves this nil and turns
 	// the alerts off.
 	Alerts []string
+	// Unlisted are entry types of your application's or a package's own
+	// that [Keyring.Activity] leaves out, as the PHP package's
+	// security_log.unlisted: entries about a user that aren't something
+	// they did. Keyring's own types are never left out, however they're
+	// spelled. Turn [Impersonation.ShowInActivity] off to leave
+	// impersonation entries out.
+	Unlisted []string
 }
 
 // Features are the parts of Keyring an application turns on, as the PHP

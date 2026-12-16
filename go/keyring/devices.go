@@ -443,6 +443,10 @@ func storedUserAgent(agent string) *string {
 
 // recordedIP is the request's IP address as Keyring keeps it, or nil.
 func recordedIP(r *web.Request) *string {
+	if noted, ok := r.Value(visitorKey{}).(visitor); ok {
+		return noted.ip
+	}
+
 	return nullable(clientIP(r))
 }
 

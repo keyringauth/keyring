@@ -423,7 +423,7 @@ func (k *Keyring[U]) aboutImpersonated(ctx context.Context, entry Entry[U], owne
 // leave off the address and browser, which are the impersonator's
 // (aboutImpersonated).
 func (k *Keyring[U]) prepare(ctx context.Context, entry Entry[U]) (*SecurityEvent, error) {
-	visitor := visitorOf(ctx)
+	visitor := k.visitorOf(ctx)
 	severity := entry.Severity
 	if !severity.known() {
 		severity = SeverityOf(entry.Type)
@@ -594,6 +594,56 @@ type visitor struct {
 
 type visitorKey struct{}
 
+// RecordIPsUsing sets what Keyring keeps as a request's IP address, in the
+// security log, on devices and sessions, and in security emails, as the PHP
+// package's Keyring::recordIpsUsing(): return a shortened address, or "" to
+// keep none. Rate limits always use the real one (r.IP(), or Config.ClientIP).
+// Nil keeps the address as it is.
+func (k *Keyring[U]) RecordIPsUsing(record func(r *web.Request) string) *Keyring[U] {
+	k.ipRecorder = record
+
+	return k
+}
+
+// RecordedIP is the IP address Keyring keeps for r, as the PHP package's
+// Keyring::recordedIp(): what [Keyring.RecordIPsUsing] gives, or else r's
+// client address (Config.ClientIP, or r.IP()). "" keeps none.
+func (k *Keyring[U]) RecordedIP(r *web.Request) string {
+	if ip := k.recordedIP(r); ip != nil {
+		return *ip
+	}
+
+	return ""
+}
+
+func (k *Keyring[U]) recordedIP(r *web.Request) *string {
+	if noted, ok := r.Value(visitorKey{}).(visitor); ok {
+		return noted.ip
+	}
+	if k.ipRecorder != nil {
+		return nullable(k.ipRecorder(r))
+	}
+
+	return nullable(resolveClientIP(r, k.config.ClientIP))
+}
+
+func (k *Keyring[U]) visitorOf(ctx context.Context) visitor {
+	if noted, ok := ctx.Value(visitorKey{}).(visitor); ok {
+		return noted
+	}
+	if r, ok := ctx.(*web.Request); ok {
+		realIP := resolveClientIP(r, k.config.ClientIP)
+		ip := nullable(realIP)
+		if k.ipRecorder != nil {
+			ip = nullable(k.ipRecorder(r))
+		}
+
+		return visitor{ip: ip, realIP: realIP, userAgent: storedUserAgent(r.Header.Get("User-Agent"))}
+	}
+
+	return visitor{}
+}
+
 // visitorOf is the request ctx is about, or none (no address or browser)
 // outside one.
 func visitorOf(ctx context.Context) visitor {
@@ -623,6 +673,22 @@ func clientIP(r *web.Request) string {
 	return r.IP()
 }
 
+// resolveClientIP works out the visitor's IP address from Config.ClientIP
+// when set, falling back to r.IP().
+func resolveClientIP(r *web.Request, client func(r *web.Request) string) string {
+	if client != nil {
+		// Only an address, and one without a zone: whatever else the
+		// function gives, such as a header a client filled with junk or an
+		// IPv6 address with a zone of its choosing, would key the limits
+		// and fill the log with what that client chose.
+		if ip, err := netip.ParseAddr(client(r)); err == nil && ip.Zone() == "" {
+			return ip.Unmap().String()
+		}
+	}
+
+	return r.IP()
+}
+
 // noteRequest notes the request the security log is written in, for every
 // entry written while it runs, listeners included: its address and
 // browser, and the ID Keyring gives it, as the PHP package reads request()
@@ -635,21 +701,18 @@ func clientIP(r *web.Request) string {
 type noteRequest struct {
 	// clientIP is Config.ClientIP, or nil.
 	clientIP func(r *web.Request) string
+	// recordIP points to Keyring.ipRecorder, or nil.
+	recordIP *func(r *web.Request) string
 }
 
 // Handle notes the request and runs the rest of it.
 func (n noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
-	noted := visitorFrom(r)
-	if n.clientIP != nil {
-		// Only an address, and one without a zone: whatever else the
-		// function gives, such as a header a client filled with junk or an
-		// IPv6 address with a zone of its choosing, would key the limits
-		// and fill the log with what that client chose.
-		if ip, err := netip.ParseAddr(n.clientIP(r)); err == nil && ip.Zone() == "" {
-			canonical := ip.Unmap().String()
-			noted.ip, noted.realIP = nullable(canonical), canonical
-		}
+	realIP := resolveClientIP(r, n.clientIP)
+	ip := nullable(realIP)
+	if n.recordIP != nil && *n.recordIP != nil {
+		ip = nullable((*n.recordIP)(r))
 	}
+	noted := visitor{ip: ip, realIP: realIP, userAgent: storedUserAgent(r.Header.Get("User-Agent"))}
 	ctx := context.WithValue(r.Context(), visitorKey{}, noted)
 	ctx = log.WithHidden(ctx, requestIDKey, str.UUID())
 	// Somewhere to keep where the request comes from, so the locator is
