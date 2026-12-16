@@ -1351,7 +1351,7 @@ async fn a_php_stored_ed25519_passkey_signs_in(app: Application) -> laravel::Res
         });
 
         let record = php_record.to_string();
-        let row_id = uuid::Uuid::new_v4().to_string();
+        let row_id = laravel::str::ulid().to_string().to_lowercase();
         let transports = json!(["hybrid", "internal"]);
         let meta = json!({ "user_verified": true });
         let now = laravel::time::tz::Offset::UTC.to_datetime(laravel::now().timestamp());
