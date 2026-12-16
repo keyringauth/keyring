@@ -1,0 +1,80 @@
+name: release
+
+# Creates a GitHub Release when a release tag is pushed, such as v0.8.1, using
+# the matching section from CHANGELOG.md. Fails if CHANGELOG.md has no entry
+# for the tag.
+on:
+  push:
+    tags: ['v*']
+
+# Only the release job writes to the repository (to create the GitHub Release).
+permissions:
+  contents: read
+
+# One release at a time, and never one cut short by the next.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+          NOTES_FILE: ${{ runner.temp }}/release-notes.md
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          tag = os.environ["TAG"]
+          version = tag.removeprefix("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          # Match Keyring's "## vX.Y.Z - YYYY-MM-DD" headings as well as
+          # "## [X.Y.Z]" / "## [vX.Y.Z]" headings.
+          heading = re.compile(
+              rf"^## (?:v?{re.escape(version)}|\[v?{re.escape(version)}\])(?:\s[^\n]*)?$",
+              re.MULTILINE,
+          )
+          match = heading.search(text)
+          if not match:
+              print(f"::error::No section for {tag} found in CHANGELOG.md", file=sys.stderr)
+              sys.exit(1)
+
+          rest = text[match.end():]
+          next_heading = re.search(r"^## ", rest, re.MULTILINE)
+          body = (rest[: next_heading.start()] if next_heading else rest).strip()
+          if not body:
+              print(f"::error::The section for {tag} in CHANGELOG.md is empty", file=sys.stderr)
+              sys.exit(1)
+
+          pathlib.Path(os.environ["NOTES_FILE"]).write_text(body + "\n", encoding="utf-8")
+          PY
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          NOTES_FILE: ${{ runner.temp }}/release-notes.md
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$TAG" == *-* ]]; then
+            extra+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            --repo "$REPOSITORY" \
+            --title "$TAG" \
+            --notes-file "$NOTES_FILE" \
+            --verify-tag \
+            ${extra[@]+"${extra[@]}"}

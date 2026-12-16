@@ -42,3 +42,22 @@ it('gives every migration a twin of the same name in each port', function (strin
     'go' => ['go/keyring/migrations', '.go', ['2026_12_03_000001_create_password_reset_tokens_table_if_missing']],
     'rust' => ['rust/laravel-keyring/database/migrations', '.rs', []],
 ]);
+
+it('keeps the browser package and the rust crate at the same version', function () {
+    $root = __DIR__.'/../..';
+
+    $packageJson = json_decode((string) file_get_contents("{$root}/js/package.json"), true, 512, JSON_THROW_ON_ERROR);
+    $jsVersion = is_array($packageJson) ? ($packageJson['version'] ?? null) : null;
+
+    $cargoToml = (string) file_get_contents("{$root}/rust/laravel-keyring/Cargo.toml");
+    // Read version specifically from the [package] table, before the next [...] section.
+    $packageSection = preg_match('/^\[package\]\R(.*?)(?=^\[|\z)/ms', $cargoToml, $section) ? $section[1] : '';
+    $rustVersion = preg_match('/^version\s*=\s*"([^"]+)"/m', $packageSection, $match) ? $match[1] : null;
+
+    expect($jsVersion)->toBeString()->not->toBeEmpty()
+        ->and($rustVersion)->toBeString()->not->toBeEmpty()
+        ->and($rustVersion)->toBe(
+            $jsVersion,
+            'js/package.json and rust/laravel-keyring/Cargo.toml have different versions: keep both ports at the same version',
+        );
+});
