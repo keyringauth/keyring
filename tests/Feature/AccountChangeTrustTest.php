@@ -410,6 +410,7 @@ describe('a lost phone, after new recovery codes', function () {
 
         $this->deleteJson(route('keyring.authenticators.destroy', $this->phone->id))->assertStatus($status);
     })->with([
+        'before making any' => [0, 0, 200],
         'at once' => [0, 1, 200],
         'after other ones again' => [1, 2, 200],
         'at fifteen minutes' => [15, 1, 200],
