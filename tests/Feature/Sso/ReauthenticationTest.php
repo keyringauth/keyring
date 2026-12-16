@@ -317,6 +317,16 @@ describe('confirming', function () {
         signedInLongAgo($this->user);
     });
 
+    it('takes only the account that\'s linked through a provider under another name, and keeps the new one', function (string $subject, bool $confirms) {
+        $link = $this->link;
+        config(['keyring.sso.providers' => ['renamed' => config('keyring.sso.providers.google')]]);
+
+        $this->get($this->google->signIn(['sub' => $subject])->approve(confirmAtProvider()));
+
+        expect(collect(app(SessionAssurance::class)->provedSince(now()->subMinute()->getTimestamp()))->contains('authenticator', $link->id))->toBe($confirms)
+            ->and($link->fresh()->meta('provider'))->toBe($confirms ? 'renamed' : 'google');
+    })->with(['theirs' => ['42', true], 'another account there' => ['43', false]]);
+
     it('offers the link on the confirm page, with where to send the user', function () {
         $this->get('/settings/danger')->assertRedirect(route('keyring.confirm.challenge'));
 
@@ -1113,10 +1123,10 @@ describe('the factor', function () {
         expect($verification->authenticatedAt)->toBe($stamped ? now()->subHour()->getTimestamp() : null)
             ->and($link->meta('provider'))->toBe($kept);
     })->with([
-        // The link keeps its provider while that's configured, and takes
-        // the one it came through once it isn't.
+        // The link keeps its provider while that has its issuer, and takes
+        // the one it came through once it hasn't.
         'stored can be asked' => ['google', 'github', true, 'google'],
-        'came through one that can be asked' => ['github', 'google', true, 'github'],
+        'came through one that can be asked' => ['github', 'google', true, 'google'],
         'removed, came through one that can be asked' => ['gone', 'google', true, 'google'],
         'neither' => ['gone', 'github', false, 'github'],
     ]);

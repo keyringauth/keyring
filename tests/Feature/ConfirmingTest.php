@@ -45,10 +45,14 @@ function keyringWith(array $account, ?int $lost = null): UserKeyring
 
     $stored = collect($account)->except('password')->map(fn (array $method, string $name) => new Authenticator()->forceFill([
         'id' => $name,
-        'factor' => ['never' => 'sso', 'gone' => 'sso', 'fresh' => 'sso', 'renamed' => 'sso', 'broken' => 'sso'][$method[0]] ?? $method[0],
+        'factor' => ['never' => 'sso', 'gone' => 'sso', 'fresh' => 'sso', 'renamed' => 'sso', 'broken' => 'sso', 'maybe' => 'sso'][$method[0]] ?? $method[0],
         'name' => $name,
         'secret' => $method[0] === 'recovery' ? json_encode(['a code']) : null,
-        'meta' => ['provider' => $method[0], 'issuer' => $method[0] === 'renamed' ? 'https://idp.test' : "https://{$method[0]}.example", ...$method[2] ? [] : [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]],
+        'meta' => ['provider' => $method[0], 'issuer' => match ($method[0]) {
+            'fresh', 'never', 'renamed' => 'https://idp.test',
+            'maybe' => 'https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0',
+            default => "https://{$method[0]}.example",
+        }, ...$method[2] ? [] : [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]],
         'created_at' => $at($method[1]),
     ])->setRelation('authenticatable', $user))->values();
 
@@ -109,6 +113,8 @@ beforeEach(function () {
     $idp->register('never', ['freshness' => 'never']);
     // One whose secret is missing, say.
     config(['keyring.sso.providers.broken' => ['driver' => 'oidc', 'issuer' => 'https://broken.example']]);
+    // And one of Microsoft's tenants by its domain, which could be any.
+    config(['keyring.sso.providers.tenant' => ['driver' => 'microsoft', 'tenant' => 'acme.example', 'client_id' => 'id', 'client_secret' => 'secret']]);
     reloadRoutes();
 
     $this->policy = fn (UserKeyring $keyring) => $keyring->reachable(Requirement::aal2()->ifEnrolled());
@@ -218,6 +224,7 @@ $proofs = [
     'a provider under another name, what came after' => [['work' => ['renamed', 30, true], ...$left], ['new'], false, false],
     'a provider that can\'t be built, that' => [['work' => ['broken', 30, true], ...$left], ['work'], false, true],
     'a provider that can\'t be built, and nothing proved' => [['work' => ['broken', 30, true], ...$left], [], false, false],
+    'a provider that nobody can say is there, what came after' => [['work' => ['maybe', 30, true], ...$left], ['new'], false, false],
     'a provider that can\'t be built, what came after' => [['work' => ['broken', 30, true], ...$left], ['new'], false, false],
 
     // One of a factor that the app doesn't have any more can't be checked,
@@ -321,6 +328,28 @@ it('knows when something new would have to take a lost method\'s place', functio
     'one of two that count' => [$settled, 'app', false],
     'the last second factor, with nothing new' => [$two, 'app', false],
     'the password, beside a new key' => [[...$password, 'new' => ['passkey', 1, false]], 'password', true],
+]);
+
+it('knows what\'s a loss, and when that says something of what stays', function (array $account, ?int $lost, string $goes, bool $isLoss, bool $saysWhatsNew) {
+    $keyring = keyringWith($account, $lost);
+    $gone = $keyring->all()->first(fn (Authenticator $one) => $one->isVirtual() ? $goes === 'password' : $one->id === $goes);
+
+    expect($keyring->countsOn($gone))->toBe($isLoss)
+        ->and($isLoss && ! $keyring->restsOnWhatItBeganWith($gone))->toBe($saysWhatsNew);
+})->with([
+    'a provider' => [[...$work, ...$left], null, 'work', true, true],
+    // It goes like one that works, or what came after would be what's left.
+    'a provider that can\'t be built' => [['work' => ['broken', 30, true], ...$left], null, 'work', true, true],
+    'a provider that nobody can say is there' => [['work' => ['maybe', 30, true], ...$left], null, 'work', true, true],
+    'a provider the app dropped' => [['work' => ['gone', 30, true], ...$left], null, 'work', false, false],
+    'something new' => [[...$work, ...$left], null, 'new', false, false],
+    'an app beside an old password' => [$two, null, 'app', true, true],
+    // The password, or the provider, is all there is to go on, and stays.
+    'an app beside a password that support set' => [[...$given, ...$app], 2, 'app', true, false],
+    'that password' => [[...$given, ...$app], 2, 'password', true, true],
+    'the codes of a new account with a provider' => [[...$young, 'codes' => ['recovery', 1, true]], null, 'codes', true, false],
+    // It was new beside what goes, whoever set it.
+    'a provider beside a password of this week' => [[...$work, 'password' => ['password', 1, false]], null, 'work', true, true],
 ]);
 
 it('takes the current password, unless it may be somebody else\'s', function (array $account, bool $takes) {

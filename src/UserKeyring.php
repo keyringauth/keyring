@@ -709,9 +709,11 @@ class UserKeyring
 
     /**
      * Whether the account has anything to sign in with, also where that
-     * doesn't work just now: an account at a provider that's configured and
-     * can't be built, for a missing secret say. Only for what the account
-     * counts on (counted()). Nobody signs in or confirms with such a one.
+     * doesn't work just now, or nobody can say without asking: an account
+     * at a provider that can't be built, for a missing secret say, or that
+     * only might be the one it's at (SingleSignOn::mayHaveProvider()). Only
+     * for what the account counts on (counted()). Nobody signs in or
+     * confirms with such a one, and it's no way in to fall back on.
      */
     protected function hasWayIn(): bool
     {
@@ -722,7 +724,7 @@ class UserKeyring
     {
         $factor = $authenticator->factor();
 
-        return $this->startsSignIn($authenticator) || ($factor instanceof SingleSignOn && $factor->providerOf($authenticator) !== null);
+        return $this->startsSignIn($authenticator) || ($factor instanceof SingleSignOn && $factor->mayHaveProvider($authenticator));
     }
 
     protected function startsSignIn(Authenticator $authenticator): bool

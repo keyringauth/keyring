@@ -165,30 +165,54 @@ class Sso
 
     /**
      * The name a link's provider is configured under: the one it was made
-     * with, or another one with the same issuer, for a provider that was
-     * renamed. Null when the app has none that it could be. Nothing is
-     * built, so one that can't be just now is still named. A driver of your
-     * own has the issuer that its config says ("issuer"), if any.
+     * with, unless that's another provider's by now, or else the one with
+     * its issuer, for a provider that was renamed. Null when the app has
+     * none. Nothing is built, so one that can't be just now is still named.
+     * A driver of your own has the issuer that its config says ("issuer").
+     * Without that, only the name says which it is.
+     *
+     * With $maybe, one that might be it will do, where nothing else is: a
+     * Microsoft provider whose tenant is named by its domain, and then
+     * whatever has the name now. That's only for what an account counts on.
      *
      * @internal
      */
-    public function nameOf(mixed $name, mixed $issuer): ?string
+    public function nameOf(mixed $name, mixed $issuer, bool $maybe = false): ?string
     {
-        return match (true) {
-            is_string($name) && $this->has($name) => $name,
-            is_string($issuer) => array_find($this->names(), fn (string $configured) => $this->isIssuer($this->providerConfig()[$configured], $issuer)),
-            default => null,
+        $named = is_string($name) && $this->has($name) ? $name : null;
+
+        if (! is_string($issuer) || ($named !== null && $this->isIssuer($named, $issuer) !== false)) {
+            return $named;
+        }
+
+        return array_find($this->names(), fn (string $configured) => $this->isIssuer($configured, $issuer) === true)
+            ?? ($maybe ? array_find($this->names(), fn (string $configured) => $this->driverOf($configured) === 'microsoft' && $this->isIssuer($configured, $issuer) === null) ?? $named : null);
+    }
+
+    /**
+     * Whether the provider configured under this name is the issuer, or
+     * null when its config can't say.
+     */
+    protected function isIssuer(string $name, string $issuer): ?bool
+    {
+        $config = $this->providerConfig()[$name];
+
+        return match ($this->driverOf($name)) {
+            'google' => $issuer === GoogleProvider::ISSUER,
+            'github' => $issuer === GitHubProvider::ISSUER,
+            'microsoft' => MicrosoftProvider::issues($config['tenant'] ?? 'common', $issuer),
+            default => is_string($config['issuer'] ?? null) ? $issuer === $config['issuer'] : null,
         };
     }
 
-    protected function isIssuer(mixed $config, string $issuer): bool
+    /**
+     * The driver of Keyring's own that it has, or null for one of the app's.
+     */
+    protected function driverOf(string $name): ?string
     {
-        return is_array($config) && match ($config['driver'] ?? null) {
-            'google' => $issuer === GoogleProvider::ISSUER,
-            'github' => $issuer === GitHubProvider::ISSUER,
-            'microsoft' => MicrosoftProvider::mayIssue($config['tenant'] ?? 'common', $issuer),
-            default => $issuer === ($config['issuer'] ?? null),
-        };
+        $driver = $this->providerConfig()[$name]['driver'] ?? null;
+
+        return is_string($driver) && ! isset($this->drivers[$driver]) ? $driver : null;
     }
 
     /**

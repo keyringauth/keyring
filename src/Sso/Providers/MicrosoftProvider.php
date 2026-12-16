@@ -78,22 +78,24 @@ class MicrosoftProvider extends OidcProvider
     }
 
     /**
-     * Whether a provider with this tenant could have vouched for an
-     * identity of this issuer, as far as is known without asking
-     * Microsoft: a tenant named by its domain could be any of them.
+     * Whether a provider with this tenant vouches for identities of this
+     * issuer. Null when that's not known without asking Microsoft: a tenant
+     * named by its domain could be any of them.
      *
      * @internal
      */
-    public static function mayIssue(mixed $tenant, string $issuer): bool
+    public static function issues(mixed $tenant, string $issuer): ?bool
     {
         $tenant = is_string($tenant) ? strtolower($tenant) : '';
         $isTenants = preg_match('#^'.preg_quote(self::AUTHORITY, '#').'/('.self::GUID.')/v2\.0$#D', $issuer, $matches) === 1;
 
-        return $isTenants && match ($tenant) {
-            'common' => true,
-            'organizations' => $matches[1] !== self::CONSUMERS,
-            'consumers' => $matches[1] === self::CONSUMERS,
-            default => $matches[1] === $tenant || preg_match('/^'.self::GUID.'$/D', $tenant) !== 1,
+        return match (true) {
+            ! $isTenants => false,
+            $tenant === 'common' => true,
+            $tenant === 'organizations' => $matches[1] !== self::CONSUMERS,
+            $tenant === 'consumers' => $matches[1] === self::CONSUMERS,
+            preg_match('/^'.self::GUID.'$/D', $tenant) === 1 => $matches[1] === $tenant,
+            default => null,
         };
     }
 

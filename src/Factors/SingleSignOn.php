@@ -164,28 +164,41 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
     /**
      * What a sign in or a confirm with the link counts for: the strictest
      * of the freshness of the provider the identity came through and of
-     * the one the link was made with (SsoFreshness::strictest()), each as
-     * Sso::freshness() resolves it. A provider that was renamed or removed
+     * the one the link was made with, if that's still what has its name
+     * (SsoFreshness::strictest()), each as Sso::freshness() resolves it. A provider that was renamed or removed
      * in the config loosens nothing: it can't make a sign in count for more
      * than the provider it came through says, and with neither known,
      * nothing counts.
      */
     public function freshness(Authenticator $authenticator, Identity $identity): SsoFreshness
     {
-        return SsoFreshness::strictest($this->freshnessOf($identity->provider), $this->freshnessOf($authenticator->meta('provider')));
+        $name = $authenticator->meta('provider');
+
+        return SsoFreshness::strictest($this->freshnessOf($identity->provider), $this->providerOf($authenticator) === $name ? $this->freshnessOf($name) : null);
     }
 
     /**
      * The name of the provider the link is at: the one it was made with, or
      * what the app has called it since (Sso::nameOf()). Null when the app
-     * doesn't have it any more. One that can't be built has its name, and
-     * hasProvider() says no.
+     * doesn't have it any more, or nobody can say. One that can't be built
+     * has its name, and hasProvider() says no.
      *
      * @internal
      */
     public function providerOf(Authenticator $authenticator): ?string
     {
         return Keyring::sso()->nameOf($authenticator->meta('provider'), $authenticator->meta('issuer'));
+    }
+
+    /**
+     * Whether the app may still have the provider the link is at, as far as
+     * its config says: for what the account counts on, and nothing else.
+     *
+     * @internal
+     */
+    public function mayHaveProvider(Authenticator $authenticator): bool
+    {
+        return Keyring::sso()->nameOf($authenticator->meta('provider'), $authenticator->meta('issuer'), maybe: true) !== null;
     }
 
     /**
@@ -300,7 +313,8 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
     /**
      * The link with what the provider just said about it, not yet saved:
      * the address it has now, and the provider the identity came through
-     * when the one the link was made with is no longer configured. A link
+     * when the one the link was made with is no longer configured, or is
+     * another provider's name by now. A link
      * keeps its own provider otherwise, so a stricter one goes on counting
      * however many sign ins or links come through another on the same
      * issuer.
@@ -309,7 +323,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
     {
         $authenticator->withMeta('email', $identity->email);
 
-        if (! Keyring::sso()->has((string) $authenticator->meta('provider'))) {
+        if ($this->providerOf($authenticator) !== $authenticator->meta('provider')) {
             $authenticator->withMeta('provider', $identity->provider);
         }
 

@@ -338,6 +338,28 @@ describe('a provider that isn\'t quite there', function () {
         $this->getJson(route('keyring.confirm.challenge'))->assertJsonPath('props.factor', 'sso')->assertJsonPath('props.challenge.provider', 'renamed');
     });
 
+    it('is found by its issuer where its old name is another one\'s now', function () {
+        config(['keyring.sso.providers' => [
+            'fake' => [...config('keyring.sso.providers.fake'), 'issuer' => 'https://another.test'],
+            'work' => config('keyring.sso.providers.fake'),
+        ]]);
+        provedNothingBut($this->new);
+
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertStatus(423);
+        $this->getJson(route('keyring.confirm.challenge'))
+            ->assertJsonPath('props.authenticator.id', $this->link->id)
+            ->assertJsonPath('props.challenge.provider', 'work');
+
+        // With only the other one there, it still counts, and there's
+        // nowhere to send them.
+        config(['keyring.sso.providers.work' => null]);
+        $this->flushSession();
+        $this->actingAs($this->user->fresh());
+        provedNothingBut($this->new);
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertForbidden();
+        expect($this->user->fresh()->keyring->counts($this->link))->toBeTrue();
+    });
+
     it('is a loss like any other', function (bool $isBroken) {
         $this->new->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
         provedNothingBut($this->link, $this->new);
@@ -353,6 +375,16 @@ describe('a provider that isn\'t quite there', function () {
         expect($this->user->fresh()->keyring->signInChange()?->changed_at)->not->toBeNull()
             ->and($this->user->fresh()->keyring->counts($this->new))->toBeFalse();
     })->with(['while it works' => false, 'while it can\'t be built' => true]);
+
+    it('is no way in to fall back on where it only might be the one', function (string $tenant) {
+        $this->link->delete();
+        Authenticator::factory()->sso('contoso', issuer: 'https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0')->established()->for($this->user, 'authenticatable')->create();
+        $this->new->forceFill(['created_at' => now()->subMonth()])->save();
+        config(['keyring.sso.providers' => ['acme' => ['driver' => 'microsoft', 'tenant' => $tenant, 'client_id' => 'id', 'client_secret' => 'secret']]]);
+        provedNothingBut($this->new);
+
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->new->id))->assertJsonValidationErrors(['authenticator' => __('keyring::keyring.last_factor')]);
+    })->with(['another tenant' => '22222222-2222-2222-2222-222222222222', 'one named by its domain' => 'acme.example']);
 
     it('keeps what came after it new while it can\'t be built, and is no way to confirm', function () {
         config(['keyring.sso.providers.fake.client_id' => null]);
