@@ -986,21 +986,35 @@ func (k *Keyring[U]) firstFactorName(ctx context.Context, user *U, factor, authe
 	if err != nil {
 		laravel.Report(ctx, err)
 	} else {
+		matched := false
 		if authenticatorID != "" {
 			for _, a := range authenticators {
-				if a.ID == authenticatorID && a.Name != "" {
-					return a.Name
+				if a.ID == authenticatorID {
+					matched = true
+					if name := cleanLine(a.Name); name != "" {
+						return name
+					}
+					break
 				}
 			}
 		}
-		for _, a := range authenticators {
-			if a.Factor == factor && a.Name != "" {
-				return a.Name
+		if !matched {
+			for _, a := range authenticators {
+				if a.Factor == factor {
+					if name := cleanLine(a.Name); name != "" {
+						return name
+					}
+				}
 			}
 		}
 	}
-	if primary := k.primaryFactor(factor); primary != nil && primary.DefaultName != "" {
-		return primary.DefaultName
+	if primary := k.primaryFactor(factor); primary != nil {
+		if name := cleanLine(primary.DefaultName); name != "" {
+			return name
+		}
+	}
+	if name := cleanLine(factor); name != "" {
+		return name
 	}
 
 	return factor

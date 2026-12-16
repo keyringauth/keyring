@@ -931,3 +931,43 @@ func TestNotificationsMailReplacesAllFourSecurityEmails(t *testing.T) {
 		t.Errorf("clone_suspected custom mail: %q", sent[3].Text)
 	}
 }
+
+func TestSecondFactorFailedBlankMatchedNameDoesNotReportPasswordOrOtherRow(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick(ssoOn))
+	p := newIdP(t, client)
+	id, _ := linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1", email: "taylor@idp.test"})
+	addApp(t, client, id, appSecret, "sha1")
+	ctx := client.Context()
+
+	if _, err := db.Table("keyring_authenticators").Where("authenticatable_id", "=", id).Where("factor", "=", "sso").Update(ctx, db.Values{
+		"name": "   \n\t  ",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := db.Table("keyring_authenticators").Insert(ctx, db.Values{
+		"id": "01JZZZZZZZZZZZZZZZZZZZZZZ2", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"factor": "sso", "name": "Other Provider", "confirmed_at": now, "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := mailtest.New(client)
+	b := browser(client, firefox)
+	authorize := startSSO(t, b, "")
+	b.GetJSON(p.signIn(authorize, account{subject: "sub-1", email: "taylor@idp.test"})).AssertStatus(202)
+	answer(b, "totp", "000000").AssertUnprocessable()
+
+	sent := emailsWithSubject(fake, "taylor@example.test", "Someone started signing in to your account")
+	if len(sent) != 1 {
+		t.Fatalf("the emails queued were %v, want non-password second_factor_failed", queuedTo(fake, "taylor@example.test"))
+	}
+	if strings.Contains(sent[0].Text, "Other Provider") {
+		t.Errorf("email leaked sibling authenticator name: %q", sent[0].Text)
+	}
+	if !strings.Contains(sent[0].Text, "sso") {
+		t.Errorf("email should fall back to factor key: %q", sent[0].Text)
+	}
+}
