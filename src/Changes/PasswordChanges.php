@@ -541,14 +541,20 @@ class PasswordChanges
 
     /**
      * A password chosen with a reset may be short beside a second factor,
-     * which the app's action looks at. Where the reset takes that off, it
-     * has to be long enough alone.
+     * which the app's action looks at. Where the reset takes that off, and
+     * leaves nothing else the user has, it has to be long enough alone.
      *
      * @throws ValidationException
      */
     protected function ensureLongEnoughAlone(Authenticatable&Model $user, #[\SensitiveParameter] ?string $new): void
     {
-        if ($new !== null && $this->goesWithReset($user)->isNotEmpty()) {
+        if ($new === null) {
+            return;
+        }
+
+        $goes = $this->goesWithReset($user);
+
+        if ($goes->isNotEmpty() && $this->keyring()->for($user)->without(...$goes->all())->possessions()->isEmpty()) {
             Validator::make(['password' => PasswordRules::normalize($new)], ['password' => ['min:'.PasswordRules::min()]])->validate();
         }
     }

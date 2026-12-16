@@ -419,6 +419,18 @@ it('takes something new off with a short password, once support took the second 
         ->assertJsonValidationErrors(['password' => __('keyring::keyring.password_too_short_alone', ['min' => 15])]);
 });
 
+it('takes a longer password beside a second factor that doesn\'t count', function (bool $counts) {
+    $this->link->delete();
+    $this->user->forceFill(['password' => 'a much longer passphrase'])->saveQuietly();
+    $this->new->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, $counts ? null : true)->save();
+    $this->actingAs($this->user->fresh());
+    provedOnly($this->new);
+
+    $answer = $this->putJson(route('user-password.update'), ['current_password' => 'a much longer passphrase', 'password' => 'short 10!!', 'password_confirmation' => 'short 10!!']);
+
+    $counts ? $answer->assertOk() : $answer->assertJsonValidationErrors('password');
+})->with(['added with the password typed' => true, 'added without' => false]);
+
 describe('a factor the app dropped', function () {
     beforeEach(function () {
         Notification::fake();
@@ -688,6 +700,14 @@ describe('a password reset', function () {
         resetWithLink('a brand new passphrase')->assertOk();
 
         expect($app->fresh())->not->toBeNull()->and($this->new->fresh())->toBeNull();
+    });
+
+    it('takes a short password beside a second factor that stays', function () {
+        Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+
+        resetWithLink('tenchars12')->assertOk();
+
+        expect($this->new->fresh())->toBeNull();
     });
 
     it('takes nothing off for being new where established_after is 0', function () {
