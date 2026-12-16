@@ -44,7 +44,6 @@ type RegisteredSession struct {
 	// Registry IDs stay on the server.
 	id       string
 	replaced bool
-	guard    string
 }
 
 // IsActive reports whether the session can still be carried on at at, as
@@ -74,7 +73,6 @@ func registeredSessionOf(ctx context.Context, record sessionRecord) (RegisteredS
 		Impersonated:    record.ImpersonatorID != nil,
 		id:              record.ID,
 		replaced:        record.ReplacedBy != nil,
-		guard:           record.Guard,
 	}
 	if record.RevokedAt != nil {
 		revoked := time.Unix(*record.RevokedAt, 0).UTC()

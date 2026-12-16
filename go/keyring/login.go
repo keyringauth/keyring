@@ -770,7 +770,7 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 // on the new one, as this request's answer, sent with the session from
 // before, isn't saved. A record that hasn't moved is left to signOut.
 func (k *Keyring[U]) endWhereMoved(r *web.Request, id string, reason endReason, now int64) error {
-	user := auth.User[U](r)
+	user := signedInAs[U](r)
 	if user == nil {
 		return nil
 	}

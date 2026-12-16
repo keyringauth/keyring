@@ -223,11 +223,14 @@ type Verification struct {
 // and didn't (AuthenticatedAt pointing to the zero time), or when At is
 // zero.
 func (v Verification) ProvedAt() time.Time {
+	if v.At.IsZero() {
+		return time.Time{}
+	}
 	if v.AuthenticatedAt != nil {
 		if v.AuthenticatedAt.IsZero() {
 			return time.Time{}
 		}
-		if v.At.IsZero() || v.AuthenticatedAt.Before(v.At) {
+		if v.AuthenticatedAt.Before(v.At) {
 			return *v.AuthenticatedAt
 		}
 	}

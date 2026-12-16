@@ -471,6 +471,20 @@ func TestSessionsAPIStillSignedIn(t *testing.T) {
 	}
 	allowed = true
 
+	// Session registered under a different guard is false.
+	if _, err := db.Table("keyring_sessions").Where("user_id", "=", itoa(id)).Update(client.Context(), db.Values{"guard": "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := k.StillSignedIn(client.Context(), &taylor, handle); err != nil || ok {
+		t.Fatalf("expected false when session guard mismatches Keyring guard, got %v (err=%v)", ok, err)
+	}
+	if _, err := db.Table("keyring_sessions").Where("user_id", "=", itoa(id)).Update(client.Context(), db.Values{"guard": "web"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := k.StillSignedIn(client.Context(), &taylor, handle); err != nil || !ok {
+		t.Fatalf("expected true after restoring matching guard, got %v (err=%v)", ok, err)
+	}
+
 	// Past idle timeout is false.
 	client.Travel(11 * time.Minute)
 	if ok, err := k.StillSignedIn(client.Context(), &taylor, handle); err != nil || ok {
@@ -907,5 +921,80 @@ func TestSessionsAPISignOutEverywhereIgnoresOtherUsersExcept(t *testing.T) {
 	}
 	if !signedIn(t, jb) {
 		t.Fatal("expected Jess to stay signed in")
+	}
+}
+
+func TestSessionsAPISignOutWithoutAuthGuard(t *testing.T) {
+	parallel(t)
+
+	k := quick()
+	var sessionOnly web.Stack
+	client := newApp(t, k, laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+			at := slices.IndexFunc(m.Web, func(mw web.Middleware) bool {
+				_, ok := mw.(keyring.AuthenticateSession[user])
+
+				return ok
+			})
+			if at < 0 {
+				t.Fatal("expected AuthenticateSession in web middleware stack")
+			}
+			sessionOnly = slices.Clone(m.Web[:at])
+		}
+		options.Routes.Bare = func(route *routing.Router, _ *config.Config) {
+			route.Middleware(sessionOnly...).Post("/session-only/sign-out-here", func(r *web.Request) *web.Response {
+				u, err := keyring.From[user](r).SignOut(r, true)
+
+				return web.JSON(map[string]any{"user": u != nil, "error": err != nil})
+			})
+			route.Middleware(sessionOnly...).Post("/session-only/sign-out", func(r *web.Request) *web.Response {
+				u, err := keyring.From[user](r).SignOut(r, false)
+
+				return web.JSON(map[string]any{"user": u != nil, "error": err != nil})
+			})
+		}
+	}))
+	client.FreezeSecond()
+
+	createUser(t, client, "taylor@example.com")
+
+	// onlyThisBrowser=true on a session-enabled route without auth.Session:
+	// must not panic, ends the DB record, and invalidates the session.
+	b1 := browser(client, "Browser 1")
+	signIn(b1, "taylor@example.com", password).AssertOK()
+	var res1 struct {
+		User  bool `json:"user"`
+		Error bool `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(b1.PostJSON("/session-only/sign-out-here", nil).AssertOK().Body), &res1); err != nil {
+		t.Fatal(err)
+	}
+	if res1.User || res1.Error {
+		t.Fatalf("expected user=false, error=false for onlyThisBrowser=true without auth guard, got %+v", res1)
+	}
+	if signedIn(t, b1) {
+		t.Fatal("expected b1 session to be invalidated")
+	}
+
+	// onlyThisBrowser=false on a session-enabled route without auth.Session:
+	// must not panic in endWhereMoved, still ends the DB record and invalidates the session.
+	b2 := browser(client, "Browser 2")
+	signIn(b2, "taylor@example.com", password).AssertOK()
+	var res2 struct {
+		User  bool `json:"user"`
+		Error bool `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(b2.PostJSON("/session-only/sign-out", nil).AssertOK().Body), &res2); err != nil {
+		t.Fatal(err)
+	}
+	if res2.User || !res2.Error {
+		t.Fatalf("expected user=false, error=true (from auth.Logout without guard), got %+v", res2)
+	}
+	if signedIn(t, b2) {
+		t.Fatal("expected b2 session to be invalidated")
+	}
+
+	if reasons := endReasonsOf(t, client); !slices.Equal(reasons, []string{"logged_out", "logged_out"}) {
+		t.Fatalf("expected both session records ended as logged_out, got %v", reasons)
 	}
 }

@@ -82,6 +82,10 @@ func TestLevelHelpersAndVerificationProvedAt(t *testing.T) {
 	if !vUnknown.ProvedAt().IsZero() {
 		t.Fatalf("expected zero time for unknown AuthenticatedAt, got %v", vUnknown.ProvedAt())
 	}
+	vZeroAt := keyring.Verification{Factor: "sso", AuthenticatedAt: &earlier}
+	if !vZeroAt.ProvedAt().IsZero() {
+		t.Fatalf("expected zero time when At is zero, got %v", vZeroAt.ProvedAt())
+	}
 }
 
 func stepUpAPIApp(t testing.TB, configure ...func(cfg *keyring.Config)) (*laraveltest.Client, *keyring.Keyring[user]) {
@@ -300,8 +304,15 @@ func TestStepUpAPIGuestAndValidation(t *testing.T) {
 		b.GetJSON(path + "?since=" + strconv.FormatInt(now+10, 10)).AssertStatus(http.StatusInternalServerError)
 	}
 
-	// Moment within CLOCK_LEEWAY (5s) is clamped to now and met.
-	b.GetJSON("/authorize?since=" + strconv.FormatInt(now+3, 10)).AssertStatus(http.StatusNoContent)
+	// Exact StepUpClockLeeway boundary: now+5s is clamped to now and allowed,
+	// while now+6s is rejected as in the future.
+	leeway := int64(keyring.StepUpClockLeeway / time.Second)
+	b.GetJSON("/authorize?since=" + strconv.FormatInt(now+leeway, 10)).AssertStatus(http.StatusNoContent)
+	if got := b.GetJSON("/authorize/silently?since=" + strconv.FormatInt(now+leeway, 10)).AssertOK().Body; got != "true" {
+		t.Fatalf("expected Meets at exact StepUpClockLeeway (now+%ds) == true, got %q", leeway, got)
+	}
+	b.GetJSON("/authorize?since=" + strconv.FormatInt(now+leeway+1, 10)).AssertStatus(http.StatusInternalServerError)
+	b.GetJSON("/authorize/silently?since=" + strconv.FormatInt(now+leeway+1, 10)).AssertStatus(http.StatusInternalServerError)
 }
 
 func TestStepUpAPILevelAndSince(t *testing.T) {
@@ -537,5 +548,68 @@ func TestSessionAssuranceSinceAndProvedSince(t *testing.T) {
 	}
 	if got.Since != 1 || got.ProvedSince != 0 {
 		t.Fatalf("expected Since=1, ProvedSince=0, got %+v", got)
+	}
+}
+
+func TestStepUpAPIAAL1RefusesRecoveryCodeAlone(t *testing.T) {
+	parallel(t)
+
+	client, _ := stepUpAPIApp(t)
+	kt := keyringtest.New[user](t, client)
+	id := createUser(t, client, "taylor@example.com")
+	u, _ := model.Find[user](client.Context(), id)
+	kt.Add(&u, keyringtest.TOTP())
+	codes := kt.Add(&u, keyringtest.RecoveryCodes())
+
+	now := date.Now(client.Context()).Unix()
+	recoveryOnly := map[string]any{
+		"keyring.verified": map[string]any{
+			codes.ID: map[string]any{
+				"factor":        "recovery",
+				"authenticator": codes.ID,
+				"categories":    []string{keyring.Possession},
+				"at":            now,
+			},
+		},
+	}
+
+	// A session holding only a recovery-code verification must not satisfy AAL1
+	// (neither alone nor combined with since).
+	b := browser(client, "Browser 1").ActingAs(&u).WithSession(recoveryOnly)
+	if got := b.GetJSON("/authorize/silently?level=aal1").AssertOK().Body; got != "false" {
+		t.Fatalf("expected Meets(AAL1) == false for recovery-only session, got %q", got)
+	}
+	if got := b.GetJSON("/authorize/silently?level=aal1&since=" + strconv.FormatInt(now, 10)).AssertOK().Body; got != "false" {
+		t.Fatalf("expected Meets(AAL1, since) == false for recovery-only session, got %q", got)
+	}
+	b.GetJSON("/authorize?level=aal1").AssertStatus(http.StatusLocked).AssertJSONPath("page", "confirm")
+
+	// Starting an AAL1 confirm on a session with no proofs yet must not offer
+	// recovery codes on /confirm or accept a recovery code to satisfy AAL1.
+	fresh := browser(client, "Browser 2").ActingAs(&u).WithSession(map[string]any{
+		"keyring.verified": map[string]any{},
+	})
+	fresh.GetJSON("/authorize?level=aal1").AssertStatus(http.StatusLocked).AssertJSONPath("page", "confirm")
+
+	var confirmPage struct {
+		Factor       string `json:"factor"`
+		Alternatives []struct {
+			Factor string `json:"factor"`
+		} `json:"alternatives"`
+	}
+	if err := json.Unmarshal([]byte(fresh.GetJSON("/confirm").AssertOK().Body), &confirmPage); err != nil {
+		t.Fatal(err)
+	}
+	if confirmPage.Factor == "recovery" {
+		t.Fatal("expected /confirm for AAL1 not to pick recovery as primary factor")
+	}
+	for _, alt := range confirmPage.Alternatives {
+		if alt.Factor == "recovery" {
+			t.Fatalf("expected /confirm for AAL1 not to offer recovery in alternatives: %+v", confirmPage.Alternatives)
+		}
+	}
+	fresh.PostJSON("/confirm/recovery", map[string]any{"code": codes.Codes[0]}).AssertStatus(http.StatusUnprocessableEntity)
+	if got := fresh.GetJSON("/authorize/silently?level=aal1").AssertOK().Body; got != "false" {
+		t.Fatalf("expected Meets(AAL1) still false after rejected recovery code, got %q", got)
 	}
 }

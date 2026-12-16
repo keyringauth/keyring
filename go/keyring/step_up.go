@@ -166,7 +166,7 @@ func (s *StepUp[U]) UnlessMet(r *web.Request, level *Level, since *time.Time) (*
 	}
 
 	if !hasSince {
-		return s.k.unlessReached(r, user, levelInt, forLevel(levelInt))
+		return s.k.unlessReached(r, user, levelInt, assuranceRequirement(levelInt))
 	}
 
 	return s.k.unlessFreshAtLevel(r, user, sinceUnix, levelInt)
@@ -206,7 +206,7 @@ func (s *StepUp[U]) Meets(r *web.Request, level *Level, since *time.Time) (bool,
 	}
 
 	if !hasSince {
-		return reached(counted, levelInt, forLevel(levelInt)), nil
+		return reached(counted, levelInt, assuranceRequirement(levelInt)), nil
 	}
 
 	required, err := s.k.freshRequirement(r, user, authenticators, levelInt)
@@ -221,7 +221,7 @@ func (s *StepUp[U]) Meets(r *web.Request, level *Level, since *time.Time) (bool,
 	}
 
 	// In turn, as a confirm would ask them.
-	if !canConfirm(r, required, nil, answering(authenticators, purposeConfirm)) && reached(counted, levelInt, forLevel(levelInt)) {
+	if !canConfirm(r, required, nil, answering(authenticators, purposeConfirm)) && reached(counted, levelInt, assuranceRequirement(levelInt)) {
 		freshOnly, err := s.k.freshRequirement(r, user, authenticators, 0)
 		if err != nil {
 			return false, err
@@ -359,12 +359,7 @@ func (m RequireAssurance[U]) asks() (int, requirement, error) {
 		return 0, requirement{}, fmt.Errorf("keyring: RequireAssurance.Level is %d: give it keyring.AAL1, AAL2 or AAL3", m.Level)
 	}
 
-	required := forLevel(level)
-	// A recovery code stands in for a lost factor beside another one,
-	// never as the whole of what's asked.
-	if level < 2 {
-		required = required.withoutRecoveryCodes()
-	}
+	required := assuranceRequirement(level)
 	if m.PhishingResistant {
 		required = required.phishingResistant()
 	}
@@ -469,7 +464,7 @@ func (k *Keyring[U]) unlessFreshAtLevel(r *web.Request, user *U, since int64, le
 	}
 
 	if !canConfirm(r, required, nil, answering(authenticators, purposeConfirm)) {
-		res, err := k.unlessReachedChecked(r, user, level, forLevel(level), authenticators, known)
+		res, err := k.unlessReachedChecked(r, user, level, assuranceRequirement(level), authenticators, known)
 		if err != nil || res != nil {
 			return res, err
 		}
@@ -532,6 +527,19 @@ func (k *Keyring[U]) checksEvery(r *web.Request, user *U, authenticators []authe
 	return false
 }
 
+// assuranceRequirement is the requirement for a step-up asking for level:
+// forLevel(level), without recovery codes below AAL2 so a recovery code
+// stands in for a lost factor beside another one, never as the whole of
+// what's asked.
+func assuranceRequirement(level int) requirement {
+	required := forLevel(level)
+	if level < 2 {
+		return required.withoutRecoveryCodes()
+	}
+
+	return required
+}
+
 // reached reports whether the session has reached the level, and what
 // still counts toward it meets the requirement, a recovery code only where
 // it takes one.
@@ -550,7 +558,7 @@ func verifiedSince(counted proved, since int64, required requirement) bool {
 // verifiedSinceAtLevel reports whether verifiedSince holds and, when level
 // is positive, the session has also reached level.
 func verifiedSinceAtLevel(counted proved, since int64, required requirement, level int) bool {
-	if level > 0 && !reached(counted, level, forLevel(level)) {
+	if level > 0 && !reached(counted, level, assuranceRequirement(level)) {
 		return false
 	}
 

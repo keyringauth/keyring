@@ -170,3 +170,95 @@ func TestUnlockFactorLeavesRiskLockIntact(t *testing.T) {
 		t.Fatalf("expected Unlock to lift risk lock, got %v (err=%v)", locked, err)
 	}
 }
+
+func TestUnlockFactorIsolatesOtherUsers(t *testing.T) {
+	parallel(t)
+
+	k := quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerAccount = 2
+		cfg.Limits.Consecutive = 2
+		cfg.Limits.PerIP = 100
+	})
+	client := newApp(t, k)
+	client.FreezeSecond()
+	kt := keyringtest.New[user](t, client)
+
+	taylorID := createUser(t, client, "taylor@example.com")
+	jessID := createUser(t, client, "jess@example.com")
+	taylor, _ := model.Find[user](client.Context(), taylorID)
+	jess, _ := model.Find[user](client.Context(), jessID)
+	taylorTOTP := kt.Add(&taylor, keyringtest.TOTP())
+	jessTOTP := kt.Add(&jess, keyringtest.TOTP())
+
+	// Lock out both users on TOTP (rate limits + consecutive failure counts).
+	tb := browser(client, "Taylor Browser")
+	signIn(tb, "taylor@example.com", password).AssertStatus(http.StatusAccepted)
+	tb.PostJSON("/login/challenge/totp", map[string]any{"code": "000000"}).AssertStatus(http.StatusUnprocessableEntity)
+	tb.PostJSON("/login/challenge/totp", map[string]any{"code": "000000"}).AssertStatus(http.StatusUnprocessableEntity)
+	tb.PostJSON("/login/challenge/totp", map[string]any{"code": kt.TOTPCode(taylorTOTP, 0)}).AssertStatus(http.StatusTooManyRequests)
+
+	jb := browser(client, "Jess Browser")
+	signIn(jb, "jess@example.com", password).AssertStatus(http.StatusAccepted)
+	jb.PostJSON("/login/challenge/totp", map[string]any{"code": "000000"}).AssertStatus(http.StatusUnprocessableEntity)
+	jb.PostJSON("/login/challenge/totp", map[string]any{"code": "000000"}).AssertStatus(http.StatusUnprocessableEntity)
+	jb.PostJSON("/login/challenge/totp", map[string]any{"code": kt.TOTPCode(jessTOTP, 0)}).AssertStatus(http.StatusTooManyRequests)
+
+	// Seed password failure counts for both users too.
+	now := date.Now(client.Context()).UTC().Truncate(time.Second)
+	for _, row := range []struct {
+		id     string
+		userID int64
+	}{
+		{"pwd-taylor", taylorID},
+		{"pwd-jess", jessID},
+	} {
+		if err := db.Table("keyring_failure_counts").Insert(client.Context(), db.Values{
+			"id": row.id, "authenticatable_type": `App\Models\User`, "authenticatable_id": row.userID,
+			"factor": "password", "authenticator": "password",
+			"failures": 2, "known_failures": 0, "locked_at": now,
+			"created_at": now, "updated_at": now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Unlocking Taylor's TOTP lets Taylor sign in while Jess's TOTP remains locked
+	// and Jess's failure counts remain untouched.
+	if err := k.UnlockFactor(client.Context(), &taylor, "totp"); err != nil {
+		t.Fatal(err)
+	}
+	tb.PostJSON("/login/challenge/totp", map[string]any{"code": kt.TOTPCode(taylorTOTP, 0)}).AssertOK()
+	jb.PostJSON("/login/challenge/totp", map[string]any{"code": kt.TOTPCode(jessTOTP, 0)}).AssertStatus(http.StatusTooManyRequests)
+
+	jessFactors, err := db.Table("keyring_failure_counts").
+		Where("authenticatable_id", "=", jessID).
+		OrderBy("factor").
+		Pluck[string](client.Context(), "factor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(jessFactors, []string{"password", "totp"}) {
+		t.Fatalf("expected Jess's failure counts [password totp] intact, got %v", jessFactors)
+	}
+
+	// Unlocking Taylor's password clears only Taylor's password failures, leaving Jess's intact.
+	if err := k.UnlockFactor(client.Context(), &taylor, "password"); err != nil {
+		t.Fatal(err)
+	}
+	taylorLeft, err := db.Table("keyring_failure_counts").
+		Where("authenticatable_id", "=", taylorID).
+		Count(client.Context())
+	if err != nil || taylorLeft != 0 {
+		t.Fatalf("expected 0 failure rows left for Taylor, got %d (err=%v)", taylorLeft, err)
+	}
+	jessFactors, err = db.Table("keyring_failure_counts").
+		Where("authenticatable_id", "=", jessID).
+		OrderBy("factor").
+		Pluck[string](client.Context(), "factor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(jessFactors, []string{"password", "totp"}) {
+		t.Fatalf("expected Jess's failure counts [password totp] intact after Taylor password unlock, got %v", jessFactors)
+	}
+}

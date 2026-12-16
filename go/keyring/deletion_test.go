@@ -26,6 +26,22 @@ func (noopResetter) Reset(context.Context, *user, map[string]any) error { return
 func seedOwnedData(t testing.TB, client *laraveltest.Client, id int64, email string, n int) {
 	t.Helper()
 
+	seedOwnedDataForType(t, client, `App\Models\User`, id, n)
+	ctx := client.Context()
+	now := date.Now(ctx).UTC().Truncate(time.Second)
+	if err := db.Table("password_reset_tokens").Insert(ctx, db.Values{
+		"email": email, "token": "hashed", "created_at": now,
+	}); err != nil {
+		t.Fatalf("insert into password_reset_tokens: %v", err)
+	}
+	if _, err := db.Table("users").Where("id", "=", id).Update(ctx, db.Values{"remember_token": "the-old-token"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedOwnedDataForType(t testing.TB, client *laraveltest.Client, kind string, id int64, n int) {
+	t.Helper()
+
 	ctx := client.Context()
 	row := fmt.Sprintf("%026d", n)
 	now := date.Now(ctx).UTC().Truncate(time.Second)
@@ -36,37 +52,34 @@ func seedOwnedData(t testing.TB, client *laraveltest.Client, id int64, email str
 		values db.Values
 	}{
 		{"keyring_authenticators", db.Values{
-			"id": row, "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+			"id": row, "authenticatable_type": kind, "authenticatable_id": id,
 			"factor": "totp", "name": "Phone", "created_at": now, "updated_at": now,
 		}},
 		{"keyring_devices", db.Values{
-			"id": row, "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+			"id": row, "authenticatable_type": kind, "authenticatable_id": id,
 			"token_hash": row, "trusted_until": later, "created_at": now, "updated_at": now,
 		}},
 		{"keyring_pending_changes", db.Values{
-			"id": row, "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+			"id": row, "authenticatable_type": kind, "authenticatable_id": id,
 			"attribute": "email", "value": "encrypted", "confirm_token": row, "revert_token": row,
 			"expires_at": later, "created_at": now, "updated_at": now,
 		}},
 		{"keyring_failure_counts", db.Values{
-			"id": row, "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+			"id": row, "authenticatable_type": kind, "authenticatable_id": id,
 			"factor": "password", "authenticator": "password", "failures": 2,
 			"created_at": now, "updated_at": now,
 		}},
 		{"keyring_events", db.Values{
-			"id": row, "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+			"id": row, "authenticatable_type": kind, "authenticatable_id": id,
 			"type": "signed_in", "ip": "203.0.113.7", "created_at": now,
 		}},
 		{"keyring_password_holds", db.Values{
-			"id": row, "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+			"id": row, "authenticatable_type": kind, "authenticatable_id": id,
 			"created_at": now, "updated_at": now,
 		}},
 		{"keyring_sign_in_changes", db.Values{
-			"id": row, "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+			"id": row, "authenticatable_type": kind, "authenticatable_id": id,
 			"changed_at": now, "created_at": now, "updated_at": now,
-		}},
-		{"password_reset_tokens", db.Values{
-			"email": email, "token": "hashed", "created_at": now,
 		}},
 	}
 	for _, ins := range inserts {
@@ -74,12 +87,15 @@ func seedOwnedData(t testing.TB, client *laraveltest.Client, id int64, email str
 			t.Fatalf("insert into %s: %v", ins.table, err)
 		}
 	}
-	if _, err := db.Table("users").Where("id", "=", id).Update(ctx, db.Values{"remember_token": "the-old-token"}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func ownedCounts(t testing.TB, client *laraveltest.Client, id int64) [7]int {
+	t.Helper()
+
+	return ownedCountsForType(t, client, `App\Models\User`, id)
+}
+
+func ownedCountsForType(t testing.TB, client *laraveltest.Client, kind string, id int64) [7]int {
 	t.Helper()
 
 	tables := []string{
@@ -94,7 +110,7 @@ func ownedCounts(t testing.TB, client *laraveltest.Client, id int64) [7]int {
 	var counts [7]int
 	for i, table := range tables {
 		n, err := db.Table(table).
-			Where("authenticatable_type", "=", `App\Models\User`).
+			Where("authenticatable_type", "=", kind).
 			Where("authenticatable_id", "=", id).
 			Count(client.Context())
 		if err != nil {
@@ -440,5 +456,112 @@ func TestUserDeletedToleratesPartialFailure(t *testing.T) {
 	}
 	if err := k.UserSoftDeleted(client.Context(), nil); err == nil {
 		t.Fatal("expected error for nil user in UserSoftDeleted")
+	}
+}
+
+func TestUserDeletedIsolatesOtherAuthenticatableTypes(t *testing.T) {
+	parallel(t)
+
+	k := quick()
+	client := newApp(t, k)
+	client.FreezeSecond()
+
+	taylorID := createUser(t, client, "taylor@example.com")
+	tb := browser(client, "Taylor Browser")
+	signIn(tb, "taylor@example.com", password).AssertOK()
+
+	const otherType = `App\Models\Admin`
+	seedOwnedData(t, client, taylorID, "taylor@example.com", 1)
+	seedOwnedDataForType(t, client, otherType, taylorID, 2)
+
+	// Also seed an open session for the same numeric ID under another authenticatable_type.
+	now := date.Now(client.Context()).Unix()
+	if err := db.Table("keyring_sessions").Insert(client.Context(), db.Values{
+		"id": "admin-session-same-id", "origin": "admin-session-same-id",
+		"user_id": fmt.Sprintf("%d", taylorID), "user_type": otherType,
+		"guard": "admin", "assurance": 1,
+		"authenticated_at": now, "last_activity_at": now, "expires_at": now + 3600,
+		"remembered": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	adminBefore := ownedCountsForType(t, client, otherType, taylorID)
+	taylor, _ := model.Find[user](client.Context(), taylorID)
+
+	if err := k.UserDeleted(client.Context(), &taylor); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ownedCounts(t, client, taylorID); got != [7]int{} {
+		t.Fatalf("expected all User owned tables cleared, got %v", got)
+	}
+	if got := ownedCountsForType(t, client, otherType, taylorID); got != adminBefore {
+		t.Fatalf("expected Admin owned rows with same numeric ID untouched: want %v, got %v", adminBefore, got)
+	}
+
+	// User's session is ended as account_deleted, while Admin's session with the same numeric ID remains open.
+	var userOpen, adminOpen int
+	userOpen, err := db.Table("keyring_sessions").
+		Where("user_type", "=", `App\Models\User`).
+		Where("user_id", "=", fmt.Sprintf("%d", taylorID)).
+		WhereNull("revoked_at").
+		Count(client.Context())
+	if err != nil || userOpen != 0 {
+		t.Fatalf("expected 0 open User sessions, got %d (err=%v)", userOpen, err)
+	}
+	adminOpen, err = db.Table("keyring_sessions").
+		Where("id", "=", "admin-session-same-id").
+		WhereNull("revoked_at").
+		Count(client.Context())
+	if err != nil || adminOpen != 1 {
+		t.Fatalf("expected Admin session with same numeric ID to remain open, got %d (err=%v)", adminOpen, err)
+	}
+}
+
+func TestModelDeleteInsideCommittedTransactionTriggersCleanup(t *testing.T) {
+	parallel(t)
+
+	var mu sync.Mutex
+	var ended []keyring.RegisteredSessionEnded
+	k := quick(func(cfg *keyring.Config) {
+		cfg.Features.ResetPasswords = true
+	}).ResetPasswordsWith(noopResetter{})
+	client := newApp(t, k, laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e keyring.RegisteredSessionEnded) error {
+			mu.Lock()
+			ended = append(ended, e)
+			mu.Unlock()
+
+			return nil
+		}))
+	}))
+	client.FreezeSecond()
+
+	id := createUser(t, client, "taylor@example.com")
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.com", password).AssertOK()
+	seedOwnedData(t, client, id, "taylor@example.com", 1)
+	taylor, _ := model.Find[user](client.Context(), id)
+
+	if err := db.Transaction(client.Context(), func(ctx context.Context) error {
+		return model.Delete(ctx, &taylor)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := userEndReasons(t, client, id); !slices.Equal(got, []string{"account_deleted"}) {
+		t.Fatalf("expected session ended as account_deleted after committed tx delete, got %v", got)
+	}
+	if got := ownedCounts(t, client, id); got != [7]int{} {
+		t.Fatalf("expected all owned tables cleared after committed tx delete, got %v", got)
+	}
+	if got := resetTokenCount(t, client, "taylor@example.com"); got != 0 {
+		t.Fatalf("expected reset token cleared after committed tx delete, got %d", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ended) != 1 || ended[0].Reason != "account_deleted" {
+		t.Fatalf("expected 1 RegisteredSessionEnded(account_deleted), got %+v", ended)
 	}
 }
