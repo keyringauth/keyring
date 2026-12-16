@@ -182,6 +182,20 @@ func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
 	return allowed
 }
 
+// allowsSignInCtx reports whether user may sign in outside a request,
+// passing ctx to AllowSignInWhen. Because there is no request or session,
+// a followed verification link counts for nothing.
+func (k *Keyring[U]) allowsSignInCtx(ctx context.Context, user *U) bool {
+	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) {
+		return false
+	}
+	if k.signInGate == nil {
+		return true
+	}
+
+	return k.signInGate(ctx, user)
+}
+
 // allowsSignInBy is AllowsSignIn for a sign in that does or doesn't prove
 // the address (provesAddress), as the PHP package's allowsSignIn($user,
 // provesAddress:): where registration hides who has an account, an

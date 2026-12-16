@@ -60,7 +60,7 @@ if err := keyring.From[models.User](ctx).ClearAccount(ctx, user); err != nil {
 }
 ```
 
-`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. There's no way yet to start one second factor's limits over.
+`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. `Keyring.UnlockFactor` starts one factor's limits over, leaving any risk lock in place.
 
 #### Locking Until a Reset
 

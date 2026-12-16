@@ -362,7 +362,7 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::routes()` | `Routes()`, with `Config.Routes` off. |
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `RequirePasswordChange()`, `RequiresPasswordChange()`, `PasswordChangeReason()` and `CancelPasswordChange()`. |
-| `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
+| `Keyring::unlock($user, $factor = null)` | `Unlock()` and `UnlockFactor()`. `ClearAccount()` starts the account's sign-in limits over. |
 | `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()`, `allowPasswordsWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()`, `AllowImpersonationWhen()` and `AllowPasswordsWhen()`. |
 | `Keyring::allowsPassword()` | `AllowsPassword()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `Impersonate()` and `StopImpersonating()`. |

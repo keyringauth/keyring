@@ -217,6 +217,24 @@ type Verification struct {
 	SignsIn bool
 }
 
+// ProvedAt returns when the user really proved this factor, as the PHP
+// package's Verification::provedAt(): AuthenticatedAt if earlier than At,
+// else At. Returns the zero time when the factor should have heard when
+// and didn't (AuthenticatedAt pointing to the zero time), or when At is
+// zero.
+func (v Verification) ProvedAt() time.Time {
+	if v.AuthenticatedAt != nil {
+		if v.AuthenticatedAt.IsZero() {
+			return time.Time{}
+		}
+		if v.At.IsZero() || v.AuthenticatedAt.Before(v.At) {
+			return *v.AuthenticatedAt
+		}
+	}
+
+	return v.At
+}
+
 func verificationOf(v verification) Verification {
 	public := Verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested, SignsIn: v.SignsIn}
 	if v.Authenticator != nil {

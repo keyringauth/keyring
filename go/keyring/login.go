@@ -801,15 +801,8 @@ func logOut(r *web.Request) (err error) {
 // that's left. A JSON request gets a 204, and a browser goes to the site's
 // root, both with nothing the session cached left in the browser.
 func (k *Keyring[U]) logout(r *web.Request) *web.Response {
-	user := auth.User[U](r)
-
-	if err := k.signOut(r, reasonLoggedOut); err != nil {
+	if _, err := k.SignOut(r, false); err != nil {
 		return web.Fail(err)
-	}
-	if user != nil {
-		if err := event.Dispatch(r, LoggedOut[U]{User: user}); err != nil {
-			return web.Fail(err)
-		}
 	}
 
 	if wantsJSON(r) {
