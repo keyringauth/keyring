@@ -80,7 +80,7 @@ final readonly class Confirming
      */
     public function isMet(Requirement $requirement, array $proved, Confirms $for): bool
     {
-        return $requirement->isMetBy($this->counting($requirement, $proved))
+        return $requirement->isMetBy($this->usable($requirement, $for)->verificationsOf($proved))
             && ($for !== Confirms::Change || $this->hasShownPossession($proved));
     }
 
@@ -92,34 +92,40 @@ final readonly class Confirming
      */
     public function options(Requirement $requirement, array $proved, Confirms $for): Collection
     {
-        $counting = $this->counting($requirement, $proved);
+        $usable = $this->usable($requirement, $for);
+        $counting = $usable->verificationsOf($proved);
 
         return match (true) {
-            ! $this->isPossible($requirement) || $this->isMet($requirement, $proved, $for) => new Collection,
-            ! $requirement->isMetBy($counting) => $this->keyring->counted()->usefulFor($requirement, $counting, Purpose::Confirm),
+            ! $this->isPossible($requirement, $for, $proved) || $this->isMet($requirement, $proved, $for) => new Collection,
+            ! $requirement->isMetBy($counting) => ($for === Confirms::Level ? $usable : $this->keyring->counted())->usefulFor($requirement, $counting, Purpose::Confirm),
             default => $this->keyring->possessions()->filter($this->canAnswer(...))->values(),
         };
     }
 
     /**
-     * Whether the confirm page could get them there, with all they have.
+     * Whether the confirm page could get them there, with all they have. A
+     * level builds on what the session proved before.
+     *
+     * @param  list<Verification>  $proved
      */
-    public function isPossible(Requirement $requirement): bool
+    public function isPossible(Requirement $requirement, Confirms $for = Confirms::Change, array $proved = []): bool
     {
         $counted = $this->keyring->counted();
 
-        return ($requirement->acceptsRecoveryCodes ? $counted : $counted->withoutFallbacks())->canConfirm($requirement);
+        return $for === Confirms::Level
+            ? ($usable = $this->usable($requirement, $for))->canConfirm($requirement, $usable->verificationsOf($proved))
+            : ($requirement->acceptsRecoveryCodes ? $counted : $counted->withoutFallbacks())->canConfirm($requirement);
     }
 
     /**
-     * @param  list<Verification>  $proved
-     * @return list<Verification>
+     * What can answer it. A code of a new set of recovery codes doesn't
+     * reach a level for someone else's account, also beside another factor.
      */
-    private function counting(Requirement $requirement, array $proved): array
+    private function usable(Requirement $requirement, Confirms $for): UserKeyring
     {
         $counted = $this->keyring->counted();
 
-        return ($requirement->acceptsRecoveryCodes ? $counted : $counted->withoutNewRecoveryCodes())->verificationsOf($proved);
+        return $requirement->acceptsRecoveryCodes && $for !== Confirms::Level ? $counted : $counted->withoutNewRecoveryCodes();
     }
 
     /**

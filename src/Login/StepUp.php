@@ -109,24 +109,32 @@ class StepUp
     /**
      * The keyring middleware's decision: the session must have reached the
      * level, and what still counts toward it must meet the requirement.
-     * What's missing is asked for, building on what still counts.
+     * What's missing is asked for, building on what still counts. With
+     * $counted, only what the account counts on meets it (Confirms::Level).
      *
      * @internal
      */
-    public function unlessReached(Request $request, Assurance $level, Requirement $requirement): ?Response
+    public function unlessReached(Request $request, Assurance $level, Requirement $requirement, bool $counted = false): ?Response
     {
         // Throws for a guest. Their session can still hold what the last user
         // proved, when the guard can no longer load that user, say because
         // the account was deleted.
-        if (! $this->checksEvery($this->keyring->user())) {
-            return $this->require($request, $requirement);
+        $keyring = $this->keyring->for($this->keyring->user());
+        $confirms = $counted ? Confirms::Level : null;
+
+        if (! $this->checksEvery($keyring->user, $keyring)) {
+            return $this->require($request, $requirement, confirms: $confirms, keyring: $keyring);
         }
 
-        if ($this->reached($level, $requirement)) {
+        $reached = $confirms === null
+            ? $this->reached($level, $requirement)
+            : $this->assurance->level()->atLeast($level) && new Confirming($keyring)->isMet($requirement, $this->assurance->countingToward($level), $confirms);
+
+        if ($reached) {
             return null;
         }
 
-        return $this->require($request, $requirement, $this->assurance->countingToward($level));
+        return $this->require($request, $requirement, $this->assurance->countingToward($level), $confirms, $keyring);
     }
 
     /**
@@ -223,14 +231,15 @@ class StepUp
 
         // Where nothing the account counts on can confirm, a confirm would
         // be a dead end, and so would enrolling: that takes one as well.
-        if ($confirms !== null && ! new Confirming($keyring)->isPossible($requirement)) {
+        // Except for someone who can't reach a level with all they have.
+        if ($confirms !== null && ! new Confirming($keyring)->isPossible($requirement, $confirms, $proved) && ($confirms !== Confirms::Level || $keyring->canConfirm($requirement, $proved))) {
             return $this->cannotConfirm($request);
         }
 
         // Without the sign-in methods to meet it on the confirm page,
         // building on what's proved, confirming can't help: the user would
         // prove what they can and be stuck, or go round in a loop.
-        if ($confirms === null && ! $keyring->canConfirm($requirement, $proved)) {
+        if (($confirms === null || $confirms === Confirms::Level) && ! $keyring->canConfirm($requirement, $proved)) {
             return $this->enrollFirst($request, requirement: $requirement);
         }
 

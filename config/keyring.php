@@ -424,7 +424,9 @@ return [
     | With Features::impersonation(), whoever Keyring::allowImpersonationWhen()
     | lets can sign in as another user, and come back to their own account.
     | Starting takes the "middleware": by default, two factors proved in the
-    | last 15 minutes. An empty list asks for nothing more: any signed-in
+    | last 15 minutes. From keyring:aal2 up, a level here takes sign-in
+    | methods that the account counts on: one added this week from a session
+    | gets nobody into another account. An empty list asks for nothing more: any signed-in
     | session the callback allows can start, with no step-up. A bearer
     | request skips the middleware, as starting is refused over one anyway.
     | It ends by itself after "lifetime". Nothing proved before carries

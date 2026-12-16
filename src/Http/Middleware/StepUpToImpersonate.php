@@ -7,11 +7,14 @@ namespace Keyring\Http\Middleware;
 use Closure;
 use Illuminate\Http\Request;
 use Keyring\Sessions\BearerTokens;
+use Keyring\Support\ChangesMiddleware;
 
 /**
  * What starting an impersonation asks of the impersonator's session, on
  * Keyring's keyring.impersonation.store route: the middleware listed in
- * impersonation.middleware. A bearer request skips them, as starting
+ * impersonation.middleware, whether that's the default or an app's own. A
+ * level among them is reached with what the impersonator's account counts
+ * on (RequireCountedAssurance). A bearer request skips them, as starting
  * refuses it whatever the session proved (ImpersonationRefusal::Bearer):
  * the client is told so, rather than asked to confirm first and refused
  * after.
@@ -40,6 +43,6 @@ class StepUpToImpersonate
      */
     protected function middleware(): array
     {
-        return (array) config('keyring.impersonation.middleware');
+        return ChangesMiddleware::swap($this->router->resolveMiddleware((array) config('keyring.impersonation.middleware')), RequireAssurance::class, RequireCountedAssurance::class);
     }
 }
