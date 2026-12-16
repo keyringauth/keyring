@@ -127,14 +127,24 @@ where
         let encrypter = request.encrypter().ok().cloned();
         let visit = Visit::of(&request);
 
-        let response = match crate::auth_events::scope(
+        let checked = crate::auth_events::scope(
             encrypter,
             visit,
             session.as_ref(),
             Box::pin(self.check(request, next)),
         )
-        .await
-        {
+        .await;
+
+        // A login the application did itself that couldn't be recorded was
+        // signed out as it happened, by Keyring's `LoggedIn` listener. The
+        // request fails with what kept it from being recorded, whatever the
+        // handler answered.
+        let checked = match crate::auth_events::take_failed_login().await {
+            Some(error) => Err(error),
+            None => checked,
+        };
+
+        let response = match checked {
             Ok(response) => response,
             // A failure after a cookie was queued, such as a listener's after
             // a sign in gave the browser a new device token, still gives the
@@ -173,6 +183,7 @@ where
             return Ok(next.run(request).await);
         };
         let (request, auth) = auth_of::<P::User>(request).await?;
+        crate::auth_events::note_auth(&auth).await;
         let config = config();
 
         // Read first: a guard that lets the user go empties the session.
@@ -710,7 +721,7 @@ where
     crate::assurance::flush(session);
 
     if joining {
-        sessions::put_record(session, &record.id);
+        sessions::put_record(session, &record.id).await;
         remember::bind(session, true);
         crate::assurance::touch(session, config);
 
@@ -735,7 +746,7 @@ where
         };
     };
 
-    sessions::put_record(session, &current);
+    sessions::put_record(session, &current).await;
     remember::bind(session, true);
 
     // Not noted for `EndUnsavedSignIns`, as a sign in's record is: the page
@@ -999,7 +1010,7 @@ where
     })
     .await?;
 
-    sessions::put_record(session, &id);
+    sessions::put_record(session, &id).await;
     remember::bind(session, remembered);
 
     Ok(())

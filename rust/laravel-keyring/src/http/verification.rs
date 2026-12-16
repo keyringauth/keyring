@@ -143,10 +143,10 @@ where
         && !emails.verified(&user)
     {
         emails.mark_verified(user.0.clone()).await?;
-        laravel::event::dispatch(laravel::auth::events::EmailVerified {
+        crate::auth_events::announce(laravel::auth::events::EmailVerified {
             user: user.0.clone(),
         })
-        .await?;
+        .await;
     }
 
     verified_response(&request, true)

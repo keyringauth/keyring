@@ -128,7 +128,9 @@ where
     )
     .await?;
 
-    laravel::event::dispatch(laravel::auth::events::PasswordResetLinkSent { user }).await
+    crate::auth_events::announce(laravel::auth::events::PasswordResetLinkSent { user }).await;
+
+    Ok(())
 }
 
 /// `GET /reset-password/{token}`: the page the emailed link opens, with

@@ -87,7 +87,7 @@ The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()
 As in the PHP package, with these differences, each down to Laravel for Rust:
 
 - Ending another session ends its record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires, and a request it has in flight still finishes.
-- Every sign-out gives the user a new remember token, so it also stops "remember me" in their other browsers.
+- Signing out on purpose (`POST /logout`, ending this browser's own session or signing its device out, and `Sessions::sign_out(.., false)`) gives the user a new remember token, so it also stops "remember me" in their other browsers. A sign-out Keyring does itself, such as for a session that ran out or was revoked, leaves the token alone, unless the session's record couldn't be ended.
 - A new password signs out every other session, whatever `sign_out_others` says.
 - Requests that overlap a sign in, step-up or sign-out aren't kept from saving the old session again, as `sessions.overlapping_requests` isn't there. Keyring's own routes that spend session state take the session lock, and a copy of a session that moved on is signed out by its record.
 

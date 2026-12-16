@@ -50,9 +50,9 @@ tokio::task_local! {
 
 /// Put the session on the record `id`, and note it for Keyring's auth event
 /// listeners ([`crate::auth_events`]).
-pub(crate) fn put_record(session: &Session, id: &str) {
+pub(crate) async fn put_record(session: &Session, id: &str) {
     session.put(KEY, id);
-    crate::auth_events::note_record(Some(id));
+    crate::auth_events::note_record(Some(id)).await;
 }
 
 /// A new record's details, from the sign-in request.
@@ -1644,13 +1644,14 @@ pub(crate) async fn rotate(
     now: i64,
 ) -> laravel::Result<Option<Record>> {
     let swapped = match session.get::<String>(KEY) {
-        Some(id) => swap(account, &id, now).await.map(|moved| match moved {
-            Moved::To(new) => {
-                put_record(session, &new);
-                None
+        Some(id) => match swap(account, &id, now).await {
+            Ok(Moved::To(new)) => {
+                put_record(session, &new).await;
+                Ok(None)
             }
-            Moved::Contested(ended) => ended.map(|ended| *ended),
-        }),
+            Ok(Moved::Contested(ended)) => Ok(ended.map(|ended| *ended)),
+            Err(error) => Err(error),
+        },
         None => Ok(None),
     };
 
@@ -1758,9 +1759,9 @@ pub(crate) async fn reregister_quietly(
     .await?;
 
     if moved {
-        put_record(session, &new);
+        put_record(session, &new).await;
     } else if let Some(joined) = stepped_up_alongside(record, ip, user_agent, now).await? {
-        put_record(session, &joined.id);
+        put_record(session, &joined.id).await;
     }
 
     Ok(())

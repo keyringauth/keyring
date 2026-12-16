@@ -150,11 +150,15 @@ Signing in and out through Keyring dispatches Laravel for Rust's `LoggedIn`, `Us
 | Laravel for Rust Event | When |
 |---|---|
 | `LoginFailed<U>` | Alongside `FactorFailed`. Carries the user (when found) and the login name, never the password or code. |
-| `LoginThrottled` | Alongside `Lockout`, with the client IP and `retry_after`. |
+| `LoginThrottled` | Alongside `Lockout`, with the client IP and `retry_after`. Its `login` is always empty: `Lockout` doesn't carry the login name. |
 | `PasswordResetLinkSent<U>` | After Keyring sends a password reset link. |
 | `PasswordReset<U>` | Alongside Keyring's `PasswordReset`. |
 | `Registered<U>` | After Keyring creates a new user at registration. |
 | `EmailVerified<U>` | After Keyring marks a user's email address verified. |
+
+Your listeners on `LoginFailed`, `LoginThrottled` and `PasswordReset` run after Keyring's own work for the event. The security log's entry is written and the notice sent before they hear of it. `Registered` is different: your listeners run once the user is created, before Keyring mails the verification link and signs the user in.
+
+A listener of yours on any of the six that fails is reported. It doesn't fail the request or change its answer, and Keyring carries on with its own work. A failing listener on one of Keyring's own events does fail the request.
 
 ## How It Works
 

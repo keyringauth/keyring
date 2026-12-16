@@ -639,6 +639,10 @@ where
         crate::auth_events::listen::<P>(app.events());
         crate::security_log::listen::<P::User>(app.events());
         crate::notifications::listen::<P::User>(app.events());
+        // After Keyring's own listeners, so an application's listener on
+        // Laravel for Rust's auth events that fails can't keep the security
+        // log's entry or a notice from being written.
+        crate::auth_events::forward::<P::User>(app.events());
         app.commands()
             .add::<crate::console::Prune>()
             .add::<crate::console::Sweep>()

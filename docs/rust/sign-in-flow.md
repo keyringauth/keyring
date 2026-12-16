@@ -370,7 +370,7 @@ The emails go out after the answer:
 - an account that was never verified gets another link,
 - a taken address gets the `already_registered` email.
 
-Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). There's no Laravel `Registered` event.
+Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)), not from a listener on Laravel for Rust's `Registered` event, which it dispatches for your own listeners once the user is created.
 
 If your `create()` fails with anything other than `InvalidInput`, Keyring reports it and gives the same answer.
 

@@ -344,9 +344,13 @@ where
     /// Signing out on purpose gives the user a new remember token, as
     /// Laravel does, which signs out every browser "remember me" would
     /// bring back. With `only_this_browser`, the token is left alone, as
-    /// Laravel's `logoutCurrentDevice()` leaves it. A browser that's
+    /// Laravel's `logoutCurrentDevice()` leaves it, unless the session's
+    /// record can't be ended: its "remember me" cookies would still bring
+    /// it back, so the user gets a new token then too. A browser that's
     /// impersonating someone is always signed out of this browser only,
     /// and the impersonator's own session, parked meanwhile, ends with it.
+    /// The user's remember token doesn't change for it, whatever happens
+    /// to the record: the browser's cookies are the impersonator's.
     ///
     /// The browser is signed out whatever happens to the record: a record
     /// that can't be ended is returned as the error, never left signed in.
@@ -365,8 +369,13 @@ where
 
         if crate::impersonation::active(session) {
             let ended = crate::impersonation::signed_out::<P::User>(session, request).await;
-            let signed_out =
-                crate::login::sign_out_current_device(auth, session, EndReason::LoggedOut).await;
+            let signed_out = crate::impersonation::sign_out_browser(
+                auth,
+                session,
+                EndReason::LoggedOut,
+                crate::login::unix_now(),
+            )
+            .await;
 
             ended?;
             signed_out?;

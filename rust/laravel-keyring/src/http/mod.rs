@@ -952,8 +952,13 @@ where
         // this browser is signed out: the user's "remember me" token is
         // left alone, as the cookies are the impersonator's.
         let ended = crate::impersonation::signed_out::<U>(&session, &request).await;
-        let signed_out =
-            login::sign_out_current_device(&auth, &session, EndReason::LoggedOut).await;
+        let signed_out = crate::impersonation::sign_out_browser(
+            &auth,
+            &session,
+            EndReason::LoggedOut,
+            login::unix_now(),
+        )
+        .await;
 
         ended?;
         signed_out?;

@@ -14,7 +14,11 @@
 //! - Forward Keyring's `FactorFailed`, `Lockout` and `PasswordReset` to
 //!   Laravel's `LoginFailed`, `LoginThrottled` and `PasswordReset`, so
 //!   listeners built for the framework's auth events keep working with Keyring.
+//!   An application's listener on one of them that fails is reported, never
+//!   returned ([`announce`]): it can't fail the request, or keep Keyring's
+//!   own listeners from running.
 
+use std::any::Any;
 use std::future::{Future, IntoFuture};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,9 +26,9 @@ use std::time::Duration;
 
 use laravel::auth::events::{
     CurrentDeviceLoggedOut, LoggedIn, LoggedOut, LoginFailed, LoginThrottled,
-    PasswordReset as LaravelPasswordReset,
+    PasswordReset as LaravelPasswordReset, UserAuthenticated,
 };
-use laravel::auth::{Authenticatable, UserProvider};
+use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::crypt::Encrypter;
 use laravel::event::{Dispatcher, Event};
 use laravel::notification::ReceivesMail;
@@ -44,6 +48,9 @@ use crate::user::IntegerId;
 struct RequestAuth {
     /// The request's session, once `AuthenticateSession` enters the request.
     session: Option<Session>,
+    /// The request's `Auth<U>`, for signing the browser out when a login the
+    /// application did itself can't be recorded.
+    auth: Option<Arc<dyn Any + Send + Sync>>,
     /// The encrypter, for ending an impersonation on app-initiated logout.
     encrypter: Option<Encrypter>,
     /// Request metadata (IP, user-agent, device cookie) for registering app
@@ -67,15 +74,19 @@ struct RequestAuth {
     /// calls so Keyring's listeners leave Keyring's own flows alone.
     own_login: usize,
     own_logout: usize,
+    /// Why a login the application did itself couldn't be recorded, for
+    /// `AuthenticateSession` to fail the request with ([`take_failed_login`]).
+    failed_login: Option<laravel::Error>,
+    /// Whether that login's `UserAuthenticated`, which Laravel for Rust
+    /// dispatches straight after its `LoggedIn`, is still to come: Keyring's
+    /// listener stops it reaching the application's ([`login_undone`]).
+    undone_login: bool,
 }
 
-tokio::task_local! {
-    /// Synchronous handle to the current request's [`RequestAuth`] cell while
-    /// inside `AuthenticateSession`, so synchronous helpers (`sessions::put_record`,
-    /// impersonation parking) stay in step with the async event listeners.
-    static CURRENT: Arc<Mutex<RequestAuth>>;
-}
-
+/// The request's [`RequestAuth`] cell, kept once per request context. A task
+/// started with `laravel::task::spawn` shares the request's context, so what
+/// it notes (a password change moving the session to a new record, say) is
+/// seen by the listeners of the request it belongs to.
 async fn current() -> Arc<Mutex<RequestAuth>> {
     laravel::once(|| async { Arc::new(Mutex::new(RequestAuth::default())) }).await
 }
@@ -84,21 +95,50 @@ fn lock(cell: &Mutex<RequestAuth>) -> std::sync::MutexGuard<'_, RequestAuth> {
     cell.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Register Keyring's listeners for Laravel for Rust's authentication events
-/// and forward Keyring's own `FactorFailed`, `Lockout` and `PasswordReset`.
+/// Register Keyring's listeners for Laravel for Rust's authentication
+/// events. Ahead of the application's own, so the session's record is in
+/// step by the time they run.
 pub(crate) fn listen<P>(events: &mut Dispatcher)
 where
     P: UserProvider,
-    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     events
         .listen_at_dispatch(on_logged_in::<P::User>)
+        .listen_at_dispatch(on_user_authenticated::<P::User>)
         .listen_at_dispatch(on_logged_out::<P::User>)
-        .listen_at_dispatch(on_current_device_logged_out::<P>)
-        .listen(forward_failed::<P::User>)
+        .listen_at_dispatch(on_current_device_logged_out::<P>);
+}
+
+/// Forward Keyring's own `FactorFailed`, `Lockout` and `PasswordReset` to
+/// Laravel for Rust's `LoginFailed`, `LoginThrottled` and `PasswordReset`.
+///
+/// Registered after Keyring's own listeners on those events (the security
+/// log's and the notices'), so an application's listener on one of Laravel's
+/// events can't keep them from running.
+pub(crate) fn forward<U>(events: &mut Dispatcher)
+where
+    U: Authenticatable + ReceivesMail,
+{
+    events
+        .listen(forward_failed::<U>)
         .listen(forward_lockout)
-        .listen(forward_password_reset::<P::User>);
+        .listen(forward_password_reset::<U>);
+}
+
+/// Dispatch one of Laravel for Rust's authentication events for the
+/// application's listeners. One that fails is reported, not returned: what
+/// Keyring was doing has been done by then, and the application's listener
+/// neither fails the request nor stops what Keyring does next.
+///
+/// Inside a database transaction there's nothing to report here yet:
+/// `dispatch` holds the application's listeners until the transaction
+/// commits and returns `Ok`. One that fails then isn't swallowed. It
+/// surfaces as the transaction's `AfterCommitError`, with the data committed.
+pub(crate) async fn announce<E: Send + Sync + 'static>(event: E) {
+    if let Err(error) = laravel::event::dispatch(event).await {
+        laravel::report(error);
+    }
 }
 
 /// Scope `AuthenticateSession` so its session, record and impersonation state
@@ -120,7 +160,23 @@ pub(crate) async fn scope<T>(
         state.in_handler = false;
     }
 
-    CURRENT.scope(cell, work).await
+    work.await
+}
+
+/// Note the request's `Auth`, shared with the handler's, so a login the
+/// application did itself that can't be recorded is signed out with it.
+pub(crate) async fn note_auth<U: Authenticatable>(auth: &Auth<U>) {
+    let cell = current().await;
+    lock(&cell).auth = Some(Arc::new(auth.clone()));
+}
+
+/// Why a login the application did itself couldn't be recorded, if one
+/// couldn't: its `LoggedIn` listener signed the browser out, and the request
+/// fails with this. Laravel for Rust reports a listener's error from
+/// `auth.login()` without returning it, so the handler carried on.
+pub(crate) async fn take_failed_login() -> Option<laravel::Error> {
+    let cell = current().await;
+    lock(&cell).failed_login.take()
 }
 
 /// Mark that `AuthenticateSession` has finished its initial check and is now
@@ -138,17 +194,15 @@ pub(crate) async fn take_pre_handler_remember() -> bool {
 }
 
 /// Keep the active Keyring session record ID in sync with the request cell.
-pub(crate) fn note_record(id: Option<&str>) {
-    let _ = CURRENT.try_with(|cell| {
-        lock(cell).record = id.map(str::to_owned);
-    });
+pub(crate) async fn note_record(id: Option<&str>) {
+    let cell = current().await;
+    lock(&cell).record = id.map(str::to_owned);
 }
 
 /// Keep the active parked impersonation in sync with the request cell.
-pub(crate) fn note_parked(parked: Option<Parked>) {
-    let _ = CURRENT.try_with(|cell| {
-        lock(cell).parked = parked;
-    });
+pub(crate) async fn note_parked(parked: Option<Parked>) {
+    let cell = current().await;
+    lock(&cell).parked = parked;
 }
 
 struct OwnGuard {
@@ -199,7 +253,11 @@ pub(crate) async fn in_own_logout<F: IntoFuture>(work: F) -> F::Output {
 ///   `auth.attempt()` fires `LoggedIn { user, remember }`. Register its
 ///   Keyring session record immediately with `remembered = event.remember`,
 ///   ending any previous record on the session (`signed_in_again`) and
-///   clearing stale assurance proofs.
+///   clearing stale assurance proofs. A login that can't be recorded isn't
+///   left signed in with no record: the browser is signed out, and the
+///   request fails once the handler returns ([`take_failed_login`]). The
+///   application's own `LoggedIn` and `UserAuthenticated` listeners don't
+///   run for it ([`login_undone`]).
 async fn on_logged_in<U>(event: Event<LoggedIn<U>>) -> laravel::Result<()>
 where
     U: Authenticatable,
@@ -229,11 +287,12 @@ where
             .or_else(|| session.get::<String>(sessions::KEY));
         let parked = state.parked.take();
         let encrypter = state.encrypter.clone();
+        let auth = state.auth.clone();
 
-        (session, visit, previous, parked, encrypter)
+        (session, visit, previous, parked, encrypter, auth)
     };
 
-    let (session, visit, previous, parked, encrypter) = action;
+    let (session, visit, previous, parked, encrypter, auth) = action;
 
     // A browser that was impersonating someone when the application signed a
     // user in itself ends that impersonation rather than carrying it over.
@@ -247,7 +306,34 @@ where
     crate::assurance::flush(&session);
 
     let config = laravel::config().section::<KeyringConfig>().clone();
-    register(&session, &config, &event.user, &visit, event.remember).await?;
+    if let Err(error) = register(&session, &config, &event.user, &visit, event.remember).await {
+        // Signed out rather than left signed in on no record, which the next
+        // request would record as a new sign in. The record the session was
+        // on, if it's still on one, ends with it. That one is the previous
+        // user's, not `event.user`'s, so if it can't be ended it's its
+        // owner's remember token that changes.
+        if let Some(auth) = auth
+            .as_deref()
+            .and_then(|auth| auth.downcast_ref::<Auth<U>>())
+            && let Err(error) =
+                crate::login::sign_out_undone_login(auth, &session, EndReason::LoggedOut).await
+        {
+            laravel::report(error);
+        }
+
+        // Laravel for Rust reports what a `LoggedIn` listener returns and
+        // carries on, so the failure is kept for the session middleware to
+        // fail the request with instead. What's returned here only stops
+        // the dispatch, so the application's listeners aren't told of a
+        // login that was undone.
+        {
+            let mut state = lock(&cell);
+            state.failed_login.get_or_insert(error);
+            state.undone_login = true;
+        }
+
+        return Err(login_undone());
+    }
 
     // A browser that signed in while already signed in leaves the record it
     // was on: end it as `signed_in_again`, matching `Sessions::start()`.
@@ -256,6 +342,36 @@ where
         && let Err(error) = sessions::end(&previous, EndReason::SignedInAgain, unix_now()).await
     {
         laravel::report(error);
+    }
+
+    Ok(())
+}
+
+/// What Keyring's `LoggedIn` and `UserAuthenticated` listeners return for a
+/// login of the application's own that Keyring signed out again, to stop the
+/// dispatch before the application's listeners. It answers nobody: Laravel
+/// for Rust reports what a listener of these events returns, and as a `409`
+/// rather than a server error this isn't reported either. What kept the
+/// login from being recorded is, once, when it fails the request
+/// ([`take_failed_login`]).
+fn login_undone() -> laravel::Error {
+    laravel::abort_with(
+        409,
+        "Keyring signed this login out again, as it couldn't be recorded.",
+    )
+}
+
+/// Handle `laravel::auth::events::UserAuthenticated<U>`, which Laravel for
+/// Rust dispatches straight after `LoggedIn` whatever its listeners
+/// returned: after a login Keyring signed out again, stop it here, ahead of
+/// the application's listeners.
+async fn on_user_authenticated<U>(_event: Event<UserAuthenticated<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable,
+{
+    let cell = current().await;
+    if std::mem::take(&mut lock(&cell).undone_login) {
+        return Err(login_undone());
     }
 
     Ok(())
@@ -379,7 +495,8 @@ where
 
 /// Dispatch `laravel::auth::events::LoginFailed<U>` alongside Keyring's
 /// `FactorFailed<U>`, carrying only the user (when found) and the login name,
-/// never the password or code.
+/// never the password or code. Reported if the application's listener fails
+/// ([`announce`]), so a refused sign in is still answered as one.
 async fn forward_failed<U>(event: Event<events::FactorFailed<U>>) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,
@@ -396,11 +513,13 @@ where
         })
         .unwrap_or_default();
 
-    laravel::event::dispatch(LoginFailed {
+    announce(LoginFailed {
         user: event.user.clone(),
         login,
     })
-    .await
+    .await;
+
+    Ok(())
 }
 
 /// Dispatch `laravel::auth::events::LoginThrottled` alongside Keyring's
@@ -411,12 +530,14 @@ async fn forward_lockout(event: Event<events::Lockout>) -> laravel::Result<()> {
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let retry_after = ExactDuration::from(Duration::from_secs(event.retry_after.unwrap_or(0)));
 
-    laravel::event::dispatch(LoginThrottled {
+    announce(LoginThrottled {
         login: String::new(),
         ip,
         retry_after,
     })
-    .await
+    .await;
+
+    Ok(())
 }
 
 /// Dispatch `laravel::auth::events::PasswordReset<U>` alongside Keyring's
@@ -425,8 +546,10 @@ async fn forward_password_reset<U>(event: Event<events::PasswordReset<U>>) -> la
 where
     U: Authenticatable,
 {
-    laravel::event::dispatch(LaravelPasswordReset {
+    announce(LaravelPasswordReset {
         user: event.user.clone(),
     })
-    .await
+    .await;
+
+    Ok(())
 }

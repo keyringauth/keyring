@@ -287,7 +287,7 @@ where
 impl<U: Authenticatable> Accounts<U> {
     /// The account with this ID, as long as it's the type named: another
     /// application's users can have the same IDs.
-    async fn load(&self, id: &str, kind: Option<&str>) -> laravel::Result<Option<U>> {
+    pub(crate) async fn load(&self, id: &str, kind: Option<&str>) -> laravel::Result<Option<U>> {
         let config = crate::http::config();
 
         if kind != Some(config.session_user_type.as_str()) {
@@ -309,6 +309,12 @@ impl<U: Authenticatable> Accounts<U> {
 
     pub(crate) fn name(&self, user: &U) -> Option<String> {
         (self.name)(user)
+    }
+
+    /// Give the user a new remember token, if they have one, so no
+    /// "remember me" cookie of theirs signs anyone in again.
+    pub(crate) async fn cycle_remember_token(&self, user: U) -> laravel::Result<()> {
+        (self.cycle)(user).await
     }
 }
 
@@ -593,9 +599,9 @@ where
 
         switch_to(auth, session, user).await?;
         session.put(KEY, &parked);
-        crate::auth_events::note_parked(Some(parked.clone()));
+        crate::auth_events::note_parked(Some(parked.clone())).await;
         security_log::note_impersonated(user_account.id).await;
-        sessions::put_record(session, &record);
+        sessions::put_record(session, &record).await;
         crate::remember::bind(session, false);
 
         // The impersonated session's record, for `EndUnsavedSignIns` to end
@@ -1100,7 +1106,7 @@ where
     // keeps ending.
     if !claim(handle.as_deref(), expires_at, encrypter).await {
         session.forget(KEY);
-        crate::auth_events::note_parked(None);
+        crate::auth_events::note_parked(None).await;
         session.invalidate()?;
 
         if let Some(cookie) = request.extension::<crate::remember::LeaveAlone>() {
@@ -1136,7 +1142,7 @@ where
     }
 
     session.forget(KEY);
-    crate::auth_events::note_parked(None);
+    crate::auth_events::note_parked(None).await;
 
     // It has ended by now, whatever happens next, so it's announced, and
     // logged, even when signing out or moving the record fails. Once only:
@@ -1211,7 +1217,7 @@ where
     let went_back = async {
         switch_to(auth, session, impersonator).await?;
         let level = restore(session, config, catch_up(config, parked.parked.clone()).0).await?;
-        sessions::put_record(session, &own.id);
+        sessions::put_record(session, &own.id).await;
         crate::remember::bind(session, parked.remembered);
 
         let contested = sessions::rotate(&account, session, now).await?;
@@ -1401,7 +1407,7 @@ pub(crate) async fn sign_out_browser<U: Authenticatable>(
         Some(id) => sessions::end(&id, reason, now).await.map(|_| ()),
         None => Ok(()),
     };
-    crate::auth_events::note_record(None);
+    crate::auth_events::note_record(None).await;
 
     let logged_out = crate::auth_events::in_own_logout(auth.logout_current_device()).await;
 
@@ -1467,7 +1473,7 @@ where
             let event = ended(impersonator, user);
             parked.announced = true;
             session.put(KEY, &parked);
-            crate::auth_events::note_parked(Some(parked.clone()));
+            crate::auth_events::note_parked(Some(parked.clone())).await;
 
             events::dispatch(event).await?;
         }
@@ -1476,7 +1482,7 @@ where
     }
 
     session.forget(KEY);
-    crate::auth_events::note_parked(None);
+    crate::auth_events::note_parked(None).await;
 
     if !announce {
         return Ok(());
@@ -1589,7 +1595,7 @@ pub(crate) async fn touch(
 
     parked.parked = catch_up(config, parked.parked).0;
     session.put(KEY, &parked);
-    crate::auth_events::note_parked(Some(parked));
+    crate::auth_events::note_parked(Some(parked)).await;
 
     Ok(())
 }

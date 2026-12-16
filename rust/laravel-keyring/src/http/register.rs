@@ -82,7 +82,10 @@ where
 
     let user = openly(&*users, &config, input).await?;
 
-    laravel::event::dispatch(laravel::auth::events::Registered { user: user.clone() }).await?;
+    // Laravel's `Registered`, for the application's listeners. One that
+    // fails is reported: the account exists by now, and is still mailed its
+    // link and signed in.
+    crate::auth_events::announce(laravel::auth::events::Registered { user: user.clone() }).await;
 
     // Mailed the verification link, counted with what the address is sent
     // if a new one is asked for, as Laravel's `Registered` listener mails it.
@@ -193,8 +196,8 @@ where
 
     if let Some(user) = created {
         laravel::task::background(async move {
-            laravel::event::dispatch(laravel::auth::events::Registered { user: user.clone() })
-                .await?;
+            crate::auth_events::announce(laravel::auth::events::Registered { user: user.clone() })
+                .await;
             send_verification(&user, &config).await
         })?;
 

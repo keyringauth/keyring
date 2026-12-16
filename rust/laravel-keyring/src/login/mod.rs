@@ -698,7 +698,7 @@ where
         })
         .await?;
 
-        sessions::put_record(session, &id);
+        sessions::put_record(session, &id).await;
         crate::remember::bind(session, ticked.remember);
 
         if let Some(record) = request.extension::<SignInRecord>() {
@@ -865,7 +865,7 @@ pub(crate) async fn sign_out<U: Authenticatable>(
         Some(id) => sessions::end(&id, reason, unix_now()).await.map(|_| ()),
         None => Ok(()),
     };
-    crate::auth_events::note_record(None);
+    crate::auth_events::note_record(None).await;
 
     let logged_out = crate::auth_events::in_own_logout(auth.logout()).await;
 
@@ -876,16 +876,91 @@ pub(crate) async fn sign_out<U: Authenticatable>(
 /// `Auth::logout_current_device`, which forgets the remember cookie and moves
 /// the browser to a new, empty session while leaving the user's remember token
 /// alone so their other remembered browsers keep working.
+///
+/// When the record can't be ended, its "remember me" cookies would still
+/// bring it back, so the user gets a new remember token instead, as
+/// `Auth::logout` would have given them and as the PHP package's `Logout`
+/// listener does for `logoutCurrentDevice()`. Not while impersonating, where
+/// the browser's cookies are the impersonator's. The browser is signed out
+/// whatever happens to either, and the record's failure is the one returned.
 pub(crate) async fn sign_out_current_device<U: Authenticatable>(
     auth: &Auth<U>,
     session: &Session,
     reason: EndReason,
 ) -> laravel::Result<()> {
-    let ended = match session.get::<String>(sessions::KEY) {
-        Some(id) => sessions::end(&id, reason, unix_now()).await.map(|_| ()),
+    // Boxed, as below, so every sign in's future doesn't carry this one
+    // inline: a debug build's ML-DSA-87 passkey sign in ran out of stack
+    // with it.
+    Box::pin(sign_out_device(auth, session, reason, Owner::SignedIn)).await
+}
+
+/// [`sign_out_current_device`], for a login of the application's own that
+/// couldn't be recorded. The guard's user is whoever just logged in by then,
+/// while the record the session is still on, if it's on one, is of whoever
+/// was signed in before. So when that record can't be ended, the remember
+/// token that changes is its owner's, looked up from the record, and never
+/// that of the user who just logged in: their token brings nothing back.
+/// Nobody's changes for a record an impersonator was on.
+pub(crate) async fn sign_out_undone_login<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+) -> laravel::Result<()> {
+    Box::pin(sign_out_device(auth, session, reason, Owner::OfRecord)).await
+}
+
+/// Whose remember token changes when the record can't be ended.
+#[derive(Clone, Copy)]
+enum Owner {
+    /// The guard's user, who the record belongs to.
+    SignedIn,
+    /// Whoever the record says it belongs to.
+    OfRecord,
+}
+
+async fn sign_out_device<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+    owner: Owner,
+) -> laravel::Result<()> {
+    let record = session.get::<String>(sessions::KEY);
+    let ended = match record.as_deref() {
+        Some(id) => sessions::end(id, reason, unix_now()).await.map(|_| ()),
         None => Ok(()),
     };
-    crate::auth_events::note_record(None);
+    crate::auth_events::note_record(None).await;
+
+    if ended.is_err() && !crate::impersonation::active(session) {
+        let cycled = async {
+            let accounts = crate::impersonation::accounts::<U>().await?;
+            let user = match (owner, record.as_deref()) {
+                (Owner::SignedIn, _) => auth.user().await?,
+                (Owner::OfRecord, Some(id)) => match sessions::find(id).await? {
+                    // Not an impersonation's record, which the impersonator
+                    // was on: no "remember me" cookie of the user's is
+                    // behind it.
+                    Some(record) if !record.is_impersonated() => {
+                        accounts
+                            .load(&record.user_id, Some(&record.user_type))
+                            .await?
+                    }
+                    _ => None,
+                },
+                (Owner::OfRecord, None) => None,
+            };
+
+            match user {
+                Some(user) => accounts.cycle_remember_token(user).await,
+                None => Ok(()),
+            }
+        }
+        .await;
+
+        if let Err(error) = cycled {
+            laravel::report(error);
+        }
+    }
 
     let logged_out = crate::auth_events::in_own_logout(auth.logout_current_device()).await;
 

@@ -773,8 +773,8 @@ where
     // Once the lock has gone, for one asked for in between.
     if marked {
         crate::email_changes::cancel_holding(&account, config).await?;
-        laravel::event::dispatch(laravel::auth::events::EmailVerified { user: user.clone() })
-            .await?;
+        crate::auth_events::announce(laravel::auth::events::EmailVerified { user: user.clone() })
+            .await;
     }
 
     Ok(Some(user))
