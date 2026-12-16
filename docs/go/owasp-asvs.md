@@ -101,7 +101,7 @@ The rows are the PHP page's, with these differences:
 | Requirement | In the Go Port |
 |---|---|
 | 7.4.1 A terminated session can't be used again | Met for Keyring's record and the browser's next request. The ended session's data stays in the store until it expires, as Laravel for Go can't destroy another browser's session. |
-| 7.4.2 Sessions end when an account is disabled or deleted | Partly: a disabled account is your app's flag, read by `AllowSignInWhen`, as above. A deleted user's sessions are signed out on their next request. Either way each session ends on its next request, not at once. |
+| 7.4.2 Sessions end when an account is disabled or deleted | Partly: a disabled account is your app's flag, read by `AllowSignInWhen`, and signed out with `SignOutEverywhere`. `model.Delete`, `UserDeleted` and `UserSoftDeleted` end a deleted user's sessions with `account_deleted`. Each session still ends on its next request, not at once. |
 | 7.4.3 The option to end other sessions after a factor changes | Met: a password change always ends every other session, as `sign_out_others: false` can't keep them. |
 | 7.5.1 Re-authentication before changing sign-in details | Met by default: `Config.ChangesMiddleware` starts as `RequireFreshVerification` within 15 minutes. Don't set it to nil. |
 

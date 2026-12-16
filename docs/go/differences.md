@@ -52,22 +52,18 @@ These have nothing in the way, and aren't done yet:
 
 - **Security keys and attestation.** Only `none` attestation is checked. There's no `packed` or `fido-u2f`, no attestation roots, no AAGUID lists, no `requireAttestation()` or `allowOnly()`, and no second key factor (`WebAuthn::securityKeys()->as(...)`). So no key is ever attested, and nothing reaches AAL3.
 - **The activity page** (`activity()` and `unlistedActivityTypes()`), and `recordIpsUsing()`.
-- **`Keyring::unlock($user, $factor)`**, which clears one second factor's limits. `Keyring.Unlock` takes the user alone.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
 - **Second factors of your own** other than code factors. See [Factors of Your Own](#factors-of-your-own).
 - **The PHP package's `fixIncorrectEdDSAKey`** for registrations.
-- **Reading and ending sessions from your own code**: `Sessions::signOutEverywhere()`, `stillSignedIn()` and the rest of `Sessions` and `SessionRegistry`. Run `keyring:sign-out`, or answer `false` from `AllowSignInWhen`. See [Services for Your Own Code](#services-for-your-own-code).
-- **`StepUp` and `SessionAssurance`**, which decide a step-up in a controller and read what the session proved. Put `RequireAssurance` or `RequireFreshVerification` on the route instead. See [Step-Up](step-up.md).
 - **The email for a sign in on an unrecorded device** your own `auth.Login` made, and marking a session recalled on routes `AuthenticateSession` doesn't cover.
-- **Tidying up after a deleted user**, as the `HasKeyring` trait's `deleted` listener does: signing them out with `account_deleted`, ending their reset links, and deleting their sign-in methods, devices and log entries. See [Protected Attributes and Users](#protected-attributes-and-users).
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
 - **MySQL.** The schema is checked against PHP's on SQLite and PostgreSQL only. On MySQL, Laravel for Go's timestamp columns are `datetime`, where PHP's are `timestamp`.
 
 And these have no counterpart, because there are no Eloquent models:
 
 - **Swapping the models** (`useAuthenticatorModel()` and the rest). The tables are Keyring's own.
-- **The `HasKeyring` trait.** Your user model's `Updating` hook calls [`Keyring.GuardChanges`](protected-changes.md#protected-attributes), and code that creates users checks `Keyring.AddressReserved`. `Keyring.SignInMethods` stands in for `$user->keyring`.
+- **The `HasKeyring` trait.** Your user model's `Updating` hook calls [`Keyring.GuardChanges`](protected-changes.md#protected-attributes), and code that creates users checks `Keyring.AddressReserved`. Keyring listens to `model.Deleted[U]` to call `Keyring.UserDeleted` once a delete commits. Call `Keyring.UserDeleted` or `Keyring.UserSoftDeleted` yourself for direct table deletes or soft deletes. `Keyring.SignInMethods` stands in for `$user->keyring`.
 
 ## What Behaves Differently
 
@@ -326,7 +322,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - **Laravel for Go's models have an `Updating` hook**, not Eloquent's `updating` event. Call `Keyring.GuardChanges(ctx, user, values)` from it, or before a write that doesn't go through the model, with the columns it writes. It compares them with the stored row, as `isDirty()` does, and forgets the old address's reset link when the address changes, as the trait's `updated` listener does. `Register` refuses a user type without the hook while anything is protected, unless `Config.GuardChangesManually` is set. See [Protected Attributes](protected-changes.md#protected-attributes).
 - **Creating a user isn't a change.** Check its address with `Keyring.AddressReserved`.
-- **Deleting a user** isn't seen by Keyring. Their sessions carry on until `AuthenticateSession` finds the user gone and signs the browser out, as `logged_out`, and their rows stay in Keyring's tables. Delete them yourself where you delete users.
+- **Deleting a user.** Keyring listens to `model.Deleted[U]` and runs `Keyring.UserDeleted` once the delete commits. For direct table deletes (`db.Table` or `model.Destroy`), call `Keyring.UserDeleted`. For soft deletes, call `Keyring.UserSoftDeleted`. Both attempt every step and join all failures, so calling them again finishes what was left. Don't call either from inside a lock Keyring holds.
 - **`Keyring.WithoutProtection`** takes a context and a function, and logs `protection_bypassed` before the function runs: a bypass that can't be logged doesn't happen.
 
 ### Console Commands
@@ -340,13 +336,15 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Services for Your Own Code
 
-- **`Keyring.ClearAccount`** and **`Keyring.Unlock`** start a user's sign-in limits over, the second also lifting a risk lock.
+- **`Keyring.ClearAccount`**, **`Keyring.Unlock`** and **`Keyring.UnlockFactor`** start a user's sign-in limits over. `Unlock` also lifts a risk lock, and `UnlockFactor` clears one factor's limits alone.
+- **`Keyring.SignOutEverywhere`**, `SignOutOthers`, `SignOutEveryone`, `SignOut`, `ActiveSessions`, `ListSessions`, `FindSession`, `CurrentSession`, `RevokeSession` and `StillSignedIn` read and end sessions from your own code.
+- **`Keyring.StepUp`** (`UnlessMet` and `Meets`) decides a step-up in a handler, and **`Keyring.SessionAssurance`** (`Level`, `CountingToward`, `All`, `Since`, `ProvedSince` and `SignedInLevel`) reads what the session proved.
+- **`Keyring.UserDeleted`** and **`Keyring.UserSoftDeleted`** tidy up after a deleted user.
 - **`Keyring.RequirePasswordChange`**, `RequiresPasswordChange`, `PasswordChangeReason` and `CancelPasswordChange` manage password holds.
 - **`Keyring.PendingEmailChange`** and `CancelEmailChanges` read and cancel email changes.
 - **`Keyring.SignInMethods`** lists a user's sign-in methods as a settings page shows them.
 - **`Keyring.Record`**, `RecordOrFail`, `RecordRefusal`, `CountEntries`, `AccountsFrom` and `PullAlerts` reach the security log.
 - **`Keyring.Assess`**, `Enforce`, `NewAssessment`, `AssessmentOf`, `IsRiskLocked` and `SignalsAt` reach risk, for a step of your own.
-- There's no service to sign a user out everywhere from your code. Run `keyring:sign-out`, or answer `false` from `AllowSignInWhen`, and Keyring signs every session out on its next request.
 
 ### Test Helpers
 

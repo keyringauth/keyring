@@ -204,6 +204,8 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.
 	app.Listeners(laravel.ListenAtDispatch(k.verifiedByReset))
+	// Tidying up after model.Delete(ctx, user), once the delete commits.
+	app.Listeners(laravel.Listen(k.userModelDeleted))
 
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all, so whatever runs on any route, the web group's, the
