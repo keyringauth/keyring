@@ -969,8 +969,8 @@ func TestSessionsAPISignOutWithoutAuthGuard(t *testing.T) {
 	if err := json.Unmarshal([]byte(b1.PostJSON("/session-only/sign-out-here", nil).AssertOK().Body), &res1); err != nil {
 		t.Fatal(err)
 	}
-	if res1.User || res1.Error {
-		t.Fatalf("expected user=false, error=false for onlyThisBrowser=true without auth guard, got %+v", res1)
+	if res1.User || !res1.Error {
+		t.Fatalf("expected user=false, error=true (from auth.LogoutCurrentDevice without guard), got %+v", res1)
 	}
 	if signedIn(t, b1) {
 		t.Fatal("expected b1 session to be invalidated")

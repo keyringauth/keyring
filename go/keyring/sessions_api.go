@@ -332,14 +332,11 @@ func (k *Keyring[U]) SignOutEveryone(ctx context.Context) error {
 //
 // Signing out on purpose gives the user a new remember token, as
 // auth.Logout does, which signs out every browser "remember me" would
-// bring back. With onlyThisBrowser true, the remember token is left alone
-// (unless the session record couldn't be ended, in which case the token is
-// rotated as a fallback). Note that Laravel for Go has no
-// logoutCurrentDevice(), so with onlyThisBrowser true the guard still
-// returns the user from auth.User for the rest of this request; answer at
-// once rather than carry on as them. A browser impersonating someone is
-// always signed out of this browser only, and the impersonator's parked
-// session ends with it.
+// bring back. With onlyThisBrowser true, auth.LogoutCurrentDevice clears
+// the guard and leaves the remember token alone (unless the session record
+// couldn't be ended, in which case the token is rotated as a fallback). A
+// browser impersonating someone is always signed out of this browser only,
+// and the impersonator's parked session ends with it.
 //
 // The browser is signed out whatever happens to the record: a record that
 // can't be ended is returned as the error, never left signed in.
@@ -372,7 +369,9 @@ func (k *Keyring[U]) SignOut(r *web.Request, onlyThisBrowser bool) (*U, error) {
 // signOutCurrentBrowser signs only this browser out for reason, as
 // SignOut(r, true): ends the record (and wherever a concurrent request
 // moved it), leaves the user's remember token alone unless ending failed,
-// empties the session on a new ID, and forgets both remember cookies.
+// clears the guard via auth.LogoutCurrentDevice (emptying the session on a
+// new ID and taking back the guard's remember cookie), and forgets
+// Keyring's remember cookie.
 func (k *Keyring[U]) signOutCurrentBrowser(r *web.Request, reason endReason) error {
 	replaceSession(r)
 
@@ -392,7 +391,13 @@ func (k *Keyring[U]) signOutCurrentBrowser(r *web.Request, reason endReason) err
 		}
 	}
 
-	r.Session().Invalidate()
+	unkeepGuardsCookie(r)
+	loggedOut := logOutCurrentDevice(r)
+	if loggedOut != nil {
+		r.Session().Invalidate()
+	}
+	noteRequestRecord(r, "")
+	noteRequestParked(r, nil)
 
-	return errors.Join(ended, forgetGuardsCookie(r), k.forgetRemembered(r))
+	return errors.Join(ended, loggedOut, k.forgetRemembered(r))
 }
