@@ -129,7 +129,9 @@ class AuthenticatorChanges
             $replaced = $factor->multiple() ? collect() : $keyring->of($factor->key());
             $lost = $recovery === null ? $replaced : $replaced->merge($keyring->of(RecoveryCodes::KEY));
 
-            $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze, $proved, fn () => ! $isRecovery && $keyring->wouldRestOnNew($keyring->without(...$replaced->all()), replaced: true));
+            $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze, $proved, fn () => ! $isRecovery && $keyring->wouldRestOnNew($keyring->without(...$replaced->all()), replaced: true))
+                && ! $isRecovery
+                && ! $keyring->restsOnWhatItBeganWith(...$replaced->all());
 
             $replaced->each->delete();
 
@@ -161,7 +163,7 @@ class AuthenticatorChanges
                 $this->save($user, $recovery['authenticator']);
             }
 
-            if ($destructive && ! $isRecovery) {
+            if ($destructive) {
                 $this->recordChange($user);
             }
 
@@ -381,6 +383,8 @@ class AuthenticatorChanges
 
     /**
      * Start the freeze over: the account just lost something it counted on.
+     * What else was there by now was beside it, and stays new if it was
+     * (UserKeyring::counted()).
      */
     protected function recordChange(Authenticatable&Model $user): void
     {
@@ -508,7 +512,7 @@ class AuthenticatorChanges
                 throw $this->passwordToRemove();
             }
 
-            $this->take($user, [$authenticator, ...$cascade], $destructive);
+            $this->take($user, $keyring, [$authenticator, ...$cascade], $destructive);
 
             return [$authenticator, true, null];
         });
@@ -621,7 +625,7 @@ class AuthenticatorChanges
                 || $this->ensureMayLose($user, $keyring, [$authenticator], ignoreFreeze: true);
             [, $cascade] = $this->leftAfter($keyring, $authenticator);
 
-            return $this->take($user, [$authenticator, ...$cascade], $destructive);
+            return $this->take($user, $keyring, [$authenticator, ...$cascade], $destructive);
         });
 
         // Announced once, as any removal is: the recovery codes that went
@@ -699,14 +703,17 @@ class AuthenticatorChanges
 
     /**
      * Delete what's lost, stop trusting the user's devices, and start the
-     * freeze over when the account counted on any of it. Under the user's
-     * row lock.
+     * freeze over when the account counted on any of it. Not where it goes
+     * on resting on what it began with: that would be new then too
+     * (UserKeyring::restsOnWhatItBeganWith()). Under the user's row lock.
      *
      * @param  list<Authenticator>  $gone
      * @return list<Authenticator>
      */
-    protected function take(Authenticatable&Model $user, array $gone, bool $destructive): array
+    protected function take(Authenticatable&Model $user, UserKeyring $keyring, array $gone, bool $destructive): array
     {
+        $destructive = $destructive && ! $keyring->restsOnWhatItBeganWith(...$gone);
+
         collect($gone)->each->delete();
         $this->sessions->distrustDevices($user);
 

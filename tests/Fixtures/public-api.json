@@ -389,6 +389,7 @@
         "possessions(): Illuminate\\Support\\Collection",
         "reachable(Keyring\\Login\\Requirement $requirement): Keyring\\Login\\Requirement",
         "refresh(): static",
+        "restsOnWhatItBeganWith(Keyring\\Models\\Authenticator ...$without): bool",
         "shouldReplaceRecoveryCodes(): bool",
         "signInChange(): ?Keyring\\Models\\SignInChange",
         "takesCurrentPassword(): bool",

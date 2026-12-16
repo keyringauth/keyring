@@ -293,6 +293,31 @@ describe('a password that support set over one that counts', function () {
             ->and($this->user->fresh()->keyring->takesCurrentPassword())->toBeTrue();
     });
 
+    it('goes on counting when support takes the second factor off after it', function (int $seconds) {
+        $phone = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+        supportSetsPassword($this->user);
+        $this->travel($seconds)->seconds();
+        app(AuthenticatorChanges::class)->forceRemove($this->user, $phone->id);
+
+        expect($this->user->fresh()->keyring->counts($this->new))->toBeFalse()
+            ->and(app(AuthenticatorChanges::class)->frozen($this->user))->not->toBeNull();
+
+        $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL1);
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->new->id), ['password' => 'support chose this one'])->assertOk();
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk();
+    })->with(['in the same second' => 0, 'a second later, as in one request' => 1, 'when they call again the next day' => 86_400]);
+
+    it('doesn\'t begin to count for that where it didn\'t', function () {
+        $link = Authenticator::factory()->sso('fake')->established()->for($this->user, 'authenticatable')->create();
+        $this->user->forceFill(['password' => null])->saveQuietly();
+        supportSetsPassword($this->user);
+        $this->travel(1)->minute();
+        app(AuthenticatorChanges::class)->forceRemove($this->user, $link->id);
+
+        expect($this->user->fresh()->keyring->takesCurrentPassword())->toBeFalse()
+            ->and($this->user->fresh()->keyring->counts($this->new))->toBeFalse();
+    });
+
     it('is no loss where there was none that counted', function () {
         $this->user->forceFill(['password' => null])->saveQuietly();
 
@@ -548,6 +573,13 @@ describe('a password that was set from a session', function () {
         setPassword('the owner\'s own passphrase', 'set from a session')->assertOk();
 
         expect($this->user->fresh()->keyring->takesCurrentPassword())->toBeTrue();
+    });
+
+    it('is no loss when another takes its place', function () {
+        setPassword('the next from that session')->assertOk();
+
+        expect($this->user->fresh()->keyring->signInChange()?->changed_at)->toBeNull()
+            ->and($this->user->fresh()->keyring->counts($this->link))->toBeTrue();
     });
 
     it('can\'t be chosen again to look like another', function () {

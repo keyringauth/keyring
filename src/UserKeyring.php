@@ -256,9 +256,17 @@ class UserKeyring
      */
     public function counts(Authenticator $authenticator): bool
     {
-        return $this->counted()->all()->contains(fn (Authenticator $counted) => $counted->isVirtual() || $authenticator->isVirtual()
-            ? $counted->isVirtual() && $authenticator->isVirtual() && $counted->factor === $authenticator->factor
-            : $counted->id === $authenticator->id);
+        return $this->counted()->all()->contains(fn (Authenticator $counted) => $this->isSame($counted, $authenticator));
+    }
+
+    /**
+     * The password, and a code that's mailed to sign in, have no ID.
+     */
+    private function isSame(Authenticator $one, Authenticator $other): bool
+    {
+        return $one->isVirtual() || $other->isVirtual()
+            ? $one->isVirtual() && $other->isVirtual() && $one->factor === $other->factor
+            : $one->id === $other->id;
     }
 
     /**
@@ -284,6 +292,21 @@ class UserKeyring
         };
 
         return $isGuarded && ($this->isEstablished($authenticator) || (! $this->established()->hasWayIn() && $this->counts($authenticator)));
+    }
+
+    /**
+     * Whether the account's only way in is what it began with, and that
+     * stays when these go. Then the moment they went says nothing of what's
+     * new (counted()): it would make that way in new as well. Nor does the
+     * freeze need it, as that way in isn't established, so the account is
+     * frozen already.
+     *
+     * @internal
+     */
+    public function restsOnWhatItBeganWith(Authenticator ...$without): bool
+    {
+        return ! $this->only($this->countsByItself(...))->hasWayIn()
+            && $this->counted()->all()->contains(fn (Authenticator $counted) => $this->isWayIn($counted) && ! array_any($without, fn (Authenticator $gone) => $this->isSame($gone, $counted)));
     }
 
     /**
