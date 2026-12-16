@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -24,7 +25,10 @@ import (
 //   - auth.LoggedIn registers an application's own auth.Login / auth.Attempt
 //     immediately with its Remember flag intact so Keyring's remembered_session
 //     cookie stays in step, ending any previous record on the session
-//     (signed_in_again) and clearing stale assurance proofs.
+//     (signed_in_again) and clearing stale assurance proofs. A login that
+//     can't be recorded is signed out again and fails the request, and the
+//     application's own auth.LoggedIn and auth.UserAuthenticated listeners
+//     aren't run for it (errLoginUndone).
 //   - Keyring's FactorFailed, Lockout, PasswordReset, Registered and Verified
 //     are forwarded to auth.LoginFailed, auth.LoginThrottled,
 //     auth.PasswordReset, auth.Registered and auth.EmailVerified so listeners
@@ -48,6 +52,11 @@ type requestAuth struct {
 	ownLogin      int
 	ownLogout     int
 	failedLogin   error
+	// undoneLogin is whether the auth.UserAuthenticated of a login that
+	// couldn't be recorded, which Laravel for Go dispatches straight after
+	// its auth.LoggedIn, is still to come: Keyring's listener stops it
+	// reaching the application's.
+	undoneLogin bool
 }
 
 func requestAuthOf(ctx context.Context) *requestAuth {
@@ -116,6 +125,29 @@ func (s *requestAuth) setFailedLogin(err error) {
 	if s.failedLogin == nil {
 		s.failedLogin = err
 	}
+	s.undoneLogin = true
+}
+
+func (s *requestAuth) takeUndoneLogin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	undone := s.undoneLogin
+	s.undoneLogin = false
+
+	return undone
+}
+
+// errLoginUndone is what Keyring's auth.LoggedIn and auth.UserAuthenticated
+// listeners return for a login of the application's own that Keyring signed
+// out again, to stop the dispatch before the application's listeners. It
+// answers nobody: Laravel for Go reports what a listener of these events
+// returns, and a *web.Error with no cause isn't a fault, so this isn't
+// reported either. What kept the login from being recorded is, once, when it
+// fails the request (takeFailedLogin).
+var errLoginUndone = &web.Error{
+	Status:  http.StatusConflict,
+	Message: "Keyring signed this login out again, as it couldn't be recorded.",
 }
 
 // noteRequestRecord keeps the active Keyring session record ID in sync with
@@ -214,6 +246,7 @@ func inOwnLogout(ctx context.Context, work func() error) error {
 func (k *Keyring[U]) authSessionListeners() []laravel.Listener {
 	return []laravel.Listener{
 		laravel.ListenAtDispatch(k.onAuthLoggedIn),
+		laravel.ListenAtDispatch(k.onAuthUserAuthenticated),
 		laravel.ListenAtDispatch(k.onAuthLoggedOut),
 		laravel.ListenAtDispatch(k.onAuthCurrentDeviceLoggedOut),
 	}
@@ -238,6 +271,11 @@ func (k *Keyring[U]) authEventForwarders() []laravel.Listener {
 // record immediately with Remember intact (queuing Keyring's
 // remembered_session cookie when remembered), and ends any previous record on
 // the session as signed_in_again.
+//
+// A login that can't be recorded isn't left signed in with no record: the
+// browser is signed out, the request fails with the error once the handler
+// returns (takeFailedLogin), and errLoginUndone stops the dispatch, so the
+// application's own listeners aren't told of a login that was undone.
 func (k *Keyring[U]) onAuthLoggedIn(ctx context.Context, e auth.LoggedIn[U]) error {
 	state := requestAuthOf(ctx)
 	if state == nil {
@@ -283,12 +321,15 @@ func (k *Keyring[U]) onAuthLoggedIn(ctx context.Context, e auth.LoggedIn[U]) err
 
 	user := e.User
 	if err := k.registerWithRemember(r, &user, e.Remember); err != nil {
-		if signedOut := k.signOutThisBrowser(r, reasonLoggedOut); signedOut != nil {
+		// The record the session is still on, if it's on one, is the
+		// previous user's, not e.User's: if it can't be ended, it's its
+		// owner's remember token that changes.
+		if signedOut := k.signOutUndoneLogin(r, reasonLoggedOut); signedOut != nil {
 			err = errors.Join(err, signedOut)
 		}
 		state.setFailedLogin(err)
 
-		return err
+		return errLoginUndone
 	}
 
 	// A browser that signed in while already signed in leaves the record it
@@ -298,6 +339,18 @@ func (k *Keyring[U]) onAuthLoggedIn(ctx context.Context, e auth.LoggedIn[U]) err
 		if _, err := endSession(r, previous, reasonSignedInAgain, unixNow(r)); err != nil {
 			laravel.Report(r, err)
 		}
+	}
+
+	return nil
+}
+
+// onAuthUserAuthenticated handles auth.UserAuthenticated[U], which Laravel
+// for Go dispatches straight after auth.LoggedIn whatever its listeners
+// returned: after a login Keyring signed out again, it stops here, ahead of
+// the application's listeners.
+func (k *Keyring[U]) onAuthUserAuthenticated(ctx context.Context, _ auth.UserAuthenticated[U]) error {
+	if state := requestAuthOf(ctx); state != nil && state.takeUndoneLogin() {
+		return errLoginUndone
 	}
 
 	return nil
@@ -374,6 +427,10 @@ func (k *Keyring[U]) endOnAppLogout(ctx context.Context, currentDeviceUser *U) {
 		}
 	}
 
+	// A copy of the guard's remember cookie Keyring kept for the browser
+	// this request, as going back from an impersonation does, would be set
+	// after the guard's own forgetting of it.
+	unkeepGuardsCookie(r)
 	forgetRecord(r)
 	if err := k.forgetRemembered(r); err != nil {
 		laravel.Report(r, err)

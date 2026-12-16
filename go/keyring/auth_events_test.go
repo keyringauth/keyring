@@ -2,12 +2,16 @@ package keyring_test
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
+	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -441,5 +445,144 @@ func TestKeyringFlowsDispatchLaravelAuthEvents(t *testing.T) {
 	guest.PostJSON("/reset-password", resetting("ada@example.test", resetToken, "a brand new secure password")).AssertOK()
 	if len(passwordReset) != 1 || passwordReset[0].User.Email != "ada@example.test" {
 		t.Fatalf("auth.PasswordReset = %+v, want 1 for ada@example.test", passwordReset)
+	}
+}
+
+// ownSignInAs is a route signing the user with the address in its path in
+// with auth.Login, as a social login of the application's own would.
+func ownSignInAs(route *routing.Router) {
+	route.Post("/own-sign-in/{email}", func(r *web.Request) *web.Response {
+		found, err := auth.ModelUsers[user]{}.FindForLogin(r, r.PathValue("email"))
+		if err != nil || found == nil {
+			return web.Fail(err)
+		}
+		if err := auth.Login(r, found, false); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	})
+}
+
+func TestTheAppsOwnListenersArentToldOfALoginThatCouldntBeRecorded(t *testing.T) {
+	parallel(t)
+
+	// Listeners of the application's own, registered after Keyring's.
+	var loggedIn []auth.LoggedIn[user]
+	var authenticated []auth.UserAuthenticated[user]
+	client := newApp(t, quick(), webRoutes(ownSignInAs), listening(&loggedIn), listening(&authenticated))
+	createUser(t, client, "taylor@example.test")
+	refuseRecording(t, client)
+	b := browser(client, "Browser 1")
+
+	res := b.PostJSON("/own-sign-in/taylor@example.test", map[string]any{}).AssertStatus(500)
+
+	// Keyring signed the login out again, so nothing of the application's
+	// hears of it: no "new sign in" email for a request that failed.
+	if len(loggedIn) != 0 || len(authenticated) != 0 {
+		t.Errorf("the application heard %d auth.LoggedIn and %d auth.UserAuthenticated, want none", len(loggedIn), len(authenticated))
+	}
+	// What kept it from being recorded is what failed the request, reported
+	// once. What Keyring's listeners returned to stop the dispatch isn't.
+	if len(res.Reported) != 1 || !strings.Contains(res.Reported[0].Error(), "no recording") {
+		t.Errorf("reported %v, want the refused record alone", res.Reported)
+	}
+
+	// A login that is recorded reaches them, as before.
+	allowRecording(t, client)
+	b.PostJSON("/own-sign-in/taylor@example.test", map[string]any{}).AssertNoContent()
+	if len(loggedIn) != 1 || len(authenticated) != 1 {
+		t.Errorf("the application heard %d auth.LoggedIn and %d auth.UserAuthenticated, want one of each", len(loggedIn), len(authenticated))
+	}
+}
+
+func TestAnAppsOwnLoginAsSomeoneElseChangesTheTokenOfWhoeverTheRecordWas(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick(), webRoutes(ownSignInAs))
+	taylor := createUser(t, client, "taylor@example.test")
+	jess := createUser(t, client, "jess@example.test")
+	// Jess is remembered on a browser of her own.
+	if _, err := db.Table("users").Where("id", "=", jess).Update(client.Context(), db.Values{"remember_token": "jess-token"}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+	tokenBefore := rememberToken(t, client, taylor)
+	if tokenBefore == "" {
+		t.Fatal("taylor has no remember token")
+	}
+
+	// Jess's login can't be recorded, and Taylor's record, which the
+	// session is still on, can't be ended as the browser is signed out.
+	refuseRecording(t, client)
+	refuseEnding(t, client, "new.end_reason = 'logged_out'")
+
+	b.PostJSON("/own-sign-in/jess@example.test", map[string]any{}).AssertStatus(500)
+
+	// The record left open is Taylor's, so it's Taylor's "remember me"
+	// cookies that would bring it back: their token changes. Jess, who the
+	// guard had just logged in, keeps hers.
+	if rememberToken(t, client, taylor) == tokenBefore {
+		t.Error("the remember token of the user whose record couldn't be ended didn't change")
+	}
+	if got := rememberToken(t, client, jess); got != "jess-token" {
+		t.Errorf("the remember token of the user who just logged in is %q, want it left alone", got)
+	}
+	if rows := sessionRows(t, client); len(rows) != 1 || rows[0].UserID != itoa(taylor) || rows[0].RevokedAt != nil {
+		t.Errorf("the records are %+v, want Taylor's alone, still open", rows)
+	}
+}
+
+// Going back from an impersonation gives the browser the guard's remember
+// cookie again, from Keyring's own cookie jar, which is set on the response
+// after the guard's. A sign out of the application's own later in the
+// request takes it back out, or it would be set after the guard's
+// forgetting of it and the browser would keep it.
+func TestAnAppsOwnSignOutAfterGoingBackTakesBackTheGuardsCookie(t *testing.T) {
+	parallel(t)
+
+	// Alongside the application's other routes, which webRoutes would replace.
+	backThenSignOut := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		rest := options.Routes.Web
+		options.Routes.Web = func(route *routing.Router, cfg *config.Config) {
+			rest(route, cfg)
+			route.Delete("/own/back-then-sign-out", func(r *web.Request) *web.Response {
+				back, err := keyring.From[user](r).StopImpersonating(r)
+				if err != nil || back == nil {
+					return web.Abort(http.StatusTeapot)
+				}
+				if err := auth.LogoutCurrentDevice(r); err != nil {
+					return web.Fail(err)
+				}
+
+				return web.NoContent()
+			})
+		}
+	})
+	client := impersonatingApp(t, impersonation(&gate{}), backThenSignOut)
+	b, _ := started(t, client, true)
+
+	res := b.DeleteJSON("/own/back-then-sign-out").AssertNoContent()
+
+	var sets int
+	for _, header := range res.Header.Values("Set-Cookie") {
+		set, err := http.ParseSetCookie(header)
+		if err != nil || set.Name != "remember_web" {
+			continue
+		}
+		sets++
+		if set.MaxAge >= 0 {
+			t.Errorf("the guard's remember cookie is set again: %v", set)
+		}
+	}
+	if sets == 0 {
+		t.Error("the guard's remember cookie wasn't taken back")
+	}
+	if set := res.Cookie(rememberedSession); set == nil || set.MaxAge >= 0 {
+		t.Errorf("Keyring's remember cookie wasn't taken back: %v", set)
+	}
+	if signedIn(t, b) {
+		t.Error("the browser is still signed in")
 	}
 }

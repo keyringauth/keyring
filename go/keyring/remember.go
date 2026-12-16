@@ -541,19 +541,49 @@ var resumingRecord = func(context.Context) {}
 // package's Logout listener does for logoutCurrentDevice(). The browser is
 // signed out whatever happens to either.
 func (k *Keyring[U]) signOutThisBrowser(r *web.Request, reason endReason) error {
+	return k.signOutBrowser(r, reason, func(string) (*U, error) {
+		return auth.User[U](r), nil
+	})
+}
+
+// signOutUndoneLogin is signOutThisBrowser for a login of the application's
+// own that couldn't be recorded. The guard's user is whoever just logged in
+// by then, while the record the session is still on, if it's on one, is of
+// whoever was signed in before. So when that record can't be ended, the
+// remember token that changes is its owner's, looked up from the record,
+// and never that of the user who just logged in: their token brings nothing
+// back. Nobody's changes for a record an impersonator was on, whose cookies
+// weren't the user's.
+func (k *Keyring[U]) signOutUndoneLogin(r *web.Request, reason endReason) error {
+	return k.signOutBrowser(r, reason, func(id string) (*U, error) {
+		record, err := findSession(r, id)
+		if err != nil || record == nil || record.ImpersonatorID != nil {
+			return nil, err
+		}
+
+		return k.loadAs(r, record.UserID, record.UserType)
+	})
+}
+
+// signOutBrowser signs the browser out as signOutThisBrowser says. owner is
+// whose remember token changes when the record id can't be ended.
+func (k *Keyring[U]) signOutBrowser(r *web.Request, reason endReason, owner func(id string) (*U, error)) error {
 	// Before the record ends, which would sign out a copy of a cookie
 	// session sent alongside, and before the session is emptied.
 	replaceSession(r)
 
 	var ended error
-	if id := recordOf(r); id != "" {
+	id := recordOf(r)
+	if id != "" {
 		_, ended = endSession(r, id, reason, unixNow(r))
 	}
 	if ended != nil {
-		if user := auth.User[U](r); user != nil {
-			if err := k.cycleRememberToken(r, user); err != nil {
-				ended = errors.Join(ended, fmt.Errorf("keyring: the record couldn't be ended, nor the remember token changed in its place: %w", err))
-			}
+		user, err := owner(id)
+		if err == nil && user != nil {
+			err = k.cycleRememberToken(r, user)
+		}
+		if err != nil {
+			ended = errors.Join(ended, fmt.Errorf("keyring: the record couldn't be ended, nor the remember token changed in its place: %w", err))
 		}
 	}
 

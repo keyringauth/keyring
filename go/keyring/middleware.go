@@ -261,8 +261,8 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		res := next(r)
 		// If an application's auth.Login couldn't be recorded in Keyring's
 		// auth.LoggedIn listener, the listener already signed the browser out
-		// and noted the error (hooks.DispatchReported reports listener errors
-		// without returning them from auth.Login).
+		// and noted the error (auth.Login doesn't return what a listener
+		// does, and what the listener returned only stopped the dispatch).
 		if err := state.takeFailedLogin(); err != nil {
 			return web.Fail(err)
 		}
