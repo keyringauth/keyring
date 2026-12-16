@@ -268,15 +268,20 @@ class UserKeyring
      * own (AddressStep::bringsItsOwnAddress()), which the owner's sign ins
      * go through as they would a factor. Once it's established, or for an
      * account with nothing established, when it's what that began with. Not
-     * an emailed code, which goes to the account's own address, nor an
-     * account at a provider the app no longer has.
+     * an emailed code, which goes to the account's own address. An account
+     * at a provider is guarded for as long as it's what the account can
+     * count on to sign in (isWayIn()): also while the provider can't be
+     * built, and not once the app no longer has it.
      *
      * @internal
      */
     public function countsOn(Authenticator $authenticator): bool
     {
-        $isGuarded = array_any($this->wouldProve($authenticator)->categories, fn (Category $category) => $category->authenticates())
-            || AddressStep::bringsItsOwnAddress($authenticator->factor(), $authenticator);
+        $isGuarded = match (true) {
+            $authenticator->factor() instanceof SingleSignOn => $this->isWayIn($authenticator),
+            AddressStep::bringsItsOwnAddress($authenticator->factor(), $authenticator) => true,
+            default => array_any($this->wouldProve($authenticator)->categories, fn (Category $category) => $category->authenticates()),
+        };
 
         return $isGuarded && ($this->isEstablished($authenticator) || (! $this->established()->hasWayIn() && $this->counts($authenticator)));
     }

@@ -217,6 +217,7 @@ it('gives the routes that only end something keyring.owner, for as long as chang
 
 it('takes something new off with changes_middleware of the app\'s own, as far as that lets the owner', function (mixed $middleware, int $status) {
     $this->app['router']->middlewareGroup('sensitive', ['keyring.fresh:15m']);
+    $this->app['router']->middlewareGroup('outer', ['sensitive', 'keyring:aal1']);
     config(['keyring.changes_middleware' => $middleware]);
     reloadRoutes();
     provedOnly($this->link);
@@ -226,6 +227,7 @@ it('takes something new off with changes_middleware of the app\'s own, as far as
 })->with([
     'the default' => [['keyring.fresh:15m'], 200],
     'a group of the app\'s with keyring.fresh in it' => ['sensitive', 200],
+    'that group in another' => ['outer', 200],
     // What the setting says: a level holds for ending something as well.
     'a level beside it' => [['keyring:aal2', 'keyring.fresh:15m'], 423],
 ]);
@@ -310,6 +312,22 @@ describe('a provider that isn\'t quite there', function () {
         $this->postJson(route('keyring.authenticators.store', 'passkey'))->assertStatus(423);
         $this->getJson(route('keyring.confirm.challenge'))->assertJsonPath('props.factor', 'sso')->assertJsonPath('props.challenge.provider', 'renamed');
     });
+
+    it('is a loss like any other', function (bool $isBroken) {
+        $this->new->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
+        provedNothingBut($this->link, $this->new);
+
+        if ($isBroken) {
+            config(['keyring.sso.providers.fake.client_id' => null]);
+        }
+
+        // Not while the account is frozen, also by whoever has its proof.
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->link->id))->assertUnprocessable()->assertJsonPath('frozen.reason', 'new-authenticator');
+
+        app(AuthenticatorChanges::class)->forceRemove($this->user, $this->link->id);
+        expect($this->user->fresh()->keyring->signInChange()?->changed_at)->not->toBeNull()
+            ->and($this->user->fresh()->keyring->counts($this->new))->toBeFalse();
+    })->with(['while it works' => false, 'while it can\'t be built' => true]);
 
     it('keeps what came after it new while it can\'t be built, and is no way to confirm', function () {
         config(['keyring.sso.providers.fake.client_id' => null]);
