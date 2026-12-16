@@ -8,7 +8,7 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### Laravel for Rust 0.4 in the Rust Crate
 
-The Rust crate now needs Laravel for Rust 0.4.0, pinned exactly as before. Change your application's pin to `laravel-rust = "=0.4.0"`, then work through the Unreleased (0.4.0) section of Laravel for Rust's [upgrade guide](https://github.com/laravel/rust-framework/blob/0.x/docs/upgrade.md). For Keyring:
+The Rust crate now needs Laravel for Rust 0.4.0, pinned exactly as before. Change your application's pin to `laravel-rust = "=0.4.0"`, then work through the v0.4.0 section of Laravel for Rust's [upgrade guide](https://docs.rs/crate/laravel-rust/0.4.0/source/docs/upgrade.md). For Keyring:
 
 - **Keyring's tables don't change.** `laravel::str::Ulid` is now lowercase, and Keyring already stored its IDs that way. Your own tables keyed by ULIDs may need the guide's lowercasing migration.
 - **Remembered browsers sign in again once.** Laravel for Rust now checks the expiry inside each "remember me" cookie, and cookies made by 0.3 have none. A browser remembered before the upgrade is asked to sign in again when its session ends.
@@ -19,7 +19,7 @@ The Rust crate now needs Laravel for Rust 0.4.0, pinned exactly as before. Chang
 
 ### Laravel for Go v0.4.0 in the Go Module
 
-The Go module needs `go.laravel.com` v0.4.0. Run `go get go.laravel.com@v0.4.0`, and work through the Unreleased (v0.4.0) section of Laravel for Go's upgrade guide, `docs/upgrade.md` in the module. For Keyring:
+The Go module needs `go.laravel.com` v0.4.0. Run `go get go.laravel.com@v0.4.0`, and work through the v0.4.0 section of Laravel for Go's upgrade guide, `docs/upgrade.md` in the module. For Keyring:
 
 - **A user provider of your own implements `FindByEmail`.** Keyring's password resets look users up with `auth.Users.FindByEmail`. Laravel for Go's own providers have it.
 - **Remembered browsers sign in again once.** Laravel for Go now checks the expiry inside each "remember me" cookie, and cookies made by v0.3.0 have none, so a browser remembered before the upgrade is asked to sign in again when its session ends. Laravel for Go's own upgrade guide doesn't mention this.
