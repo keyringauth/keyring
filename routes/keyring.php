@@ -154,7 +154,7 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
 
     // What only ends something takes less (ChangesMiddleware::toTakeAway()):
     // an owner has to be able to, whatever somebody else may have added.
-    Route::middleware(['keyring.not-impersonating', ...ChangesMiddleware::toTakeAway()])->group(function () {
+    Route::middleware(['keyring.not-impersonating', ConfirmChange::class.':ending'])->group(function () {
         // Sessions are kept whatever the features, so ending them is always there.
         Route::delete('/user/sessions', [SessionController::class, 'destroyOthers'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('keyring.sessions.destroy-others');
         // Only something shaped like a handle gets as far as being looked for

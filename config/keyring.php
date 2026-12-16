@@ -215,7 +215,10 @@ return [
     | authenticators, devices, password and email address (on top of being
     | signed in to Keyring's guard). By default they need a recent
     | verification. The routes that only end something, such as another
-    | session, use keyring.owner in place of keyring.fresh, for as long.
+    | session, use keyring.owner in place of keyring.fresh, for as long, also
+    | where that's in a middleware group of yours. Anything else you list
+    | holds for those too. With a level such as keyring:aal2, an owner has to
+    | reach it to take off what somebody else added.
     |
     | An authenticator, or a set of recovery codes, is established once the
     | account has had it for "established_after". Until then it signs in

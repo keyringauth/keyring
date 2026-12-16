@@ -15,7 +15,8 @@ use Keyring\UserKeyring;
  * The changes_middleware for a route where what it takes depends on what
  * it's about: something the account counts on takes what any change does,
  * and something new only what ending a session does. The owner may not be
- * who added it, and then can't show that they have it.
+ * who added it, and then can't show that they have it. Ending something
+ * always takes the latter.
  *
  * @internal
  */
@@ -24,10 +25,14 @@ class ConfirmChange
     use RunsListedMiddleware;
 
     /**
-     * @param  'authenticator'|'password'  $what  the one the route names, or the password
+     * @param  'authenticator'|'password'|'ending'  $what  the one the route names, the password, or something that's only ended
      */
     public function handle(Request $request, Closure $next, string $what): mixed
     {
+        if ($what === 'ending') {
+            return $this->through($request, $next, ChangesMiddleware::toTakeAway());
+        }
+
         $keyring = Keyring::for(Keyring::user());
 
         // The password routes aren't there for someone the app doesn't let

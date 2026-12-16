@@ -186,16 +186,33 @@ it('counts what support gives in the second that it takes the rest off', functio
 });
 
 it('gives the routes that only end something keyring.owner, for as long as changes_middleware says', function (mixed $configured, array $toTakeAway) {
+    $this->app['router']->middlewareGroup('sensitive', ['app.audit', 'keyring.fresh:5m']);
     config(['keyring.changes_middleware' => $configured]);
 
     expect(ChangesMiddleware::toTakeAway())->toBe($toTakeAway);
 })->with([
-    'the default' => [['keyring.fresh:15m'], ['keyring.owner:15m']],
-    'another window, beside one of the app\'s own' => [['keyring.fresh:5m', 'app.audit'], ['keyring.owner:5m', 'app.audit']],
+    'the default' => [['keyring.fresh:15m'], [RequireOwner::class.':15m']],
+    'another window, beside one of the app\'s own' => [['keyring.fresh:5m', 'app.audit'], [RequireOwner::class.':5m', 'app.audit']],
+    'a group of the app\'s with it' => ['sensitive', ['app.audit', RequireOwner::class.':5m']],
     'by class' => [[RequireFreshVerification::class.':5m'], [RequireOwner::class.':5m']],
     'one that only looks like it' => [['keyring.freshly'], ['keyring.freshly']],
-    'one as a string' => ['keyring.fresh', ['keyring.owner']],
+    'one as a string' => ['keyring.fresh', [RequireOwner::class]],
     'none' => [[], []],
+]);
+
+it('takes something new off with changes_middleware of the app\'s own, as far as that lets the owner', function (mixed $middleware, int $status) {
+    $this->app['router']->middlewareGroup('sensitive', ['keyring.fresh:15m']);
+    config(['keyring.changes_middleware' => $middleware]);
+    reloadRoutes();
+    provedOnly($this->link);
+
+    $this->deleteJson(route('keyring.authenticators.destroy', $this->new->id))->assertStatus($status);
+    $this->deleteJson(route('keyring.sessions.destroy-others'))->assertStatus($status);
+})->with([
+    'the default' => [['keyring.fresh:15m'], 200],
+    'a group of the app\'s with keyring.fresh in it' => ['sensitive', 200],
+    // What the setting says: a level holds for ending something as well.
+    'a level beside it' => [['keyring:aal2', 'keyring.fresh:15m'], 423],
 ]);
 
 describe('a password that support set over one that counts', function () {
