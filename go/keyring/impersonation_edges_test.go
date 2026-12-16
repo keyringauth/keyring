@@ -186,6 +186,29 @@ func TestAStartThatCantHandTheBrowserOverPutsItBackAndLogsTheEnd(t *testing.T) {
 	b.PostJSON("/impersonate/"+itoa(p.taylor), map[string]any{}).AssertOK()
 }
 
+// Going back gives the browser the guard's remember cookie again before
+// the session moves to its new record. When that move fails, the browser
+// is signed out, and the cookie given a moment before is taken back with
+// the rest, rather than set after the guard's own forgetting of it.
+func TestGoingBackThatFailsOnceTheGuardsCookieIsKeptTakesItBack(t *testing.T) {
+	parallel(t)
+
+	client := impersonatingApp(t, impersonation(&gate{}))
+	b, p := started(t, client, true)
+	refuseEnding(t, client, "new.user_id = '"+itoa(p.admin)+"' and new.replaced_by is not null")
+
+	res := b.DeleteJSON("/impersonate").AssertStatus(500)
+
+	for _, name := range []string{"remember_web", rememberedSession} {
+		if set := res.Cookie(name); set == nil || set.MaxAge >= 0 {
+			t.Errorf("the %s cookie wasn't taken back: %v", name, set)
+		}
+	}
+	if signedIn(t, b) {
+		t.Error("the browser is still signed in")
+	}
+}
+
 func TestGoingBackThatFailsSignsOutAndEndsTheAdminsSession(t *testing.T) {
 	var ended []keyring.ImpersonationEnded[user]
 	client := impersonatingApp(t, impersonation(&gate{}), listening(&ended))

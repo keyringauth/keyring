@@ -154,7 +154,7 @@ Keyring dispatches Laravel for Go's `auth` events alongside its own so listeners
 
 - `auth.LoggedIn[U]`, `auth.UserAuthenticated[U]`, `auth.LoggedOut[U]` and `auth.CurrentDeviceLoggedOut[U]` are dispatched automatically by `auth.Session` during Keyring's sign-in, session-loading and sign-out flows.
 - `auth.LoginFailed[U]` is dispatched alongside `keyring.FactorFailed[U]` (carrying only the user when found and the login identifier, never the password or code).
-- `auth.LoginThrottled` is dispatched alongside `keyring.Lockout`.
+- `auth.LoginThrottled` is dispatched alongside `keyring.Lockout`, with the visitor's `IP` and the `RetryAfter` (zero when `Lockout`'s is `nil`). Its `Login` is always empty: `keyring.Lockout` doesn't carry what was typed.
 - `auth.Registered[U]`, `auth.EmailVerified[U]` and `auth.PasswordReset[U]` are dispatched alongside `keyring.Registered[U]`, `keyring.Verified[U]` and `keyring.PasswordReset[U]`.
 - `auth.PasswordResetLinkSent[U]` is dispatched once a reset link is sent.
 

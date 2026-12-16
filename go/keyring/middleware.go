@@ -122,8 +122,8 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // sign in of its own, so a session that ended comes back. laraveltest's
 // ActingAs is fine. An auth.Session inside it, around some routes of the
 // application's own, works: its auth.Logout ends the record as the
-// guard's does, and its auth.Login is recorded at the end of the request
-// that signed in, as the guard's is. One Keyring can't record, as when its users don't find the
+// guard's does, and its auth.Login is recorded as the guard's is, at once,
+// when auth.LoggedIn is dispatched. One Keyring can't record, as when its users don't find the
 // user, is signed out again, and the request fails.
 type AuthenticateSession[U auth.Authenticatable] struct{}
 

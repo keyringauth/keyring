@@ -1154,7 +1154,8 @@ var goingBack = func(context.Context) error { return nil }
 // and only this browser, as the PHP package's SignIn::out() with
 // onlyThisBrowser: its record ends for reason, auth.LogoutCurrentDevice
 // clears the guard, empties the session on a new ID and takes back the
-// guard's remember cookie, and Keyring takes back its own remember cookie.
+// guard's remember cookie, and Keyring takes back its own remember cookie,
+// and the guard's that a go-back that failed had kept (unkeepGuardsCookie).
 // Nobody's remember token changes: the user's isn't the browser's, and the
 // impersonator didn't sign out.
 func (k *Keyring[U]) signOutImpersonatingBrowser(r *web.Request, reason endReason) error {
@@ -1164,6 +1165,8 @@ func (k *Keyring[U]) signOutImpersonatingBrowser(r *web.Request, reason endReaso
 	if id := recordOf(r); id != "" {
 		_, ended = endSession(r, id, reason, unixNow(r))
 	}
+	// Going back may have kept the guard's cookie before it failed.
+	unkeepGuardsCookie(r)
 	loggedOut := logOutCurrentDevice(r)
 	if loggedOut != nil {
 		r.Session().Invalidate()
@@ -1625,6 +1628,14 @@ func (k *Keyring[U]) Impersonation(r *web.Request) *ImpersonationBanner {
 // the request without touching anyone's remember token). Check
 // [Keyring.Impersonating] first: with nobody being impersonated it's an
 // error.
+//
+// One case leaves the guard as it was: another request ended the
+// impersonation first. This request's session is emptied and nothing else
+// is touched, cookies included, and Laravel for Go has no way to make the
+// guard forget a user without taking back its remember cookie, so
+// auth.User still returns the impersonated user for the rest of the
+// request. It returns nil all the same, so answer at once on nil, with a
+// redirect say, rather than carry on as whoever auth.User returns.
 func (k *Keyring[U]) StopImpersonating(r *web.Request) (*U, error) {
 	parked := parkedOf(r)
 	if parked == nil {

@@ -533,7 +533,8 @@ var resumingRecord = func(context.Context) {}
 // auth.LogoutCurrentDevice clears the guard, empties the session on a new
 // ID and takes back the guard's remember cookie without changing the user's
 // remember token (so their other remembered browsers stay signed in), and
-// Keyring takes back its own remember cookie.
+// Keyring takes back its own remember cookie, and any copy of the guard's
+// it had kept for the browser this request (unkeepGuardsCookie).
 //
 // When the record can't be ended, its "remember me" cookies would still
 // bring it back, so the user's remember token changes instead, as the PHP
@@ -556,6 +557,7 @@ func (k *Keyring[U]) signOutThisBrowser(r *web.Request, reason endReason) error 
 		}
 	}
 
+	unkeepGuardsCookie(r)
 	loggedOut := logOutCurrentDevice(r)
 	if loggedOut != nil {
 		r.Session().Invalidate()
@@ -600,6 +602,17 @@ func keepGuardsCookie(r *web.Request, lifetime int64) error {
 	jar.queue(kept)
 
 	return nil
+}
+
+// unkeepGuardsCookie takes keepGuardsCookie's cookie back out of Keyring's
+// cookie jar, for a browser that's signed out after all, as when going
+// back fails once the cookie was kept. The jar sets its cookies on the
+// response after the guard has set its own, so one left there would be
+// set after the guard's forgetting of it, and the browser would keep it.
+func unkeepGuardsCookie(r *web.Request) {
+	if jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar); ok {
+		jar.unqueue(rememberCookie)
+	}
 }
 
 // sameText reports whether two optional strings are the same.
