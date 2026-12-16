@@ -392,7 +392,10 @@ async fn an_account_with_an_established_second_factor_adds_another_without_the_p
     assert_eq!(options["attestation"], "none");
     assert_eq!(
         options["pubKeyCredParams"],
-        json!([{ "type": "public-key", "alg": -7 }])
+        json!([
+            { "type": "public-key", "alg": -7 },
+            { "type": "public-key", "alg": -8 },
+        ])
     );
 
     let added = browser

@@ -658,3 +658,72 @@ async fn nothing_comes_across_while_the_application_has_no_passkeys(
 
     Ok(())
 }
+
+/// Only ES256 offered (EdDSA removed).
+fn without_eddsa() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec!["ES256".to_owned()];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = app)]
+async fn an_eddsa_passkey_comes_across_without_warning_by_default(
+    app: Application,
+) -> laravel::Result<()> {
+    use ed25519_dalek::SigningKey;
+
+    let id = user(EMAIL).await?;
+    let public = SigningKey::from_bytes(&[0x33; 32])
+        .verifying_key()
+        .to_bytes();
+    made_by_laravel_passkeys(1, id, |record| {
+        record.public_key = laravel_keyring::PasskeyRecord::eddsa_key(&public);
+    })
+    .await?;
+
+    let run = app.command("keyring:import fortify").await;
+    run.assert_successful()
+        .assert_error_output_missing("refused at sign in:");
+    assert_eq!(count(run.output(), "Passkeys"), Some(1));
+    assert_eq!(count(run.output(), "Passkeys refused at sign in"), Some(0));
+    assert_eq!(imported(id).await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = without_eddsa)]
+async fn an_eddsa_passkey_is_said_to_be_refused_when_eddsa_is_not_listed(
+    app: Application,
+) -> laravel::Result<()> {
+    use ed25519_dalek::SigningKey;
+
+    let id = user(EMAIL).await?;
+    let public = SigningKey::from_bytes(&[0x33; 32])
+        .verifying_key()
+        .to_bytes();
+    made_by_laravel_passkeys(1, id, |record| {
+        record.public_key = laravel_keyring::PasskeyRecord::eddsa_key(&public);
+    })
+    .await?;
+    // A small-order Ed25519 key can't be read at all.
+    made_by_laravel_passkeys(2, id, |record| {
+        record.public_key = laravel_keyring::PasskeyRecord::eddsa_key(&[0; 32]);
+    })
+    .await?;
+
+    app.command("keyring:import fortify")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&format!(
+            "1 imported passkey signing with EdDSA will be refused at sign in: EdDSA isn't in webauthn.algorithms. Add \"EdDSA\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey. User {id}."
+        ))
+        .assert_error_output_contains(&format!(
+            "1 imported passkey signing with a key that can't be read will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User {id}."
+        ));
+    assert_eq!(imported(id).await?.len(), 2);
+
+    Ok(())
+}

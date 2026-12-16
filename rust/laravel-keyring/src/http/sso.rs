@@ -29,8 +29,8 @@ use crate::enrollment;
 use crate::events;
 use crate::login::attempts;
 use crate::login::authenticators::{self, Authenticator};
-use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Purpose, Refusal, SignInRecord, unix_now};
+use crate::login::throttle::{self, Check, Throttled};
+use crate::login::{self, AfterFirst, Factor, Purpose, Refusal, SignInRecord, unix_now};
 use crate::sso::flow;
 use crate::sso::{self, CONFIRM, LINK, LOGIN, SsoFailed, SsoFailure, SsoFreshness, pending};
 use crate::step_up::CONFIRM_PAGE;
@@ -523,19 +523,19 @@ where
                 // One nobody linked signs nobody in, and is answered like a
                 // wrong password.
                 let Some(link) = flow::linked(identity).await? else {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 };
 
                 if link.owner_type != config.authenticatable_type {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 }
 
                 let Some(user) = users.find(&IntegerId::from_i64(link.owner_id)?).await? else {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 };
 
                 if !crate::verification::allows_sign_in(&user, Some(session)).await? {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 }
 
                 let authenticator = events::Authenticator::from(&link.authenticator);
@@ -547,7 +547,7 @@ where
                 crate::faked::record(factor.key(), faked != Some(false)).await;
 
                 let proof = match faked {
-                    Some(false) => return Ok(None),
+                    Some(false) => return Ok(Check::Failed),
                     Some(true) => {
                         login::keyring::verified(&link.authenticator, None, config).proved_now()
                     }
@@ -588,7 +588,7 @@ where
                 // A risk lock, risk denying it, or a step of the
                 // application's own refuses it now, as after a password or a
                 // passkey.
-                let Some(passed) = login::after_first_factor::<P>(
+                let passed = match login::after_first_factor::<P>(
                     request,
                     config,
                     &user,
@@ -598,10 +598,16 @@ where
                     session,
                 )
                 .await?
-                else {
-                    refused.store(true, std::sync::atomic::Ordering::Relaxed);
+                {
+                    AfterFirst::Passed(passed) => *passed,
+                    AfterFirst::Failed => {
+                        refused.store(true, std::sync::atomic::Ordering::Relaxed);
 
-                    return Ok(None);
+                        return Ok(Check::Failed);
+                    }
+                    AfterFirst::LockedOut(retry_after) => {
+                        return Ok(Check::LockedOut(retry_after));
+                    }
                 };
 
                 // One Keyring can't check would be skipped, so the sign in
@@ -613,7 +619,7 @@ where
                     return Err(login::unavailable(&config.username));
                 }
 
-                Ok(Some((user, proof, passed)))
+                Ok(Check::Verified((user, proof, passed)))
             },
             async || {
                 if refused.load(std::sync::atomic::Ordering::Relaxed) {
