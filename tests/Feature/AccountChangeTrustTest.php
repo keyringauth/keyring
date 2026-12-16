@@ -414,12 +414,21 @@ describe('a password reset', function () {
         'a week and a link\'s hour' => [7, 61, true],
     ]);
 
-    it('keeps new ones beside an older one', function () {
+    it('keeps new ones beside an older one, but for what signs in by itself', function () {
         Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+        $app = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
 
         resetWithLink('a brand new passphrase')->assertOk();
 
-        expect($this->new->fresh())->not->toBeNull();
+        expect($app->fresh())->not->toBeNull()->and($this->new->fresh())->toBeNull();
+    });
+
+    it('takes nothing off for being new where established_after is 0', function () {
+        config(['keyring.authenticator_changes.established_after' => 0]);
+
+        resetWithLink('tenchars12')->assertOk();
+
+        expect($this->new->fresh())->not->toBeNull()->and($this->link->fresh())->toBeNull();
     });
 
     it('takes a password that\'s long enough alone where the second factor goes', function () {

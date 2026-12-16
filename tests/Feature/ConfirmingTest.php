@@ -219,7 +219,7 @@ it('keeps what a reset or a removal would leave on something new apart', functio
 })->with([
     'the second factor of this week, with its codes' => [[...$vouched, 'codes' => ['recovery', 1, true]], ['app', 'codes']],
     'a passkey of this week' => [[...$password, 'new' => ['passkey', 1, true]], ['new']],
-    'nothing beside an older one' => [$key, []],
+    'a passkey beside an older one, as it signs in by itself' => [$key, ['new']],
     'nothing older' => [[...$two, 'codes' => ['recovery', 30, true]], []],
     'new codes stay with an older factor' => [[...$two, 'codes' => ['recovery', 1, true]], []],
     'a provider, which goes by itself' => [[...$password, 'work' => ['fresh', 1, true]], []],

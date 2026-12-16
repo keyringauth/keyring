@@ -337,9 +337,11 @@ class UserKeyring
      * What a password reset takes off the account besides its identity
      * providers: the second factors and steps that weren't established $ago
      * seconds ago, and the recovery codes that back up nothing without
-     * them. Nothing beside a second factor that was: the password alone
-     * couldn't have added one there, and they may be what the owner has
-     * left. It goes by what's stored, and needs nothing else of the account.
+     * them. Beside a second factor that was, only what signs in by itself:
+     * the rest may be what the owner has left, and gets nobody in alone.
+     * One of a factor that isn't registered may be either, so it goes when
+     * it's new. Nothing is new with "authenticator_changes.established_after"
+     * at 0. It goes by what's stored, and needs nothing else of the account.
      *
      * @internal
      *
@@ -347,18 +349,25 @@ class UserKeyring
      */
     public function goesWithReset(int $ago): Collection
     {
-        $stored = clone ($this, ['authenticators' => $this->stored()->filter(fn (Authenticator $authenticator) => $this->keyring->hasFactor($authenticator->factor))->values()]);
-        $then = clone ($stored, ['at' => now()->subSeconds($ago)]);
+        $settles = Duration::seconds(config('keyring.authenticator_changes.established_after'));
 
-        if ($then->established()->possessions()->isNotEmpty()) {
+        if ($settles === 0) {
             return new Collection;
         }
 
-        $isOld = fn (Authenticator $authenticator) => $authenticator->factor === SingleSignOn::KEY || $then->isEstablished($authenticator);
-        $left = $stored->only($isOld);
+        [$known, $unknown] = $this->stored()->partition(fn (Authenticator $authenticator) => $this->keyring->hasFactor($authenticator->factor));
+        $stored = clone ($this, ['authenticators' => $known->values()]);
+        $then = clone ($stored, ['at' => now()->subSeconds($ago)]);
+
+        $hasOlder = $then->established()->possessions()->isNotEmpty();
+        $stays = fn (Authenticator $authenticator) => $authenticator->factor === SingleSignOn::KEY
+            || $then->isEstablished($authenticator)
+            || ($hasOlder && ! $stored->isWayIn($authenticator));
+        $left = $stored->only($stays);
 
         return $stored->all()
-            ->filter(fn (Authenticator $authenticator) => ! $isOld($authenticator) || ($authenticator->factor === RecoveryCodes::KEY && ! $left->hasFactorToRecover()))
+            ->filter(fn (Authenticator $authenticator) => ! $stays($authenticator) || ($authenticator->factor === RecoveryCodes::KEY && ! $left->hasFactorToRecover()))
+            ->concat($unknown->filter(fn (Authenticator $authenticator) => $authenticator->created_at?->gt(now()->subSeconds($settles + $ago)) === true))
             ->values();
     }
 
