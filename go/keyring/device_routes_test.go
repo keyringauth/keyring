@@ -376,7 +376,7 @@ func TestSomeoneElsesDeviceAndOneThatDoesntExistAreA404OnRecord(t *testing.T) {
 	}
 	for i, want := range []string{their, "01aaaaaaaaaaaaaaaaaaaaaaaa", revoked, strings.Repeat("x", 64)} {
 		if *refused[i].AuthenticatableID != id || refused[i].Severity != "warning" ||
-			text(refused[i].Meta) != `{"resource":"device","id":"`+want+`"}` {
+			!sameJSON(client.Context(), text(refused[i].Meta), `{"resource":"device","id":"`+want+`"}`) {
 			t.Errorf("refusal %d was logged as %s", i, text(refused[i].Meta))
 		}
 	}
@@ -462,8 +462,8 @@ func TestSigningOutEveryOtherDeviceIsLimitedWithSigningOutEverywhereElse(t *test
 	// Logged once for each route, as the PHP package logs it.
 	limited := loggedOf(t, client, "rate_limited")
 	if len(limited) != 2 || *limited[0].AuthenticatableID != id ||
-		text(limited[0].Meta) != `{"limiter":"keyring-session-changes","route":"keyring.devices.destroy-others","retry_after":60}` ||
-		text(limited[1].Meta) != `{"limiter":"keyring-session-changes","route":"keyring.sessions.destroy-others","retry_after":60}` {
+		!sameJSON(client.Context(), text(limited[0].Meta), `{"limiter":"keyring-session-changes","route":"keyring.devices.destroy-others","retry_after":60}`) ||
+		!sameJSON(client.Context(), text(limited[1].Meta), `{"limiter":"keyring-session-changes","route":"keyring.sessions.destroy-others","retry_after":60}`) {
 		t.Errorf("the refusals were logged as %+v", limited)
 	}
 }
@@ -510,7 +510,7 @@ func TestSigningOneDeviceOutDoesntWaitForTheSessionLock(t *testing.T) {
 
 func TestAFailedSignOutOfADeviceStillGivesANewRememberToken(t *testing.T) {
 	var reported []error
-	client := newApp(t, quick(withDevices), reportsInto(&reported))
+	client := newApp(t, quick(withDevices), reportsInto(&reported), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	signedInBrowser(t, client, "Browser 2")

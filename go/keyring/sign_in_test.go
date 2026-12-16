@@ -40,7 +40,7 @@ func TestAPasswordSignsInAUserWithoutASecondFactorAndRecordsTheSession(t *testin
 		t.Fatalf("there are %d records, want 1", len(rows))
 	}
 	row, now := rows[0], client.Now().Unix()
-	if row.UserID != strconv.FormatInt(id, 10) || row.UserType != "sqlite:users" && row.UserType != "pgsql:users" || row.Guard != "web" {
+	if row.UserID != strconv.FormatInt(id, 10) || row.UserType != "sqlite:users" && row.UserType != "pgsql:users" && row.UserType != "mysql:users" || row.Guard != "web" {
 		t.Errorf("the record is %s's under %s, guard %s", row.UserID, row.UserType, row.Guard)
 	}
 	if row.Assurance != 1 || row.Remembered || row.RevokedAt != nil {

@@ -303,6 +303,9 @@ func ssoRows(t testing.TB, client *laraveltest.Client) []ssoRow {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range rows {
+		rows[i].Meta = compactJSON(client.Context(), rows[i].Meta)
+	}
 
 	return rows
 }
@@ -452,7 +455,7 @@ func TestLinkingStoresThePHPPackagesRow(t *testing.T) {
 	rows := ssoRows(t, client)
 	sum := sha256.Sum256([]byte(idpIssuer + "\x00sub-1"))
 	if len(rows) != 1 || rows[0].IsDefault || *rows[0].CredentialID != "sso:"+hexOf(sum[:]) ||
-		*rows[0].Meta != `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor\/1@idp.test"}` {
+		!sameJSON(client.Context(), text(rows[0].Meta), `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor\/1@idp.test"}`) {
 		t.Errorf("rows %+v", rows)
 	}
 	if types := loggedTypes(t, client); count(types, "authenticator_added") != 1 {

@@ -239,12 +239,25 @@ go-contract() {
     step contract/bin/run-go --randomize
 }
 
-# The Go port's tests again on PostgreSQL, in schemas of their own in
-# keyring_go_test. MySQL isn't checked for the Go port yet.
+# The Go port's tests again on PostgreSQL and MySQL, as rust-databases runs
+# the crate's.
 go-databases() {
     local pgsql="postgres://${PGUSER:-postgres}:$(urlencode "${PGPASSWORD-password}")@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_go_test?sslmode=disable"
+    local status=0
 
-    (cd go/keyring && KEYRING_TEST_DATABASE_URL=$pgsql step command go test ./...)
+    (cd go/keyring && KEYRING_TEST_DATABASE_URL=$pgsql step command go test ./...) || status=1
+
+    # MySQL runs even when PostgreSQL failed, as CI's matrix does, and both
+    # results are reported.
+    if start_mysql keyring_go_test; then
+        (cd go/keyring && KEYRING_TEST_DATABASE_URL="mysql://root:$(urlencode password)@127.0.0.1:$mysql_port/keyring_go_test" step command go test ./...) || status=1
+
+        stop_mysql
+    else
+        status=1
+    fi
+
+    return $status
 }
 
 # The real-browser suites (see CONTRIBUTING.md): the contract apps under

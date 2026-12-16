@@ -17,6 +17,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/hash"
@@ -86,7 +87,7 @@ func newApp[U auth.Authenticatable](t testing.TB, k *keyring.Keyring[U], with ..
 	}, with...)
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver},
 		Packages: []laravel.Package{k},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},

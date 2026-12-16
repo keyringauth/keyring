@@ -6,11 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/schema"
 
@@ -180,7 +179,7 @@ func TestPasswordResetTokensIsCreatedWhereTheApplicationHasNone(t *testing.T) {
 		database = "sqlite::memory:"
 	}
 	client := laraveltest.New(t, laravel.Options{
-		Drivers:    []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:    testDrivers,
 		Packages:   []laravel.Package{passwords(passwordAction{})},
 		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}},
 	}, laraveltest.Env(map[string]string{"DATABASE_URL": database, "BCRYPT_ROUNDS": "4"}), laraveltest.RefreshDatabase)
@@ -205,4 +204,43 @@ func TestPasswordResetTokensIsCreatedWhereTheApplicationHasNone(t *testing.T) {
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+}
+
+// On MySQL, PHP's migrations create TIMESTAMP columns where Laravel for Go's
+// schema builder creates DATETIME columns. Keyring reads and writes PHP's
+// TIMESTAMP columns seamlessly on a shared MySQL database.
+func TestMySQLReadsAndWritesPHPTimestampColumns(t *testing.T) {
+	if !isMySQLURL(os.Getenv("KEYRING_TEST_DATABASE_URL")) {
+		t.Skip("MySQL-only interoperability test: set KEYRING_TEST_DATABASE_URL to a mysql:// URL")
+	}
+
+	client := newApp(t, quick(), withDDL)
+	client.FreezeSecond()
+	// Convert keyring_events' datetime columns to MySQL's TIMESTAMP type,
+	// matching what PHP's 2026_11_08_000005_create_keyring_events_table creates.
+	if _, err := db.Exec(client.Context(), "alter table keyring_events modify seen_at timestamp null, modify created_at timestamp not null"); err != nil {
+		t.Fatal(err)
+	}
+
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	k := keyring.From[user](client.Context())
+	wantAt := client.Now().UTC().Truncate(time.Second)
+
+	written := k.Record(client.Context(), keyring.Entry[user]{Type: "second_factor_failed", User: owner, Factor: "totp"})
+	if written == nil {
+		t.Fatal("Record returned nil on TIMESTAMP columns")
+	}
+
+	got, err := k.Activity(client.Context(), owner, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != written.ID || !got[0].CreatedAt.UTC().Equal(wantAt) || got[0].SeenAt != nil {
+		t.Fatalf("Activity on TIMESTAMP columns = %+v, want ID=%s CreatedAt=%v SeenAt=nil", got, written.ID, wantAt)
+	}
+
+	alerts := k.PullAlerts(client.Context(), owner, nil)
+	if len(alerts) != 1 || alerts[0].SeenAt == nil || !alerts[0].SeenAt.UTC().Equal(wantAt) {
+		t.Fatalf("PullAlerts on TIMESTAMP columns = %+v, want SeenAt=%v", alerts, wantAt)
+	}
 }

@@ -1,11 +1,15 @@
 package keyring_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +24,7 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/hash"
@@ -92,9 +97,118 @@ const password = "correct horse battery staple"
 // wrong is a password that's never right.
 const wrong = "not the password"
 
+// testDrivers are the database drivers the tests run against: SQLite by
+// default, or PostgreSQL / MySQL when KEYRING_TEST_DATABASE_URL names one.
+var testDrivers = []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver}
+
+// textCast is the SQL type name for CAST(expr AS ...): char on MySQL and
+// MariaDB, text on SQLite and PostgreSQL.
+func textCast(ctx context.Context) string {
+	switch db.From(ctx).Dialect() {
+	case db.MySQL, db.MariaDB:
+		return "char"
+	default:
+		return "text"
+	}
+}
+
+// isMySQL reports whether ctx's connection is MySQL or MariaDB.
+func isMySQL(ctx context.Context) bool {
+	dialect := db.From(ctx).Dialect()
+
+	return dialect == db.MySQL || dialect == db.MariaDB
+}
+
+// isMySQLURL reports whether a database URL targets MySQL or MariaDB.
+func isMySQLURL(database string) bool {
+	lower := strings.ToLower(database)
+
+	return strings.HasPrefix(lower, "mysql://") || strings.HasPrefix(lower, "mariadb://")
+}
+
+// withMySQLDatabase returns a copy of base pointing at dbName.
+func withMySQLDatabase(t testing.TB, base, dbName string) string {
+	t.Helper()
+
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parsing KEYRING_TEST_DATABASE_URL: %v", err)
+	}
+	parsed.Path = "/" + dbName
+
+	return parsed.String()
+}
+
+// createTempMySQLDatabase creates an isolated MySQL database with a random
+// name and drops it when t finishes.
+func createTempMySQLDatabase(t testing.TB, base, prefix string) (string, string) {
+	t.Helper()
+
+	admin, err := db.Open(db.Config{URL: base}, mysql.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := prefix + strings.ToLower(str.Random(12))
+	if _, err := admin.Exec(context.Background(), "create database `"+name+"`"); err != nil {
+		_ = admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "drop database if exists `"+name+"`")
+		_ = admin.Close()
+	})
+
+	return withMySQLDatabase(t, base, name), name
+}
+
+// withDDLOption marks a test that executes DDL (DROP TABLE, ALTER TABLE,
+// CREATE TABLE, CREATE TRIGGER). On MySQL, DDL implicitly commits the
+// transaction and would mutate RefreshDatabase's shared database, so
+// newAppFrom gives the test a temporary MySQL database of its own.
+type withDDLOption struct{}
+
+func (withDDLOption) Install(testing.TB, *laravel.Options) {}
+
+var withDDL laraveltest.Option = withDDLOption{}
+
+// compactJSON compacts a JSON string pointer on MySQL, where JSON columns
+// return canonical spaced output ({"a": 1}). On SQLite and PostgreSQL it
+// returns the value unchanged so exact formatting is still checked.
+func compactJSON(ctx context.Context, raw *string) *string {
+	if raw == nil || !isMySQL(ctx) {
+		return raw
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, []byte(*raw)); err != nil {
+		return raw
+	}
+	out := buf.String()
+
+	return &out
+}
+
+// sameJSON reports whether got matches want. On SQLite and PostgreSQL it
+// checks exact string equality (preserving PHP key order and formatting);
+// on MySQL, whose JSON column sorts object keys by length then name, it
+// compares the parsed JSON values.
+func sameJSON(ctx context.Context, got, want string) bool {
+	if !isMySQL(ctx) {
+		return got == want
+	}
+	var a, b any
+	if err := json.Unmarshal([]byte(got), &a); err != nil {
+		return false
+	}
+	if err := json.Unmarshal([]byte(want), &b); err != nil {
+		return false
+	}
+
+	return reflect.DeepEqual(a, b)
+}
+
 // newApp returns an application with Keyring installed, on SQLite in
-// memory, or on the PostgreSQL database KEYRING_TEST_DATABASE_URL names,
-// with Keyring's tables and a users table migrated.
+// memory, or on the PostgreSQL or MySQL database KEYRING_TEST_DATABASE_URL
+// names, with Keyring's tables and a users table migrated.
 //
 // On SQLite each test's database loads a schema dump of what the
 // migrations leave, made once by running them, rather than running every
@@ -122,18 +236,47 @@ func newAppFrom(t testing.TB, k *keyring.Keyring[user], dumped bool, with ...lar
 	if database == "" {
 		database = "sqlite::memory:"
 	}
+
+	var needsDDL bool
+	var filtered []laraveltest.Option
+	for _, opt := range with {
+		if _, ok := opt.(withDDLOption); ok {
+			needsDDL = true
+			continue
+		}
+		filtered = append(filtered, opt)
+	}
+
+	if needsDDL && isMySQLURL(database) {
+		tempURL, _ := createTempMySQLDatabase(t, database, "keyring_ddl_")
+		opts := append([]laraveltest.Option{
+			laraveltest.Env(map[string]string{"DATABASE_URL": tempURL, "BCRYPT_ROUNDS": "4"}),
+		}, filtered...)
+		client := laraveltest.New(t, laravel.Options{
+			Drivers:  testDrivers,
+			Packages: []laravel.Package{k},
+			Middleware: func(m *laravel.Middleware, _ *config.Config) {
+				m.Proxies = []string{testPeer}
+			},
+			Migrations: appMigrations,
+		}, opts...)
+		client.Command("migrate --force").AssertSuccessful()
+
+		return client
+	}
+
 	var dump fs.FS
 	if dumped && strings.HasPrefix(database, "sqlite:") {
 		dump = migratedSQLiteSchema(t)
 	}
 
-	with = append([]laraveltest.Option{
+	opts := append([]laraveltest.Option{
 		laraveltest.Env(map[string]string{"DATABASE_URL": database, "BCRYPT_ROUNDS": "4"}),
 		laraveltest.RefreshDatabase,
-	}, with...)
+	}, filtered...)
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{k},
 		// The test client's own address is a trusted proxy, so a request
 		// with X-Forwarded-For came through one, as a HeaderLocator needs.
@@ -143,7 +286,7 @@ func newAppFrom(t testing.TB, k *keyring.Keyring[user], dumped bool, with ...lar
 		},
 		Migrations: appMigrations,
 		Schema:     dump,
-	}, with...)
+	}, opts...)
 }
 
 // appMigrations are the application's own migrations that newApp runs

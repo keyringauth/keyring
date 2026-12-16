@@ -194,7 +194,7 @@ func TestAConfirmTheRecordMovedOnFromIsEndedForBoth(t *testing.T) {
 func TestAConfirmWhoseRecordCantMoveEndsIt(t *testing.T) {
 	parallel(t)
 
-	client := steppingUp(t, quick())
+	client := steppingUpWith(t, quick(), []laraveltest.Option{withDDL})
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	b.GetJSON("/confirm").AssertOK()
@@ -229,6 +229,9 @@ func refuseMoves(t testing.TB, client *laraveltest.Client) {
 	if onSQLite() {
 		statements = []string{`create trigger keyring_refuse_moves before insert on keyring_sessions
 			when new.origin is not null begin select raise(abort, 'no moves'); end`}
+	} else if isMySQL(client.Context()) {
+		statements = []string{`create trigger keyring_refuse_moves before insert on keyring_sessions
+			for each row begin if new.origin is not null then signal sqlstate '45000' set message_text = 'no moves'; end if; end`}
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(client.Context(), statement); err != nil {

@@ -287,7 +287,7 @@ func TestAMediumRiskIsLoggedAndAsksForTheSecondFactorATrustedDeviceWouldSkip(t *
 
 	entries := riskEntries(t, client)
 	if len(entries) != 1 || entries[0].Type != "risk_step_up" || entries[0].Severity != "notice" ||
-		text(entries[0].Meta) != `{"checkpoint":"login","score":30,"reasons":["medium found."]}` {
+		!sameJSON(client.Context(), text(entries[0].Meta), `{"checkpoint":"login","score":30,"reasons":["medium found."]}`) {
 		t.Fatalf("%+v", entries)
 	}
 }
@@ -338,7 +338,7 @@ func TestACriticalRiskRefusesTheSignInAsAWrongPasswordAndSignsNobodyOut(t *testi
 		t.Errorf("%q", logged)
 	}
 	entries := riskEntries(t, client)
-	if entries[0].Severity != "warning" || text(entries[0].Meta) != `{"checkpoint":"login","score":90,"reasons":["critical found."]}` {
+	if entries[0].Severity != "warning" || !sameJSON(client.Context(), text(entries[0].Meta), `{"checkpoint":"login","score":90,"reasons":["critical found."]}`) {
 		t.Errorf("%+v", entries[0])
 	}
 }
@@ -882,7 +882,7 @@ func TestASessionInAnotherBrowserForgetsWhatItProvedOnANewRecord(t *testing.T) {
 	// Once: the record now has the browser it moved to.
 	entries := riskEntries(t, client)
 	if len(entries) != 1 || entries[0].Type != "risk_step_up" ||
-		text(entries[0].Meta) != `{"checkpoint":"request","score":60,"reasons":["The session moved from Safari on macOS to Firefox on Windows."]}` {
+		!sameJSON(client.Context(), text(entries[0].Meta), `{"checkpoint":"request","score":60,"reasons":["The session moved from Safari on macOS to Firefox on Windows."]}`) {
 		t.Fatalf("%+v", entries)
 	}
 	rows := sessionRows(t, client)
@@ -1458,7 +1458,7 @@ func TestARiskLockIsKeptInTheStoreRiskStoreNames(t *testing.T) {
 		RiskSignals(found{signal: "lock", score: 1}).
 		RespondToRisk(func(context.Context, *keyring.Risk, keyring.Checkpoint) keyring.Action {
 			return keyring.Action{LockFor: time.Hour}
-		}))
+		}), withDDL)
 	if err := cache.CreateTables(client.Context()); err != nil {
 		t.Fatal(err)
 	}

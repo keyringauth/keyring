@@ -454,8 +454,8 @@ func TestTheLinksPagesAndButtonAreLimited(t *testing.T) {
 	press(stranger, path, expires, signature).AssertStatus(429)
 
 	limited := loggedOf(t, client, "rate_limited")
-	if len(limited) != 2 || text(limited[0].Meta) != `{"limiter":"keyring-pages","route":"keyring.devices.report","retry_after":60}` ||
-		text(limited[1].Meta) != `{"limiter":"keyring","route":"keyring.devices.report.store","retry_after":60}` {
+	if len(limited) != 2 || !sameJSON(client.Context(), text(limited[0].Meta), `{"limiter":"keyring-pages","route":"keyring.devices.report","retry_after":60}`) ||
+		!sameJSON(client.Context(), text(limited[1].Meta), `{"limiter":"keyring","route":"keyring.devices.report.store","retry_after":60}`) {
 		t.Errorf("the limits were logged as %+v", limited)
 	}
 

@@ -643,12 +643,20 @@ jobs:
       # listed in the script. It needs python3 and curl, which the runner has.
       - run: contract/bin/run-go --randomize
 
-  # The Go port's tests again on PostgreSQL, as rust-databases runs the
-  # crate's. MySQL isn't checked for the Go port yet.
+  # The Go port's tests again on PostgreSQL and MySQL, as rust-databases
+  # runs the crate's.
   go-databases:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - connection: pgsql
+            url: postgres://postgres:password@127.0.0.1:5432/keyring_go_test?sslmode=disable
+          - connection: mysql
+            url: mysql://root:password@127.0.0.1:3306/keyring_go_test
     services:
       pgsql:
         image: postgres:18
@@ -657,11 +665,19 @@ jobs:
           POSTGRES_PASSWORD: password
         ports: ['5432:5432']
         options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
-    # The tests make schemas of their own in this database, which has to
-    # exist.
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: keyring_go_test
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+    # The tests make schemas (PostgreSQL) or databases (MySQL) of their own,
+    # and RefreshDatabase borrows a numbered copy of this database, which has
+    # to exist.
     env:
-      KEYRING_TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/keyring_go_test?sslmode=disable
-    name: go (pgsql)
+      KEYRING_TEST_DATABASE_URL: ${{ matrix.url }}
+    name: go (${{ matrix.connection }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

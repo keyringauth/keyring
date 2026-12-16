@@ -296,7 +296,7 @@ func (k *Keyring[U]) ssoBroughtUpToDate(link authenticator, identity *Identity) 
 func saveLinkMeta(ctx context.Context, link authenticator, meta string, used bool) error {
 	now := storedNow(ctx)
 	values := db.Values{}
-	if link.Meta == nil || *link.Meta != meta {
+	if !sameMeta(link.Meta, meta) {
 		values["meta"] = meta
 	}
 	if used {
@@ -309,6 +309,21 @@ func saveLinkMeta(ctx context.Context, link authenticator, meta string, used boo
 	_, err := db.Table("keyring_authenticators").Where("id", "=", link.ID).Update(ctx, values)
 
 	return err
+}
+
+// sameMeta reports whether stored holds the same JSON object as next.
+// MySQL's JSON column formats values with spaces when read back, so a plain
+// string comparison would always see a change there.
+func sameMeta(stored *string, next string) bool {
+	if stored == nil {
+		return false
+	}
+	if *stored == next {
+		return true
+	}
+	canonical, err := phpJSON(metaOf(stored))
+
+	return err == nil && canonical == next
 }
 
 // ssoIdentityKey is where the callback puts the provider's identity in

@@ -152,7 +152,7 @@ func TestANewAccountIsSignedInWithWhatCreatingItProved(t *testing.T) {
 	// logged of its adding, as nothing is there.
 	rows := ssoRows(t, client)
 	if len(rows) != 1 || rows[0].Name != "IdP (taylor@example.test)" || rows[0].IsDefault ||
-		rows[0].Meta == nil || *rows[0].Meta != `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"taylor","email":"taylor@example.test"}` {
+		rows[0].Meta == nil || !sameJSON(client.Context(), *rows[0].Meta, `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"taylor","email":"taylor@example.test"}`) {
 		t.Errorf("the link is %+v", rows)
 	}
 	for _, row := range events(t, client) {
