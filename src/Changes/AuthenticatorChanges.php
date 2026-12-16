@@ -465,8 +465,8 @@ class AuthenticatorChanges
         // for once the removal is otherwise allowed.
         $checkedHash = $password !== null && $password !== ''
             && ($owned = $this->owned($user, $id)) !== null
-            && $this->takesPasswordToLose($this->keyring->for($user), $owned)
-            && $this->ensurePasswordStandsAlone($user, $password)
+            && $this->takesPasswordToLose($keyring = $this->keyring->for($user), $owned)
+            && $this->ensurePasswordStandsAlone($user, $password, $keyring->counts($owned))
                 ? (string) $user->getAuthPassword()
                 : null;
 
@@ -751,14 +751,15 @@ class AuthenticatorChanges
      * The password may have been as short as min_with_mfa while it had a
      * second factor beside it. On its own it needs min_without_mfa, and only
      * the user can say how long it is, so removing the last second factor
-     * takes it, typed again. It's checked under the password's rate limits,
+     * takes it, typed again. Beside one the account doesn't count on it was
+     * alone already, so then its length is no reason to keep that. It's checked under the password's rate limits,
      * and a wrong one counts as a failed password, as one would at a
      * step-up. True once it's checked, false when the user has none to
      * sign in with.
      *
      * @throws ValidationException
      */
-    protected function ensurePasswordStandsAlone(Authenticatable&Model $user, #[\SensitiveParameter] string $password): bool
+    protected function ensurePasswordStandsAlone(Authenticatable&Model $user, #[\SensitiveParameter] string $password, bool $counted = true): bool
     {
         if (! $this->hasPassword($user)) {
             return false;
@@ -781,7 +782,7 @@ class AuthenticatorChanges
 
         $min = PasswordRules::min();
 
-        if (mb_strlen(PasswordRules::normalize($password)) < $min) {
+        if ($counted && mb_strlen(PasswordRules::normalize($password)) < $min) {
             throw ValidationException::withMessages(['password' => __('keyring::keyring.password_too_short_alone', ['min' => $min])]);
         }
 

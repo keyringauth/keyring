@@ -325,6 +325,25 @@ describe('a provider that isn\'t quite there', function () {
     });
 });
 
+it('takes something new off with a short password, once support took the second factor it was short beside', function () {
+    $this->link->delete();
+    $this->user->forceFill(['password' => 'short 10!!'])->saveQuietly();
+    $phone = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+    $this->new->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->save();
+    app(AuthenticatorChanges::class)->forceRemove($this->user, $phone->id);
+    $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL1);
+
+    // It's still typed, and has to be right.
+    $this->deleteJson(route('keyring.authenticators.destroy', $this->new->id), ['password' => 'not that one'])->assertJsonValidationErrors('password');
+    $this->deleteJson(route('keyring.authenticators.destroy', $this->new->id), ['password' => 'short 10!!'])->assertOk();
+
+    // One that counts is why it may be short.
+    $vouched = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    provedOnly($vouched);
+    $this->deleteJson(route('keyring.authenticators.destroy', $vouched->id), ['password' => 'short 10!!'])
+        ->assertJsonValidationErrors(['password' => __('keyring::keyring.password_too_short_alone', ['min' => 15])]);
+});
+
 describe('a factor the app dropped', function () {
     beforeEach(function () {
         Notification::fake();
