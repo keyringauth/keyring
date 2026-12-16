@@ -159,24 +159,26 @@ m.Web.Append(inertia.Middleware{
 
 Keyring's emails are a `keyring.SecurityNotice`, a `mail.Mailable`, queued to the user with Laravel for Go's mailer once any open transaction commits, with the PHP package's subjects and wording. Your user type implements `mail.Recipient`, whose `MailAddress()` says where they go. Without it, Keyring sends to the user's `Email` field. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so run a queue worker, or set `QUEUE_CONNECTION=sync`, or nothing is sent.
 
-Each type can be turned off with `Notifications.Off`, or every type replaced with an email of your own with `Notifications.Mail`:
+Each type can be turned off with `Notifications.Off`, or turned on with `Notifications.On` for types that start off (`clone_suspected`). To replace every type with an email of your own, set `Notifications.Mail`:
 
 ```go
 keyring.New[models.User](func(cfg *keyring.Config) {
     // Not sent.
     cfg.Notifications.Off = []string{"new_device"}
+    // Sent, starting off by default.
+    cfg.Notifications.On = []string{"clone_suspected"}
 })
 ```
 
-`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have, but for `password_outcome_unknown`. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel for Go hasn't got.
+`Off` turns any type off, and `On` turns on `clone_suspected`. `Register` refuses any unknown type in `On` or `Off`. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, except `password_changed` after a reset. The emails have Keyring's wording without Laravel's notification layout.
 
 ### Email Types
 
-The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `password_removed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends one of its own, `password_outcome_unknown` ("Your password may have been changed"), when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
+Keyring for Go sends `new_device`, `password_changed`, `password_removed`, `authenticator_added`, `authenticator_removed`, `second_factor_failed`, `recovery_code_used`, `recovery_codes_generated`, `account_locked`, `suspicious_activity`, `clone_suspected` (off by default), `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends `password_outcome_unknown` ("Your password may have been changed") when a reset or change action stops at its deadline. That notice goes to an unverified address too after a reset.
 
-`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
+`email_changed` also goes to the address it replaced. `email_change_reverted` goes to the address it was changed to without the device, location or IP address, since someone else may control that address. `account_locked` includes a "Reset your password" button when the `password.request` route exists, and queues off the request's goroutine so a sync queue doesn't delay the refused sign-in response.
 
-The `SecurityNotice` has `Type`, `At` (when it happened), `When` (the same moment as text, in UTC), `Timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name`, `Reasons`, `Greeting` and `Location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)), and `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()`, `Place()` and `Build()`, Keyring's own email.
+`SecurityNotice` carries `Type`, `At`, `When` (UTC text), `Timezone` (see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name`, `Remaining`, `Reasons`, `Greeting` and `Location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)). Its methods `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()`, `Place()` and `Build()` build Keyring's own email.
 
 ### Where a Sign In Came From
 
@@ -191,7 +193,7 @@ IP address: 203.0.113.7
 
 When the locator knows only the country, the line is `Location: United Kingdom`. Without a location, the line is left out: with no locator, with one that can't place the request, and with one that fails or panics, which is reported while the email still goes.
 
-The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A type in `Notifications.Off` asks nothing.
+The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A notice that is off asks nothing.
 
 A notice's `Location` is a `keyring.Location` with only the `city`, `region` and `country` the locator gave as text, in its order, and nil when nothing's left: coordinates, and whatever else a locator returns, stay off the queue. Since a [header locator](devices-and-sessions.md#locations)'s parts come from the request, each is held to what a place looks like: one line, without control or formatting characters (other than the zero-width joiners some scripts need), and not blank. A `country` must be a two-letter code, which also leaves out Cloudflare's `T1` for Tor. A `city` or `region` must be at most 64 characters, with no `/`, `:` or `@` and no dot between letters or digits, so nothing in the line looks like a link or an address. A part that doesn't fit is left out, and the rest of the location kept. `Place()` gives the line's wording, for an email of your own. A two-letter country code is named in English from the table the PHP package and the Rust crate share, which `bin/country-names` writes from ICU, so `MK` is `North Macedonia` in every port. A code it doesn't know is shown as it is.
 

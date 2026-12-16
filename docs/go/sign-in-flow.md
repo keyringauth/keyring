@@ -100,11 +100,11 @@ To ask it from your own code, call `k.AllowsSignIn(r, user)`. Pass a nil `r` out
 > [!WARNING]
 > Keyring only learns an account is kept out when one of its sessions makes a request. Sign the account out when you set the flag. OWASP ASVS 5.0.0 (7.4.2) asks for this:
 
-```bash
-go run . keyring:sign-out 42
+```go
+_, err := keyring.From[models.User](ctx).SignOutEverywhere(ctx, user, nil)
 ```
 
-There's no public way yet to sign a user out everywhere from your own code. See [For Administrators](devices-and-sessions.md#for-administrators).
+Or from the console with `go run . keyring:sign-out 42`. See [For Administrators](devices-and-sessions.md#for-administrators).
 
 > [!WARNING]
 > A passkey alone loads its user with `Find`, not `FindForLogin`. So a user your `FindForLogin` hides still gets in with a passkey. Use `AllowSignInWhen` to keep someone out of every factor.

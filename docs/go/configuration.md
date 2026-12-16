@@ -312,7 +312,8 @@ The signals and the response are code: `RiskSignals()` adds signals, as `Keyring
 | `SecurityLog.Alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
 | `SecurityLog.Unlisted` | Empty | Application entry types left out of `Activity()`. Keyring's own types are never left out. |
 | `SecurityLog.KeepFor` | 180 days | How long `keyring:prune` keeps an entry. Zero is 180 days, so a `SecurityLog` set whole doesn't delete the log. A negative one stops `Register`. |
-| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. A type Keyring doesn't send stops `Register`. |
+| `Notifications.On` | Empty | Opt-in security emails to turn on, by type (`clone_suspected`). An unknown type stops `Register`. |
+| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. An unknown type stops `Register`. |
 | `Notifications.Mail`, `Notifications.AccountMail` | `nil` | Your own security emails, and your own registration, verification and reset emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `SupportContact` | Empty | Where to get help, which every security email ends with. |
 | `LinkRoot` | `APP_URL` | Where the links in Keyring's emails start, as `Keyring::linkRootUsing()`: a `func(ctx context.Context) string`. |
@@ -357,13 +358,13 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::respondWith(...)` | Not available. See [Responses](sign-in-flow.md#responses). |
 | `Keyring::page($name, $component)` | `Page(name, component)` in the config, or `RenderPage(name, render)` for a closure. See [Pages](sign-in-flow.md#pages). |
 | `Keyring::risk()->signals([...])->respond(...)` | `RiskSignals()` and `RespondToRisk()`. See [Risk](risk.md). |
-| `Keyring::notifications([...])` | `Notifications` in the config: `Off`, `Mail` and `AccountMail`. |
+| `Keyring::notifications([...])` | `Notifications` in the config: `On`, `Off`, `Mail` and `AccountMail`. |
 | `Keyring::greetUsing($callback)`, `greeting($notifiable)` | `GreetUsing()` and `Greeting()`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::createUsersUsing()`, `resetUserPasswordsUsing()`, `updateUserPasswordsUsing()`, `validateEmailChangesUsing()` | `CreateUsersWith()`, `ResetPasswordsWith()`, `UpdatePasswordsWith()` and `ValidateEmailChangesWith()`. |
 | `Keyring::routes()` | `Routes()`, with `Config.Routes` off. |
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `RequirePasswordChange()`, `RequiresPasswordChange()`, `PasswordChangeReason()` and `CancelPasswordChange()`. |
-| `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
+| `Keyring::unlock($user, $factor = null)` | `Unlock()` and `UnlockFactor()`. `ClearAccount()` starts the account's sign-in limits over. |
 | `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()`, `allowPasswordsWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()`, `AllowImpersonationWhen()` and `AllowPasswordsWhen()`. |
 | `Keyring::allowsPassword()` | `AllowsPassword()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `Impersonate()` and `StopImpersonating()`. |

@@ -157,6 +157,7 @@ const (
 	reasonDeviceReported      endReason = "device_reported"
 	reasonDeviceLimit         endReason = "device_limit"
 	reasonSessionLimit        endReason = "session_limit"
+	reasonAccountDeleted      endReason = "account_deleted"
 	reasonIdle                endReason = "idle"
 	reasonExpired             endReason = "expired"
 	reasonOtherUser           endReason = "other_user"
@@ -181,11 +182,10 @@ const (
 )
 
 // storedEndReasons are the reasons the PHP package's SessionEndReason has,
-// which either side may have written to end_reason on a shared database:
-// Keyring for Go's, and the PHP package's account_deleted.
+// which either side may have written to end_reason on a shared database.
 var storedEndReasons = []endReason{
 	reasonRevoked, reasonLoggedOut, reasonSignedOutEverywhere, reasonSignedInAgain, reasonDeviceRevoked,
-	reasonDeviceReported, reasonDeviceLimit, reasonSessionLimit, "account_deleted", reasonPasswordChanged,
+	reasonDeviceReported, reasonDeviceLimit, reasonSessionLimit, reasonAccountDeleted, reasonPasswordChanged,
 	reasonPasswordReset, reasonPasswordRemoved, reasonEmailChanged, reasonEmailChangeUndone, reasonRisk, reasonIdle, reasonExpired,
 	reasonOtherUser, reasonReused, reasonContested, reasonNotAllowed, reasonImpersonationEnded,
 }
@@ -916,9 +916,11 @@ func touchSession(ctx context.Context, id string, now int64) error {
 // openSessions are the owner's records that haven't ended, moved on or
 // expired, most recently active first, as the PHP package's
 // SessionRegistry::forUser(): one that has idled out is among them, as its
-// record doesn't say so until something comes across it.
+// record doesn't say so until something comes across it. Read from the
+// writer, as findSession reads, so a replica a moment behind doesn't show
+// a session that just ended.
 func openSessions(ctx context.Context, owner account, now int64) ([]sessionRecord, error) {
-	return db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
+	return db.Select[sessionRecord](db.Writer(ctx), "select "+recordColumns+` from keyring_sessions
 		where user_type = ? and user_id = ? and revoked_at is null and replaced_by is null and expires_at > ?
 		order by last_activity_at desc`,
 		owner.sessionKind, owner.sessionUserID(), now)

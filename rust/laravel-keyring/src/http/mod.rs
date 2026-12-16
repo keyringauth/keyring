@@ -290,7 +290,9 @@ where
             route.post("/login/email-code", email_sign_in::store::<P>);
         }
         route.get("/login/{factor}/options", primary::options::<P::User>);
-        route.post("/login/{factor}", primary::store::<P>);
+        route
+            .post("/login/{factor}", primary::store::<P>)
+            .middleware(answers);
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
         route
             .post("/login/challenge/{factor}", challenge::verify::<P>)

@@ -4,13 +4,14 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"slices"
+	"time"
 )
 
 // Registration checks a key's answer to navigator.credentials.create() as
-// the PHP package does for a factor that doesn't ask for attestation:
-// webauthn-lib with only the "none" attestation format, so a key that
-// attests in any other format isn't read at all. Keyring's enrollment
-// keeps the options and stores what this returns.
+// the PHP package does: with only "none" attestation when Creation.Attestation
+// is false, and with "packed" or "fido-u2f" attestation chaining to a trusted
+// root when Creation.Attestation is true. Keyring's enrollment keeps the
+// options and stores what this returns.
 
 // Creation is what a registration is checked against: the options sent to
 // navigator.credentials.create(), as far as webauthn-lib's creation
@@ -26,6 +27,21 @@ type Creation struct {
 	// Algorithms are the options' pubKeyCredParams' algorithms; none takes
 	// ES256 and RS256, as webauthn-lib's CheckAlgorithm.
 	Algorithms []int64
+	// Attestation is whether the registration must carry a verified "packed"
+	// or "fido-u2f" attestation chaining to a trusted root. When false, only
+	// "none" attestation with an empty attStmt is accepted.
+	Attestation bool
+	// AAGUIDs limits attested registrations to these models (RFC 4122 UUIDs,
+	// matched case-insensitively). Nil allows any model; a non-nil empty
+	// slice allows none. Ignored when Attestation is false.
+	AAGUIDs []string
+	// Roots returns the trusted root certificates (PEM blocks or bare base64
+	// DER) for the given lowercase UUID AAGUID. Required when Attestation is
+	// true.
+	Roots func(aaguid string) ([]string, error)
+	// Now is the clock for X.509 certificate validity checks; defaults to
+	// time.Now() when zero.
+	Now time.Time
 }
 
 // Registered is a key a registration added.
@@ -40,6 +56,12 @@ type Registered struct {
 	BackedUp       bool
 	// Transports are the ways the browser says it can reach the key.
 	Transports []string
+	// AttestationType is the verified attestation type ("basic") when
+	// Creation.Attestation is true, or "none" otherwise.
+	AttestationType string
+	// TrustPath is the verified x5c certificate chain, PEM encoded (leaf
+	// first), when Creation.Attestation is true, or nil otherwise.
+	TrustPath []string
 }
 
 // VerifyRegistration reads and checks a registration: the JSON
@@ -114,10 +136,11 @@ func (rp RelyingParty) VerifyRegistration(credential any, options Creation) (Reg
 	if err != nil {
 		return Registered{}, err
 	}
-	authData, err := parseAttestationObject(object)
+	parsed, err := parseAttestationObject(object, options.Attestation)
 	if err != nil {
 		return Registered{}, err
 	}
+	authData := parsed.authData
 
 	if client.Type != "webauthn.create" {
 		return Registered{}, ErrInvalid
@@ -155,42 +178,89 @@ func (rp RelyingParty) VerifyRegistration(credential any, options Creation) (Reg
 	if err != nil || !slices.Contains(algorithms, key.Algorithm) || !rp.Takes(key) {
 		return Registered{}, ErrInvalid
 	}
+	if options.Attestation && IsMLDSA(key.Algorithm) {
+		return Registered{}, ErrInvalid
+	}
+
+	attType := "none"
+	var trustPath []string
+	if options.Attestation {
+		attType, trustPath, err = verifyAttestation(parsed.format, parsed.statement, authData, clientDataJSON, key, options)
+		if err != nil {
+			return Registered{}, err
+		}
+	}
 
 	return Registered{
-		ID:             slices.Clone(authData.attested.id),
-		PublicKey:      slices.Clone(authData.attested.publicKey),
-		AAGUID:         slices.Clone(authData.attested.aaguid),
-		SignCount:      authData.signCount,
-		UserVerified:   flags&flagUserVerified != 0,
-		BackupEligible: flags&flagBackupEligible != 0,
-		BackedUp:       flags&flagBackedUp != 0,
-		Transports:     transports,
+		ID:              slices.Clone(authData.attested.id),
+		PublicKey:       slices.Clone(authData.attested.publicKey),
+		AAGUID:          slices.Clone(authData.attested.aaguid),
+		SignCount:       authData.signCount,
+		UserVerified:    flags&flagUserVerified != 0,
+		BackupEligible:  flags&flagBackupEligible != 0,
+		BackedUp:        flags&flagBackedUp != 0,
+		Transports:      transports,
+		AttestationType: attType,
+		TrustPath:       trustPath,
 	}, nil
 }
 
+type parsedAttestation struct {
+	format    string
+	statement cborMap
+	authData  authenticatorData
+}
+
 // parseAttestationObject reads an attestation object with nothing after
-// it, and its authenticator data, as webauthn-lib reads one with only the
-// "none" format known: fmt "none" and an empty attStmt.
-func parseAttestationObject(object []byte) (authenticatorData, error) {
+// it, and its authenticator data. When attested is false, only fmt "none"
+// with an empty attStmt is read; when attested is true, only "packed" and
+// "fido-u2f" with a map attStmt are read.
+func parseAttestationObject(object []byte, attested bool) (parsedAttestation, error) {
 	decoded, err := decodeAllCBOR(object)
 	if err != nil {
-		return authenticatorData{}, ErrInvalid
+		return parsedAttestation{}, ErrInvalid
 	}
 	fields, ok := decoded.(cborMap)
 	if !ok {
-		return authenticatorData{}, ErrInvalid
+		return parsedAttestation{}, ErrInvalid
 	}
 
-	format, _ := fields.text("fmt")
-	statement, hasStatement := fields.text("attStmt")
+	rawFormat, _ := fields.text("fmt")
+	format, formatOK := rawFormat.(string)
+	rawStatement, hasStatement := fields.text("attStmt")
 	data, _ := fields.text("authData")
 	raw, isBytes := data.([]byte)
-	if format != "none" || !isBytes {
-		return authenticatorData{}, ErrInvalid
-	}
-	if empty, isMap := statement.(cborMap); hasStatement && (!isMap || len(empty) != 0) {
-		return authenticatorData{}, ErrInvalid
+	if !formatOK || !isBytes {
+		return parsedAttestation{}, ErrInvalid
 	}
 
-	return parseAuthenticatorData(raw)
+	var stmt cborMap
+	if !attested {
+		if format != "none" {
+			return parsedAttestation{}, ErrInvalid
+		}
+		if hasStatement {
+			empty, isMap := rawStatement.(cborMap)
+			if !isMap || len(empty) != 0 {
+				return parsedAttestation{}, ErrInvalid
+			}
+			stmt = empty
+		}
+	} else {
+		if format != "packed" && format != "fido-u2f" {
+			return parsedAttestation{}, ErrInvalid
+		}
+		mapped, isMap := rawStatement.(cborMap)
+		if !hasStatement || !isMap {
+			return parsedAttestation{}, ErrInvalid
+		}
+		stmt = mapped
+	}
+
+	authData, err := parseAuthenticatorData(raw)
+	if err != nil {
+		return parsedAttestation{}, err
+	}
+
+	return parsedAttestation{format: format, statement: stmt, authData: authData}, nil
 }

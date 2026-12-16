@@ -24,40 +24,45 @@
 
 ## Introduction
 
-Keyring supports WebAuthn, the standard behind passkeys and security keys. Keyring for Go has the PHP package's passkey profile, on by default, with its settings in `Config.WebAuthn`:
+Keyring supports WebAuthn, the standard behind passkeys and security keys. Passkeys are on by default, and hardware security keys turn on with `WebAuthn.SecurityKeys`:
 
 ```go
 k := keyring.New[models.User](func(cfg *keyring.Config) {
     cfg.Factors.Passkeys = true
+    cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys()
     cfg.WebAuthn.RelyingPartyID = "example.com"
     cfg.WebAuthn.Origins = []string{"https://example.com"}
 })
 ```
 
-The ceremonies are checked by Keyring's own `webauthn` package, on the standard library alone, which runs `web-auth/webauthn-lib`'s steps in its order with its readings of base64, client data and authenticator data, so what passes and what's refused matches the PHP package. A key's stored record is the PHP package's, so a key added on either side works on the other.
+The ceremonies are checked by Keyring's own `webauthn` package on the standard library alone. A key's stored record matches the PHP package's format, so a key added on either side works on the other.
 
-Set the `WebAuthn` fields one at a time: assigning the whole struct leaves `Algorithms` empty, which `Register` refuses while passkeys are on.
+Set the `WebAuthn` fields one at a time. Assigning the whole struct leaves `Algorithms` empty, which `Register` refuses while any WebAuthn factor is on.
 
 ## The Two Profiles
 
-The PHP package has two profiles, as its [docs](../passkeys.md#the-two-profiles) describe. Keyring for Go has passkeys alone so far:
+Keyring has two built-in WebAuthn profiles:
 
-| | Passkeys (`Factors.Passkeys`) | Security keys |
+| | Passkeys (`Factors.Passkeys`) | Security keys (`WebAuthn.SecurityKeys`) |
 |---|---|---|
 | Key | `passkey` | `security-key` |
-| User verification | required, unless `WebAuthn.RequireUserVerification` is off | Not available yet |
-| Can start a sign in | yes, without a username | |
-| Priority | 100 | |
+| Attachment | any | `cross-platform` |
+| Resident key | `required` | `discouraged` |
+| User verification | `required`, unless `WebAuthn.RequireUserVerification` is off | `preferred`, unless `WithUserVerification(true)` is set |
+| Can start a sign in | yes, without a username | no (second factor only) |
+| Priority | 100 | 90 |
 
-A user with a security key added on the PHP side is refused at sign in with the `unavailable` `422`, as one with any factor Keyring for Go can't check is, rather than let in on less. See [Passkeys and Attestation](differences.md#passkeys-and-attestation).
+Security keys stay off until you set `WebAuthn.SecurityKeys = keyring.SecurityKeys()`. You can enable them with `Factors.Passkeys = false` if you want hardware keys without passkeys. A user with a security key added while `WebAuthn.SecurityKeys` is `nil` is refused at sign in with `unavailable` (`422`), rather than let in on less.
 
-Users add passkeys through the [authenticator routes](authenticators.md). Keyring excludes credentials the user already has, and refuses any credential registered to any account. A posted credential whose `id` or `rawId` isn't the credential ID it attested is refused, stricter than webauthn-lib, which stores the attested ID whatever the browser posted. An empty credential ID, and an attestation object or authenticator data over 64 KiB, are refused too.
+Users add passkeys and security keys through the [authenticator routes](authenticators.md). Keyring excludes credentials the user already has and refuses any credential registered to any account. A posted credential whose `id` or `rawId` differs from the attested credential ID is refused. An empty credential ID and payloads over 64 KiB are refused too.
 
 ## What a Key Proves
 
-As in the PHP package: every WebAuthn verification proves possession, and also inherence when the key reports that it verified the user. A key that verified the user is two factors, enough alone for [AAL2](policies.md#assurance-levels). A passkey is always phishing resistant. Whether a key can sync comes from its backup-eligible flag, read on every sign in, and a key that can't is device bound. AAL3 needs a [verified attestation](#requiring-attestation) too, which Keyring for Go can't give yet.
+Every WebAuthn verification proves possession, and also inherence when the key reports that it verified the user. A key that verified the user is two factors, enough alone for [AAL2](policies.md#assurance-levels). Passkeys and security keys are always phishing resistant.
 
-With `WebAuthn.RequireUserVerification` off, a passkey on the challenge page that didn't verify the user is one factor, though signing in with one alone always asks for it.
+Whether a key can sync comes from its backup-eligible flag, read on every sign in. A key that can't sync is device bound. A device-bound key enrolled with [verified attestation](#requiring-attestation) counts as attested and can reach AAL3.
+
+With `WebAuthn.RequireUserVerification` off (or on a security key with default preferred verification), a key that didn't verify the user proves possession alone. Signing in with a passkey alone always requires user verification.
 
 ## Relying Party and Origins
 
@@ -103,33 +108,77 @@ cfg.WebAuthn.Algorithms = []string{"ML-DSA-65", "ML-DSA-44", "ML-DSA-87", "ES256
 
 An authenticator picks the first algorithm in the list it supports, so keep `ES256` and `EdDSA` for everything else. Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are (1312, 1952 or 2592 bytes), and checks pure ML-DSA signatures with an empty context, not HashML-DSA. See [Post-Quantum](security.md#post-quantum) for what else post-quantum protection needs.
 
+Keyring checks ML-DSA keys with `none` attestation only. ML-DSA isn't offered on a profile that [requires attestation](#requiring-attestation), and an ML-DSA key sent anyway is refused. A profile that requires attestation while `WebAuthn.Algorithms` lists only ML-DSA stops `Register`.
+
 ## Attestation and AAGUIDs
 
-Keyring asks for `none` attestation and accepts any authenticator, including synced passkeys. Each key's AAGUID is stored, but without attestation that's only what the key claims.
+By default, Keyring asks for `none` attestation and accepts any authenticator, including synced passkeys. Each key's AAGUID is stored, though without attestation that's only what the key claims.
 
 ### Requiring Attestation
 
-Not available yet. The PHP package's `requireAttestation()`, the `packed` and `fido-u2f` formats and `attestation_roots` aren't ported, so a key whose browser sends any attestation but `none` can't be added. See [Passkeys and Attestation](differences.md#passkeys-and-attestation).
+Turn on attestation to verify that a hardware key chains to a root certificate you trust:
+
+```go
+k := keyring.New[models.User](func(cfg *keyring.Config) {
+    cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys().WithAttestation()
+    cfg.WebAuthn.AttestationRoots = []string{
+        "/etc/keyring/yubico-u2f-root.pem",
+    }
+})
+```
+
+Each entry in `WebAuthn.AttestationRoots` is either inline PEM certificate text or a path to a PEM file. A file or entry may contain multiple `CERTIFICATE` blocks. You can require attestation on passkeys too by setting `cfg.WebAuthn.RequireAttestation = true`.
+
+Keyring verifies `packed` (with `x5c`) and `fido-u2f` attestation statements. Self-attestation, `none`, and unknown formats are refused when attestation is required.
+
+Certificate chain verification enforces these checks at the application's clock:
+
+- Every certificate in the chain and the matched root must be valid at the current time.
+- Issuer certificates must be CAs with `keyCertSign` (when key usage is present) and obey `pathlen`.
+- Issuer signatures must use SHA-2 (RSA PKCS#1 v1.5 or ECDSA) or Ed25519 — never SHA-1, MD5, or RSA-PSS. Ed448 isn't available in Go's standard library.
+- Issuer RSA keys must be at least 2048 bits.
+- `packed` leaf certificates must be X.509 v3, non-CA, have `OU=Authenticator Attestation` with non-empty `C`, `O`, and `CN`, and match the AAGUID extension (`1.3.6.1.4.1.45724.1.1.4`) when present.
+- `fido-u2f` statements must carry a single P-256 certificate, an ES256 credential key, an all-zero AAGUID, and clear UV/BE/BS flags.
+
+When attestation fails, enrollment answers `422` on `credential` with a message explaining that only accepted security keys can be added. Unreadable or missing roots are reported through Laravel's error handler.
 
 ### Attestation and AAL3
 
-Without attestation, no key Keyring for Go adds is attested, so no session reaches AAL3 and `Requirement.AttestedKey()` can't be met. A key the PHP side added with a verified attestation, recorded in the `attestation` column, isn't counted as attested here either.
+A device-bound key enrolled under a factor with `RequireAttestation` enabled is recorded as attested. Verifying it beside another factor (or with its own user verification) reaches [AAL3](policies.md#assurance-levels) and satisfies `RequireAssurance[models.User]{Level: keyring.AAL3}` and `Requirement.AttestedKey()`.
+
+Turning `RequireAttestation` off later, or clearing a row's `attestation` column, stops that key from counting toward AAL3. Narrowing `AAGUIDs` later only affects new enrollments and keeps already-enrolled attested keys working.
 
 ### Allowing Only Certain Models
 
-Not available yet: `allowOnly()` needs attestation.
+Limit enrollment to specific hardware models by their RFC 4122 UUID AAGUID:
+
+```go
+cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys().
+    WithAttestation().
+    AllowOnly("2fc0579f-8113-47ea-b116-bb5a8db9202a")
+```
+
+For passkeys, set `cfg.WebAuthn.AAGUIDs`. Setting an allowlist without `RequireAttestation` stops `Register`, because an unattested AAGUID isn't verified. Passing no arguments to `AllowOnly()` (or an empty non-nil slice) refuses all models.
 
 ### Trusting Each Model Separately
 
-Not available yet: there's no counterpart to the PHP package's `TrustsAuthenticators`.
+If you trust roots from several manufacturers, a flat `AttestationRoots` list lets any root vouch for any AAGUID. Implement `keyring.TrustsAuthenticators` (or use `keyring.TrustsAuthenticatorsFunc`) on `WebAuthn.Trusts` to return roots per model:
+
+```go
+cfg.WebAuthn.Trusts = keyring.TrustsAuthenticatorsFunc(func(ctx context.Context, aaguid string) ([]string, error) {
+    return mds.RootCertificatesFor(ctx, aaguid)
+})
+```
+
+Each returned string may be PEM certificate text or bare base64 DER, as FIDO Metadata Service lists in `attestationRootCertificates`. Returning an empty slice refuses that model. When `WebAuthn.Trusts` is set, `WebAuthn.AttestationRoots` isn't consulted.
 
 ### What Is Kept
 
-A key is kept with `attestationType` `none`, an empty trust path and its AAGUID lowercased, as webauthn-lib writes it.
+An unattested key is kept with `attestation` as `NULL`, `attestationType` `"none"`, an empty trust path, and its lowercased AAGUID. An attested key is kept with `attestation` `"basic"`, `attestationType` `"basic"`, its verified `x5c` chain as PEM in `trustPath`, and its lowercased AAGUID.
 
 ## Counters and Cloned Keys
 
-As in the PHP package: a counter that didn't go up suggests a clone, so Keyring refuses that sign in and dispatches `CloneSuspected`, logged as a critical `clone_suspected` entry, before `FactorFailed`. Synced passkeys usually report zero, so this check doesn't apply to them. The `clone_suspected` [security email](security-log-and-emails.md#security-emails) isn't sent yet.
+As in the PHP package: a counter that didn't go up suggests a clone, so Keyring refuses that sign in and dispatches `CloneSuspected`, logged as a critical `clone_suspected` entry, before `FactorFailed`. Synced passkeys usually report zero, so this check doesn't apply to them. To also email the user, add `"clone_suspected"` to [`Notifications.On`](security-log-and-emails.md#security-emails).
 
 ## Signing In Without a Username
 
@@ -153,7 +202,23 @@ Use `@keyringjs/keyring`'s [`enroll`](frontend.md#managing-authenticators) and [
 
 ## Customising a Profile
 
-Not available yet. The PHP package's `WebAuthn::securityKeys()->as()` adds more key factors under keys of their own, and a second passkey factor that signs in alone, `WebAuthn::passkeys()->as()`. Keyring for Go has the one `passkey` factor. A user with a key under another factor key, added on the PHP side, is refused at sign in.
+Add extra hardware security-key factors under their own keys with `WebAuthn.Keys`:
+
+```go
+cfg.WebAuthn.Keys = []keyring.KeyFactor{
+    {
+        Key: "staff-key",
+        Profile: *keyring.SecurityKeys().
+            WithUserVerification(true).
+            WithAttestation().
+            AllowOnly("2fc0579f-8113-47ea-b116-bb5a8db9202a"),
+    },
+}
+```
+
+Each custom key factor enrolls at `POST /user/authenticators/{key}` and answers challenges at `/login/challenge/{key}` and `/confirm/{key}` with priority 90. Keys must use lowercase letters, digits, and hyphens, and cannot collide with Keyring's own factor keys or other custom factors.
+
+Custom key factors are second factors only and never start a sign-in. See [Passkeys and Attestation](differences.md#passkeys-and-attestation).
 
 ## Stored Data
 

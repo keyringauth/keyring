@@ -170,18 +170,28 @@ func (a *attempt) present(shown authenticator) {
 	a.Presented[shown.Factor] = shown.ID
 }
 
-// firstFactor is the first step of a sign in, when it has passed: the
-// first thing it proved that the user knows, such as the password, as the
-// PHP package's FactorFailed::firstFactor() finds it. Empty for a sign in
-// that hasn't, and for a confirm.
-func (a attempt) firstFactor() string {
+// firstVerification is the first step of a sign in, when it has passed:
+// the first thing it proved that the user knows, such as the password, as
+// the PHP package's FactorFailed::firstFactor() finds it. Nil for a sign
+// in that hasn't, and for a confirm.
+func (a attempt) firstVerification() *verification {
 	if a.Purpose != purposeLogin {
-		return ""
+		return nil
 	}
-	for _, v := range a.Verifications {
-		if slices.Contains(v.Categories, knowledge) {
-			return v.Factor
+	for i := range a.Verifications {
+		if slices.Contains(a.Verifications[i].Categories, knowledge) {
+			return &a.Verifications[i]
 		}
+	}
+
+	return nil
+}
+
+// firstFactor is the factor of the first step of a sign in, when it has
+// passed, or "" for a sign in that hasn't and for a confirm.
+func (a attempt) firstFactor() string {
+	if first := a.firstVerification(); first != nil {
+		return first.Factor
 	}
 
 	return ""

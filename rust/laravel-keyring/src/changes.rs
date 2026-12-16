@@ -1654,7 +1654,15 @@ where
         })
         .collect();
 
-    let mut candidates = vec![Factor::Passkey, Factor::SecurityKey];
+    let mut candidates = vec![Factor::Passkey];
+    candidates.extend(
+        config
+            .webauthn
+            .passkeys
+            .iter()
+            .map(|keys| Factor::Key(keys.key.clone())),
+    );
+    candidates.push(Factor::SecurityKey);
     candidates.extend(
         config
             .webauthn

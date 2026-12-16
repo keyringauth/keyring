@@ -78,7 +78,7 @@ func maxInput(cfg Config, factor string) int {
 // package's VerifyFactor validates it: required, a string, and no longer
 // than maxInput.
 func validAnswer(cfg Config, factor string, input map[string]any) error {
-	if factor == "passkey" {
+	if cfg.isWebAuthnFactor(factor) {
 		return requiredCredential(input)
 	}
 	// A link's answer is the provider's callback, with no field of its

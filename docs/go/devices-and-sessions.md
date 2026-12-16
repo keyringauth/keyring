@@ -172,7 +172,21 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 Laravel for Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 
-Keyring for Go has no public API yet to list or end sessions from your own code, as the PHP package's `Sessions` and `SessionRegistry` do. See [Differences From PHP](differences.md#not-available-yet).
+From your own code, `keyring.From[models.User](ctx)` wraps the same session registry:
+
+```go
+k := keyring.From[models.User](r)
+
+ended, err := k.SignOutEverywhere(r, user, nil) // every session, returns how many ended
+ended, err = k.SignOutOthers(r, user)           // all but this browser's
+
+sessions, err := k.ActiveSessions(r, user)
+if found, err := k.FindSession(r, user, handle); err == nil && found != nil {
+	_, err = k.RevokeSession(r, user, found)
+}
+```
+
+`ListSessions(r, user)` returns the route's `[]ListedSession`, and `CurrentSession(r)` returns the browser's own `*RegisteredSession`. `SignOutEverywhere` ends sessions as `revoked`, without dispatching `SessionsRevoked`. `RevokeSession` returns whether a session ended, and refuses one that isn't the user's. `SignOut(r, onlyThisBrowser)` signs the current browser out for `logged_out`, leaving the remember token alone when `onlyThisBrowser` is true.
 
 ### Bearer Sessions
 
@@ -180,7 +194,13 @@ With `Features.BearerTokens` on, a client can carry its session in an `Authoriza
 
 ### Is It Still Signed In?
 
-Not available yet. The PHP package's `Sessions::stillSignedIn()` has no Go counterpart. See [Differences From PHP](differences.md#not-available-yet).
+`StillSignedIn` reports whether the session a handle names is still active, following it to whatever record it has moved to:
+
+```go
+active, err := keyring.From[models.User](ctx).StillSignedIn(ctx, user, handle)
+```
+
+Asking changes nothing and doesn't count as activity. It takes no request or session, so an unverified user who followed their verification link answers `false` where registration hides taken addresses.
 
 ### Hearing About Ended Sessions
 
@@ -267,16 +287,19 @@ The command is the PHP package's, with its names, options and exit codes: one us
 
 As with any sign-out that isn't the browser's own, it takes effect on a session's next request, where `AuthenticateSession` runs.
 
-From your own code, such as a support tool, `Unlock` lets a locked-out user try again, and `ClearAccount` clears the account's sign-in limits alone:
+From your own code, such as a support tool:
 
 ```go
 k := keyring.From[models.User](r)
 
-err := k.Unlock(r, user) // lifts a risk lock, and clears the limits as a password reset does
-err = k.ClearAccount(r, user) // the sign-in limits alone
+_, err := k.SignOutEverywhere(r, user, nil) // one user
+err = k.SignOutEveryone(r)                  // everyone
+err = k.Unlock(r, user)                     // lifts a risk lock and clears primary limits
+err = k.UnlockFactor(r, user, "totp")       // clears one factor's limits alone
+err = k.ClearAccount(r, user)               // primary sign-in limits alone
 ```
 
-Neither checks who asked: check that first. There's no public way yet to sign a user out everywhere from your own code, only `keyring:sign-out`. See [Differences From PHP](differences.md#not-available-yet).
+None of these checks who asked, so check authorization first. As with any sign-out that isn't the browser's own, ending sessions takes effect on each session's next request.
 
 ## Pruning
 
