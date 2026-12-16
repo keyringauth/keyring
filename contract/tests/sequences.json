@@ -440,6 +440,26 @@
     ]
   },
   {
+    "name": "it goes on counting when support takes the phone off after it",
+    "needs": ["a password from support"],
+    "account": "a password and an app",
+    "intruder": "a copied session",
+    "steps": [
+      ["intruder adds intruder's new key",true],
+      ["support sets a password",true],
+      ["a day passes",true],
+      ["support takes app off",true],
+      ["intruder signs in with intruder's new key",true],
+      ["intruder signs out everyone else",false],
+      ["intruder adds intruder's new app",false],
+      ["owner signs in with password",true],
+      ["owner removes intruder's new key",true],
+      ["owner signs out everyone else",true],
+      ["intruder signs in with intruder's new key",false],
+      ["owner adds owner's new key",true]
+    ]
+  },
+  {
     "name": "a provider under another name is still the owner's",
     "needs": ["other providers"],
     "account": "a provider under another name",

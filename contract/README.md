@@ -809,6 +809,7 @@ What each step comes to:
 - `DELETE /user/password` while something new settles in is a `422` with `frozen.skip` `["passkey"]` for a user with an old passkey, and `200` with its `proof` for `{ "action": "remove", "target": "password" }`. It takes no `current_password` for a password that was set without typing the one before it, and nor does `PUT /user/password`.
 - A reset link still works after the password changed, over the new one, and only once.
 - Taking the last second factor off with a password that's too short to stand alone: fine where the account didn't count on what goes, once it's typed right.
+- A new password of 10 characters: fine in a reset where a second factor stays, also when a newer passkey goes with it, and a `422` on `password` in a change where the only second factor is one the account doesn't count on yet.
 - `GET /confirm`, where what was proved is enough by then, as what the page still waited for is off the account: `200`, and it asks from the start again.
 - A user whose only sign-in method is at a provider that never says when: `POST /user/authenticators/totp` is a `403` `{ "status": "cannot-confirm", "message" }`, and `DELETE /user/sessions` is `200`.
 

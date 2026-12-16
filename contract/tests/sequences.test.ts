@@ -452,8 +452,18 @@ class Story {
     return worked
   }
 
-  /** Support chose one for the owner, and tells them. It ends every session. */
-  async support(removesAll: boolean): Promise<boolean> {
+  /** Support takes a method of theirs off, which ends no session, or chose a password for the owner and tells them, which ends every one. */
+  async support(step: string): Promise<boolean> {
+    const taken = step.match(/^support takes (.*) off$/)?.[1]
+
+    if (taken) {
+      await support({ email: this.email }, { removes: proofs((this.people.owner.methods.get(taken) ?? this.people.intruder.methods.get(taken))!.kind) })
+      this.has.delete(taken)
+
+      return true
+    }
+
+    const removesAll = step.includes('takes everything off')
     const { owner, intruder } = this.people
     owner.password = await support({ email: this.email }, { ...removesAll && { removes: 'all' }, setsPassword: true })
     intruder.password = null
@@ -534,7 +544,7 @@ class Story {
     await this.wait(31)
 
     if (step.startsWith('support ')) {
-      return this.support(step.includes('takes everything off'))
+      return this.support(step)
     }
 
     const [, who, what] = step.match(/^(owner|intruder) (.*)$/) as unknown as [string, Who, string]

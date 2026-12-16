@@ -123,6 +123,40 @@ describe('taking a sign-in method off', () => {
   })
 })
 
+describe('a short password', () => {
+  const short = 'short 10!!'
+
+  async function withAppAndNewKey(): Promise<{ user: User, here: Browser }> {
+    const user = await createUser()
+    const { secret } = await addTotp(user, { addedDaysAgo: 30 })
+    const here = new Browser()
+    await here.post('/login', { email: user.email, password: user.password })
+    expect((await here.post('/login/challenge/totp', { code: await codeFor(here, secret) })).status).toBe(200)
+    const begun = await here.post('/user/authenticators/passkey')
+    expect((await here.post('/user/authenticators/passkey/confirm', { credential: await (await VirtualPasskey.create()).attest(begun.body.enrollment.options) })).status).toBe(200)
+
+    return { user, here }
+  }
+
+  test('is fine in a reset beside a second factor that stays, whatever goes', async () => {
+    const { user } = await withAppAndNewKey()
+    await new Browser().post('/forgot-password', { email: user.email })
+    const token = (await latestLinkTo(user.email, '/reset-password/'))!.match(/reset-password\/([0-9a-f]{64})/)![1]
+
+    expect((await new Browser().post('/reset-password', { token, email: user.email, password: short, password_confirmation: short })).status).toBe(200)
+    expect((await new Browser().post('/login', { email: user.email, password: short })).status).toBe(202)
+  })
+
+  test('isn\'t fine beside one that doesn\'t count', async () => {
+    const { user, here } = await withAppAndNewKey()
+    await support(user, { removes: 'totp' })
+
+    const answer = await here.put('/user/password', { current_password: user.password, password: short, password_confirmation: short })
+    expect(answer.status).toBe(422)
+    expect(Object.keys(answer.body.errors)).toEqual(['password'])
+  })
+})
+
 describe('a confirm', () => {
   test('starts again once what it still waited for is off the account', async () => {
     const subject = `account-${crypto.randomUUID()}`
