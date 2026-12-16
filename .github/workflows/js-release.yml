@@ -1,0 +1,84 @@
+name: js release
+
+# Publishes @keyringjs/keyring to npm when a release tag is pushed, such as
+# v0.8.1. The tag has to name the version in js/package.json.
+#
+# One-time setup (npm Trusted Publishing via OIDC, no NPM_TOKEN secret):
+#   1. In GitHub Settings -> Environments, create an "npm" environment whose
+#      deployment tag rule restricts it to `v*` tags.
+#   2. On npmjs.com under @keyringjs/keyring -> Settings -> Trusted Publisher ->
+#      GitHub Actions, register:
+#        - Organization or user: keyringauth
+#        - Repository: keyring
+#        - Workflow filename: js-release.yml
+#        - Environment name: npm
+#   3. npm >= 11.5.1 (shipped with Node 24+) exchanges this job's OIDC token
+#      automatically and publishes with provenance.
+on:
+  push:
+    tags: ['v*']
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+# One release at a time, and never one cut short by the next.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The npm Trusted Publisher is bound to this environment, whose deployment
+    # rules limit it to the release tags.
+    environment: npm
+    permissions:
+      contents: read
+      # npm Trusted Publishing: npm exchanges the job's OIDC token for a
+      # short-lived publish credential and attaches provenance, so no token is
+      # stored here.
+      id-token: write
+    defaults:
+      run:
+        working-directory: js
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node 24 ships npm >= 11.5.1, which npm Trusted Publishing requires.
+      # Leave registry-url unset so setup-node does not write an empty
+      # NODE_AUTH_TOKEN entry into .npmrc ahead of OIDC.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - run: npm install -g bun@1
+      - name: Check the tag names the package's version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r '.version' package.json)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag $TAG doesn't match @keyringjs/keyring's version $version"
+            exit 1
+          fi
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      # Builds dist/ via prepack and verifies the tarball contents before
+      # publishing.
+      - run: npm publish --dry-run
+      # Publish the tree built and checked above without re-running lifecycle
+      # scripts during the publish step.
+      - name: Publish @keyringjs/keyring to npm
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" == *-* ]]; then
+            npm publish --provenance --access public --ignore-scripts --tag next
+          else
+            npm publish --provenance --access public --ignore-scripts
+          fi
