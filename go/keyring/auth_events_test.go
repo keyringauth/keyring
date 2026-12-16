@@ -16,6 +16,8 @@ import (
 )
 
 func TestAppAuthLogoutEndsRecordBeforeHandlerReturns(t *testing.T) {
+	parallel(t)
+
 	var recordInHandler string
 	var endedInHandler bool
 	var endReasonInHandler string
@@ -54,6 +56,8 @@ func TestAppAuthLogoutEndsRecordBeforeHandlerReturns(t *testing.T) {
 }
 
 func TestAppSwitchingUsersInOneRequestEndsPreviousAndRecordsNew(t *testing.T) {
+	parallel(t)
+
 	for _, tc := range []struct {
 		name       string
 		logout     bool
@@ -129,6 +133,8 @@ func TestAppSwitchingUsersInOneRequestEndsPreviousAndRecordsNew(t *testing.T) {
 }
 
 func TestAppLogoutCurrentDeviceEndsSessionWithoutAffectingOtherRememberedBrowser(t *testing.T) {
+	parallel(t)
+
 	var userNilInHandler bool
 	var endedInHandler bool
 
@@ -179,6 +185,8 @@ func TestAppLogoutCurrentDeviceEndsSessionWithoutAffectingOtherRememberedBrowser
 }
 
 func TestAppLogoutCurrentDeviceCyclesRememberTokenWhenRegistryFails(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/logout-device", func(r *web.Request) *web.Response {
 			if err := auth.LogoutCurrentDevice(r); err != nil {
@@ -203,6 +211,8 @@ func TestAppLogoutCurrentDeviceCyclesRememberTokenWhenRegistryFails(t *testing.T
 }
 
 func TestAppLoginWithRememberSetsKeyringRememberCookieAndResumesViaRemember(t *testing.T) {
+	parallel(t)
+
 	var viaRememberOnResume bool
 
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
@@ -235,6 +245,8 @@ func TestAppLoginWithRememberSetsKeyringRememberCookieAndResumesViaRemember(t *t
 }
 
 func TestStopImpersonatingWhenSignedOutClearsAuthUserImmediately(t *testing.T) {
+	parallel(t)
+
 	var userNilAfterStop bool
 	var parkedID string
 	var revokeAt int64
@@ -300,6 +312,8 @@ func (authEventsResetter) Reset(ctx context.Context, u *user, input map[string]a
 }
 
 func TestKeyringFlowsDispatchLaravelAuthEvents(t *testing.T) {
+	parallel(t)
+
 	var (
 		registered          []auth.Registered[user]
 		verified            []auth.EmailVerified[user]
