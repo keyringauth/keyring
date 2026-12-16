@@ -19,6 +19,7 @@ use Keyring\Enums\EmailConfirmation;
 use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Exceptions\SignInChangesFrozen;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
@@ -361,6 +362,74 @@ describe('a factor the app dropped', function () {
         resetWithLink('a brand new passphrase')->assertOk();
 
         $this->postJson(route('login.store'), ['email' => 'taylor@example.com', 'password' => 'a brand new passphrase'])->assertOk();
+    });
+});
+
+describe('a lost phone, after new recovery codes', function () {
+    beforeEach(function () {
+        Keyring::factors([WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()]);
+        $this->link->delete();
+        $this->new->delete();
+        $this->phone = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
+        $this->codes = Authenticator::factory()->recoveryCodes()->established()->for($this->user, 'authenticatable')->create();
+        $this->actingAs($this->user->fresh());
+        provedNothingBut($this->codes, with: 'email-code');
+    });
+
+    function makeNewCodes(): void
+    {
+        test()->postJson(route('keyring.authenticators.store', 'recovery'))->assertOk();
+        test()->postJson(route('keyring.authenticators.confirm', 'recovery'))->assertOk();
+    }
+
+    it('comes off with the code that was used, for as long as that would have counted', function (int $minutes, int $times, int $status) {
+        for ($i = 0; $i < $times; $i++) {
+            makeNewCodes();
+        }
+
+        $this->travel($minutes)->minutes();
+
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->phone->id))->assertStatus($status);
+    })->with([
+        'at once' => [0, 1, 200],
+        'after other ones again' => [1, 2, 200],
+        'at fifteen minutes' => [15, 1, 200],
+        'after that' => [16, 1, 423],
+    ]);
+
+    it('never counts for longer, whatever window a page of the app\'s own takes', function () {
+        Route::middleware(['web', 'auth', 'keyring.owner:1h'])->get('/end-it', fn () => 'ended');
+        makeNewCodes();
+        $this->travel(16)->minutes();
+
+        $this->getJson('/end-it')->assertStatus(423);
+        expect(app(SessionAssurance::class)->all())->toHaveCount(1);
+    });
+
+    it('doesn\'t come off with a code of the new set alone', function () {
+        $this->codes->forceFill(['created_at' => now()->subMinute()])->save();
+
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->phone->id))->assertStatus(423);
+    });
+
+    it('doesn\'t come off with a code of a set that somebody else replaced', function () {
+        $this->codes->delete();
+        Authenticator::factory()->recoveryCodes()->for($this->user, 'authenticatable')->create();
+
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->phone->id))->assertStatus(423);
+
+        // Nor once this session had made others itself.
+        $this->user->authenticators()->where('factor', 'recovery')->delete();
+        Authenticator::factory()->recoveryCodes()->established()->for($this->user, 'authenticatable')->create();
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->phone->id))->assertStatus(423);
+    });
+
+    it('takes what was used with it along', function () {
+        makeNewCodes();
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->phone->id))->assertOk();
+
+        expect($this->user->authenticators()->count())->toBe(0)
+            ->and(app(SessionAssurance::class)->all())->toHaveCount(1);
     });
 });
 

@@ -393,7 +393,9 @@ class UserKeyring
     }
 
     /**
-     * The verifications of something in this keyring.
+     * The verifications of something in this keyring. A code of a set that
+     * this session has replaced since isn't one of the new set, so it's
+     * there also where that was left out.
      *
      * @internal
      *
@@ -402,9 +404,9 @@ class UserKeyring
      */
     public function verificationsOf(array $verifications): array
     {
-        return array_values(array_filter($verifications, fn (Verification $verification) => $this->all()->contains(
-            $verification->isOf(...),
-        )));
+        return array_values(array_filter($verifications, fn (Verification $verification) => $verification->ofReplacedCodes
+            ? $this->stored()->contains($verification->isOf(...))
+            : $this->all()->contains($verification->isOf(...))));
     }
 
     /**
