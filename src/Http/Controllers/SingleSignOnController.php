@@ -124,7 +124,7 @@ class SingleSignOnController
 
         abort_if($authenticator === null, 404);
 
-        $provider = (string) $authenticator->meta('provider');
+        $provider = (string) $factor->providerOf($authenticator);
 
         try {
             $url = $this->keyring->sso()->start($provider, SingleSignOn::CONFIRM, $factor->redirectUri($provider), [

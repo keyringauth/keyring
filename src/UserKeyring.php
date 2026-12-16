@@ -222,7 +222,8 @@ class UserKeyring
      * An account that's younger has nothing established to sign in with.
      * It counts on what it began with: the oldest that signs in alone, and
      * what was there before that. A step like an emailed code isn't that,
-     * and nor is an account at a provider the app no longer has. Nor is
+     * and nor is an account at a provider the app no longer has. One at a
+     * provider that can't be built just now still is (hasWayIn()). Nor is
      * what was there already when the account last lost something it
      * counted on, which forceRemove() can leave, or a password set over
      * one it counted on (PasswordChanges::change()): that was new beside it.
@@ -234,13 +235,13 @@ class UserKeyring
     {
         $counted = $this->only($this->countsByItself(...));
 
-        if ($counted->canSignIn()) {
+        if ($counted->hasWayIn()) {
             return $counted;
         }
 
         $lostAt = $this->signInChange()?->changed_at;
         $isFirst = fn (Authenticator $authenticator) => $authenticator->created_at !== null && ($lostAt === null || $authenticator->created_at->gte($lostAt));
-        $first = $this->all()->filter(fn (Authenticator $authenticator) => $isFirst($authenticator) && $this->startsSignIn($authenticator));
+        $first = $this->all()->filter(fn (Authenticator $authenticator) => $isFirst($authenticator) && $this->isWayIn($authenticator));
         $began = $first->min(fn (Authenticator $authenticator) => $authenticator->created_at?->getTimestamp());
         $isPassword = $first->contains(fn (Authenticator $authenticator) => $authenticator->factor === Password::KEY && $authenticator->created_at?->getTimestamp() === $began);
 
@@ -277,7 +278,7 @@ class UserKeyring
         $isGuarded = array_any($this->wouldProve($authenticator)->categories, fn (Category $category) => $category->authenticates())
             || AddressStep::bringsItsOwnAddress($authenticator->factor(), $authenticator);
 
-        return $isGuarded && ($this->isEstablished($authenticator) || (! $this->established()->canSignIn() && $this->counts($authenticator)));
+        return $isGuarded && ($this->isEstablished($authenticator) || (! $this->established()->hasWayIn() && $this->counts($authenticator)));
     }
 
     /**
@@ -377,7 +378,7 @@ class UserKeyring
         $lostAt = $this->signInChange()?->changed_at;
         $then = clone ($this->only(fn (Authenticator $authenticator) => $authenticator->isVirtual() || $authenticator->created_at?->lte($at) === true), ['at' => $at]);
 
-        return $then->established()->canSignIn() || $lostAt?->gte($at) === true
+        return $then->established()->hasWayIn() || $lostAt?->gte($at) === true
             ? new Collection
             : $then->counted()->all()->reject(fn (Authenticator $authenticator) => $authenticator->isVirtual())->values();
     }
@@ -652,6 +653,24 @@ class UserKeyring
     public function canSignIn(): bool
     {
         return $this->all()->contains($this->startsSignIn(...));
+    }
+
+    /**
+     * Whether the account has anything to sign in with, also where that
+     * doesn't work just now: an account at a provider that's configured and
+     * can't be built, for a missing secret say. Only for what the account
+     * counts on (counted()). Nobody signs in or confirms with such a one.
+     */
+    protected function hasWayIn(): bool
+    {
+        return $this->all()->contains($this->isWayIn(...));
+    }
+
+    protected function isWayIn(Authenticator $authenticator): bool
+    {
+        $factor = $authenticator->factor();
+
+        return $this->startsSignIn($authenticator) || ($factor instanceof SingleSignOn && $factor->providerOf($authenticator) !== null);
     }
 
     protected function startsSignIn(Authenticator $authenticator): bool

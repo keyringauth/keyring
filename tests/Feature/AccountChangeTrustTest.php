@@ -268,6 +268,31 @@ describe('a password that support set over one that counts', function () {
     });
 });
 
+describe('a provider that isn\'t quite there', function () {
+    it('is still the owner\'s way in under another name', function () {
+        config(['keyring.sso.providers' => ['renamed' => config('keyring.sso.providers.fake')]]);
+        reloadRoutes();
+        provedNothingBut($this->new);
+
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertStatus(423);
+        $this->postJson(route('keyring.authenticators.store', 'passkey'))->assertStatus(423);
+        $this->getJson(route('keyring.confirm.challenge'))->assertJsonPath('props.factor', 'sso')->assertJsonPath('props.challenge.provider', 'renamed');
+    });
+
+    it('keeps what came after it new while it can\'t be built, and is no way to confirm', function () {
+        config(['keyring.sso.providers.fake.client_id' => null]);
+        provedNothingBut($this->new);
+
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
+        $this->postJson(route('keyring.authenticators.store', 'passkey'))->assertForbidden();
+
+        // It's no way in to fall back on either.
+        $keyring = $this->user->fresh()->keyring;
+        expect($keyring->without($this->new)->canSignIn())->toBeFalse()
+            ->and($keyring->counts($this->link))->toBeTrue();
+    });
+});
+
 it('asks for a fresh verification before saying an authenticator isn\'t theirs', function () {
     $this->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
 

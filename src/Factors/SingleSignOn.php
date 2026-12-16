@@ -134,7 +134,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
      */
     public function confirms(Authenticator $authenticator): bool
     {
-        return Route::has('keyring.sso.confirm') && $this->freshnessOf($authenticator->meta('provider')) !== null;
+        return Route::has('keyring.sso.confirm') && $this->hasProvider($authenticator);
     }
 
     /**
@@ -146,7 +146,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
      */
     public function wouldProve(Authenticator $authenticator): Verification
     {
-        return in_array($this->freshnessOf($authenticator->meta('provider')), [null, SsoFreshness::Never], true)
+        return in_array($this->freshnessOf($this->providerOf($authenticator)), [null, SsoFreshness::Never], true)
             ? Verification::of($authenticator, authenticatedAt: Verification::UNKNOWN)
             : Verification::of($authenticator);
     }
@@ -158,7 +158,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
      */
     public function reauthenticates(Authenticator $authenticator): bool
     {
-        return $this->freshnessOf($authenticator->meta('provider')) === SsoFreshness::Reauthenticate;
+        return $this->freshnessOf($this->providerOf($authenticator)) === SsoFreshness::Reauthenticate;
     }
 
     /**
@@ -176,14 +176,27 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
     }
 
     /**
-     * Whether the app still has the provider the link was made with, and it
-     * can be built.
+     * The name of the provider the link is at: the one it was made with, or
+     * what the app has called it since (Sso::nameOf()). Null when the app
+     * doesn't have it any more. One that can't be built has its name, and
+     * hasProvider() says no.
+     *
+     * @internal
+     */
+    public function providerOf(Authenticator $authenticator): ?string
+    {
+        return Keyring::sso()->nameOf($authenticator->meta('provider'), $authenticator->meta('issuer'));
+    }
+
+    /**
+     * Whether the app still has the provider the link is at, and it can be
+     * built.
      *
      * @internal
      */
     public function hasProvider(Authenticator $authenticator): bool
     {
-        return $this->freshnessOf($authenticator->meta('provider')) !== null;
+        return $this->freshnessOf($this->providerOf($authenticator)) !== null;
     }
 
     /**
@@ -206,7 +219,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
      */
     public function challenge(Attempt $attempt, Authenticator $authenticator): array
     {
-        $provider = (string) $authenticator->meta('provider');
+        $provider = (string) $this->providerOf($authenticator);
 
         return [
             'provider' => $provider,
@@ -379,7 +392,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
     {
         return [
             ...parent::present($authenticator),
-            'provider' => $authenticator->meta('provider'),
+            'provider' => $this->providerOf($authenticator) ?? $authenticator->meta('provider'),
             'email' => $authenticator->meta('email'),
         ];
     }

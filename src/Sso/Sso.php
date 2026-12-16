@@ -164,6 +164,34 @@ class Sso
     }
 
     /**
+     * The name a link's provider is configured under: the one it was made
+     * with, or another one with the same issuer, for a provider that was
+     * renamed. Null when the app has none that it could be. Nothing is
+     * built, so one that can't be just now is still named. A driver of your
+     * own has the issuer that its config says ("issuer"), if any.
+     *
+     * @internal
+     */
+    public function nameOf(mixed $name, mixed $issuer): ?string
+    {
+        return match (true) {
+            is_string($name) && $this->has($name) => $name,
+            is_string($issuer) => array_find($this->names(), fn (string $configured) => $this->isIssuer($this->providerConfig()[$configured], $issuer)),
+            default => null,
+        };
+    }
+
+    protected function isIssuer(mixed $config, string $issuer): bool
+    {
+        return is_array($config) && match ($config['driver'] ?? null) {
+            'google' => $issuer === GoogleProvider::ISSUER,
+            'github' => $issuer === GitHubProvider::ISSUER,
+            'microsoft' => MicrosoftProvider::mayIssue($config['tenant'] ?? 'common', $issuer),
+            default => $issuer === ($config['issuer'] ?? null),
+        };
+    }
+
+    /**
      * Start signing in with a provider: the URL to send the user to. The
      * request is kept in the session, and $redirectUri, which has to be
      * registered with the provider exactly as it's given here, is where it

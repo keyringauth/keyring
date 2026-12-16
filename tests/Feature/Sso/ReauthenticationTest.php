@@ -1166,7 +1166,8 @@ describe('the factor', function () {
         'made with a round trip, came through never' => ['round-trip', 'never', 'never', 'never'],
         'made with never, came through one that reauthenticates' => ['never', 'reauthenticates', 'never', 'never'],
         'removed, came through a round trip' => ['gone', 'round-trip', 'now', 'now'],
-        'removed, came through one that reauthenticates' => ['gone', 'reauthenticates', 'auth_time', false],
+        // With the same issuer it's the same provider, under another name.
+        'renamed to one that reauthenticates' => ['gone', 'reauthenticates', 'auth_time', 'now'],
         'removed, came through never' => ['gone', 'never', 'never', 'never'],
         'neither configured' => ['gone', 'also gone', 'never', 'never'],
     ]);
