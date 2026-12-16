@@ -576,9 +576,14 @@ type Passwords struct {
 // database transaction commits, as the PHP package's are: run a queue
 // worker, or the sync queue connection.
 type Notifications struct {
+	// On lists the types that start off to turn on, as listing a type in
+	// the PHP package's Keyring::notifications() does: "clone_suspected" is
+	// the one type that starts off. Register refuses a type Keyring doesn't
+	// send.
+	On []string
 	// Off lists the types Keyring sends no email for, as the PHP package's
-	// null for a type: "new_device", say. Register refuses a type the PHP
-	// package doesn't have.
+	// null for a type: "new_device", say. Register refuses a type Keyring
+	// doesn't send.
 	Off []string
 	// Mail builds the email of every security notice the application's own
 	// way, from its own views say, given the notice. Nil is Keyring's own
@@ -1261,6 +1266,11 @@ func (c Config) check() error {
 			refuse("Impersonation.SignOutRoutes is %q, but a route's name can't be empty: list the names of your own routes that sign out", c.Impersonation.SignOutRoutes)
 
 			break
+		}
+	}
+	for _, on := range c.Notifications.On {
+		if !slices.Contains(notificationTypes, on) {
+			refuse("Notifications.On is %q, but %q isn't a notification Keyring sends: it sends %s", c.Notifications.On, on, strings.Join(notificationTypes, ", "))
 		}
 	}
 	for _, off := range c.Notifications.Off {

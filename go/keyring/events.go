@@ -56,6 +56,11 @@ type FactorFailed[U any] struct {
 	AuthenticatorID string
 	FirstFactor     string
 	Identifying     bool
+
+	// firstAuthenticator is the ID of the first step's authenticator when
+	// FirstFactor isn't the password, so the second_factor_failed email
+	// can name that sign-in method as the PHP package does.
+	firstAuthenticator string
 }
 
 // AfterFirstFactor reports whether this was a later step of a sign in

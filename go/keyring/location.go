@@ -221,7 +221,7 @@ func (k *Keyring[U]) locationOf(ctx context.Context) Location {
 		return k.locationOfRequest(r)
 	}
 	if memo, _ := ctx.Value(locatedKey{}).(*located); memo != nil && memo.request != nil {
-		return k.locationOfRequest(memo.request)
+		return k.locationOfRequest(memo.request.WithContext(ctx))
 	}
 
 	return nil

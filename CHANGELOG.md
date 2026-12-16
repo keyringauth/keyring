@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### Go
+
+- **All security emails (`Go`):** The Go module now sends the four remaining security notices (`second_factor_failed`, `recovery_code_used`, `account_locked`, and `clone_suspected`), matching the PHP package's subjects, wording, rate limits, `GreetUsing`, `TimezoneUsing`, `Location` formatting, and `Notifications.Mail` overrides. `second_factor_failed` names the first step's sign-in method when it wasn't the password (such as a linked identity provider or custom primary factor); `recovery_code_used` includes the `Remaining` count on `SecurityNotice`; `account_locked` includes a "Reset your password" button when a `password.request` route exists and queues off the request's goroutine (`r.Background`) so a sync queue doesn't leak timing on refused sign-ins; and `clone_suspected` starts off by default and is turned on via the new `Notifications.On` setting.
+
 ## v0.8.0 - 2026-12-13
 
 ### Rust

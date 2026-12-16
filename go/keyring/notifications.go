@@ -27,15 +27,15 @@ import (
 // The security emails: a notice to the user for each event worth telling
 // them about, as the PHP package's SendSecurityNotifications sends them.
 // That's a sign in from a new device, a new password (changed or reset), a
-// password removed, a sign-in method added or removed, new recovery codes, a sign in the risk
-// signals stepped up and asked to tell the user about, an address changed
-// (to the new address and the old one) and an address change undone (to
-// the user, and to the address it was changed to). The PHP package's
-// second_factor_failed, recovery_code_used, account_locked and
-// clone_suspected aren't sent: their log entries and events are there.
-// Registering, verifying an address, resetting a password and changing an
-// address send emails of their own, which aren't notices (AccountEmail),
-// and so do emailed codes.
+// password removed, a sign-in method added or removed, a second factor that
+// failed after the first step passed, a recovery code used, new recovery
+// codes, a sign in the risk signals stepped up and asked to tell the user
+// about, a suspected cloned key (off until listed in Notifications.On), an
+// account locked by failed attempts, an address changed (to the new address
+// and the old one) and an address change undone (to the user, and to the
+// address it was changed to). Registering, verifying an address, resetting
+// a password and changing an address send emails of their own, which aren't
+// notices (AccountEmail), and so do emailed codes.
 
 // notificationTypes are every notification the PHP package sends, the
 // security notices first, then the emails a flow needs, as its
@@ -48,6 +48,26 @@ var notificationTypes = []string{
 	"clone_suspected", "account_locked", "email_changed", "email_change_reverted",
 	"verification_code", "confirm_email_change", "email_change_notice", "email_address_in_use",
 	"already_registered",
+}
+
+// notificationsOffByDefault are the notice types Keyring doesn't send
+// unless the application lists them in [Notifications.On], as the PHP
+// package's ManagesNotifications leaves clone_suspected out of
+// DEFAULT_NOTIFICATIONS.
+var notificationsOffByDefault = []string{"clone_suspected"}
+
+// sends reports whether Keyring sends notices of kind: every type starts
+// on except those in notificationsOffByDefault (clone_suspected), which
+// need On, and Off turns any type off.
+func (n Notifications) sends(kind string) bool {
+	if slices.Contains(n.Off, kind) {
+		return false
+	}
+	if slices.Contains(notificationsOffByDefault, kind) {
+		return slices.Contains(n.On, kind)
+	}
+
+	return true
 }
 
 // SecurityNotice is a security email, as the PHP package's SecurityNotice
@@ -73,15 +93,21 @@ type SecurityNotice struct {
 	// IP is the request's address as Keyring keeps it, or "".
 	IP string
 	// URL is where the email's button goes, for a notice that has one: the
-	// signed "this wasn't me" link of a new device, or the application's
+	// signed "this wasn't me" link of a new device, the application's
 	// page for sign-in methods (Config.AuthenticatorsURL) when one was
-	// added or new recovery codes made.
+	// added or new recovery codes made, or the reset password page when an
+	// account is locked.
 	URL string
 	// Contact is [Config.SupportContact]: a page's URL or an address.
 	Contact string
 	// Name is the name of the sign-in method it's about, for
-	// authenticator_added and authenticator_removed, or "".
+	// authenticator_added, authenticator_removed and clone_suspected, or
+	// the first step's method for second_factor_failed when it wasn't the
+	// password, or "".
 	Name string
+	// Remaining is how many recovery codes the set has left, for
+	// recovery_code_used.
+	Remaining int
 	// Reasons are what the risk signals found, each finding's reason one
 	// after another, for suspicious_activity, or "".
 	Reasons string
@@ -156,6 +182,27 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		action:   "Review your sign-in methods",
 		ifNotYou: "If you didn't make them, someone else may be signed in to your account. Sign out of your account everywhere, change your password, and remove any sign-in method you don't recognise straight away.",
 	},
+	"second_factor_failed": {
+		subject:  "Someone entered your password",
+		intro:    "Someone signed in with your password but couldn't complete the second step. If this wasn't you, your password is probably known to someone else.",
+		ifNotYou: noticeIfNotYou,
+	},
+	"recovery_code_used": {
+		subject:  "A recovery code was used",
+		intro:    "A recovery code was used to sign in to your account. You have :remaining left.",
+		ifNotYou: noticeIfNotYou,
+	},
+	"account_locked": {
+		subject:  "Your account is locked",
+		intro:    "Too many failed attempts to sign in have locked your account. Reset your password to unlock it.",
+		action:   "Reset your password",
+		ifNotYou: noticeIfNotYou,
+	},
+	"clone_suspected": {
+		subject:  "A security key may have been copied",
+		intro:    "\":name\" answered with an out-of-date counter, which can mean it was copied. We refused the sign-in.",
+		ifNotYou: noticeIfNotYou,
+	},
 }
 
 // noticeIfNotYou is what a notice says to do if it wasn't the user, unless
@@ -164,13 +211,22 @@ const noticeIfNotYou = "If this wasn't you, change your password and check your 
 
 // Subject is the email's subject.
 func (n SecurityNotice) Subject() string {
+	if n.Type == "second_factor_failed" && n.Name != "" {
+		return "Someone started signing in to your account"
+	}
+
 	return noticeTexts[n.Type].subject
 }
 
 // Intro is what happened, the email's first line, with the sign-in
-// method's Name in it for a notice about one.
+// method's Name, Reasons or Remaining in it for a notice about one.
 func (n SecurityNotice) Intro() string {
-	return strings.NewReplacer(":name", n.Name, ":reasons", n.Reasons).Replace(noticeTexts[n.Type].intro)
+	intro := noticeTexts[n.Type].intro
+	if n.Type == "second_factor_failed" && n.Name != "" {
+		intro = "Someone signed in with :name but couldn't complete the second step. If this wasn't you, someone else can probably sign in to that account."
+	}
+
+	return strings.NewReplacer(":name", n.Name, ":reasons", n.Reasons, ":remaining", strconv.Itoa(n.Remaining)).Replace(intro)
 }
 
 // Action is the label of the button to URL, for a notice that has one, or
@@ -452,7 +508,7 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 		}
 	}()
 
-	if slices.Contains(k.config.Notifications.Off, notice.Type) {
+	if !k.config.Notifications.sends(notice.Type) {
 		return
 	}
 	if !notice.addressProven && !k.addressVerified(user) {
@@ -532,7 +588,7 @@ func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice S
 		}
 	}()
 
-	if address == "" || slices.Contains(k.config.Notifications.Off, notice.Type) {
+	if address == "" || !k.config.Notifications.sends(notice.Type) {
 		return
 	}
 
@@ -572,6 +628,8 @@ func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string
 		}
 		notice.Location = noticeLocation(k.locationOf(ctx))
 	}
+	notice.Name = cleanLine(notice.Name)
+	notice.Reasons = cleanLine(notice.Reasons)
 	notice.Contact = k.config.SupportContact
 
 	mailable, err := k.noticeMail(ctx, notice)
@@ -897,6 +955,125 @@ func (k *Keyring[U]) noticedRecoveryCodes(ctx context.Context, e RecoveryCodesGe
 	k.notify(ctx, e.User, SecurityNotice{Type: "recovery_codes_generated", URL: k.authenticatorsPage(ctx)})
 
 	return nil
+}
+
+// noticedFactorFailed tells the user a later step of a sign in failed
+// once the first had passed: after the password it says the password was
+// used; after another first step, such as a linked identity provider, it
+// names that sign-in method instead, as the PHP package's
+// SendSecurityNotifications::factorFailed().
+func (k *Keyring[U]) noticedFactorFailed(ctx context.Context, e FactorFailed[U]) error {
+	if e.User == nil || !e.AfterFirstFactor() || !k.config.Notifications.sends("second_factor_failed") {
+		return nil
+	}
+
+	notice := SecurityNotice{Type: "second_factor_failed"}
+	if !e.AfterPassword() {
+		notice.Name = k.firstFactorName(ctx, e.User, e.FirstFactor, e.firstAuthenticator)
+	}
+	k.notify(ctx, e.User, notice)
+
+	return nil
+}
+
+// firstFactorName is what the user calls the sign-in method a sign in's
+// first step used, such as "Google (taylor@example.com)", as the PHP
+// package's SendSecurityNotifications::nameOf(): the authenticator's name,
+// else the user's first authenticator of that factor, else the primary
+// factor's default name, else the factor's key.
+func (k *Keyring[U]) firstFactorName(ctx context.Context, user *U, factor, authenticatorID string) string {
+	authenticators, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), false)
+	if err != nil {
+		laravel.Report(ctx, err)
+	} else {
+		if authenticatorID != "" {
+			for _, a := range authenticators {
+				if a.ID == authenticatorID && a.Name != "" {
+					return a.Name
+				}
+			}
+		}
+		for _, a := range authenticators {
+			if a.Factor == factor && a.Name != "" {
+				return a.Name
+			}
+		}
+	}
+	if primary := k.primaryFactor(factor); primary != nil && primary.DefaultName != "" {
+		return primary.DefaultName
+	}
+
+	return factor
+}
+
+// noticedRecoveryCodeUsed tells the user a recovery code was used and how
+// many are left, as the PHP package's SendSecurityNotifications::recoveryCodeUsed().
+func (k *Keyring[U]) noticedRecoveryCodeUsed(ctx context.Context, e RecoveryCodeUsed[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "recovery_code_used", Remaining: e.Remaining})
+
+	return nil
+}
+
+// noticedClone tells the user a security key or passkey answered with an
+// out-of-date counter, naming it, as the PHP package's
+// SendSecurityNotifications::cloneSuspected(). Off until listed in
+// Notifications.On.
+func (k *Keyring[U]) noticedClone(ctx context.Context, e CloneSuspected[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "clone_suspected", Name: e.Name})
+
+	return nil
+}
+
+// noticedAccountLocked tells the user too many failed attempts locked
+// their account, with a button to the reset password page when the
+// application has one, as the PHP package's
+// SendSecurityNotifications::accountLocked().
+//
+// It's dispatched in the middle of a refused sign in, which has to take
+// as long for an account as for a name nobody has. With the sync queue,
+// queuing the email would send it before the answer, past the timebox, so
+// it runs off the request's goroutine (r.Background) instead, keeping the
+// request's address, browser and location.
+func (k *Keyring[U]) noticedAccountLocked(ctx context.Context, e AccountLocked[U]) error {
+	if e.User == nil || !k.config.Notifications.sends("account_locked") {
+		return nil
+	}
+
+	send := func(ctx context.Context, user *U) {
+		k.notify(ctx, user, SecurityNotice{Type: "account_locked", URL: k.resetPasswordPage(ctx)})
+	}
+	if r, ok := ctx.(*web.Request); ok {
+		copied := *e.User
+		r.Background(func(ctx context.Context) error {
+			send(ctx, &copied)
+
+			return nil
+		})
+
+		return nil
+	}
+	send(ctx, e.User)
+
+	return nil
+}
+
+// resetPasswordPage is the application's forgotten password page, by the
+// route named password.request, or "" when the application has none, as
+// the PHP package's Route::has('password.request'). A link root that
+// panics is reported, and the notice goes without the button.
+func (k *Keyring[U]) resetPasswordPage(ctx context.Context) (page string) {
+	if !urls.Has(ctx, "password.request") {
+		return ""
+	}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w: the reset password page: %v", errNoticePanicked, recovered))
+			page = ""
+		}
+	}()
+
+	return k.linkTo(ctx, "password.request", "/forgot-password")
 }
 
 // authenticatorsPage is the application's page for sign-in methods, as the

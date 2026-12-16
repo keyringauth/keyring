@@ -311,7 +311,8 @@ The signals and the response are code: `RiskSignals()` adds signals, as `Keyring
 | `SecurityLog.Refusals`, `RefusalsPer` | 20, one hour | How many entries of one refused kind are written per account or address. Zero `Refusals` is no limit. |
 | `SecurityLog.Alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
 | `SecurityLog.KeepFor` | 180 days | How long `keyring:prune` keeps an entry. Zero is 180 days, so a `SecurityLog` set whole doesn't delete the log. A negative one stops `Register`. |
-| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. A type Keyring doesn't send stops `Register`. |
+| `Notifications.On` | Empty | Opt-in security emails to turn on, by type (`clone_suspected`). An unknown type stops `Register`. |
+| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. An unknown type stops `Register`. |
 | `Notifications.Mail`, `Notifications.AccountMail` | `nil` | Your own security emails, and your own registration, verification and reset emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `SupportContact` | Empty | Where to get help, which every security email ends with. |
 | `LinkRoot` | `APP_URL` | Where the links in Keyring's emails start, as `Keyring::linkRootUsing()`: a `func(ctx context.Context) string`. |
