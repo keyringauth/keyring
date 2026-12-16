@@ -604,9 +604,12 @@ func lockUserRow(ctx context.Context, table string, id int64) error {
 		return err
 	}
 	// A lock that timed out leaves the transaction open, and the setting
-	// outlives it, so it's put back either way.
+	// outlives it, so it's put back either way, even if the request's
+	// context was canceled while waiting for the lock.
 	locked := locking()
-	_, putBack := db.Exec(ctx, "set session innodb_lock_wait_timeout = "+strconv.FormatInt(was, 10))
+	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, putBack := db.Exec(restore, "set session innodb_lock_wait_timeout = "+strconv.FormatInt(was, 10))
 	if locked != nil {
 		return timedOut(locked)
 	}

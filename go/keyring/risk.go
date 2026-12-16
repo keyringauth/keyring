@@ -295,6 +295,7 @@ type assessor interface {
 	Config() Config
 	locationOfRequest(r *web.Request) Location
 	describeDevice(ctx context.Context, agent string) string
+	recordedIP(r *web.Request) *string
 }
 
 // Location is where the request seems to come from, as [Devices.Locator]
@@ -305,6 +306,17 @@ func (a *Assessment) Location() Location {
 	}
 
 	return a.keyring.locationOfRequest(a.Request)
+}
+
+func (a *Assessment) recordedIP() *string {
+	if a.Request == nil {
+		return nil
+	}
+	if a.keyring != nil {
+		return a.keyring.recordedIP(a.Request)
+	}
+
+	return recordedIP(a.Request)
 }
 
 // IsNewDevice reports whether the sign in comes from a browser the account

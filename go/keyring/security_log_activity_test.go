@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"go.laravel.com/db"
 	"go.laravel.com/mailtest"
@@ -126,18 +127,23 @@ func TestUnlistedActivityTypesNeverLeavesOutKeyringsOwnTypesHoweverSpelled(t *te
 	parallel(t)
 
 	spellings := []struct {
-		name  string
-		value string
+		name     string
+		value    string
+		recorded string
 	}{
-		{"as it is", "signed_out"},
-		{"in capitals", "Signed_Out"},
-		{"with a space after it", "signed_out "},
-		{"with an accent", "sígned_out"},
-		{"in full-width letters", "ｓｉｇｎｅｄ＿ｏｕｔ"},
-		{"with a character that does not show", "signed\u200B_out"},
-		{"with a sharp s", "ßigned_out"},
-		{"impersonation type while ShowInActivity is on", "impersonation_started"},
-		{"Go port own type", "password_outcome_unknown"},
+		{"as it is", "signed_out", "signed_out"},
+		{"in capitals", "Signed_Out", "signed_out"},
+		{"with a space after it", "signed_out ", "signed_out"},
+		{"with an accent", "sígned_out", "signed_out"},
+		{"in full-width letters", "ｓｉｇｎｅｄ＿ｏｕｔ", "signed_out"},
+		{"with a character that does not show", "signed\u200B_out", "signed_out"},
+		{"with a sharp s", "ßigned_out", "signed_out"},
+		{"with Arabic tatweel", "signed_in\u0640", "signed_in"},
+		{"with NKo lajanyalan", "signed_in\u07FA", "signed_in"},
+		{"with Mongolian nirugu", "signed_in\u180A", "signed_in"},
+		{"with squared Latin A", "\U0001F170ccount_locked", "account_locked"},
+		{"impersonation type while ShowInActivity is on", "impersonation_started", "impersonation_started"},
+		{"Go port own type", "password_outcome_unknown", "password_outcome_unknown"},
 	}
 
 	for _, tc := range spellings {
@@ -148,7 +154,7 @@ func TestUnlistedActivityTypesNeverLeavesOutKeyringsOwnTypesHoweverSpelled(t *te
 			owner := &user{ID: createUser(t, client, "taylor@example.test")}
 			k := keyring.From[user](client.Context())
 
-			k.Record(client.Context(), keyring.Entry[user]{Type: "signed_out", User: owner})
+			k.Record(client.Context(), keyring.Entry[user]{Type: tc.recorded, User: owner})
 			k.Record(client.Context(), keyring.Entry[user]{Type: "acme.token_issued", User: owner})
 
 			if got := k.UnlistedActivityTypes(); !slices.Equal(got, []string{"acme.token_issued"}) {
@@ -158,10 +164,45 @@ func TestUnlistedActivityTypesNeverLeavesOutKeyringsOwnTypesHoweverSpelled(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := activityTypes(listed); !slices.Equal(got, []string{"signed_out"}) {
-				t.Errorf("Activity() = %q, want [signed_out]", got)
+			if got := activityTypes(listed); !slices.Equal(got, []string{tc.recorded}) {
+				t.Errorf("Activity() = %q, want [%s]", got, tc.recorded)
 			}
 		})
+	}
+}
+
+func TestActivityExcludesUnnamedRowsAndOtherAuthenticatableTypes(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick())
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	k := keyring.From[user](client.Context())
+
+	k.Record(client.Context(), keyring.Entry[user]{Type: "signed_in", User: owner})
+	k.Record(client.Context(), keyring.Entry[user]{Type: "factor_failed", User: nil})
+
+	now := client.Now().UTC().Truncate(time.Second)
+	for _, row := range []db.Values{
+		{
+			"id": "01j00000000000000000000011", "authenticatable_type": `App\Models\Admin`, "authenticatable_id": owner.ID,
+			"type": "signed_out", "severity": "info", "created_at": now,
+		},
+		{
+			"id": "01j00000000000000000000012", "authenticatable_type": `App\Models\User`, "authenticatable_id": nil,
+			"type": "locked_out", "severity": "warning", "created_at": now,
+		},
+	} {
+		if err := db.Table("keyring_events").Insert(client.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := k.Activity(client.Context(), owner, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if types := activityTypes(got); !slices.Equal(types, []string{"signed_in"}) {
+		t.Errorf("Activity() = %q, want [signed_in]", types)
 	}
 }
 
@@ -462,5 +503,262 @@ func TestRecordedIPRespectsRecordIPsUsingAndClientIP(t *testing.T) {
 	}
 	if count := k.AccountsFrom(req.WithContext(client.Context()), "factor_failed", time.Hour, nil); count != 0 {
 		t.Errorf("AccountsFrom with empty recorded IP = %d, want 0", count)
+	}
+}
+
+func TestRecordIPsUsingEdgeCases(t *testing.T) {
+	parallel(t)
+
+	t.Run("panicking callback fails closed without leaking real IP", func(t *testing.T) {
+		k := quick(func(cfg *keyring.Config) {
+			cfg.Features.Devices = true
+		}).RecordIPsUsing(func(*web.Request) string {
+			panic("boom")
+		})
+		client := newApp(t, k)
+		fake := mailtest.New(client)
+		createUser(t, client, "taylor@example.test")
+
+		signIn(browser(client, "Browser 1").WithIP("203.0.113.42"), "taylor@example.test", password).AssertOK()
+
+		client.AssertReported(keyring.ErrIPRecorderPanickedForTest)
+
+		for _, row := range events(t, client) {
+			if row.IP != nil {
+				t.Errorf("event %s leaked ip %q, want nil", row.Type, *row.IP)
+			}
+		}
+		for _, row := range sessionRows(t, client) {
+			if row.IP != nil {
+				t.Errorf("session %s leaked ip %q, want nil", row.ID, *row.IP)
+			}
+		}
+		for _, row := range deviceRows(t, client) {
+			if row.IP != nil {
+				t.Errorf("device %s leaked ip %q, want nil", row.ID, *row.IP)
+			}
+		}
+
+		sent := queuedTo(fake, "taylor@example.test")
+		if len(sent) != 1 {
+			t.Fatalf("expected 1 notice, got %d", len(sent))
+		}
+		if strings.Contains(sent[0].Text, "203.0.113.42") || strings.Contains(sent[0].Text, "IP address") {
+			t.Errorf("notice leaked IP after panic:\n%s", sent[0].Text)
+		}
+
+		req := web.NewRequest(httptest.NewRequest("GET", "/", nil)).WithContext(client.Context())
+		req.RemoteAddr = "203.0.113.42:1234"
+		if got := keyring.From[user](client.Context()).RecordedIP(req); got != "" {
+			t.Errorf("direct RecordedIP after panic = %q, want empty", got)
+		}
+	})
+
+	t.Run("overlong values are capped to 45 runes", func(t *testing.T) {
+		longASCII := strings.Repeat("a", 60)
+		wantASCII := strings.Repeat("a", 45)
+		longUTF8 := strings.Repeat("é", 60)
+		wantUTF8 := strings.Repeat("é", 45)
+
+		current := longASCII
+		k := quick(func(cfg *keyring.Config) {
+			cfg.Features.Devices = true
+		}).RecordIPsUsing(func(*web.Request) string {
+			return current
+		})
+		client := newApp(t, k)
+		fake := mailtest.New(client)
+		createUser(t, client, "taylor@example.test")
+
+		signIn(browser(client, "Browser 1").WithIP("203.0.113.42"), "taylor@example.test", password).AssertOK()
+
+		for _, row := range events(t, client) {
+			if text(row.IP) != wantASCII {
+				t.Errorf("event %s ip = %q (len %d), want %q", row.Type, text(row.IP), len(text(row.IP)), wantASCII)
+			}
+		}
+		for _, row := range sessionRows(t, client) {
+			if text(row.IP) != wantASCII {
+				t.Errorf("session %s ip = %q, want %q", row.ID, text(row.IP), wantASCII)
+			}
+		}
+		for _, row := range deviceRows(t, client) {
+			if text(row.IP) != wantASCII {
+				t.Errorf("device %s ip = %q, want %q", row.ID, text(row.IP), wantASCII)
+			}
+		}
+		sent := queuedTo(fake, "taylor@example.test")
+		if len(sent) != 1 || !strings.Contains(sent[0].Text, "IP address: "+wantASCII) {
+			t.Fatalf("notice missing capped IP:\n%+v", sent)
+		}
+
+		current = longUTF8
+		req := web.NewRequest(httptest.NewRequest("GET", "/", nil)).WithContext(client.Context())
+		got := keyring.From[user](client.Context()).RecordedIP(req)
+		if got != wantUTF8 || utf8.RuneCountInString(got) != 45 {
+			t.Errorf("RecordedIP(UTF-8) = %q (%d runes), want 45 runes", got, utf8.RuneCountInString(got))
+		}
+	})
+
+	t.Run("CR LF and control characters are stripped", func(t *testing.T) {
+		current := "  203.0.113.1\r\nBcc: evil@test\x00\x07\x1b\u202e  "
+		k := quick(func(cfg *keyring.Config) {
+			cfg.Features.Devices = true
+		}).RecordIPsUsing(func(*web.Request) string {
+			return current
+		})
+		client := newApp(t, k)
+		fake := mailtest.New(client)
+		createUser(t, client, "taylor@example.test")
+
+		signIn(browser(client, "Browser 1").WithIP("203.0.113.42"), "taylor@example.test", password).AssertOK()
+
+		const want = "203.0.113.1 Bcc: evil@test"
+		for _, row := range events(t, client) {
+			if text(row.IP) != want {
+				t.Errorf("event %s ip = %q, want %q", row.Type, text(row.IP), want)
+			}
+		}
+		sent := queuedTo(fake, "taylor@example.test")
+		if len(sent) != 1 || !strings.Contains(sent[0].Text, "IP address: "+want) {
+			t.Fatalf("notice did not contain sanitised IP:\n%+v", sent)
+		}
+
+		// Control/whitespace-only returns nil.
+		current = "\r\n\t\x00\x07\u202e"
+		req := web.NewRequest(httptest.NewRequest("GET", "/", nil)).WithContext(client.Context())
+		if got := keyring.From[user](client.Context()).RecordedIP(req); got != "" {
+			t.Errorf("RecordedIP(controls only) = %q, want empty", got)
+		}
+	})
+
+	t.Run("RecordIPsUsing(nil) resets to default", func(t *testing.T) {
+		k := quick(func(cfg *keyring.Config) {
+			cfg.ClientIP = func(r *web.Request) string { return r.Header.Get("Fly-Client-IP") }
+		}).RecordIPsUsing(func(*web.Request) string {
+			return "198.51.100.0"
+		})
+		client := newApp(t, k)
+		createUser(t, client, "taylor@example.test")
+		kr := keyring.From[user](client.Context())
+
+		req := web.NewRequest(httptest.NewRequest("GET", "/", nil)).WithContext(client.Context())
+		req.RemoteAddr = "192.0.2.5:1234"
+		req.Header.Set("Fly-Client-IP", "198.51.100.7")
+
+		if got := kr.RecordedIP(req); got != "198.51.100.0" {
+			t.Fatalf("RecordedIP before reset = %q, want 198.51.100.0", got)
+		}
+
+		kr.RecordIPsUsing(nil)
+
+		if got := kr.RecordedIP(req); got != "198.51.100.7" {
+			t.Errorf("RecordedIP after reset = %q, want 198.51.100.7", got)
+		}
+
+		signIn(browser(client, "Browser 1").WithIP("198.51.100.9").WithHeader("Fly-Client-IP", "198.51.100.7"), "taylor@example.test", password).AssertOK()
+		for _, row := range events(t, client) {
+			if text(row.IP) != "198.51.100.7" {
+				t.Errorf("event %s ip after reset = %q, want 198.51.100.7", row.Type, text(row.IP))
+			}
+		}
+	})
+}
+
+func TestDirectAssessAndRecordRefusalOutsideNoteRequestRespectClientIPAndRecordIPsUsing(t *testing.T) {
+	parallel(t)
+
+	k := quick(func(cfg *keyring.Config) {
+		cfg.ClientIP = func(r *web.Request) string { return r.Header.Get("Fly-Client-IP") }
+		cfg.SecurityLog.Refusals = 2
+	}).RecordIPsUsing(func(r *web.Request) string {
+		if r.Header.Get("Fly-Client-IP") == "198.51.100.99" {
+			return "198.51.100.0"
+		}
+
+		return "203.0.113.0"
+	}).RiskSignals(keyring.CredentialStuffing{})
+	client := newApp(t, k)
+	kr := keyring.From[user](client.Context())
+
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	now := client.Now().UTC().Truncate(time.Second)
+
+	// Five other accounts failed from the recorded subnet 198.51.100.0.
+	for i, email := range []string{"a@example.test", "b@example.test", "c@example.test", "d@example.test", "e@example.test"} {
+		other := createUser(t, client, email)
+		if err := db.Table("keyring_events").Insert(client.Context(), db.Values{
+			"id": "01j0000000000000000000010" + itoa(int64(i)), "authenticatable_type": `App\Models\User`, "authenticatable_id": other,
+			"type": "factor_failed", "severity": "warning", "ip": "198.51.100.0", "created_at": now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rawRequest := func(remoteAddr, flyIP string) *web.Request {
+		req := web.NewRequest(httptest.NewRequest("POST", "/login", nil)).WithContext(client.Context())
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Fly-Client-IP", flyIP)
+
+		return req
+	}
+
+	// Direct Assess outside noteRequest resolves recorded IP via Keyring.
+	assessReq := rawRequest("192.0.2.5:1234", "198.51.100.99")
+	risk, err := kr.Assess(kr.NewAssessment(assessReq, owner, keyring.CheckpointLogin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !risk.Has(keyring.FindingCredentialStuffing) {
+		t.Errorf("direct Assess outside noteRequest missed CredentialStuffing; findings = %+v", risk.Findings)
+	}
+
+	// Direct RecordRefusal outside noteRequest counts unnamed refusals by
+	// Config.ClientIP (not RemoteAddr) while storing RecordIPsUsing's value.
+	reqA := rawRequest("192.0.2.5:1234", "203.0.113.10")
+	reqB := rawRequest("192.0.2.5:1234", "203.0.113.20")
+
+	for range 3 {
+		kr.RecordRefusal(reqA, keyring.Entry[user]{Type: "access_refused"}, "", 0)
+	}
+	// reqB shares RemoteAddr and recorded IP with reqA, but has a distinct ClientIP.
+	evB := kr.RecordRefusal(reqB, keyring.Entry[user]{Type: "access_refused"}, "", 0)
+	if evB == nil || evB.Type != "access_refused" {
+		t.Fatalf("reqB refusal = %+v, want access_refused (separate ClientIP bucket)", evB)
+	}
+	if text(evB.IP) != "203.0.113.0" {
+		t.Errorf("reqB stored ip = %q, want 203.0.113.0", text(evB.IP))
+	}
+
+	var refused, limited int
+	for _, row := range events(t, client) {
+		switch row.Type {
+		case "access_refused":
+			refused++
+		case "refusals_limited":
+			limited++
+		}
+	}
+	if refused != 3 || limited != 1 {
+		t.Errorf("direct unnamed refusals: access_refused=%d refusals_limited=%d, want 3 and 1", refused, limited)
+	}
+
+	// With RecordIPsUsing reset to nil, direct Assess falls back to Config.ClientIP.
+	kr.RecordIPsUsing(nil)
+	for i, email := range []string{"f@example.test", "g@example.test", "h@example.test", "i@example.test", "j@example.test"} {
+		other := createUser(t, client, email)
+		if err := db.Table("keyring_events").Insert(client.Context(), db.Values{
+			"id": "01j0000000000000000000020" + itoa(int64(i)), "authenticatable_type": `App\Models\User`, "authenticatable_id": other,
+			"type": "factor_failed", "severity": "warning", "ip": "198.51.100.99", "created_at": now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	risk, err = kr.Assess(kr.NewAssessment(assessReq, owner, keyring.CheckpointLogin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !risk.Has(keyring.FindingCredentialStuffing) {
+		t.Errorf("direct Assess with RecordIPsUsing(nil) missed ClientIP CredentialStuffing; findings = %+v", risk.Findings)
 	}
 }

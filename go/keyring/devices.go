@@ -447,7 +447,7 @@ func recordedIP(r *web.Request) *string {
 		return noted.ip
 	}
 
-	return nullable(clientIP(r))
+	return cleanRecordedIP(clientIP(r))
 }
 
 // cut is text cut to at most n characters, as PHP's mb_substr($text, 0,

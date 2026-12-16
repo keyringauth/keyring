@@ -2,6 +2,7 @@ package keyring
 
 import (
 	"context"
+	"unicode/utf8"
 
 	"go.laravel.com/db"
 )
@@ -61,15 +62,20 @@ func (k *Keyring[U]) Activity(ctx context.Context, user *U, limit int) ([]Securi
 // PHP package's Keyring::unlistedActivityTypes().
 //
 // Keyring's own types are passed over, in any spelling a database collation
-// would take for them: a package may add its types where the application
-// doesn't see them, and one of Keyring's there would take the user's real
-// sign ins or sign outs off their page. When Impersonation.ShowInActivity
-// is false, impersonation_started and impersonation_ended are included: the
-// one way to leave out any of Keyring's, and the application's alone to
-// take.
+// would take for them, and anything outside ASCII is passed over too, since a
+// database collation such as MySQL's utf8mb4_0900_ai_ci can ignore or fold
+// non-ASCII characters into one of Keyring's own: a package may add its types
+// where the application doesn't see them, and one of Keyring's there would
+// take the user's real sign ins or sign outs off their page. When
+// Impersonation.ShowInActivity is false, impersonation_started and
+// impersonation_ended are included: the one way to leave out any of Keyring's,
+// and the application's alone to take.
 func (k *Keyring[U]) UnlistedActivityTypes() []string {
 	unlisted := make([]string, 0, len(k.config.SecurityLog.Unlisted)+2)
 	for _, entryType := range k.config.SecurityLog.Unlisted {
+		if !isASCII(entryType) {
+			continue
+		}
 		if _, isKeyring := foldedSecurityLogTypes[fold(entryType)]; !isKeyring {
 			unlisted = append(unlisted, entryType)
 		}
@@ -79,4 +85,15 @@ func (k *Keyring[U]) UnlistedActivityTypes() []string {
 	}
 
 	return unlisted
+}
+
+// isASCII reports whether s contains only ASCII bytes.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
 }
