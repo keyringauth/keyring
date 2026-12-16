@@ -76,10 +76,10 @@ type Requirement struct {
 // AAL2 two kinds of factor, one of them something the user has (NIST SP
 // 800-63B-4 takes a password or a biometric only beside a physical
 // authenticator; a passkey that verified the user is both at once); AAL3
-// that with a phishing-resistant key that can't leave its device and that
-// its maker vouched for when it was added, which no key Keyring for Go
-// adds can be yet, as it doesn't check attestation. A level under AAL1 is
-// AAL1's, one over AAL3 AAL3's.
+// AAL3 is that with a phishing-resistant key that can't leave its device
+// and that its maker vouched for when it was added (see
+// [WebAuthn.SecurityKeys] and [WebAuthn.AttestationRoots]). A level under
+// AAL1 is AAL1's, one over AAL3 AAL3's.
 func (l Level) Requirement() Requirement {
 	return Requirement{forLevel(min(int(l), 3))}
 }
@@ -110,21 +110,21 @@ func (q Requirement) Including(categories ...string) Requirement {
 	return Requirement{q.internal().including(categories...)}
 }
 
-// PhishingResistant asks for a phishing-resistant proof: a passkey.
+// PhishingResistant asks for a phishing-resistant proof: a passkey or
+// security key.
 func (q Requirement) PhishingResistant() Requirement {
 	return Requirement{q.internal().phishingResistant()}
 }
 
 // DeviceBound asks for a phishing-resistant key that can't leave its
-// device: a passkey that doesn't sync, by its own report.
+// device: a security key or passkey that doesn't sync, by its own report.
 func (q Requirement) DeviceBound() Requirement {
 	return Requirement{q.internal().deviceBound()}
 }
 
 // AttestedKey asks for a device-bound key that was added with a verified
 // attestation, and counts only what can't be copied off a device, as the
-// PHP package's attestedKey(). Keyring for Go doesn't check attestation
-// yet, so no key it added meets it.
+// PHP package's attestedKey().
 func (q Requirement) AttestedKey() Requirement {
 	r := q.internal().deviceBound()
 	r.AttestedKey = true

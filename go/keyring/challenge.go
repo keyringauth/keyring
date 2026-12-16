@@ -54,8 +54,8 @@ func challengeVerifiers[U auth.Authenticatable](cfg Config) map[string]challenge
 	if cfg.Factors.Password {
 		verifiers["password"] = verifyPassword[U]
 	}
-	if cfg.Factors.Passkeys {
-		verifiers["passkey"] = verifyPasskey[U]
+	for _, key := range cfg.webAuthnFactorKeys() {
+		verifiers[key] = verifyPasskey[U]
 	}
 	for _, key := range cfg.codeFactorKeys() {
 		verifiers[key] = verifyCode[U]
@@ -66,12 +66,15 @@ func challengeVerifiers[U auth.Authenticatable](cfg Config) map[string]challenge
 
 // errorKeyOf is the field a refusal for a factor goes on, as the PHP
 // package's errorKey(): password for the password, credential for a
-// passkey, code for the rest.
+// WebAuthn key factor, code for the rest.
 func errorKeyOf(factor string) string {
 	switch factor {
 	case "password":
 		return "password"
-	case "passkey":
+	case "passkey", "security-key":
+		return "credential"
+	}
+	if isCustomKeyFactor(factor) {
 		return "credential"
 	}
 
@@ -81,10 +84,13 @@ func errorKeyOf(factor string) string {
 // errorKeyOf is the field a refusal for a factor goes on, as errorKeyOf,
 // but for a link to an identity provider, whose problems show on the
 // login page's username field, as the PHP package's
-// SingleSignOn::errorKey().
+// SingleSignOn::errorKey(), and any WebAuthn key factor configured on k.
 func (k *Keyring[U]) errorKeyOf(factor string) string {
 	if factor == "sso" {
 		return k.config.Username
+	}
+	if k.config.isWebAuthnFactor(factor) {
+		return "credential"
 	}
 
 	return errorKeyOf(factor)
@@ -192,8 +198,8 @@ func (k *Keyring[U]) showOption(r *web.Request, user *U, shown *attempt, options
 // nothing for the password, an authenticator app or recovery codes, as
 // PHP writes an empty array.
 func (k *Keyring[U]) challengeFor(ctx context.Context, shown *attempt, chosen authenticator, authenticators []authenticator) (any, error) {
-	if chosen.Factor == "passkey" {
-		return k.passkeyChallenge(shown, authenticators)
+	if k.config.isWebAuthnFactor(chosen.Factor) {
+		return k.passkeyChallenge(shown, chosen.Factor, authenticators)
 	}
 	if chosen.Factor == "sso" {
 		r, _ := ctx.(*web.Request)
@@ -512,7 +518,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		if err != nil {
 			return false, err
 		}
-		steps := &StepContext[U]{User: user, Factor: factor, Attempt: seen, errorKey: errorKeyOf(factor), owner: owner}
+		steps := &StepContext[U]{User: user, Factor: factor, Attempt: seen, errorKey: k.errorKeyOf(factor), owner: owner}
 		required, err := k.runSteps(r, steps, authenticators, confirming.Requirement)
 		if err != nil || required == nil {
 			stepRefused = err == nil

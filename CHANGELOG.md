@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### Go
+
+- **WebAuthn attestation, security keys, and AAL3 (`Go`):** Added `packed` and `fido-u2f` attestation verification to `go/keyring/webauthn` (stdlib-only) with hardened X.509 chain validation (valid-at-clock checks, SHA-2 / Ed25519 / Ed448 issuer signatures only, RSA >= 2048-bit issuers, exact raw ASN.1 issuer matching, `packed` leaf and AAGUID extension `1.3.6.1.4.1.45724.1.1.4` checks, and `fido-u2f` flags/AAGUID checks). Added hardware security keys (`WebAuthn.SecurityKeys` via `keyring.SecurityKeys()`), custom second-factor WebAuthn key profiles (`WebAuthn.Keys`), attestation trust roots (`WebAuthn.AttestationRoots` inline PEM or file paths, and per-AAGUID `WebAuthn.Trusts` via `TrustsAuthenticators`), AAGUID allowlists (`AllowOnly` / `WebAuthn.AAGUIDs`), AAL3 assurance for attested device-bound keys, `keyring:install --factor=security-keys`, and `keyringtest` helpers (`VirtualManufacturer`, attested `VirtualAuthenticator`, `AddToAs`, `SecurityKey`, `Attested`, and `ForFactor`).
+
 ## v0.8.0 - 2026-12-13
 
 ### Rust

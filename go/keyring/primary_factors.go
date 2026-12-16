@@ -224,20 +224,32 @@ func isPrimaryKey(factor string) bool {
 // in another: isPrimaryKey would answer for both.
 var codeRegistry sync.Map
 
-// checkProcessKeys refuses a primary factor whose key a code factor has in
-// another application in this process, or the other way round, as the
-// Rust crate refuses a primary factor registered twice in the process,
-// differently: a primary factor's key is the process's (isPrimaryKey).
-func checkProcessKeys[U any](codes []CodeFactor[U], primaries []PrimaryFactor[U]) error {
+// checkProcessKeys refuses a primary, code, or WebAuthn key factor whose key
+// is registered as a different kind in another application in this process.
+func checkProcessKeys[U any](codes []CodeFactor[U], primaries []PrimaryFactor[U], keys []KeyFactor) error {
 	var problems []error
 	for _, factor := range primaries {
 		if _, taken := codeRegistry.Load(factor.Key); taken {
 			problems = append(problems, fmt.Errorf("keyring: the primary factor %q has the key of a code factor registered in this process: a primary factor's key is the process's, so give each its own", factor.Key))
 		}
+		if isCustomKeyFactor(factor.Key) {
+			problems = append(problems, fmt.Errorf("keyring: the primary factor %q has the key of a WebAuthn key factor registered in this process: give each its own", factor.Key))
+		}
 	}
 	for _, factor := range codes {
 		if isPrimaryKey(factor.Key) {
 			problems = append(problems, fmt.Errorf("keyring: the code factor %q has the key of a primary factor registered in this process: a primary factor's key is the process's, so give each its own", factor.Key))
+		}
+		if isCustomKeyFactor(factor.Key) {
+			problems = append(problems, fmt.Errorf("keyring: the code factor %q has the key of a WebAuthn key factor registered in this process: give each its own", factor.Key))
+		}
+	}
+	for _, factor := range keys {
+		if isPrimaryKey(factor.Key) {
+			problems = append(problems, fmt.Errorf("keyring: the WebAuthn key factor %q has the key of a primary factor registered in this process: give each its own", factor.Key))
+		}
+		if _, taken := codeRegistry.Load(factor.Key); taken {
+			problems = append(problems, fmt.Errorf("keyring: the WebAuthn key factor %q has the key of a code factor registered in this process: give each its own", factor.Key))
 		}
 	}
 
@@ -258,11 +270,12 @@ func checkPrimaryFactors[U any](cfg Config, factors []PrimaryFactor[U]) error {
 		key := factor.Key
 		valid := key != "" && strings.Trim(key, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
 		_, isCode := cfg.codeSettingsOf(key)
+		isKey := cfg.isWebAuthnFactor(key)
 		switch {
 		case !valid:
 			problems = append(problems, fmt.Sprintf("a primary factor's key is lowercase letters, digits and dashes, as a route names it, which %q isn't", key))
-		case slices.Contains(ownKeys, key) || isCode:
-			problems = append(problems, fmt.Sprintf("the primary factor %q has the key of one of Keyring's own factors or routes, or of a code factor: give it a key of its own", key))
+		case slices.Contains(ownKeys, key) || isCode || isKey:
+			problems = append(problems, fmt.Sprintf("the primary factor %q has the key of one of Keyring's own factors or routes, or of another factor: give it a key of its own", key))
 		case seen[key]:
 			problems = append(problems, fmt.Sprintf("the primary factor %q was given to Keyring twice", key))
 		}

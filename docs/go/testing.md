@@ -147,12 +147,13 @@ func TestSignsInWithAnyTOTPCode(t *testing.T) {
 app := kt.Add(&user, keyringtest.TOTP().Named("Work phone").Default())
 codes := kt.Add(&user, keyringtest.RecoveryCodes()) // codes.Codes
 key := kt.Add(&user, keyringtest.Passkey(false).Established())
+yubikey := kt.Add(&user, keyringtest.SecurityKey(true).Attested("2fc0579f-8113-47ea-b116-bb5a8db9202a").Established())
 google := kt.Add(&user, keyringtest.SSO("google", "google-42", "https://accounts.google.com", ""))
 
 code := kt.TOTPCode(app, 0) // the code the app would show now
 ```
 
-There are `TOTP()`, `TOTPWithSecret()`, `RecoveryCodes()`, `EmailCode()`, `Passkey(synced)`, `SSO()` and `SSODefault()`, with `Algorithm()`, `Named()`, `Default()`, `Established()` and `Unconfirmed()`. A set of recovery codes is a new set Keyring made, so it has no fixed codes as the PHP factory's: use the ones it returns. A passkey made here has no real public key, so it only verifies through `kt.Fake()`: for real answers, add a [virtual authenticator](#virtual-authenticators). `kt.Authenticator(id)` finds a row however it was added.
+There are `TOTP()`, `TOTPWithSecret()`, `RecoveryCodes()`, `EmailCode()`, `Passkey(synced)`, `SecurityKey(userVerified)`, `SSO()` and `SSODefault()`. Chain `Algorithm()`, `Attested(aaguid, kind...)`, `ForFactor(factor)`, `Named()`, `Default()`, `Established()` and `Unconfirmed()` to customise them. A set of recovery codes is a new set Keyring made, so use the codes it returns. A key made here has no real public key, so it only verifies through `kt.Fake()` or `VerifiedWith()`. For real answers, add a [virtual authenticator](#virtual-authenticators). `kt.Authenticator(id)` finds a row however it was added.
 
 `kt.TOTPCode(app, step)` gives an authenticator app's code on the application's clock, with the digest it was set up with, `step` moving the time on by 30 seconds a step, as each code works once. `keyringtest.TOTPCodeFor(secret, algorithm, now, step)` gives one for a secret. `keyringtest.ErrorsOf(response)` reads the validation errors a response gave, from a 422's JSON or flashed on a browser's redirect, as the PHP package's `sessionErrors()`.
 
@@ -169,22 +170,35 @@ credential := key.Register(t, options)
 answer := key.Assert(t, options)
 ```
 
-`key.AddTo(kt, &user)` adds it for a user without the ceremony. Its fields change what it says:
+`key.AddTo(kt, &user)` adds it as a passkey without the ceremony, and `key.AddToAs(kt, &user, "security-key")` adds it under any WebAuthn key factor. Its fields change what it says:
 
 | Field | Default | What It Does |
 |---|---|---|
-| `Origin` | The application's first WebAuthn origin once `AddTo` adds it (`APP_URL`'s, unless `WebAuthn.Origins` lists others), as the PHP package's, and `http://localhost` before then | Where its answers say they come from. |
+| `Origin` | The application's first WebAuthn origin once `AddTo` adds it (`APP_URL`'s, unless `WebAuthn.Origins` lists others), and `http://localhost` before then | Where its answers say they come from. |
 | `UserVerification` | `true` | Whether it says it verified the user. |
 | `Synced`, `NotBackedUp` | `false` | A passkey that syncs between devices: backup eligible, and backed up unless `NotBackedUp`. |
 | `Counts` | `true` | Whether it counts its signatures. Synced passkeys mostly don't. |
 | `CorruptSignature` | `false` | Signs its next answers wrongly, so a real check refuses them, for a test where [`kt.Fake()`](#faking-factors) decides the passkey. |
 | `Transports` | `["usb"]` | The ways it says a browser can reach it, as it registers and as `AddTo` stores them. |
+| `AAGUID` | All zeros | The 16-byte model UUID embedded during registration. Set with `WithAAGUID(uuid)`. |
 
 `CredentialID()` is its credential ID, base64url as Keyring keeps it in `credential_id`, and `PublicKey()` its public key as COSE, as it registers it. `RewindCounter()` makes it look cloned. `NewEdDSAVirtualAuthenticator()` makes Ed25519 keys and `NewRSAVirtualAuthenticator(bits)` RS256 ones, which Keyring takes only where `WebAuthn.Algorithms` lists RS256. `NewMLDSAVirtualAuthenticator(level)` makes ML-DSA-44, ML-DSA-65 or ML-DSA-87 keys, for a level of 44, 65 or 87, which Keyring takes only where `WebAuthn.Algorithms` lists that one. It panics in a `GOFIPS140=v1.0.0` build (or `certified`, which selects v1.0.0 as of Go 1.27), which has no ML-DSA.
 
 ### Keys That Attest
 
-Not available: Keyring for Go only checks `none` attestation so far, so there's no `VirtualManufacturer`, and a virtual authenticator registers with a `none` attestation. See [Differences From PHP](differences.md#passkeys-and-attestation).
+`keyringtest.VirtualManufacturer` creates a throwaway P-256 attestation CA for testing factors that require attestation:
+
+```go
+maker := keyringtest.NewVirtualManufacturer()
+// In your test config:
+cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys().WithAttestation()
+cfg.WebAuthn.AttestationRoots = []string{maker.Root}
+
+key := maker.Key("2fc0579f-8113-47ea-b116-bb5a8db9202a") // packed attestation
+u2f := maker.U2FKey()                                     // fido-u2f attestation
+```
+
+Pass `keyringtest.WithIntermediate()` to sign leaf certificates through an intermediate CA, `keyringtest.ValidFor(days)` to control certificate lifetime (negative for expired certificates), or `keyringtest.IssuedAt(t)` to pin `NotBefore`. Call `key.AttestedBy(maker, format)` to attach a manufacturer to any virtual authenticator, or `key.SelfAttested()` to produce a self-attested `packed` statement.
 
 ## Identity Providers
 

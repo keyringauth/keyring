@@ -80,7 +80,7 @@ func forgetFreezeProofs(r *web.Request) {
 // app can be phished as it's typed. No other code ever can, nor can a link
 // to an identity provider, whose proof only comes back with a callback.
 func (k *Keyring[U]) mayProve(a authenticator) bool {
-	return a.Factor == "passkey" || a.Factor == "totp" && k.config.SkipFreezeWithTotp
+	return a.isKey || a.Factor == "totp" && k.config.SkipFreezeWithTotp
 }
 
 // provers are the authenticators that can prove a change in this session,
@@ -145,13 +145,14 @@ func (k *Keyring[U]) proofLifetime() int64 {
 // has (emailed codes, and its own). A factor it has that can't prove
 // anything gets the 422 on proof, not a 404.
 func (k *Keyring[U]) registersFactor(factor string) bool {
+	if k.config.isWebAuthnFactor(factor) {
+		return true
+	}
 	switch factor {
 	case "password":
 		return k.config.Factors.Password
 	case "totp", "recovery":
 		return true
-	case "passkey":
-		return k.config.Factors.Passkeys
 	case "sso":
 		return k.config.ssoRoutes()
 	}
@@ -195,8 +196,8 @@ func (k *Keyring[U]) proofOptions(r *web.Request, user *U, factor, change string
 		ExpiresAt: unixNow(r) + k.proofLifetime(),
 	}
 	var props any = []any{}
-	if factor == "passkey" {
-		options, kept, err := k.passkeyOptions(keys, k.config.WebAuthn.RequireUserVerification)
+	if profile, _, ok := k.config.webAuthnProfile(factor); ok {
+		options, kept, err := k.passkeyOptions(keys, profile.RequireUserVerification)
 		if err != nil {
 			return nil, err
 		}
@@ -316,7 +317,7 @@ func (k *Keyring[U]) proves(r *web.Request, user *U, input map[string]any, chang
 	// A key answers the challenge issued for this change, to this
 	// account. A code from an app needs none.
 	checking := newAttempt(r, k.config, purposeConfirm, user, nil, aal1())
-	if factor == "passkey" {
+	if k.config.isWebAuthnFactor(factor) {
 		if issued == nil || issued.Change != change || issued.User != k.enrollmentOwner(user) {
 			return false, invalidOn("proof", proofInvalidMessage)
 		}

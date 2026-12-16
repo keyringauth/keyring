@@ -386,15 +386,18 @@ func (c Config) codeFactorKeys() []string {
 
 // categoriesOf is what an answer for the factor proves, and false for a
 // factor this application doesn't have: one Keyring for Go can't check
-// yet, passkeys turned off, or a code factor it wasn't given.
+// yet, passkeys or security keys turned off, or a code factor it wasn't given.
 func (c Config) categoriesOf(factor string) ([]string, bool) {
+	if _, _, ok := c.webAuthnProfile(factor); ok {
+		return []string{possession, inherence}, true
+	}
 	if settings, ok := c.codeSettingsOf(factor); ok {
 		return settings.categories, true
 	}
 	if settings, ok := c.primarySettingsOf(factor); ok {
 		return settings.categories, true
 	}
-	if factor == "passkey" && !c.Factors.Passkeys || factor == "sso" && !c.Factors.SingleSignOn {
+	if factor == "passkey" && !c.Factors.Passkeys || factor == "security-key" && c.WebAuthn.SecurityKeys == nil || factor == "sso" && !c.Factors.SingleSignOn {
 		return factorCategories[factor], false
 	}
 	categories, ok := factorCategories[factor]
@@ -462,8 +465,8 @@ func checkCodeFactors[U any](cfg Config, factors []CodeFactor[U]) error {
 		switch {
 		case !valid:
 			problems = append(problems, fmt.Sprintf("a code factor's key is lowercase letters, digits and dashes, as a route names it, which %q isn't", key))
-		case slices.Contains(ownKeys, key):
-			problems = append(problems, fmt.Sprintf("the code factor %q has the key of one of Keyring's own factors or routes: give it a key of its own", key))
+		case slices.Contains(ownKeys, key) || cfg.isWebAuthnFactor(key):
+			problems = append(problems, fmt.Sprintf("the code factor %q has the key of one of Keyring's own factors or routes, or of a WebAuthn key factor: give it a key of its own", key))
 		case seen[key]:
 			problems = append(problems, fmt.Sprintf("the code factor %q was given to Keyring twice", key))
 		}

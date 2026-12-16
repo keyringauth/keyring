@@ -31,8 +31,7 @@ const (
 	AAL1 Level = 1
 	// AAL2 is two kinds of factor, one of them something the user has.
 	AAL2 Level = 2
-	// AAL3 is AAL2 with an attested key that can't leave its device. No
-	// factor Keyring for Go has yet can give it.
+	// AAL3 is AAL2 with an attested key that can't leave its device.
 	AAL3 Level = 3
 )
 
@@ -89,8 +88,7 @@ func (m RequireFreshVerification[U]) Handle(r *web.Request, next web.Next) *web.
 // the Rust crate's audit settled. DeviceBound and PhishingResistant ask
 // more of the level, as keyring:aal2,device-bound and
 // keyring:aal2,phishing-resistant do: a key that can't leave its device,
-// or any passkey or security key, among what was proved. No factor Keyring
-// for Go has yet is one.
+// or any passkey or security key, among what was proved.
 //
 // A session short of it starts a confirm that builds on what still counts
 // toward the level, and is answered as RequireFreshVerification answers.
@@ -470,7 +468,11 @@ func codeCouldFinish(ctx context.Context, required requirement, verifications []
 // factorPriorities are how far up the confirm page offers each factor, as
 // the PHP package's factors' priority(): the higher first, 50 for any
 // other.
-var factorPriorities = map[string]int{"passkey": 100, "totp": 60, "password": 40, "email-code": 30, "recovery": 0}
+var factorPriorities = map[string]int{"passkey": 100, "security-key": 90, "totp": 60, "password": 40, "email-code": 30, "recovery": 0}
+
+// securityKeyPriority is how far up a custom WebAuthn security-key factor is
+// offered, matching WebAuthn::securityKeys() priority (90).
+const securityKeyPriority = 90
 
 // codePriority is how far up a code factor of the application's own is
 // offered, as the PHP package's CodeFactor::priority().
@@ -483,6 +485,9 @@ func offerOrder(authenticators []authenticator) []authenticator {
 	priority := func(a authenticator) int {
 		if p, ok := factorPriorities[a.Factor]; ok {
 			return p
+		}
+		if a.isKey {
+			return securityKeyPriority
 		}
 		if a.sendsCodes {
 			return codePriority
