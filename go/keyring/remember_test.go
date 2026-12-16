@@ -521,7 +521,7 @@ func TestASessionThatEndsSignsOutThatBrowserAndLeavesTheOthersRemembered(t *test
 func TestARecordThatCantBeEndedChangesTheRememberTokenInstead(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
 	rememberMe(t, b)
@@ -1111,7 +1111,7 @@ func TestARecallThatFailsSignsTheBrowserOut(t *testing.T) {
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = time.Hour
 		cfg.Sessions.RememberIdle = 3 * time.Hour
-	}))
+	}), withDDL)
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
 	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
@@ -1128,7 +1128,7 @@ func TestARecallThatFailsSignsTheBrowserOut(t *testing.T) {
 		}
 	}
 	drop := "drop trigger keyring_refuse_ending on keyring_sessions"
-	if onSQLite() {
+	if onSQLite() || isMySQL(client.Context()) {
 		drop = "drop trigger keyring_refuse_ending"
 	}
 	if _, err := db.Exec(client.Context(), drop); err != nil {
@@ -1172,6 +1172,9 @@ func refuseRecording(t testing.TB, client *laraveltest.Client) {
 	if onSQLite() {
 		statements = []string{`create trigger keyring_refuse_recording before insert on keyring_sessions
 			begin select raise(abort, 'no recording'); end`}
+	} else if isMySQL(client.Context()) {
+		statements = []string{`create trigger keyring_refuse_recording before insert on keyring_sessions
+			for each row begin signal sqlstate '45000' set message_text = 'no recording'; end`}
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(client.Context(), statement); err != nil {
@@ -1185,7 +1188,7 @@ func allowRecording(t testing.TB, client *laraveltest.Client) {
 	t.Helper()
 
 	drop := "drop trigger if exists keyring_refuse_recording on keyring_sessions"
-	if onSQLite() {
+	if onSQLite() || isMySQL(client.Context()) {
 		drop = "drop trigger if exists keyring_refuse_recording"
 	}
 	if _, err := db.Exec(client.Context(), drop); err != nil {
@@ -1211,7 +1214,7 @@ func TestARememberedSignInThatFailsSignsOutThisBrowserAlone(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			client := newApp(t, quick())
+			client := newApp(t, quick(), withDDL)
 			id := createUser(t, client, "taylor@example.test")
 			other := heldAfter(rememberMe(t, browser(client, "Browser 1")))
 			token := rememberToken(t, client, id)

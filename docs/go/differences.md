@@ -50,14 +50,13 @@ These need something Laravel for Go doesn't have (see [What Laravel for Go Would
 
 These have nothing in the way, and aren't done yet:
 
-- **The activity page** (`activity()` and `unlistedActivityTypes()`), and `recordIpsUsing()`.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
 - **Second factors of your own** other than code factors. See [Factors of Your Own](#factors-of-your-own).
 - **The PHP package's `fixIncorrectEdDSAKey`** for registrations.
 - **The email for a sign in on an unrecorded device** your own `auth.Login` made, and marking a session recalled on routes `AuthenticateSession` doesn't cover.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
-- **MySQL.** The schema is checked against PHP's on SQLite and PostgreSQL only. On MySQL, Laravel for Go's timestamp columns are `datetime`, where PHP's are `timestamp`.
+- **MariaDB.** SQLite, PostgreSQL and MySQL 8.4 are checked. MariaDB's `uuid` column type isn't checked yet.
 
 And these have no counterpart, because there are no Eloquent models:
 
@@ -202,7 +201,6 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Going back keeps both remember cookies**, even when the user's password changed while impersonated and Laravel for Go's guard took its cookie back. The Rust crate loses the guard's cookie there.
 - **Your own `auth.Logout` while impersonating** ends the impersonation and the parked session, as in the PHP package, and gives the user a new remember token, as `Auth::logout()` does. There's no `logoutCurrentDevice()`, so use Keyring's `POST /logout`.
 - **The claim that only one request ends an impersonation** is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
-- **`Impersonation.ShowInActivity`** is read by nothing yet, as there's no activity feed.
 
 ### Last Login Method
 
@@ -275,6 +273,8 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Request IDs** come from your log context under `SecurityLog.ContextKey` (`trace_id`), or a UUID.
 - **The `once` refusal** (a lockout's `locked_out`) is taken with one atomic cache add, where the PHP package checks then counts.
 - **Setting a struct whole turns things off.** `cfg.Features = keyring.Features{Devices: true}` turns the security log off, and `cfg.SecurityLog = keyring.SecurityLog{...}` turns alerts off. Set fields one at a time.
+- **`RecordIPsUsing`** takes `func(r *web.Request) string`, returning `""` to store no address. The PHP callback returns `null`.
+- **`Activity`** takes `limit int` and defaults zero or negative values to 25.
 
 ### Emails
 
@@ -342,7 +342,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **`Keyring.RequirePasswordChange`**, `RequiresPasswordChange`, `PasswordChangeReason` and `CancelPasswordChange` manage password holds.
 - **`Keyring.PendingEmailChange`** and `CancelEmailChanges` read and cancel email changes.
 - **`Keyring.SignInMethods`** lists a user's sign-in methods as a settings page shows them.
-- **`Keyring.Record`**, `RecordOrFail`, `RecordRefusal`, `CountEntries`, `AccountsFrom` and `PullAlerts` reach the security log.
+- **`Keyring.Record`**, `RecordOrFail`, `RecordRefusal`, `Activity`, `UnlistedActivityTypes`, `CountEntries`, `AccountsFrom`, `PullAlerts`, `RecordIPsUsing` and `RecordedIP` reach the security log.
 - **`Keyring.Assess`**, `Enforce`, `NewAssessment`, `AssessmentOf`, `IsRiskLocked` and `SignalsAt` reach risk, for a step of your own.
 
 ### Test Helpers
@@ -383,7 +383,7 @@ What the Go port works around, and the Laravel for Go API that would let it matc
 | `session.CreateTable`'s `last_activity` as PHP's integer | One `sessions` table for both sides. | Each side keeps its own session table. Keyring's tables are shared. |
 | Timestamps at PHP's precision by default | `Y-m-d H:i:s` without thinking about it. | Keyring's columns are whole seconds and every time it writes is cut to the second. Set `DB_TIME_PRECISION=0` for what Laravel for Go writes itself, such as `email_verified_at`. |
 | A `MustVerifyEmail` that turns verification on | Telling a type that verifies its address from one that has `auth.MustVerifyEmail` for auth's own checks. | `Features.EmailVerification`, with the type an `auth.MustVerifyEmail`. |
-| A timestamp column of PHP's `timestamp` type on MySQL | Identical MySQL schemas. | Not checked yet. |
+| A timestamp column of PHP's `timestamp` type on MySQL | Identical MySQL schemas. | Migrations create `datetime` columns on MySQL. Keyring reads and writes PHP's `timestamp` columns too. |
 | Argon2 hashes | Checking Argon2 passwords a PHP application made. | bcrypt only. |
 | A request of its own per test request on `laraveltest.RefreshDatabase`'s transaction | Requests a test makes at once each waiting for the other. | Runs each request on a `db.Concurrent` branch. A request a test makes while its own code holds a savepoint on the client's context hangs until the test times out. |
 | Named log channels a package can write to | The security log's fallback in a channel of its own. | `slog.Default()`, under a `keyring` group. |

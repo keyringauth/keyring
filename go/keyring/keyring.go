@@ -1,10 +1,10 @@
 // Package keyring adds sign in, second factors, passkeys and the session
 // registry to a Laravel application, as the PHP package Keyring does, with
 // the same tables, stored data and JSON, so one database or one frontend
-// works with either. The tables are checked on SQLite and PostgreSQL. On
-// MySQL and MariaDB they aren't yet: Laravel for Go's Timestamp is a datetime
-// there, where PHP's is a timestamp, and MariaDB's uuid type differs, so
-// don't share a MySQL database between the two until that's checked.
+// works with either. The tables are checked on SQLite, PostgreSQL and
+// MySQL 8.4 (Laravel for Go's Timestamp creates datetime columns on MySQL
+// where PHP creates timestamp, and Go reads and writes either). MariaDB's
+// uuid type isn't checked yet.
 //
 // Install it in bootstrap/app.go, with the application's user type:
 //
@@ -100,6 +100,10 @@ type Keyring[U auth.Authenticatable] struct {
 	// their time in, as the application decides it (TimezoneUsing), or nil
 	// for UTC.
 	noticeTimezone func(ctx context.Context, user *U) string
+	// ipRecorder is what Keyring keeps as a request's IP address in the
+	// security log, on devices and sessions, and in security emails
+	// (RecordIPsUsing), or nil to keep the request's address as it is.
+	ipRecorder func(r *web.Request) string
 }
 
 // New returns the package. Each configure function changes the settings
@@ -240,7 +244,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// First of all, so whatever runs on any route, the web group's, the
 		// API group's or a bare one, writes the security log with the
 		// request's address, browser and ID.
-		m.Global.Prepend(noteRequest{clientIP: cfg.ClientIP})
+		m.Global.Prepend(noteRequest{clientIP: cfg.ClientIP, recordIP: &k.ipRecorder})
 		// The session lock for routes that list BlockSession, taken before
 		// the session is read, and around StartSession what keeps a request
 		// sent before its session got a new ID from undoing it.

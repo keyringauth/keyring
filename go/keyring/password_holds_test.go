@@ -98,7 +98,7 @@ func TestAHoldIsKeptWithItsReasonAndCancelled(t *testing.T) {
 		Password *string `db:"password"`
 		LiftedAt *string `db:"lifted_at"`
 	}
-	stored, err := db.SelectOne[row](client.Context(), "select authenticatable_type, password, cast(lifted_at as text) as lifted_at from keyring_password_holds")
+	stored, err := db.SelectOne[row](client.Context(), "select authenticatable_type, password, cast(lifted_at as "+textCast(client.Context())+") as lifted_at from keyring_password_holds")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestAChangeLiftsTheHoldAndThePasswordItWasPlacedOverCantComeBack(t *testing
 		Password *string `db:"password"`
 		LiftedAt *string `db:"lifted_at"`
 	}
-	lifted, err := db.SelectOne[row](client.Context(), "select password, cast(lifted_at as text) as lifted_at from keyring_password_holds")
+	lifted, err := db.SelectOne[row](client.Context(), "select password, cast(lifted_at as "+textCast(client.Context())+") as lifted_at from keyring_password_holds")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +543,9 @@ func TestASignInForgetsWhereTheBrowserWasGoing(t *testing.T) {
 func TestAHoldThatCantBeReadFailsTheChangeAndTheReason(t *testing.T) {
 	parallel(t)
 
-	client := holding(t)
+	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
+		cfg.PasswordChangeURL = "/settings/password"
+	}), withDDL)
 	createUser(t, client, "taylor@example.test")
 	hold(t, client, "Found in a breach")
 	b := signedInBrowser(t, client, "Browser 1")

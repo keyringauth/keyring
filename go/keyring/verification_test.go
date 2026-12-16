@@ -320,7 +320,7 @@ func TestAnotherUsersLinkIsRefusedAndPutOnRecord(t *testing.T) {
 	refused := 0
 	for _, row := range events(t, client) {
 		if row.Type == "access_refused" && row.AuthenticatableID != nil && *row.AuthenticatableID == someone &&
-			*row.Meta == `{"resource":"email_verification","id":"`+strconv.FormatInt(id, 10)+`"}` {
+			sameJSON(client.Context(), text(row.Meta), `{"resource":"email_verification","id":"`+strconv.FormatInt(id, 10)+`"}`) {
 			refused++
 		}
 	}
@@ -387,7 +387,8 @@ func TestPressingTheButtonsIsLimitedForTheSignedInUser(t *testing.T) {
 
 	found := false
 	for _, row := range events(t, client) {
-		found = found || row.Type == "rate_limited" && row.Severity == "warning" && strings.Contains(*row.Meta, `"limiter":"keyring","route":"verification.send"`)
+		found = found || row.Type == "rate_limited" && row.Severity == "warning" &&
+			strings.Contains(text(row.Meta), `"limiter":"keyring"`) && strings.Contains(text(row.Meta), `"route":"verification.send"`)
 	}
 	if !found {
 		t.Error("the refusal wasn't logged as rate_limited")

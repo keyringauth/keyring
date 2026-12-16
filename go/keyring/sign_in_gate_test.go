@@ -248,7 +248,7 @@ func TestAKeptOutAccountsIdleSessionsStillEndEverywhere(t *testing.T) {
 func TestABrowserKeptOutIsSignedOutWhenItsSessionsCantAllEnd(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, gated())
+	client := newApp(t, gated(), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
 	rememberMe(t, browser(client, "Laptop"))
@@ -273,7 +273,7 @@ func TestABrowserKeptOutIsSignedOutWhenItsSessionsCantAllEnd(t *testing.T) {
 func TestARememberedBrowserKeptOutEndsItsRememberedSessionWhenTheRestCantEnd(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, gated())
+	client := newApp(t, gated(), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
 	held := heldAfter(rememberMe(t, browser(client, "Laptop")))

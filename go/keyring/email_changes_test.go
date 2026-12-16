@@ -149,12 +149,13 @@ type changeRow struct {
 func changeRows(t testing.TB, client *laraveltest.Client) []changeRow {
 	t.Helper()
 
+	as := textCast(client.Context())
 	rows, err := db.Select[changeRow](client.Context(), `select id, authenticatable_type, authenticatable_id, attribute, value,
 		previous_value, previous_value_hash, confirm_token, current_token, revert_token,
-		cast(confirmed_at as text) as confirmed_at, cast(current_confirmed_at as text) as current_confirmed_at,
-		cast(applied_at as text) as applied_at, cast(reverted_at as text) as reverted_at,
-		cast(cancelled_at as text) as cancelled_at, cast(signed_in_at as text) as signed_in_at,
-		cast(expires_at as text) as expires_at, cast(revertable_until as text) as revertable_until
+		cast(confirmed_at as `+as+`) as confirmed_at, cast(current_confirmed_at as `+as+`) as current_confirmed_at,
+		cast(applied_at as `+as+`) as applied_at, cast(reverted_at as `+as+`) as reverted_at,
+		cast(cancelled_at as `+as+`) as cancelled_at, cast(signed_in_at as `+as+`) as signed_in_at,
+		cast(expires_at as `+as+`) as expires_at, cast(revertable_until as `+as+`) as revertable_until
 		from keyring_pending_changes order by id`)
 	if err != nil {
 		t.Fatal(err)
@@ -266,11 +267,12 @@ func TestBothAddressesConfirmAndTheChangeApplies(t *testing.T) {
 	here.GetJSON("/user/email").AssertExactJSON(map[string]any{"pending": nil})
 
 	// The address and its verification in one write.
+	as := textCast(client.Context())
 	stored, err := db.SelectOne[struct {
 		Email           string  `db:"email"`
 		EmailVerifiedAt *string `db:"verified"`
 		UpdatedAt       *string `db:"updated"`
-	}](client.Context(), "select email, cast(email_verified_at as text) as verified, cast(updated_at as text) as updated from users where id = ?", id)
+	}](client.Context(), "select email, cast(email_verified_at as "+as+") as verified, cast(updated_at as "+as+") as updated from users where id = ?", id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,7 +864,7 @@ func TestProtectedAttributesOnlyChangeInKeyringsFlows(t *testing.T) {
 func TestABypassThatCantBeLoggedDoesntHappen(t *testing.T) {
 	parallel(t)
 
-	client, _ := changingEmails(t, emailChanges())
+	client, _ := changingEmails(t, emailChanges(), withDDL)
 	k := keyring.From[user](client.Context())
 	if _, err := db.Exec(client.Context(), "drop table keyring_events"); err != nil {
 		t.Fatal(err)

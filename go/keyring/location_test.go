@@ -33,7 +33,7 @@ func TestADeviceKeepsWhereTheLocatorPlacesTheSignInAsThePHPPackageWritesIt(t *te
 	signIn(b, "taylor@example.test", password).AssertOK()
 
 	stored, err := db.Table("keyring_devices").Pluck[string](client.Context(), "location")
-	if err != nil || len(stored) != 1 || stored[0] != `{"country":"GB","city":"London","latitude":51.5072,"longitude":-0.1276}` {
+	if err != nil || len(stored) != 1 || !sameJSON(client.Context(), stored[0], `{"country":"GB","city":"London","latitude":51.5072,"longitude":-0.1276}`) {
 		t.Fatalf("%q, %v", stored, err)
 	}
 	b.GetJSON("/user/devices").AssertOK().

@@ -14,8 +14,6 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
@@ -245,7 +243,7 @@ func TestAUsersRulesCountTheUsernameTheySignInWith(t *testing.T) {
 		database = "sqlite::memory:"
 	}
 	client := laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{keyring.New[member](func(cfg *keyring.Config) { cfg.Username = "name" })},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},

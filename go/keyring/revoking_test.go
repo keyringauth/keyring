@@ -103,6 +103,9 @@ func refuseEnding(t testing.TB, client *laraveltest.Client, condition string) {
 	if onSQLite() {
 		statements = []string{`create trigger keyring_refuse_ending before update on keyring_sessions
 			when ` + condition + ` begin select raise(abort, 'no ending'); end`}
+	} else if isMySQL(client.Context()) {
+		statements = []string{`create trigger keyring_refuse_ending before update on keyring_sessions
+			for each row begin if ` + condition + ` then signal sqlstate '45000' set message_text = 'no ending'; end if; end`}
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(client.Context(), statement); err != nil {
@@ -127,7 +130,7 @@ func loggedOf(t testing.TB, client *laraveltest.Client, kind string) []eventRow 
 
 func TestEndingOneOtherSessionSignsThatBrowserOutAlone(t *testing.T) {
 	var announced []keyring.RegisteredSessionEnded
-	client := newApp(t, quick(), announcements(&announced))
+	client := newApp(t, quick(), announcements(&announced), withDDL)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
 	first := signedInBrowser(t, client, "Browser 1")
@@ -226,7 +229,7 @@ func TestSomeoneElsesSessionAndOneThatNeverExistedAreA404(t *testing.T) {
 	}
 	for i, want := range []string{handle, nobodys} {
 		if *refused[i].AuthenticatableID != id || refused[i].Severity != "warning" ||
-			text(refused[i].Meta) != `{"resource":"session","id":"`+want+`"}` {
+			!sameJSON(client.Context(), text(refused[i].Meta), `{"resource":"session","id":"`+want+`"}`) {
 			t.Errorf("refusal %d was logged as %+v", i, refused[i])
 		}
 	}
@@ -260,7 +263,7 @@ func TestSigningOutEverywhereElseKeepsThisSessionAlone(t *testing.T) {
 	parallel(t)
 
 	var announced []keyring.RegisteredSessionEnded
-	client := newApp(t, quick(), announcements(&announced))
+	client := newApp(t, quick(), announcements(&announced), withDDL)
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
 	first := signedInBrowser(t, client, "Browser 1")
@@ -427,7 +430,7 @@ func TestSigningOutEverywhereElseEndsTheUsersSessionsUnderAnotherTypeForTheSameT
 func TestAFailedSignOutEverywhereStillGivesANewRememberTokenAndMovesOn(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	other := signedInBrowser(t, client, "Browser 2")
@@ -471,7 +474,7 @@ func TestWhatWasEndedBeforeAFailureIsStillAnnounced(t *testing.T) {
 	parallel(t)
 
 	var announced []keyring.RegisteredSessionEnded
-	client := newApp(t, quick(), announcements(&announced))
+	client := newApp(t, quick(), announcements(&announced), withDDL)
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -512,7 +515,7 @@ func TestWhatWasEndedBeforeAFailureIsStillAnnounced(t *testing.T) {
 func TestAFailedMoveToANewRecordEndsTheOneTheBrowserIsOn(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	signedInBrowser(t, client, "Browser 2")
@@ -603,7 +606,7 @@ func TestAConfirmWaitsForTheSessionsRevocation(t *testing.T) {
 
 func TestSigningOutEverywhereElseEndsWhereASessionMovedWhileItLooked(t *testing.T) {
 	var announced []keyring.RegisteredSessionEnded
-	client := newApp(t, quick(), announcements(&announced))
+	client := newApp(t, quick(), announcements(&announced), withDDL)
 	createUser(t, client, "taylor@example.test")
 	first := signedInBrowser(t, client, "Browser 1")
 	signedInBrowser(t, client, "Browser 2")
@@ -818,6 +821,9 @@ func refuseTrustChanges(t testing.TB, client *laraveltest.Client) {
 	if onSQLite() {
 		statements = []string{`create trigger keyring_refuse_trust before update on keyring_devices
 			begin select raise(abort, 'no trust change'); end`}
+	} else if isMySQL(client.Context()) {
+		statements = []string{`create trigger keyring_refuse_trust before update on keyring_devices
+			for each row begin signal sqlstate '45000' set message_text = 'no trust change'; end`}
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(client.Context(), statement); err != nil {
@@ -829,7 +835,7 @@ func refuseTrustChanges(t testing.TB, client *laraveltest.Client) {
 func TestAFailedSignOutEverywhereStillEndsTheDevicesTrust(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick(withDevices))
+	client := newApp(t, quick(withDevices), withDDL)
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	signedInBrowser(t, client, "Browser 2")
@@ -846,7 +852,7 @@ func TestAFailedSignOutEverywhereStillEndsTheDevicesTrust(t *testing.T) {
 
 func TestAFailedSignOutEverywhereReportsWhatElseFailed(t *testing.T) {
 	var reported []error
-	client := newApp(t, quick(withDevices).FindUsersWith(brokenRememberTokens{}), reportsInto(&reported))
+	client := newApp(t, quick(withDevices).FindUsersWith(brokenRememberTokens{}), reportsInto(&reported), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	signedInBrowser(t, client, "Browser 2")
