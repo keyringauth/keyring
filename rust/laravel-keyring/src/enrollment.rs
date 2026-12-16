@@ -339,7 +339,7 @@ where
             let issued = registration::creation_options(
                 config,
                 &profile,
-                *factor == Factor::Passkey,
+                config.webauthn.is_passkey(factor),
                 &Holder {
                     handle: &handle,
                     name: &email,
@@ -753,7 +753,7 @@ async fn confirm_key(
     meta.insert("backup_eligible".into(), json!(registered.backup_eligible));
     meta.insert("backed_up".into(), json!(registered.backed_up));
 
-    let default = if *factor == Factor::Passkey {
+    let default = if factor.is_passkey() {
         "Passkey"
     } else {
         "Security key"

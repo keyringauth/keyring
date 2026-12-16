@@ -24,7 +24,7 @@ The crate is version 0.8.0 and early. It's on crates.io, and its API will change
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia, optional, through the crate's `inertia` feature. Without it, Keyring renders views. See [Pages](sign-in-flow.md#pages).
 
-There's no `sodium` requirement: the crate can't verify Ed25519 keys, so it only offers ES256, and RS256 or ML-DSA when you list them. See [Signature Algorithms](passkeys.md#signature-algorithms).
+There's no `sodium` requirement: the crate checks Ed25519 (`EdDSA`) keys in pure Rust with `ed25519-dalek`, alongside ES256 by default, and RS256 or ML-DSA when you list them. See [Signature Algorithms](passkeys.md#signature-algorithms).
 
 ## Installing Keyring
 

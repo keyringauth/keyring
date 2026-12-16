@@ -241,10 +241,8 @@ fn main() -> ExitCode {
             // leave empty for every request after it on the real clock.
             keyring.limits.login_options = None;
             // Every signature a passkey may use, the post-quantum ML-DSA
-            // levels after ES256, as the PHP app lists them. EdDSA, which the
-            // PHP and Go apps list second, is left out: this crate can't
-            // check it, so it's never offered anyway.
-            keyring.webauthn.algorithms = ["ES256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+            // levels after ES256 and EdDSA, as the PHP and Go apps list them.
+            keyring.webauthn.algorithms = ["ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
                 .map(str::to_owned)
                 .to_vec();
             // The partner's callback takes the session lock, as the PHP

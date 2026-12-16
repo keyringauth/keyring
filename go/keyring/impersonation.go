@@ -1556,7 +1556,7 @@ func impersonationEndKey(ctx context.Context, handle string) (string, error) {
 // describeImpersonator is who is in an impersonated session, as the user's
 // sessions list shows them: by name only. Nil for one nobody else is in,
 // or whose impersonator is gone.
-func (k *Keyring[U]) describeImpersonator(ctx context.Context, record sessionRecord) (any, error) {
+func (k *Keyring[U]) describeImpersonator(ctx context.Context, record sessionRecord) (*SessionImpersonator, error) {
 	if record.ImpersonatorID == nil || record.ImpersonatorType == nil {
 		return nil, nil
 	}
@@ -1565,9 +1565,7 @@ func (k *Keyring[U]) describeImpersonator(ctx context.Context, record sessionRec
 		return nil, err
 	}
 
-	return struct {
-		Name *string `json:"name"`
-	}{k.displayNameOf(impersonator)}, nil
+	return &SessionImpersonator{Name: k.displayNameOf(impersonator)}, nil
 }
 
 // Impersonating reports whether the request's browser is impersonating

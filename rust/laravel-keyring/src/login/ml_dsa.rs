@@ -213,7 +213,11 @@ pub(crate) struct Flags {
 /// application takes, exactly, then the relying party's hash, the user's
 /// presence, and their verification when it's asked for. A key can't say
 /// it's backed up without saying it may be.
-fn check_common(client_data: &[u8], data: &[u8], expected: &Expected<'_>) -> Option<Flags> {
+pub(crate) fn check_common(
+    client_data: &[u8],
+    data: &[u8],
+    expected: &Expected<'_>,
+) -> Option<Flags> {
     let client: CollectedClientData = serde_json::from_slice(client_data).ok()?;
 
     if client.type_ != expected.client_data_type
@@ -254,20 +258,17 @@ pub(crate) struct Made {
     pub counter: u32,
 }
 
-/// Check a registration whose key claims to be ML-DSA, with `none`
-/// attestation, as webauthn-rs-core checks the others: what
-/// [`check_common`] checks, then attested credential data whose
-/// credential ID is the answer's, isn't too long and isn't one of
-/// `excluded`, and an ML-DSA key of an algorithm `allowed` lists, whose
-/// public key is as long as that algorithm's, with nothing after it but
-/// the extensions the flags say are there.
-pub(crate) fn register(
+/// Check the registration parts every key checked outside webauthn-rs-core
+/// shares: [`check_common`], attested credential data whose credential ID is
+/// `raw_id`, isn't empty or too long and isn't one of `excluded`, and
+/// `public_key` followed by nothing but the extensions the flags say are
+/// there.
+pub(crate) fn check_registration(
     raw_id: &[u8],
     client_data: &[u8],
     auth_data: &[u8],
     public_key: &[u8],
     expected: &Expected<'_>,
-    allowed: &[MlDsa],
     excluded: &[Vec<u8>],
 ) -> Option<Made> {
     let flags = check_common(client_data, auth_data, expected)?;
@@ -304,16 +305,40 @@ pub(crate) fn register(
         return None;
     }
 
+    Some(Made {
+        credential_id: credential_id.to_vec(),
+        counter: flags.counter,
+    })
+}
+
+/// Check a registration whose key claims to be ML-DSA, with `none`
+/// attestation, as webauthn-rs-core checks the others: what
+/// [`check_registration`] checks, and an ML-DSA key of an algorithm `allowed`
+/// lists, whose public key is as long as that algorithm's.
+pub(crate) fn register(
+    raw_id: &[u8],
+    client_data: &[u8],
+    auth_data: &[u8],
+    public_key: &[u8],
+    expected: &Expected<'_>,
+    allowed: &[MlDsa],
+    excluded: &[Vec<u8>],
+) -> Option<Made> {
+    let made = check_registration(
+        raw_id,
+        client_data,
+        auth_data,
+        public_key,
+        expected,
+        excluded,
+    )?;
     let key = read(public_key)?;
 
     if !allowed.contains(&key.algorithm) {
         return None;
     }
 
-    Some(Made {
-        credential_id: credential_id.to_vec(),
-        counter: flags.counter,
-    })
+    Some(made)
 }
 
 /// How checking an ML-DSA passkey's answer went.

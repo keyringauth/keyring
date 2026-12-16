@@ -28,8 +28,10 @@ use crate::config::{EmailCodes, KeyringConfig};
 use crate::events;
 use crate::login::authenticators::{self, Authenticator};
 use crate::login::email_sign_in::{self, Pending};
-use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Purpose, Refusal, attempts, normalise_username, unix_now};
+use crate::login::throttle::{self, Check, Throttled};
+use crate::login::{
+    self, AfterFirst, Factor, Purpose, Refusal, attempts, normalise_username, unix_now,
+};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -368,7 +370,7 @@ where
             &factor,
             async || {
                 let Some(user) = identify(found, &pending, session).await? else {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 };
 
                 *identified.lock().unwrap_or_else(PoisonError::into_inner) = Some(user.clone());
@@ -407,7 +409,7 @@ where
                 crate::faked::record(factor.key(), right).await;
 
                 if !right {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 }
 
                 // The address it went to is proven, while it's still the
@@ -423,7 +425,7 @@ where
                     )
                     .await?;
 
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 };
                 email_sign_in::forget(session);
                 let proof = login::keyring::verified(&authenticator, None, &config).proved_now();
@@ -443,7 +445,7 @@ where
                 )
                 .await?;
 
-                let Some(passed) = login::after_first_factor::<P>(
+                let passed = match login::after_first_factor::<P>(
                     request,
                     &config,
                     &user,
@@ -453,10 +455,16 @@ where
                     session,
                 )
                 .await?
-                else {
-                    refused_after.store(true, Ordering::Relaxed);
+                {
+                    AfterFirst::Passed(passed) => *passed,
+                    AfterFirst::Failed => {
+                        refused_after.store(true, Ordering::Relaxed);
 
-                    return Ok(None);
+                        return Ok(Check::Failed);
+                    }
+                    AfterFirst::LockedOut(retry_after) => {
+                        return Ok(Check::LockedOut(retry_after));
+                    }
                 };
 
                 // One Keyring can't check would be skipped, so the sign in is
@@ -468,7 +476,7 @@ where
                     return Err(login::unavailable("code"));
                 }
 
-                Ok(Some((user, proof, passed)))
+                Ok(Check::Verified((user, proof, passed)))
             },
             async || {
                 if refused_after.load(Ordering::Relaxed) {

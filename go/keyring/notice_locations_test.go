@@ -313,7 +313,12 @@ func TestThePlaceIsAsTheLocatorGaveItWhenItIsNoCountryCode(t *testing.T) {
 func TestEveryNoticeSaysWhereAfterTheDeviceAndNothingWithoutALocation(t *testing.T) {
 	parallel(t)
 
-	for _, kind := range []string{"new_device", "password_changed", "authenticator_added", "authenticator_removed", "suspicious_activity", "email_changed", "email_change_reverted", "recovery_codes_generated"} {
+	for _, kind := range []string{
+		"new_device", "password_changed", "password_removed", "password_outcome_unknown",
+		"authenticator_added", "authenticator_removed", "second_factor_failed", "recovery_code_used",
+		"recovery_codes_generated", "suspicious_activity", "account_locked", "clone_suspected",
+		"email_changed", "email_change_reverted",
+	} {
 		notice := keyring.SecurityNotice{Type: kind, When: "Monday", Device: "Firefox on Windows", IP: "127.0.0.1", Name: "YubiKey", Reasons: "Testing.", URL: "https://example.com/x"}
 		without := notice.Build().Text
 		notice.Location = keyring.Location{{Key: "country", Value: "GB"}}

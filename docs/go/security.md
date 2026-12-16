@@ -60,7 +60,7 @@ if err := keyring.From[models.User](ctx).ClearAccount(ctx, user); err != nil {
 }
 ```
 
-`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. There's no way yet to start one second factor's limits over.
+`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. `Keyring.UnlockFactor` starts one factor's limits over, leaving any risk lock in place.
 
 #### Locking Until a Reset
 
@@ -268,7 +268,6 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 
 - **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Go can't destroy another browser's session.
 - **No attested keys.** Security keys and attestation aren't ported yet, so nothing reaches AAL3.
-- **Four security emails** (`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected`) aren't sent yet. The log entries are written.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
 - **Lock timeouts.** A request that waits the full 11 seconds for the session lock gets a `500`, not a `423`.
 - **Risk locks** a PHP application placed aren't seen here, and the other way round, as the two write cache values differently.

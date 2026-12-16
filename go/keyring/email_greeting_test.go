@@ -29,8 +29,10 @@ func greetedEmails(greeting string) map[string]mail.Mailable {
 		"already_registered":   keyring.AccountEmail{Type: "already_registered", URL: "https://example.test/login", Greeting: greeting},
 	}
 	for _, notice := range []string{
-		"new_device", "password_changed", "authenticator_added", "authenticator_removed",
-		"recovery_codes_generated", "suspicious_activity", "email_changed", "email_change_reverted",
+		"new_device", "password_changed", "password_removed", "password_outcome_unknown",
+		"authenticator_added", "authenticator_removed", "second_factor_failed", "recovery_code_used",
+		"recovery_codes_generated", "suspicious_activity", "account_locked", "clone_suspected",
+		"email_changed", "email_change_reverted",
 	} {
 		emails[notice] = keyring.SecurityNotice{
 			Type: notice, When: "Mon, Nov 30, 2026 3:04 PM", Device: "Firefox on Windows", IP: "127.0.0.1",

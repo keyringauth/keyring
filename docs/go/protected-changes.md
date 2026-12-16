@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Protected Attributes](#protected-attributes)
 - [Bypassing Protection](#bypassing-protection)
+- [Deleting a User](#deleting-a-user)
 - [Changing the Email Address](#changing-the-email-address)
     - [Requesting a Change](#requesting-a-change)
     - [Confirming](#confirming)
@@ -75,6 +76,26 @@ err := keyring.From[models.User](r).WithoutProtection(r, "Support ticket 42", fu
 ```
 
 The change gets a context `GuardChanges` lets through. Each use dispatches `ProtectionBypassed` with the reason, about whoever is signed in on the request (or a context made from it), and logs a `protection_bypassed` entry before the change runs. A bypass that can't be logged doesn't happen, and its error is returned.
+
+## Deleting a User
+
+When you delete a user with `model.Delete(ctx, user)`, Keyring listens to `model.Deleted[U]` and tidies up once the delete commits. It ends every session with `account_deleted`, forgets their password reset links, and deletes their rows from Keyring's tables.
+
+If you delete users directly with `db.Table` or `model.Destroy`, call `UserDeleted` after the row is gone. If you soft-delete users, call `UserSoftDeleted` instead:
+
+```go
+k := keyring.From[models.User](ctx)
+
+// After a permanent delete (not needed after model.Delete):
+err := k.UserDeleted(ctx, user)
+
+// After setting deleted_at on a soft delete:
+err = k.UserSoftDeleted(ctx, user)
+```
+
+`UserSoftDeleted` signs the user out everywhere with `account_deleted`, cycles their remember token, distrusts their devices, cancels pending email changes, and forgets their reset links. It keeps their sign-in methods, devices, and log entries in case they're restored.
+
+Both methods attempt every step whatever fails first, and join all errors. Calling either again finishes what was left. Don't call either from inside a lock Keyring holds, such as a password action or `SavesEmails`.
 
 ## Changing the Email Address
 
