@@ -343,12 +343,22 @@ fn ip_key(factor: &str, ip: IpAddr, known_to: Option<&String>) -> String {
 /// a passkey alone: only the address's, as the PHP package's
 /// `Throttle::limitsFor()` gives a factor whose proof is what finds the
 /// user. There's nobody to count against until the proof is checked.
+///
+/// All standalone passkey factors (`passkey` and every entry in
+/// `webauthn.passkeys`) share one per-IP bucket so adding more passkey
+/// factors doesn't multiply the IP rate limit.
 pub(crate) fn identifying_limits(settings: &Limits, factor: &Factor, ip: IpAddr) -> Vec<Limit> {
+    let bucket = if factor.is_passkey() {
+        Factor::Passkey.key()
+    } else {
+        factor.key()
+    };
+
     settings
         .per_ip
         .map(|per_ip| Limit {
             kind: Kind::Shared,
-            ..Limit::per_minute(format!("{}|ip|{ip}", factor.key()), per_ip, false)
+            ..Limit::per_minute(format!("{bucket}|ip|{ip}"), per_ip, false)
         })
         .into_iter()
         .collect()

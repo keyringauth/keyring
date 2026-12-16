@@ -978,3 +978,73 @@ async fn a_step_locking_out_a_primary_factor_answers_account_locked(
 
     Ok(())
 }
+
+/// Locks out confirm attempts for `factor` with `retry_after`.
+#[derive(Debug)]
+struct LockOutConfirmStep {
+    factor: &'static str,
+    retry_after: Option<std::time::Duration>,
+}
+
+impl Step for LockOutConfirmStep {
+    fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            if context.attempt.purpose == Purpose::Confirm && context.factor == self.factor {
+                return Ok(context.lockout(self.retry_after));
+            }
+            Ok(Flow::Next)
+        })
+    }
+}
+
+fn locking_out_on_confirm_step() -> Application {
+    with(
+        |_| {},
+        |provider| {
+            provider.pipeline(|steps| {
+                steps.before(
+                    pipeline::DETERMINE_REQUIREMENT,
+                    LockOutConfirmStep {
+                        factor: "password",
+                        retry_after: Some(std::time::Duration::from_secs(45)),
+                    },
+                )
+            })
+        },
+    )
+}
+
+#[laravel::test(app = locking_out_on_confirm_step)]
+async fn a_step_can_lock_out_a_confirm_attempt(app: Application) -> laravel::Result<()> {
+    use laravel_keyring::events::Lockout;
+
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // Age past changes_fresh_for (15 minutes) so a confirm is required.
+    app.travel(std::time::Duration::from_secs(16 * 60));
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    let events = event::fake().only::<Lockout>().only::<FactorFailed<User>>();
+
+    let answer = browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await;
+    answer
+        .assert_status(429)
+        .assert_json_path("reason", "throttled")
+        .assert_json_path(
+            "errors.password.0",
+            "Too many login attempts. Please try again in 45 seconds.",
+        );
+
+    events
+        .assert_dispatched_where(|e: &Lockout| e.factor == "password" && e.retry_after == Some(45));
+    events.assert_not_dispatched::<FactorFailed<User>>();
+
+    // The session is still not freshly confirmed.
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    Ok(())
+}

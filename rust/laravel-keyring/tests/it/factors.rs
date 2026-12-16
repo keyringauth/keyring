@@ -746,3 +746,63 @@ async fn invalid_passkey_factor_configurations_stop_the_application_booting() {
         .expect_err("passkey limiting AAGUIDs without attestation can't boot");
     assert!(error.to_string().contains("require_attestation"), "{error}");
 }
+
+#[laravel::test(app = with_attested_hardware_passkeys)]
+async fn custom_passkey_login_rejects_bodies_over_64_kib_with_413(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Large body");
+    let oversized = "a".repeat(65 * 1024);
+
+    browser
+        .post(
+            "/login/hardware-passkey",
+            json!({ "credential": oversized }),
+        )
+        .await
+        .assert_status(413);
+
+    Ok(())
+}
+
+fn with_tight_passkey_ip_limit() -> Application {
+    configured(|keyring| {
+        keyring
+            .webauthn
+            .passkeys
+            .push(KeyFactor::new("work-passkey", KeyProfile::passkeys()));
+        keyring.limits.per_ip = Some(2);
+    })
+}
+
+#[laravel::test(app = with_tight_passkey_ip_limit)]
+async fn standalone_passkey_factors_share_one_per_ip_throttle_bucket(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Shared IP bucket");
+
+    // One failed attempt on /login/passkey and one on /login/work-passkey
+    // exhaust the shared per-IP limit of 2.
+    browser
+        .post("/login/passkey", json!({ "credential": "{}" }))
+        .await
+        .assert_unprocessable();
+    browser
+        .post("/login/work-passkey", json!({ "credential": "{}" }))
+        .await
+        .assert_unprocessable();
+
+    // A third attempt on either standalone passkey factor is throttled with 429.
+    browser
+        .post("/login/work-passkey", json!({ "credential": "{}" }))
+        .await
+        .assert_status(429)
+        .assert_json_path("reason", "throttled");
+    browser
+        .post("/login/passkey", json!({ "credential": "{}" }))
+        .await
+        .assert_status(429)
+        .assert_json_path("reason", "throttled");
+
+    Ok(())
+}

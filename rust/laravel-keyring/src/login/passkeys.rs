@@ -737,9 +737,8 @@ impl Flags {
 /// Only a key whose algorithm the application takes now is read, as the
 /// PHP package's `Ceremonies::canVerify()`: ES256, and RS256 when
 /// `webauthn.algorithms` lists it, with a key at least `minimum_rsa_bits`
-/// long. An ML-DSA key isn't one webauthn-rs-core reads: see
-/// [`ml_dsa`](super::ml_dsa). The PHP package also takes EdDSA (Ed25519) by default, which
-/// webauthn-rs-core can read but not verify with, so it's refused here.
+/// long. EdDSA (Ed25519) and ML-DSA keys aren't checked by webauthn-rs-core:
+/// see [`ed_dsa`](super::ed_dsa) and [`ml_dsa`](super::ml_dsa).
 fn from_record(
     record: &Map<String, Value>,
     flags: Flags,
@@ -870,7 +869,6 @@ pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
 
     Some(match algorithm {
         -7 => "ES256".to_owned(),
-        -8 => "EdDSA".to_owned(),
         -257 => "RS256".to_owned(),
         other => format!("COSE algorithm {other}"),
     })

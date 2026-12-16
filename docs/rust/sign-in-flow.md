@@ -542,6 +542,9 @@ The context holds:
 
 `context.lockout(retry_after)` locks the attempt out instead, matching PHP's `$context->lockout()`. Pass `Some(Duration)` for a timed lockout (`429` `throttled`), or `None` for an indefinite lock (`429` `account_locked` or `factor_locked`). It dispatches `Lockout`, writes a `locked_out` security log entry, and releases the attempt's rate limits without counting a failure or dispatching `FactorFailed`.
 
+> [!WARNING]
+> Custom pipeline steps run after `VerifyFactor`, once the proof has already succeeded. Calling `context.lockout()` returns `429` for a valid proof while a wrong proof returns `422`, letting a caller tell the two apart. Only call `lockout()` when that distinction is acceptable, such as on confirm or challenge steps or checks where credential confirmation is expected. Return `Flow::Fail` to refuse quietly like a wrong proof.
+
 Every verification runs the steps:
 
 - a sign-in's first factor,

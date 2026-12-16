@@ -17,9 +17,11 @@ pub enum Factor {
     /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
     /// second factor only, registered when `webauthn.security_keys` is set.
     SecurityKey,
-    /// Another WebAuthn factor that only comes second, under a key of its
-    /// own, as the PHP package's `WebAuthn::securityKeys()->as('backup-key')`:
-    /// one of [`webauthn.keys`](crate::config::WebAuthn::keys).
+    /// Another WebAuthn factor under a key of its own: a second-factor
+    /// security key in [`webauthn.keys`](crate::config::WebAuthn::keys) (as
+    /// `WebAuthn::securityKeys()->as('backup-key')`), or a standalone passkey
+    /// factor in [`webauthn.passkeys`](crate::config::WebAuthn::passkeys) (as
+    /// `WebAuthn::passkeys()->as('work-passkey')`).
     Key(String),
     /// A code emailed to the user's address, the PHP package's
     /// `EmailCode`: a step at sign in, never a factor, registered when

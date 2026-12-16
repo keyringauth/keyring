@@ -376,6 +376,16 @@ impl<'a> Context<'a> {
     /// as a failure (`FactorFailed` and `AccountLocked` don't fire), and
     /// [`Lockout`](crate::events::Lockout) is dispatched (logging `locked_out`
     /// in the security log).
+    ///
+    /// # Security
+    ///
+    /// Custom pipeline steps in this crate run after [`VERIFY_FACTOR`], once
+    /// the proof has already succeeded. Calling `lockout()` therefore answers
+    /// `429` for a valid proof while a wrong proof answers `422`, letting a
+    /// caller distinguish the two. Only use `lockout()` when that signal is
+    /// acceptable (for example, on already-authenticated confirm or challenge
+    /// steps, or checks where credential confirmation is expected); return
+    /// [`Flow::Fail`] to refuse quietly like a wrong proof.
     pub fn lockout(&mut self, retry_after: Option<Duration>) -> Flow {
         self.locked_out = Some(retry_after.map(retry_after_seconds));
         Flow::Fail

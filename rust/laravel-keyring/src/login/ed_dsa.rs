@@ -27,7 +27,7 @@ const OKP: i128 = 1;
 const ED25519: i128 = 6;
 
 /// The OID of an Ed25519 public key in an X.509 certificate (RFC 8410).
-const ED25519_OID: &str = "1.3.101.112";
+pub(crate) const ED25519_OID: &str = "1.3.101.112";
 
 /// Whether `webauthn.algorithms` lists `EdDSA`.
 pub(crate) fn listed(config: &KeyringConfig) -> bool {
@@ -56,14 +56,26 @@ pub(crate) fn claims(key: &[u8]) -> bool {
 /// An Ed25519 public key from COSE: key type OKP (`1` or `"OKP"`), algorithm
 /// EdDSA (`-8`), curve Ed25519 (`6` or `"Ed25519"`), and `x` (`-2`) as 32
 /// bytes that are a canonical encoding of a point on Ed25519 not of small
-/// order, with no key twice in any CBOR map. `None` for anything else.
+/// order, with no key twice in any CBOR map and no CBOR tags on the map or
+/// its COSE fields. `None` for anything else.
 pub(crate) fn read(key: &[u8]) -> Option<VerifyingKey> {
+    let entries = cbor::entries(key)?;
+
+    if entries
+        .iter()
+        .any(|entry| entry.tagged && matches!(entry.label, Cbor::Integer(1 | 3 | -1 | -2)))
+    {
+        return None;
+    }
+
     if !cbor::each_key_once(key) {
         return None;
     }
-    let Cbor::Map(map) = serde_cbor_2::from_slice::<Cbor>(key).ok()? else {
-        return None;
-    };
+
+    let map: std::collections::BTreeMap<Cbor, Cbor> = entries
+        .into_iter()
+        .map(|entry| (entry.label, entry.value))
+        .collect();
 
     let get = |label: i128| map.get(&Cbor::Integer(label));
 
@@ -116,15 +128,26 @@ pub(crate) fn verify(key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bo
 }
 
 /// Verify an Ed25519 signature made by the key in a DER-encoded X.509
-/// certificate (for a `packed` attestation statement signed with `EdDSA`).
+/// certificate (for a `packed` attestation statement signed with `EdDSA`, or
+/// an Ed25519 issuer in an attestation chain).
+///
+/// Requires exact DER with no trailing bytes, absent SPKI algorithm
+/// parameters (RFC 8410 §3), and zero unused bits on the public key bit
+/// string.
 pub(crate) fn verify_x509(der: &[u8], message: &[u8], signature: &[u8]) -> bool {
     use x509_parser::prelude::{FromDer, X509Certificate};
 
-    let Ok((_, cert)) = X509Certificate::from_der(der) else {
+    let Ok((rem, cert)) = X509Certificate::from_der(der) else {
         return false;
     };
+    if !rem.is_empty() {
+        return false;
+    }
     let spki = cert.public_key();
-    if spki.algorithm.algorithm.to_id_string() != ED25519_OID {
+    if spki.algorithm.algorithm.to_id_string() != ED25519_OID
+        || spki.algorithm.parameters.is_some()
+        || spki.subject_public_key.unused_bits != 0
+    {
         return false;
     }
     let Some(key) = verifying_key(spki.subject_public_key.as_ref()) else {
@@ -557,5 +580,249 @@ mod tests {
         assert!(matches!(assert_with(2, true), Asserted::Right(f) if f.counter == 2));
         assert!(matches!(assert_with(2, false), Asserted::Wrong));
         assert!(matches!(assert_with(1, true), Asserted::Cloned));
+    }
+
+    #[test]
+    fn trailing_cbor_bytes_and_tags_are_refused_consistently() {
+        let signing = SigningKey::from_bytes(&[13; 32]);
+        let pub_bytes = signing.verifying_key().to_bytes().to_vec();
+
+        let tag = |value: &Cbor| [vec![0xc6], serde_cbor_2::to_vec(value).unwrap()].concat();
+        let entry = |label: &Cbor, value: &Cbor| {
+            [
+                serde_cbor_2::to_vec(label).unwrap(),
+                serde_cbor_2::to_vec(value).unwrap(),
+            ]
+            .concat()
+        };
+        let (kty, alg, crv, x) = (
+            (Cbor::Integer(1), Cbor::Integer(1)),
+            (Cbor::Integer(3), Cbor::Integer(-8)),
+            (Cbor::Integer(-1), Cbor::Integer(6)),
+            (Cbor::Integer(-2), Cbor::Bytes(pub_bytes)),
+        );
+        let key = |entries: [Vec<u8>; 4]| [vec![0xa4], entries.concat()].concat();
+        let record_for = |cose_bytes: &[u8]| {
+            let Value::Object(map) = json!({
+                "credentialPublicKey": URL_SAFE_NO_PAD.encode(cose_bytes),
+            }) else {
+                unreachable!()
+            };
+            map
+        };
+
+        let valid = key([
+            entry(&kty.0, &kty.1),
+            entry(&alg.0, &alg.1),
+            entry(&crv.0, &crv.1),
+            entry(&x.0, &x.1),
+        ]);
+        assert!(claims(&valid));
+        assert!(read(&valid).is_some());
+        assert_eq!(
+            super::super::passkeys::algorithm_of(&record_for(&valid)).as_deref(),
+            Some("EdDSA")
+        );
+
+        // Trailing byte after the CBOR map: refused by claims, read, and algorithm_of.
+        let trailing = [valid.clone(), vec![0x00]].concat();
+        assert!(!claims(&trailing));
+        assert!(read(&trailing).is_none());
+        assert_eq!(
+            super::super::passkeys::algorithm_of(&record_for(&trailing)),
+            None
+        );
+
+        // Top-level tagged map: claims, read, and algorithm_of all refuse it.
+        let tagged_map = [vec![0xc6], valid.clone()].concat();
+        assert!(!claims(&tagged_map));
+        assert!(read(&tagged_map).is_none());
+        assert_eq!(
+            super::super::passkeys::algorithm_of(&record_for(&tagged_map)),
+            None
+        );
+
+        // Tagged values or labels on any of the four COSE fields are refused by read
+        // and algorithm_of while still claimed by EdDSA so webauthn-rs-core never touches them.
+        for (what, tagged) in [
+            (
+                "kty value",
+                key([
+                    [serde_cbor_2::to_vec(&kty.0).unwrap(), tag(&kty.1)].concat(),
+                    entry(&alg.0, &alg.1),
+                    entry(&crv.0, &crv.1),
+                    entry(&x.0, &x.1),
+                ]),
+            ),
+            (
+                "alg value",
+                key([
+                    entry(&kty.0, &kty.1),
+                    [serde_cbor_2::to_vec(&alg.0).unwrap(), tag(&alg.1)].concat(),
+                    entry(&crv.0, &crv.1),
+                    entry(&x.0, &x.1),
+                ]),
+            ),
+            (
+                "crv value",
+                key([
+                    entry(&kty.0, &kty.1),
+                    entry(&alg.0, &alg.1),
+                    [serde_cbor_2::to_vec(&crv.0).unwrap(), tag(&crv.1)].concat(),
+                    entry(&x.0, &x.1),
+                ]),
+            ),
+            (
+                "x value",
+                key([
+                    entry(&kty.0, &kty.1),
+                    entry(&alg.0, &alg.1),
+                    entry(&crv.0, &crv.1),
+                    [serde_cbor_2::to_vec(&x.0).unwrap(), tag(&x.1)].concat(),
+                ]),
+            ),
+            (
+                "kty label",
+                key([
+                    [tag(&kty.0), serde_cbor_2::to_vec(&kty.1).unwrap()].concat(),
+                    entry(&alg.0, &alg.1),
+                    entry(&crv.0, &crv.1),
+                    entry(&x.0, &x.1),
+                ]),
+            ),
+        ] {
+            assert!(claims(&tagged), "{what} should be claimed");
+            assert!(read(&tagged).is_none(), "{what} should be refused by read");
+            assert_eq!(
+                super::super::passkeys::algorithm_of(&record_for(&tagged)),
+                None,
+                "{what} should be refused by algorithm_of"
+            );
+        }
+    }
+
+    #[test]
+    fn non_canonical_s_and_small_order_r_signatures_are_refused() {
+        // Curve25519 group order L in little-endian:
+        // L = 2^252 + 27742317777372353535851937790883648493.
+        const ORDER_L: [u8; 32] = [
+            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
+            0xde, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x10,
+        ];
+
+        let signing = SigningKey::from_bytes(&[17; 32]);
+        let key = signing.verifying_key();
+        let message = b"ed25519-strict-test";
+        let sig = signing.sign(message).to_bytes();
+        assert!(verify(&key, message, &sig));
+
+        // Add L to S (little-endian), producing S + L >= L (non-canonical malleable signature).
+        let mut malleable = sig;
+        let mut carry = 0_u16;
+        for i in 0..32 {
+            let sum = u16::from(malleable[32 + i]) + u16::from(ORDER_L[i]) + carry;
+            malleable[32 + i] = sum as u8;
+            carry = sum >> 8;
+        }
+        assert_eq!(carry, 0, "S + L fits in 256 bits");
+        assert!(!verify(&key, message, &malleable));
+
+        // S == L is also non-canonical and refused.
+        let mut s_equals_l = sig;
+        s_equals_l[32..].copy_from_slice(&ORDER_L);
+        assert!(!verify(&key, message, &s_equals_l));
+
+        // Small-order R points (identity, signed identity, order-8) are refused.
+        let mut signed_identity = identity_point();
+        signed_identity[31] |= 0x80;
+        let order_8 = [
+            0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef,
+            0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88,
+            0x6d, 0x53, 0xfc, 0x05,
+        ];
+        for r in [identity_point(), signed_identity, order_8] {
+            let mut bad_r = sig;
+            bad_r[..32].copy_from_slice(&r);
+            assert!(!verify(&key, message, &bad_r));
+        }
+    }
+
+    #[test]
+    fn verify_x509_rejects_trailing_der_forbidden_params_and_unused_bits() {
+        fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            if content.len() < 0x80 {
+                out.push(content.len() as u8);
+            } else {
+                let len_bytes: Vec<u8> = content
+                    .len()
+                    .to_be_bytes()
+                    .into_iter()
+                    .skip_while(|&b| b == 0)
+                    .collect();
+                out.push(0x80 | len_bytes.len() as u8);
+                out.extend_from_slice(&len_bytes);
+            }
+            out.extend_from_slice(content);
+            out
+        }
+        fn seq(parts: &[Vec<u8>]) -> Vec<u8> {
+            tlv(0x30, &parts.concat())
+        }
+
+        let signing = SigningKey::from_bytes(&[21; 32]);
+        let pub_bytes = signing.verifying_key().to_bytes();
+        // OID 1.3.101.112 (Ed25519)
+        let ed25519_oid = tlv(0x06, &[0x2b, 0x65, 0x70]);
+
+        let make_cert = |spki_params: Option<&[u8]>, unused_bits: u8| -> Vec<u8> {
+            let mut alg_fields = vec![ed25519_oid.clone()];
+            if let Some(params) = spki_params {
+                alg_fields.push(params.to_vec());
+            }
+            let mut bit_str = vec![unused_bits];
+            bit_str.extend_from_slice(&pub_bytes);
+            let spki = seq(&[seq(&alg_fields), tlv(0x03, &bit_str)]);
+
+            let sig_alg = seq(std::slice::from_ref(&ed25519_oid));
+            let name = seq(&[tlv(
+                0x31,
+                &seq(&[tlv(0x06, &[0x55, 0x04, 0x03]), tlv(0x0c, b"Test")]),
+            )]);
+            let validity = seq(&[tlv(0x17, b"250101000000Z"), tlv(0x17, b"350101000000Z")]);
+            let tbs = seq(&[
+                tlv(0xa0, &tlv(0x02, &[2])),
+                tlv(0x02, &[1]),
+                sig_alg.clone(),
+                name.clone(),
+                validity,
+                name,
+                spki,
+            ]);
+            let cert_sig = signing.sign(&tbs).to_bytes();
+            let mut sig_bits = vec![0];
+            sig_bits.extend_from_slice(&cert_sig);
+            seq(&[tbs, sig_alg, tlv(0x03, &sig_bits)])
+        };
+
+        let message = b"packed-attestation-data";
+        let sig = signing.sign(message).to_bytes();
+
+        let valid_cert = make_cert(None, 0);
+        assert!(verify_x509(&valid_cert, message, &sig));
+
+        // Trailing DER byte after certificate is rejected.
+        let mut with_trailing = valid_cert.clone();
+        with_trailing.push(0x00);
+        assert!(!verify_x509(&with_trailing, message, &sig));
+
+        // Forbidden NULL parameter on Ed25519 SPKI (RFC 8410 §3) is rejected.
+        let with_null_param = make_cert(Some(&[0x05, 0x00]), 0);
+        assert!(!verify_x509(&with_null_param, message, &sig));
+
+        // Non-zero unused_bits on SPKI BIT STRING is rejected.
+        let with_unused_bits = make_cert(None, 1);
+        assert!(!verify_x509(&with_unused_bits, message, &sig));
     }
 }
