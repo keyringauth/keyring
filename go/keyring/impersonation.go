@@ -540,7 +540,7 @@ func textAt[U any](user *U, index []int) *string {
 // impersonationPassword is a keyed hash of the user's password hash, as the
 // Rust crate keeps it, so any change, a rehash too, is a change; nil
 // without a password.
-func impersonationPassword[U any](ctx context.Context, user *U) (*string, error) {
+func impersonationPassword[U auth.Authenticatable](ctx context.Context, user *U) (*string, error) {
 	password := passwordOf(user)
 	if password == "" {
 		return nil, nil
@@ -808,6 +808,9 @@ func putBackSession(r *web.Request, before map[string]any) {
 // a request of its own sent alongside doesn't save the session back after
 // it. Nobody's sign in is announced.
 func (k *Keyring[U]) switchTo(r *web.Request, user *U) error {
+	if err := checkIdentifier(user); err != nil {
+		return err
+	}
 	replaceSession(r)
 	r.Session().Forget("keyring", passwordConfirmedKey, "url.intended")
 

@@ -223,6 +223,8 @@ func setPublicKey(t testing.TB, client *laraveltest.Client, id, publicKey string
 }
 
 func TestThePasskeyOptionsAreAUsernamelessRequestForAVerifiedUser(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	options := loginOptions(t, browser(client, "Browser 1"))
@@ -236,6 +238,8 @@ func TestThePasskeyOptionsAreAUsernamelessRequestForAVerifiedUser(t *testing.T) 
 }
 
 func TestAPasskeyAloneSignsInAtAAL2AndItsRecordMovesOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -264,6 +268,8 @@ func TestAPasskeyAloneSignsInAtAAL2AndItsRecordMovesOn(t *testing.T) {
 }
 
 func TestAPasskeyThatVerifiedTheUserNeedsNoSecondFactor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id, _ := userWithApp(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -276,6 +282,8 @@ func TestAPasskeyThatVerifiedTheUserNeedsNoSecondFactor(t *testing.T) {
 // A record exactly as the PHP package's contract app stored one, and as it
 // stored it after one sign in: written back byte for byte the same.
 func TestARecordThePHPPackageStoredSignsInAndIsWrittenBackAsPHPWritesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -297,6 +305,8 @@ func TestARecordThePHPPackageStoredSignsInAndIsWrittenBackAsPHPWritesIt(t *testi
 }
 
 func TestARecordIsWrittenBackInWebauthnLibsOrderWithoutWhatItDoesntKeep(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -324,6 +334,8 @@ func TestARecordIsWrittenBackInWebauthnLibsOrderWithoutWhatItDoesntKeep(t *testi
 }
 
 func TestAPasskeyAnswersTheChallengeAfterAPassword(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -351,6 +363,8 @@ func TestAPasskeyAnswersTheChallengeAfterAPassword(t *testing.T) {
 }
 
 func TestAPasskeyConfirmsItsYou(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -368,6 +382,8 @@ func TestAPasskeyConfirmsItsYou(t *testing.T) {
 }
 
 func TestAFailedAnswerSpendsTheOptions(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -398,6 +414,8 @@ func TestAFailedAnswerSpendsTheOptions(t *testing.T) {
 }
 
 func TestAnAnswerSentAgainIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -415,6 +433,8 @@ func TestAnAnswerSentAgainIsRefused(t *testing.T) {
 // as a cookie session would, so they're spent on the server too, until they
 // would have run out anyway.
 func TestAChallengeIsSpentOnTheServerUntilItWouldHaveRunOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	ctx := client.Context()
@@ -442,6 +462,8 @@ func TestAChallengeIsSpentOnTheServerUntilItWouldHaveRunOut(t *testing.T) {
 }
 
 func TestACountThatDidntGoUpIsRefusedAndLoggedAsASuspectedClone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -470,6 +492,8 @@ func TestACountThatDidntGoUpIsRefusedAndLoggedAsASuspectedClone(t *testing.T) {
 }
 
 func TestACloneAtTheChallengeIsLoggedWithTheFailureAfterThePassword(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -485,6 +509,8 @@ func TestACloneAtTheChallengeIsLoggedWithTheFailureAfterThePassword(t *testing.T
 }
 
 func TestOptionsIssuedToAnotherBrowserAreRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -505,6 +531,8 @@ func TestOptionsIssuedToAnotherBrowserAreRefused(t *testing.T) {
 }
 
 func TestAnAnswerThatFailsACheckIsRefused(t *testing.T) {
+	parallel(t)
+
 	for name, c := range map[string]struct {
 		key  func(key *virtualPasskey)
 		data func(data map[string]any)
@@ -552,6 +580,8 @@ func TestAnAnswerThatFailsACheckIsRefused(t *testing.T) {
 }
 
 func TestAnAnswerThatIsntAPublicKeyCredentialIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -580,6 +610,8 @@ func TestAnAnswerThatIsntAPublicKeyCredentialIsRefused(t *testing.T) {
 }
 
 func TestNoCredentialIsAValidationError(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	b := browser(client, "Browser 1")
 
@@ -596,6 +628,8 @@ func TestNoCredentialIsAValidationError(t *testing.T) {
 // SecurityLog.Refusals an hour: anyone with a credential's ID could
 // otherwise write the account a row a request.
 func TestAPasskeyAlonesFailuresAreCappedRefusalsOnTheAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.SecurityLog.Refusals = 3 }))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -632,6 +666,8 @@ func TestAPasskeyAlonesFailuresAreCappedRefusalsOnTheAccount(t *testing.T) {
 // the options the browser holds are neither taken from its session nor
 // spent, and they still answer once the address may try again.
 func TestThePerIPLimitRefusesAPasskeyAloneBeforeItsOptionsAreTaken(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Limits.PerIP = 1 }))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -670,6 +706,8 @@ func TestThePerIPLimitRefusesAPasskeyAloneBeforeItsOptionsAreTaken(t *testing.T)
 // as after a password: on a new session ID, with the attempt saved, and
 // remember me and trust asked for with the passkey kept for the end.
 func TestAPolicyAskingMoreThanAPasskeyProvesGoesOnToTheChallenge(t *testing.T) {
+	parallel(t)
+
 	// A password and a passkey, which a passkey alone doesn't meet.
 	client := newApp(t, quick(withDevices).Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		return keyring.AAL2.Requirement().Including(keyring.Knowledge)
@@ -699,7 +737,7 @@ func TestAPolicyAskingMoreThanAPasskeyProvesGoesOnToTheChallenge(t *testing.T) {
 	// The session from before the passkey has no part in it: it moved to
 	// a new ID, so an answer on the old one is refused unread.
 	before.GetJSON("/login/challenge").AssertUnprocessable().AssertJSONPath("page", "login")
-	before.PostJSON("/login/challenge/password", map[string]any{"password": password}).AssertStatus(403)
+	assertCSRFMismatch(before.PostJSON("/login/challenge/password", map[string]any{"password": password}))
 
 	// The attempt was saved with the passkey on it, and what was asked for
 	// with it: the password finishes it, remembered and trusted.
@@ -720,6 +758,8 @@ func TestAPolicyAskingMoreThanAPasskeyProvesGoesOnToTheChallenge(t *testing.T) {
 // verified passkey is two factors, so it earns the trust a password alone
 // never does.
 func TestRememberMeAndTrustComeWithAPasskeyAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -755,6 +795,8 @@ func TestRememberMeAndTrustComeWithAPasskeyAlone(t *testing.T) {
 // A passkey whose user is gone is nobody's: refused as a key nobody added,
 // with the failure on no account, and the passkey left as it was.
 func TestAPasskeyWhoseUserIsGoneIsNobodys(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -780,6 +822,8 @@ func TestAPasskeyWhoseUserIsGoneIsNobodys(t *testing.T) {
 }
 
 func TestAKeyNobodyAddedIsRefusedAsNobodys(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	b := browser(client, "Browser 1")
 
@@ -793,6 +837,8 @@ func TestAKeyNobodyAddedIsRefusedAsNobodys(t *testing.T) {
 }
 
 func TestAPasskeyOfAnotherKindOfAccountIsNobodys(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -809,6 +855,8 @@ func TestAPasskeyOfAnotherKindOfAccountIsNobodys(t *testing.T) {
 }
 
 func TestOptionsThatRanOutAreRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -827,6 +875,8 @@ func TestOptionsThatRanOutAreRefused(t *testing.T) {
 }
 
 func TestLoginOptionsLastAsLongAsTheBrowserWaitsAtLeast(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.WebAuthn.LoginOptionsFor = time.Second
 		cfg.WebAuthn.Timeout = 90*time.Second + time.Millisecond
@@ -846,6 +896,8 @@ func TestLoginOptionsLastAsLongAsTheBrowserWaitsAtLeast(t *testing.T) {
 }
 
 func TestAskingForLoginOptionsTooOftenIsA429(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Limits.LoginOptions = 2 }))
 	client.FreezeSecond()
 	b := browser(client, "Browser 1")
@@ -860,6 +912,8 @@ func TestAskingForLoginOptionsTooOftenIsA429(t *testing.T) {
 }
 
 func TestASignedInBrowserIsSentToTheSitesRoot(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -872,6 +926,8 @@ func TestASignedInBrowserIsSentToTheSitesRoot(t *testing.T) {
 }
 
 func TestASyncedPasskeySignsInWithItsCountAtZero(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -905,6 +961,8 @@ func TestASyncedPasskeySignsInWithItsCountAtZero(t *testing.T) {
 }
 
 func TestARecordThatNeverNotedBackupEligibilityTakesTheAnswers(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -925,6 +983,8 @@ func TestARecordThatNeverNotedBackupEligibilityTakesTheAnswers(t *testing.T) {
 }
 
 func TestAKeyThatVerifiedTheUserForTheFirstTimeIsNoted(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.RequireUserVerification = false }))
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -952,6 +1012,8 @@ func TestAKeyThatVerifiedTheUserForTheFirstTimeIsNoted(t *testing.T) {
 }
 
 func TestAPasskeyThatDidntVerifyTheUserIsOneFactorWhereItNeedNot(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.RequireUserVerification = false }))
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -971,6 +1033,8 @@ func TestAPasskeyThatDidntVerifyTheUserIsOneFactorWhereItNeedNot(t *testing.T) {
 }
 
 func TestARecordThatCantBeReadIsRefused(t *testing.T) {
+	parallel(t)
+
 	ed448 := webauthn.Encode(slices.Concat([]byte{0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x07, 0x21, 0x58, 0x20}, make([]byte, 32)))
 
 	for name, change := range map[string]func(record map[string]any){
@@ -1030,6 +1094,8 @@ func ed25519Passkey(t *testing.T, client *laraveltest.Client) (*virtualPasskey, 
 }
 
 func TestAnEd25519PasskeySignsIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	key, private := ed25519Passkey(t, client)
 	b := browser(client, "Browser 1")
@@ -1040,6 +1106,8 @@ func TestAnEd25519PasskeySignsIn(t *testing.T) {
 }
 
 func TestAnEd25519PasskeyIsRefusedOnceTheApplicationStopsTakingEdDSA(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ES256"} }))
 	key, private := ed25519Passkey(t, client)
 	b := browser(client, "Browser 1")
@@ -1050,6 +1118,8 @@ func TestAnEd25519PasskeyIsRefusedOnceTheApplicationStopsTakingEdDSA(t *testing.
 }
 
 func TestAnotherUsersPasskeyCantAnswerTheChallenge(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	taylor := createUser(t, client, "taylor@example.test")
 	mine := newPasskey(t)
@@ -1068,6 +1138,8 @@ func TestAnotherUsersPasskeyCantAnswerTheChallenge(t *testing.T) {
 }
 
 func TestAnyOfTheUsersPasskeysAnswersTheChallenge(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	first, second := newPasskey(t), newPasskey(t)
@@ -1087,6 +1159,8 @@ func TestAnyOfTheUsersPasskeysAnswersTheChallenge(t *testing.T) {
 }
 
 func TestOptionsFromASignInAloneDontAnswerTheChallengeNorTheOtherWay(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -1144,6 +1218,8 @@ func TestTwoAnswersAtOnceAgainstOneStoredCountPassOnce(t *testing.T) {
 }
 
 func TestWithPasskeysOffTheirRoutesAre404sAndAUserWithOneCantSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.Passkeys = false }))
 	id := createUser(t, client, "taylor@example.test")
 	newPasskey(t).add(t, client, id, nil)
@@ -1156,6 +1232,8 @@ func TestWithPasskeysOffTheirRoutesAre404sAndAUserWithOneCantSignIn(t *testing.T
 }
 
 func TestThePasskeyIsOfferedFirstOnTheChallenge(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id, _ := userWithApp(t, client, "taylor@example.test")
 	newPasskey(t).add(t, client, id, nil)
@@ -1169,6 +1247,8 @@ func TestThePasskeyIsOfferedFirstOnTheChallenge(t *testing.T) {
 }
 
 func TestAUserHandleIsTheOldestKeysOrAKeyedHashOfTheAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	k := keyring.From[user](client.Context())
 
@@ -1196,6 +1276,8 @@ func TestAUserHandleIsTheOldestKeysOrAKeyedHashOfTheAccount(t *testing.T) {
 }
 
 func TestOriginsAndAnIDThatCantMatchStopTheApplicationBooting(t *testing.T) {
+	parallel(t)
+
 	for name, c := range map[string]struct {
 		configure func(cfg *keyring.Config)
 		env       map[string]string
@@ -1231,6 +1313,8 @@ func TestOriginsAndAnIDThatCantMatchStopTheApplicationBooting(t *testing.T) {
 }
 
 func TestAnUnknownAlgorithmIsRefusedNamingEveryOneKeyringKnows(t *testing.T) {
+	parallel(t)
+
 	err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ML-DSA-128"} }), nil)
 	if err == nil || !strings.Contains(err.Error(), `WebAuthn.Algorithms has "ML-DSA-128", but Keyring only knows the WebAuthn algorithms ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87`) {
 		t.Errorf("booting said %v", err)
@@ -1257,6 +1341,8 @@ func TestMLDSAAloneStopsBootingWhereThisBuildHasNoMLDSA(t *testing.T) {
 }
 
 func TestOriginsABrowserCouldAnswerFromBoot(t *testing.T) {
+	parallel(t)
+
 	for name, configure := range map[string]func(cfg *keyring.Config){
 		"APP_URL's": nil,
 		"a subdomain under the ID": func(cfg *keyring.Config) {

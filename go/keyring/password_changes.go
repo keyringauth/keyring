@@ -520,6 +520,9 @@ func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, us
 // it back, as with the PHP package, whose guard cookie still holds the old
 // password's hash (and, the others signed out, the old remember token).
 func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
+	if err := checkIdentifier(saved); err != nil {
+		return err
+	}
 	replaceSession(r)
 	if err := inOwnLogin(r, func() error { return auth.Login(r, saved, false) }); err != nil {
 		return err

@@ -67,6 +67,8 @@ func trustedBrowser(t testing.TB, client *laraveltest.Client) *laraveltest.Clien
 }
 
 func TestAPolicyCanLetADeviceTheUserTrustsSignInWithThePasswordAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices).Require(trustingPolicy(nil)))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -85,6 +87,8 @@ func TestAPolicyCanLetADeviceTheUserTrustsSignInWithThePasswordAlone(t *testing.
 }
 
 func TestAPolicyWithoutAClosureGivesTrustedDevicesNoDiscount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -94,6 +98,8 @@ func TestAPolicyWithoutAClosureGivesTrustedDevicesNoDiscount(t *testing.T) {
 }
 
 func TestThePolicyIsShownWhatTheAttemptHasProvedAndTheBrowsersDevice(t *testing.T) {
+	parallel(t)
+
 	seen := &shown{}
 	client := newApp(t, quick(withDevices).Require(trustingPolicy(seen)))
 	client.FreezeSecond()
@@ -134,6 +140,8 @@ func TestThePolicyIsShownWhatTheAttemptHasProvedAndTheBrowsersDevice(t *testing.
 }
 
 func TestADeviceSignedOutMidSignInIsNoLongerShownAndTheBrowserIsntNew(t *testing.T) {
+	parallel(t)
+
 	seen := &shown{}
 	client := newApp(t, quick(withDevices).Require(trustingPolicy(seen)))
 	client.FreezeSecond()
@@ -162,6 +170,8 @@ func TestADeviceSignedOutMidSignInIsNoLongerShownAndTheBrowserIsntNew(t *testing
 }
 
 func TestAFreshVerificationAsksThePolicyAboutThisBrowserAndAnUnknownOne(t *testing.T) {
+	parallel(t)
+
 	seen := &shown{}
 	client := steppingUp(t, quick(withDevices).Require(trustingPolicy(seen)))
 	userWithApp(t, client, "taylor@example.test")
@@ -188,6 +198,8 @@ func TestAFreshVerificationAsksThePolicyAboutThisBrowserAndAnUnknownOne(t *testi
 }
 
 func TestRemovingASignInMethodAsksThePolicyWhatsLeftHasToMeet(t *testing.T) {
+	parallel(t)
+
 	seen := &shown{}
 	strict := func(ctx context.Context, _ *user, attempt keyring.Attempt) keyring.Requirement {
 		seen.note(ctx, attempt)
@@ -216,6 +228,8 @@ func TestRemovingASignInMethodAsksThePolicyWhatsLeftHasToMeet(t *testing.T) {
 }
 
 func TestRemovingUnderThePolicyItsOnlyForThoseWhoHaveWhatItAsks(t *testing.T) {
+	parallel(t)
+
 	client := managingUnder(t, quick(managingAuthenticators, func(cfg *keyring.Config) { cfg.Limits.Forms = 0 }).
 		Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 			return keyring.AAL2.Requirement().IfEnrolled()
@@ -228,6 +242,8 @@ func TestRemovingUnderThePolicyItsOnlyForThoseWhoHaveWhatItAsks(t *testing.T) {
 }
 
 func TestTheChallengePageOffersWhatTheLastAnswerDecided(t *testing.T) {
+	parallel(t)
+
 	lenient := false
 	client := newApp(t, quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		if lenient {
@@ -249,6 +265,8 @@ func TestTheChallengePageOffersWhatTheLastAnswerDecided(t *testing.T) {
 }
 
 func TestAStepUpRaisesAPolicyThatAsksLessToASecondFactor(t *testing.T) {
+	parallel(t)
+
 	riskStep := stepFunc{name: "StrictRisk", handle: func(c *keyring.StepContext[user]) {
 		if c.Attempt.Purpose == keyring.PurposeLogin {
 			c.Attempt.StepUp = true
@@ -274,6 +292,8 @@ func TestAStepUpRaisesAPolicyThatAsksLessToASecondFactor(t *testing.T) {
 }
 
 func TestNoDowngradeAsksForAnEstablishedKeyAndTakesRecoveryCodesInItsPlace(t *testing.T) {
+	parallel(t)
+
 	k := quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		return keyring.AAL2.Requirement().NoDowngrade().IfEnrolled()
 	})
@@ -304,6 +324,8 @@ func TestNoDowngradeAsksForAnEstablishedKeyAndTakesRecoveryCodesInItsPlace(t *te
 }
 
 func TestNoDowngradeWaitsForTheKeyToBeEstablished(t *testing.T) {
+	parallel(t)
+
 	k := quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		return keyring.AAL2.Requirement().NoDowngradeExcept().IfEnrolled()
 	})
@@ -326,6 +348,8 @@ func requiring(required keyring.Requirement, configure ...func(cfg *keyring.Conf
 }
 
 func TestANewKeyCountsAsAFactorAloneForWhatASignInCanReach(t *testing.T) {
+	parallel(t)
+
 	for name, required := range map[string]keyring.Requirement{
 		"phishing resistant": keyring.AAL2.Requirement().PhishingResistant().IfEnrolled(),
 		"device bound":       keyring.AAL2.Requirement().DeviceBound().IfEnrolled(),
@@ -348,6 +372,8 @@ func TestANewKeyCountsAsAFactorAloneForWhatASignInCanReach(t *testing.T) {
 }
 
 func TestAnEstablishedKeyStillRaisesWhatASignInCanReach(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, requiring(keyring.AAL2.Requirement().PhishingResistant().IfEnrolled()))
 	client.FreezeSecond()
 	id, app := userWithApp(t, client, "taylor@example.test")
@@ -360,6 +386,8 @@ func TestAnEstablishedKeyStillRaisesWhatASignInCanReach(t *testing.T) {
 }
 
 func TestAFreshVerificationCountsANewKeyAsAFactorAlone(t *testing.T) {
+	parallel(t)
+
 	strict := false
 	client := steppingUp(t, quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		if strict {
@@ -385,6 +413,8 @@ func TestAFreshVerificationCountsANewKeyAsAFactorAlone(t *testing.T) {
 }
 
 func TestAFreshVerificationGoesByAnUnknownBrowserWhenItsTheStricter(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(withDevices).Require(func(_ context.Context, _ *user, attempt keyring.Attempt) keyring.Requirement {
 		// This browser's device is known; a browser nothing is known of is
 		// asked for a key.

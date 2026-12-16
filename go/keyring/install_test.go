@@ -22,6 +22,8 @@ import (
 // turn them on, with what's left to do.
 
 func TestInstallingSaysWhatToSet(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	userType := keyring.From[user](client.Context()).Config().SessionUserType
 
@@ -79,6 +81,8 @@ func TestInstallingSaysWhatToSet(t *testing.T) {
 // As the PHP command's features(): what the features picked need is turned
 // on, and said.
 func TestInstallingTurnsOnWhatThePickedFeaturesNeed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	client.Command("keyring:install --feature=registration").AssertSuccessful().
@@ -113,21 +117,13 @@ func (installingUser) TableName() string { return "users" }
 
 func (u installingUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
 
-func (u installingUser) AuthPassword() string {
-	if u.Password == nil {
-		return ""
-	}
+func (u installingUser) AuthPassword() string { return textOf(u.Password) }
 
-	return *u.Password
-}
+func (u installingUser) AuthRememberToken() string { return textOf(u.RememberToken) }
 
-func (u installingUser) AuthRememberToken() string {
-	if u.RememberToken == nil {
-		return ""
-	}
+func (u installingUser) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
 
-	return *u.RememberToken
-}
+func (u installingUser) EmailForVerification() string { return u.Email }
 
 // installedUser is installingUser given the Updating hook keyring:install
 // asks for.
@@ -144,26 +140,18 @@ type installedUser struct {
 
 func (installedUser) TableName() string { return "users" }
 
-func (u *installedUser) Updating(ctx context.Context, values db.Values) error {
-	return keyring.From[installedUser](ctx).GuardChanges(ctx, u, values)
-}
-
 func (u installedUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
 
-func (u installedUser) AuthPassword() string {
-	if u.Password == nil {
-		return ""
-	}
+func (u installedUser) AuthPassword() string { return textOf(u.Password) }
 
-	return *u.Password
-}
+func (u installedUser) AuthRememberToken() string { return textOf(u.RememberToken) }
 
-func (u installedUser) AuthRememberToken() string {
-	if u.RememberToken == nil {
-		return ""
-	}
+func (u installedUser) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
 
-	return *u.RememberToken
+func (u installedUser) EmailForVerification() string { return u.Email }
+
+func (u *installedUser) Updating(ctx context.Context, values db.Values) error {
+	return keyring.From[installedUser](ctx).GuardChanges(ctx, u, values)
 }
 
 // installedActions are the actions the bullets ask for, for any user type,
@@ -202,6 +190,8 @@ func bootsWith[U auth.Authenticatable](configure func(cfg *keyring.Config)) erro
 // it, for a user model that starts without an Updating hook and is given
 // one only when the bullets ask for it, with the actions they ask for.
 func TestEverySettingInstallingPrintsBoots(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	for _, line := range []string{
@@ -301,6 +291,8 @@ func printedSettings(t testing.TB, printed string) func(cfg *keyring.Config) {
 }
 
 func TestInstallingRequiresASecondFactorOnceThereIsOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	// As the PHP command answers without being asked: yes, with a second

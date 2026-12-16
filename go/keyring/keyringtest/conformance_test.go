@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,13 +40,19 @@ func (guarded) TableName() string {
 	return "users"
 }
 
+func (u guarded) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u guarded) AuthPassword() string { return textOf(u.Password) }
+
+func (u guarded) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u guarded) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u guarded) EmailForVerification() string { return u.Email }
+
 func (u *guarded) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[guarded](ctx).GuardChanges(ctx, u, values)
 }
-
-func (u guarded) AuthIdentifier() string    { return user(u).AuthIdentifier() }
-func (u guarded) AuthPassword() string      { return user(u).AuthPassword() }
-func (u guarded) AuthRememberToken() string { return user(u).AuthRememberToken() }
 
 // unguarded is the application's user without it.
 type unguarded user
@@ -54,9 +61,15 @@ func (unguarded) TableName() string {
 	return "users"
 }
 
-func (u unguarded) AuthIdentifier() string    { return user(u).AuthIdentifier() }
-func (u unguarded) AuthPassword() string      { return user(u).AuthPassword() }
-func (u unguarded) AuthRememberToken() string { return user(u).AuthRememberToken() }
+func (u unguarded) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u unguarded) AuthPassword() string { return textOf(u.Password) }
+
+func (u unguarded) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u unguarded) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u unguarded) EmailForVerification() string { return u.Email }
 
 // The application's actions, as the contract app's.
 

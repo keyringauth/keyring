@@ -32,10 +32,13 @@ func (u *User) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[User](ctx).GuardChanges(ctx, u, values)
 }
 
-// AuthIdentifier returns the user's primary key as text.
-func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+// AuthIdentifier is the user's ID as text, as sessions and remember
+// cookies keep it.
+func (u User) AuthIdentifier() string {
+	return strconv.FormatInt(u.ID, 10)
+}
 
-// AuthPassword returns the user's stored password hash, or "".
+// AuthPassword is the user's password hash, or "" for a user with none.
 func (u User) AuthPassword() string {
 	if u.Password == nil {
 		return ""
@@ -44,7 +47,7 @@ func (u User) AuthPassword() string {
 	return *u.Password
 }
 
-// AuthRememberToken returns the user's remember token, or "".
+// AuthRememberToken is the user's remember token, or "" for none.
 func (u User) AuthRememberToken() string {
 	if u.RememberToken == nil {
 		return ""
@@ -53,8 +56,12 @@ func (u User) AuthRememberToken() string {
 	return *u.RememberToken
 }
 
-// HasVerifiedEmail reports whether the user verified their email address.
-func (u User) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+// HasVerifiedEmail reports whether the user verified their address.
+func (u User) HasVerifiedEmail() bool {
+	return u.EmailVerifiedAt != nil
+}
 
-// EmailForVerification returns the email address to verify.
-func (u User) EmailForVerification() string { return u.Email }
+// EmailForVerification is the address to verify.
+func (u User) EmailForVerification() string {
+	return u.Email
+}

@@ -62,13 +62,17 @@ func verificationHash(address string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// verifiesEmails reports whether the user type implements
-// auth.MustVerifyEmail or has an EmailVerified bool or an EmailVerifiedAt
-// that's a *time.Time, a time.Time or a sql.NullTime.
-func verifiesEmails[U any]() bool {
-	if _, ok := any(*new(U)).(auth.MustVerifyEmail); ok {
-		return true
-	}
+// mustVerifyEmail reports whether the user type says whether an address is
+// verified, as Laravel for Go's auth asks it: it's an auth.MustVerifyEmail.
+func mustVerifyEmail[U any]() bool {
+	return reflect.TypeFor[U]().Implements(reflect.TypeFor[auth.MustVerifyEmail]())
+}
+
+// keepsVerification reports whether the user type has a field Keyring
+// marks an address verified in, as it saves a new address that has just
+// confirmed or a first emailed sign-in: an EmailVerified bool, or an
+// EmailVerifiedAt that's a *time.Time, a time.Time or a sql.NullTime.
+func keepsVerification[U any]() bool {
 	user := reflect.TypeFor[U]()
 	if field, ok := user.FieldByName("EmailVerified"); ok && field.Type.Kind() == reflect.Bool {
 		return true
@@ -85,13 +89,16 @@ func verifiesEmails[U any]() bool {
 	return false
 }
 
-// emailVerified reports whether the user verified their address, preferring
-// auth.MustVerifyEmail when implemented and otherwise reading EmailVerified
-// or EmailVerifiedAt.
+// emailVerified reports whether the user verified their address: as the
+// user type's HasVerifiedEmail says, as Laravel for Go's auth asks it, for
+// an auth.MustVerifyEmail. A user type that isn't one, with email
+// verification off, is read as before: an EmailVerified that's true, or an
+// EmailVerifiedAt that holds a time.
 func emailVerified[U any](user *U) bool {
 	if verifiable, ok := any(*user).(auth.MustVerifyEmail); ok {
 		return verifiable.HasVerifiedEmail()
 	}
+
 	v := reflect.ValueOf(user).Elem()
 	if field := v.FieldByName("EmailVerified"); field.IsValid() && field.Kind() == reflect.Bool {
 		return field.Bool()

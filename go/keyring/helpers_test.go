@@ -2,11 +2,16 @@ package keyring_test
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	laravel "go.laravel.com"
@@ -24,6 +29,7 @@ import (
 	"go.laravel.com/webtest"
 
 	keyring "keyringauth.com/go"
+	"keyringauth.com/go/migrations"
 )
 
 // user is the application's user, as a new Laravel application's model
@@ -47,30 +53,38 @@ func (u *user) Updating(ctx context.Context, values db.Values) error {
 
 func (u user) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
 
-func (u user) AuthPassword() string {
-	if u.Password == nil {
-		return ""
-	}
+func (u user) AuthPassword() string { return textOf(u.Password) }
 
-	return *u.Password
-}
+func (u user) AuthRememberToken() string { return textOf(u.RememberToken) }
 
-func (u user) AuthRememberToken() string {
-	if u.RememberToken == nil {
-		return ""
-	}
+func (u user) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
 
-	return *u.RememberToken
-}
-
-func (u user) HasVerifiedEmail() bool       { return u.EmailVerifiedAt != nil }
 func (u user) EmailForVerification() string { return u.Email }
 
-type stubAuth struct{}
+// textOf is a *string field's value, or "" for nil.
+func textOf(text *string) string {
+	if text == nil {
+		return ""
+	}
 
-func (stubAuth) AuthIdentifier() string    { return "" }
-func (stubAuth) AuthPassword() string      { return "" }
-func (stubAuth) AuthRememberToken() string { return "" }
+	return *text
+}
+
+// authenticatable gives a user type a test declares in a function, which
+// can't have methods of its own, the methods auth.Authenticatable asks
+// for, for the tests that never sign it in.
+type authenticatable struct{}
+
+func (authenticatable) AuthIdentifier() string    { return "" }
+func (authenticatable) AuthPassword() string      { return "" }
+func (authenticatable) AuthRememberToken() string { return "" }
+
+// assertCSRFMismatch checks ValidateCSRFToken refused the request's CSRF
+// token: Laravel for Go's 403 with X-CSRF-Error: token-mismatch, where PHP
+// answers 419.
+func assertCSRFMismatch(res *webtest.Response) *webtest.Response {
+	return res.AssertStatus(http.StatusForbidden).AssertHeader("X-CSRF-Error", "token-mismatch")
+}
 
 // password is every test user's password.
 const password = "correct horse battery staple"
@@ -81,12 +95,36 @@ const wrong = "not the password"
 // newApp returns an application with Keyring installed, on SQLite in
 // memory, or on the PostgreSQL database KEYRING_TEST_DATABASE_URL names,
 // with Keyring's tables and a users table migrated.
+//
+// On SQLite each test's database loads a schema dump of what the
+// migrations leave, made once by running them, rather than running every
+// migration again: under the race detector the migrations were half of the
+// suite's time. The tests of the migrations themselves use
+// newMigratedApp, which runs them.
 func newApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
+	return newAppFrom(t, k, true, with...)
+}
+
+// newMigratedApp is newApp with every migration run for the test, even on
+// SQLite, for the tests of the migrations.
+func newMigratedApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
+	return newAppFrom(t, k, false, with...)
+}
+
+func newAppFrom(t testing.TB, k *keyring.Keyring[user], dumped bool, with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
 
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
 	if database == "" {
 		database = "sqlite::memory:"
+	}
+	var dump fs.FS
+	if dumped && strings.HasPrefix(database, "sqlite:") {
+		dump = migratedSQLiteSchema(t)
 	}
 
 	with = append([]laraveltest.Option{
@@ -103,11 +141,100 @@ func newApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) 
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
 			m.Proxies = []string{testPeer}
 		},
-		Migrations: []db.Migration{
-			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
-			{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
-		},
+		Migrations: appMigrations,
+		Schema:     dump,
 	}, with...)
+}
+
+// appMigrations are the application's own migrations that newApp runs
+// beside Keyring's.
+var appMigrations = []db.Migration{
+	{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
+	{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
+}
+
+// sqliteSchema is the schema dump migratedSQLiteSchema makes once.
+var sqliteSchema struct {
+	once sync.Once
+	dump fs.FS
+	err  error
+}
+
+// migratedSQLiteSchema is a schema dump of a SQLite database that
+// newApp's migrations and Keyring's ran on, with the rows of its
+// migrations table, as the application's default connection's
+// default-schema.sql. RefreshDatabase loads it in place of the migrations
+// it records, and runs any migration a test adds besides.
+func migratedSQLiteSchema(t testing.TB) fs.FS {
+	t.Helper()
+
+	sqliteSchema.once.Do(func() {
+		sqliteSchema.dump, sqliteSchema.err = dumpMigratedSQLite()
+	})
+	if sqliteSchema.err != nil {
+		t.Fatalf("making the SQLite schema dump: %v", sqliteSchema.err)
+	}
+
+	return sqliteSchema.dump
+}
+
+func dumpMigratedSQLite() (fs.FS, error) {
+	ctx := context.Background()
+	conn, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	if _, err := (db.Migrator{DB: conn, Migrations: slices.Concat(appMigrations, migrations.All)}).Migrate(ctx); err != nil {
+		return nil, err
+	}
+
+	ctx = conn.Context(ctx)
+	// The tables and indexes in the order SQLite made them, which is an
+	// order they can be made in again, leaving out SQLite's own.
+	objects, err := db.Select[struct {
+		SQL string `db:"sql"`
+	}](ctx, "select sql from sqlite_master where sql is not null and name not like 'sqlite\\_%' escape '\\' order by rowid")
+	if err != nil {
+		return nil, err
+	}
+	ran, err := db.Select[struct {
+		Migration string `db:"migration"`
+		Batch     int64  `db:"batch"`
+	}](ctx, "select migration, batch from migrations order by id")
+	if err != nil {
+		return nil, err
+	}
+
+	var dump strings.Builder
+	for _, object := range objects {
+		dump.WriteString(object.SQL + ";\n")
+	}
+	for _, row := range ran {
+		fmt.Fprintf(&dump, "insert into migrations (migration, batch) values ('%s', %d);\n", strings.ReplaceAll(row.Migration, "'", "''"), row.Batch)
+	}
+
+	return fstest.MapFS{"default-schema.sql": {Data: []byte(dump.String())}}, nil
+}
+
+// parallel runs the test alongside the package's other parallel tests, on
+// SQLite, where each test has a database in memory of its own. On
+// PostgreSQL every test shares the one database, each in a transaction of
+// its own, so tests that add the same user at once wait on each other's
+// unique keys and deadlock, and the tests run one at a time there.
+//
+// A test that sets one of the package's hooks (the ...ForTest functions
+// that take t.Cleanup), changes slog.Default, or times real waits mustn't
+// call it: Go runs the serial tests before the parallel ones, so they never
+// overlap. The race detector catches a parallel test that sets a hook, but
+// not one that calls slog.SetDefault, an atomic store, so watch for that.
+func parallel(t *testing.T) {
+	t.Helper()
+
+	if os.Getenv("KEYRING_TEST_DATABASE_URL") == "" {
+		t.Parallel()
+	}
 }
 
 // testPeer is the address the test client sends from.

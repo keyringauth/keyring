@@ -3,7 +3,7 @@ package keyringtest_test
 import (
 	"context"
 	"errors"
-	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -216,23 +216,15 @@ func (pointerEmail) TableName() string {
 	return "users"
 }
 
-func (u pointerEmail) AuthIdentifier() string { return fmt.Sprint(u.ID) }
+func (u pointerEmail) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
 
-func (u pointerEmail) AuthPassword() string {
-	if u.Password == nil {
-		return ""
-	}
+func (u pointerEmail) AuthPassword() string { return textOf(u.Password) }
 
-	return *u.Password
-}
+func (u pointerEmail) AuthRememberToken() string { return textOf(u.RememberToken) }
 
-func (u pointerEmail) AuthRememberToken() string {
-	if u.RememberToken == nil {
-		return ""
-	}
+func (u pointerEmail) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
 
-	return *u.RememberToken
-}
+func (u pointerEmail) EmailForVerification() string { return textOf(u.Email) }
 
 // texts is a code factor's sender that sends nothing, or fails.
 type texts[U any] struct {

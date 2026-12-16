@@ -312,7 +312,8 @@ async fn cookie_requests_still_need_a_csrf_token(app: Application) -> laravel::R
         .with_cookies_from(&first)
         .json(json!({ "email": TAYLOR, "password": PASSWORD }))
         .await
-        .assert_status(403);
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
 
     Ok(())
 }
@@ -403,7 +404,8 @@ async fn a_foreign_authorization_header_leaves_the_request_to_its_cookies(
                     .json(json!({})),
             )
             .await
-            .assert_status(403);
+            .assert_status(403)
+            .assert_header("x-csrf-error", "token-mismatch");
         assert!(browser.signed_in().await, "{token}");
     }
 
@@ -832,6 +834,34 @@ async fn a_token_from_before_the_key_rotated_still_works(app: Application) -> la
 
     answer.assert_ok();
     assert_eq!(issued(&answer), None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_token_whose_session_is_gone_from_the_store_is_given_a_new_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let config = laravel::config();
+    let current = laravel::crypt::Encrypter::new(
+        config.app.key.as_deref().expect("the app's key"),
+        config.app.cipher,
+    )?;
+    // A token of the app's for a session the store doesn't have, as one
+    // that expired or was flushed.
+    let id = "a".repeat(40);
+    let token = current.encrypt_string(&format!(
+        "{}|{id}",
+        keyed(current.key(), "bearer-tokens", &id)
+    ))?;
+
+    let answer = with_token(app.get("/login"), Some(&token)).await;
+
+    // Laravel for Rust starts a new session under a new ID, so the client
+    // is given its token.
+    answer.assert_ok();
+    let fresh = issued(&answer).expect("a new session, with a token of its own");
+    assert_ne!(session_of(&fresh), id);
 
     Ok(())
 }

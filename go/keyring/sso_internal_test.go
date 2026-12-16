@@ -10,6 +10,8 @@ import (
 )
 
 func TestAProvidersNameIsHeadlinedAsStrHeadlineDoes(t *testing.T) {
+	t.Parallel()
+
 	// What Laravel's Str::headline() gives for each.
 	for name, want := range map[string]string{
 		"OKTA":        "O K T A",
@@ -31,6 +33,8 @@ func TestAProvidersNameIsHeadlinedAsStrHeadlineDoes(t *testing.T) {
 }
 
 func TestAFreshnessThatIsntKnownCountsAsNever(t *testing.T) {
+	t.Parallel()
+
 	for _, c := range []struct {
 		modes []SSOFreshness
 		want  SSOFreshness
@@ -51,6 +55,8 @@ func TestAFreshnessThatIsntKnownCountsAsNever(t *testing.T) {
 }
 
 func TestACallbacksQueryIsReadAsParseStrReadsIt(t *testing.T) {
+	t.Parallel()
+
 	// What PHP 8.5's parse_str() gives for each, an array as a list of its
 	// last value.
 	for raw, want := range map[string]CallbackQuery{
@@ -80,6 +86,8 @@ func TestACallbacksQueryIsReadAsParseStrReadsIt(t *testing.T) {
 }
 
 func TestAProvidersAnswerIsReadUpToAMebibyte(t *testing.T) {
+	t.Parallel()
+
 	read := func(n int) error {
 		body := &limitedBody{ReadCloser: io.NopCloser(bytes.NewReader(make([]byte, n))), left: ssoBodyLimit}
 		_, err := io.ReadAll(body)

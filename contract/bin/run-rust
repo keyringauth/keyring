@@ -8,27 +8,50 @@
 #
 # Builds the contract app in rust/contract-app, migrates a SQLite file of its
 # own in a temporary directory, starts it on a free port of 127.0.0.1, waits
-# for it, runs `bun test` against it, and stops it. Then does the same with
-# the app in email sign-in mode for tests/email-sign-in, and in passwordless
-# mode for tests/passwordless. Unless the arguments name files, each run
-# then goes again over bearer session tokens (KEYRING_CONTRACT_TRANSPORT):
+# for it, runs `bun test` against it, and stops it. Does the same with the
+# app in email sign-in mode for tests/email-sign-in, and in passwordless
+# mode for tests/passwordless. Unless the arguments name files, each of
+# those goes again over bearer session tokens (KEYRING_CONTRACT_TRANSPORT):
 # the session tests in bin/bearer-files on the usual app, and each mode's
-# directory on its own. Needs cargo, python3 (to find a free port), curl (to
-# wait for the server), and `bun install` in contract/ first. The server's
-# log is printed when a test fails.
+# directory on its own. The runs go side by side, each with an app, port
+# and fake identity provider of its own, and their output is printed in
+# that order, each run's once it and the runs before it are done. Needs cargo, python3 (to find a free port),
+# curl (to wait for the server), and `bun install` in contract/ first. The
+# server's log is printed after a run's output when a test in it fails.
 
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
 root=$(pwd)
 tmp=$(mktemp -d)
-log=$tmp/server.log
-server=
 
+# Stops every run's server (each writes its PID to $tmp/<run>/server.pid),
+# and the runs themselves when the script is stopped early. A run whose
+# output wasn't printed yet, as when the script is stopped or a run hangs,
+# has what it has so far printed then, with the end of its server's log.
 cleanup() {
-    [ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/null
+    local pids name dir
+    pids=$(jobs -p)
+    [ -n "$pids" ] && kill $pids 2>/dev/null
+    for file in "$tmp"/*/server.pid; do
+        [ -f "$file" ] && kill "$(cat "$file")" 2>/dev/null
+    done
+    wait 2>/dev/null
+    for name in ${runs[@]+"${runs[@]}"}; do
+        dir=$tmp/$name
+        [ -d "$dir" ] && [ ! -e "$dir/printed" ] || continue
+        echo "== $name (as the script stopped)"
+        cat "$dir/output" 2>/dev/null
+        echo
+        echo "The contract app's log:"
+        tail -n 200 "$dir/server.log" 2>/dev/null
+        echo
+    done
     rm -rf "$tmp"
 }
+
+# The runs started so far, by name (see start below).
+runs=()
 
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -36,52 +59,71 @@ trap 'exit 130' INT TERM
 (cd rust && cargo build --quiet -p keyring-contract-app) || exit 1
 app=$root/rust/target/debug/keyring-contract-app
 
-# Whichever port the system hands out now. Something else could take it
-# before the server starts, in which case the server fails to and the run
-# stops below.
-free_port() {
-    python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+# $1 ports the system hands out now, all different: every socket stays
+# bound until they're all chosen, so no two runs get the same one.
+# Something else could take one before its server starts, in which case
+# the server fails to and the run stops below.
+free_ports() {
+    python3 -c '
+import socket, sys
+sockets = [socket.socket() for _ in range(int(sys.argv[1]))]
+for s in sockets:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in sockets))
+' "$1"
 }
 
 # The lowest bcrypt cost, as phpunit.xml sets for Pest: nothing here checks
 # a hash's cost, and the default 12 makes the password tests slow enough on
 # CI's runners to time out, in a debug build especially.
 export BCRYPT_ROUNDS=4
-# The fake identity provider the suite serves (contract/src/idp.ts), which
-# the app is configured to sign in with.
-export KEYRING_CONTRACT_IDP=http://127.0.0.1:$(free_port)
 export APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
 
-# Start the contract app on a free port with a SQLite file (and mail file)
-# of its own in $1, and wait for it. Sets KEYRING_CONTRACT_URL,
-# KEYRING_CONTRACT_DATABASE and $server.
-start() {
-    local dir=$1
-    local port
-    port=$(free_port)
+# One run: start the contract app with a SQLite file, mail file and log of
+# its own in $tmp/$1, on port $2, with the fake identity provider on port
+# $3, wait for it, run `bun test` on the rest of the arguments against it,
+# and stop it. The
+# caller sets the run's mode and transport in the environment. Writes what
+# bun printed to $tmp/$1/output, and the server's log after it when a test
+# failed, and exits 1 then. Runs in a subshell of its own, so the runs can
+# go side by side: most of a run is waiting, on the timebox of half a
+# second each refused sign in takes especially.
+run() (
+    local dir=$tmp/$1
+    local port=$2
+    local idp_port=$3
+    shift 3
+    local log=$dir/server.log
+    local output=$dir/output
     mkdir -p "$dir"
+    : >"$log"
 
+    # The fake identity provider bun serves, which the app is configured to
+    # sign in with.
+    export KEYRING_CONTRACT_IDP=http://127.0.0.1:$idp_port
     export KEYRING_CONTRACT_DATABASE=$dir/contract.sqlite
     export KEYRING_CONTRACT_URL=http://localhost:$port
     export SERVER_PORT=$port
     # The app's working directory, so nothing it writes lands in the checkout.
     export APP_BASE_PATH=$dir
 
-    "$app" migrate --force >>"$log" 2>&1 || { cat "$log"; exit 1; }
+    "$app" migrate --force >>"$log" 2>&1 || { cat "$log" >"$output"; exit 1; }
 
     "$app" >>"$log" 2>&1 &
-    server=$!
+    local server=$!
+    echo "$server" >"$dir/server.pid"
 
     local ready=
     for _ in $(seq 100); do
-        if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login"; then
+        # Answered, and by this run's app: one that has stopped can't have.
+        if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login" &&
+            kill -0 "$server" 2>/dev/null; then
             ready=1
             break
         fi
 
         if ! kill -0 "$server" 2>/dev/null; then
-            echo "The contract app didn't start:" >&2
-            cat "$log" >&2
+            { echo "The contract app didn't start:"; cat "$log"; } >"$output"
             exit 1
         fi
 
@@ -89,22 +131,23 @@ start() {
     done
 
     if [ -z "$ready" ]; then
-        echo "The contract app never answered:" >&2
-        cat "$log" >&2
+        { echo "The contract app never answered:"; cat "$log"; } >"$output"
+        kill "$server" 2>/dev/null
         exit 1
     fi
-}
 
-stop() {
-    [ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/null
-    server=
-}
+    local status=0
+    (cd contract && bun test --timeout=30000 "$@") >"$output" 2>&1 || status=1
 
-failed() {
-    echo
-    echo "The contract app's log:"
-    tail -n 200 "$log"
-}
+    kill "$server" 2>/dev/null && wait "$server" 2>/dev/null
+    rm -f "$dir/server.pid"
+
+    if [ "$status" != 0 ]; then
+        { echo; echo "The contract app's log:"; tail -n 200 "$log"; } >>"$output"
+    fi
+
+    exit $status
+)
 
 # The files the crate is expected to pass in the usual mode: every file in
 # tests/ so far. A new file the crate doesn't pass yet stays off this list
@@ -141,60 +184,58 @@ if [ ${#usual[@]} -eq 0 ] && [ ${#email_sign_in[@]} -eq 0 ] && [ ${#passwordless
     passwordless=(tests/passwordless)
 fi
 
-status=0
+# Every run starts now, side by side, each in the background with an app
+# of its own. Their output is printed in this order, each run's once it and
+# the runs before it are done.
+pids=()
+# Two ports for each of the six runs at most: the app's and the fake
+# identity provider's.
+read -ra ports <<<"$(free_ports 12)"
+[ ${#ports[@]} -eq 12 ] || { echo "Couldn't find free ports." >&2; exit 1; }
+
+# Start a run named $1 (the mode and transport are in the environment) on
+# the rest of the arguments, bun's flags first.
+start() {
+    local name=$1
+    shift
+    local i=$((${#runs[@]} * 2))
+    run "$name" "${ports[$i]}" "${ports[$((i + 1))]}" ${flags[@]+"${flags[@]}"} "$@" &
+    runs+=("$name")
+    pids+=($!)
+}
 
 if [ ${#usual[@]} -gt 0 ]; then
-    start "$tmp/usual"
-    run_failed=
-    (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${usual[@]}") || run_failed=1
-    [ -n "$run_failed" ] && { status=1; failed; }
-    stop
+    start usual "${usual[@]}"
     if [ -z "$named" ]; then
-        : >"$log"
-        start "$tmp/usual-bearer"
-        run_failed=
         mapfile -t bearer < contract/bin/bearer-files
-        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${bearer[@]}") || run_failed=1
-        [ -n "$run_failed" ] && { status=1; failed; }
-        stop
+        KEYRING_CONTRACT_TRANSPORT=bearer start usual-bearer "${bearer[@]}"
     fi
 fi
 
 if [ ${#email_sign_in[@]} -gt 0 ]; then
-    : >"$log"
-    export KEYRING_CONTRACT_EMAIL_SIGN_IN=1 KEYRING_CONTRACT_MODE=email-sign-in
-    start "$tmp/email-sign-in"
-    run_failed=
-    (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${email_sign_in[@]}") || run_failed=1
-    [ -n "$run_failed" ] && { status=1; failed; }
-    stop
+    KEYRING_CONTRACT_EMAIL_SIGN_IN=1 KEYRING_CONTRACT_MODE=email-sign-in start email-sign-in "${email_sign_in[@]}"
     if [ -z "$named" ]; then
-        : >"$log"
-        start "$tmp/email-sign-in-bearer"
-        run_failed=
-        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${email_sign_in[@]}") || run_failed=1
-        [ -n "$run_failed" ] && { status=1; failed; }
-        stop
+        KEYRING_CONTRACT_EMAIL_SIGN_IN=1 KEYRING_CONTRACT_MODE=email-sign-in KEYRING_CONTRACT_TRANSPORT=bearer \
+            start email-sign-in-bearer "${email_sign_in[@]}"
     fi
-    unset KEYRING_CONTRACT_EMAIL_SIGN_IN
 fi
 
 if [ ${#passwordless[@]} -gt 0 ]; then
-    : >"$log"
-    export KEYRING_CONTRACT_PASSWORDLESS=1 KEYRING_CONTRACT_MODE=passwordless
-    start "$tmp/passwordless"
-    run_failed=
-    (cd contract && bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${passwordless[@]}") || run_failed=1
-    [ -n "$run_failed" ] && { status=1; failed; }
-    stop
+    KEYRING_CONTRACT_PASSWORDLESS=1 KEYRING_CONTRACT_MODE=passwordless start passwordless "${passwordless[@]}"
     if [ -z "$named" ]; then
-        : >"$log"
-        start "$tmp/passwordless-bearer"
-        run_failed=
-        (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${passwordless[@]}") || run_failed=1
-        [ -n "$run_failed" ] && { status=1; failed; }
-        stop
+        KEYRING_CONTRACT_PASSWORDLESS=1 KEYRING_CONTRACT_MODE=passwordless KEYRING_CONTRACT_TRANSPORT=bearer \
+            start passwordless-bearer "${passwordless[@]}"
     fi
 fi
+
+status=0
+
+for i in "${!runs[@]}"; do
+    wait "${pids[$i]}" || status=1
+    echo "== ${runs[$i]}"
+    cat "$tmp/${runs[$i]}/output" 2>/dev/null
+    echo
+    : >"$tmp/${runs[$i]}/printed"
+done
 
 exit $status

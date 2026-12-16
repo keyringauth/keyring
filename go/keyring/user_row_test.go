@@ -475,6 +475,8 @@ func lockTimeout(t testing.TB, ctx context.Context) string {
 // The wait for the row is the row lock's alone: the transaction it runs
 // in is left as it was, a wait of its own included.
 func TestTheWaitForTheUsersRowIsPutBackOnceItIsLocked(t *testing.T) {
+	parallel(t)
+
 	client, _ := sharedApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 

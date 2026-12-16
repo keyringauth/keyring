@@ -127,6 +127,8 @@ func addedApp(t testing.TB, client *laraveltest.Client, b *laraveltest.Client) m
 }
 
 func TestAUserWithoutASecondFactorIsToldToEnrollFirst(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -141,6 +143,8 @@ func TestAUserWithoutASecondFactorIsToldToEnrollFirst(t *testing.T) {
 }
 
 func TestWithoutAnEnrollmentPageItsA403(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t, func(cfg *keyring.Config) { cfg.EnrollmentURL = "" })
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -150,6 +154,8 @@ func TestWithoutAnEnrollmentPageItsA403(t *testing.T) {
 }
 
 func TestRecoveryCodesAndAnEmailedCodeDontCount(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	id := createUser(t, client, "taylor@example.test")
 	addStep(t, client, id, "email-code", nil, 30)
@@ -160,6 +166,8 @@ func TestRecoveryCodesAndAnEmailedCodeDontCount(t *testing.T) {
 }
 
 func TestAUserWithAnAppGoesThroughUnlessThePageAsksForMore(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 30)
@@ -172,6 +180,8 @@ func TestAUserWithAnAppGoesThroughUnlessThePageAsksForMore(t *testing.T) {
 }
 
 func TestTheEnrollmentPageAndTheApplicationsExceptionsAreLetThrough(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -183,6 +193,8 @@ func TestTheEnrollmentPageAndTheApplicationsExceptionsAreLetThrough(t *testing.T
 }
 
 func TestInTheWebGroupKeyringsOwnRoutesAndSigningOutAreLetThrough(t *testing.T) {
+	parallel(t)
+
 	client := enrollingEverywhere(t)
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -205,6 +217,8 @@ func TestInTheWebGroupKeyringsOwnRoutesAndSigningOutAreLetThrough(t *testing.T) 
 }
 
 func TestAHeldUserWithoutASecondFactorIsSentToChangeTheirPasswordFirst(t *testing.T) {
+	parallel(t)
+
 	client := enrollingEverywhere(t)
 	createUser(t, client, "taylor@example.test")
 
@@ -227,6 +241,8 @@ func TestAHeldUserWithoutASecondFactorIsSentToChangeTheirPasswordFirst(t *testin
 }
 
 func TestRequiringEnrollmentWithoutTheSessionFailsClosed(t *testing.T) {
+	parallel(t)
+
 	var reported []error
 	client := newApp(t, quick(), apiRoutes(func(route *routing.Router) {
 		route.Middleware(keyring.RequireEnrollment[user]{}).Get("/enrolled", ok)
@@ -241,6 +257,8 @@ func TestRequiringEnrollmentWithoutTheSessionFailsClosed(t *testing.T) {
 }
 
 func TestASyncedPasskeyIsntDeviceBound(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	id := createUser(t, client, "taylor@example.test")
 	newPasskey(t).add(t, client, id, func(record *keyring.PasskeyRecord) { record.BackupEligible, record.BackedUp = true, true })
@@ -251,6 +269,8 @@ func TestASyncedPasskeyIsntDeviceBound(t *testing.T) {
 }
 
 func TestThePageABrowserWasGoingToComesBackAsContinue(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -264,6 +284,8 @@ func TestThePageABrowserWasGoingToComesBackAsContinue(t *testing.T) {
 }
 
 func TestOnlyANavigationIsRemembered(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -279,6 +301,8 @@ func TestOnlyANavigationIsRemembered(t *testing.T) {
 }
 
 func TestAPageThatAsksForMoreWaitsForAMethodThatMeetsIt(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -293,6 +317,8 @@ func TestAPageThatAsksForMoreWaitsForAMethodThatMeetsIt(t *testing.T) {
 }
 
 func TestAnEmailedCodeLeavesThePageSavedForASecondFactor(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -310,6 +336,8 @@ func TestAnEmailedCodeLeavesThePageSavedForASecondFactor(t *testing.T) {
 }
 
 func TestAStepUpThatCantBeConfirmedSavesThePage(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 30)
@@ -322,6 +350,8 @@ func TestAStepUpThatCantBeConfirmedSavesThePage(t *testing.T) {
 }
 
 func TestAConfirmThatCantGoOnSavesThePageItWasFor(t *testing.T) {
+	parallel(t)
+
 	// Adding a method without confirming first, which this account can't.
 	client := enrolling(t, func(cfg *keyring.Config) { cfg.ChangesMiddleware = nil })
 	id := createUser(t, client, "taylor@example.test")
@@ -345,6 +375,8 @@ func TestAConfirmThatCantGoOnSavesThePageItWasFor(t *testing.T) {
 }
 
 func TestAConfirmThatCantGoOnForgetsAPageElsewhere(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t, func(cfg *keyring.Config) { cfg.ChangesMiddleware = nil })
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 30)
@@ -366,6 +398,8 @@ func TestAConfirmThatCantGoOnForgetsAPageElsewhere(t *testing.T) {
 }
 
 func TestAConfirmPageVisitedOnItsOwnSavesNothing(t *testing.T) {
+	parallel(t)
+
 	client := enrolling(t)
 	id := createUser(t, client, "taylor@example.test")
 	// Nothing to confirm with.

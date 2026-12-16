@@ -8,6 +8,8 @@ import (
 )
 
 func TestLockoutsDoubleUpToTheLongest(t *testing.T) {
+	t.Parallel()
+
 	for lockouts, want := range map[int64]time.Duration{1: time.Minute, 2: 2 * time.Minute, 3: 4 * time.Minute, 20: time.Hour, 1 << 40: time.Hour} {
 		if got := lockLength(time.Minute, lockouts, time.Hour); got != want {
 			t.Errorf("after %d lockouts the lock is %s, want %s", lockouts, got, want)
@@ -16,6 +18,8 @@ func TestLockoutsDoubleUpToTheLongest(t *testing.T) {
 }
 
 func TestTheLimitsNameTheAccountByItsType(t *testing.T) {
+	t.Parallel()
+
 	owner := account{id: 7, kind: `App\Models\User`, sessionKind: "pgsql:users"}
 
 	if owner.key() != `user:App\Models\User:7` || owner.sessionUserID() != "7" {
@@ -24,6 +28,8 @@ func TestTheLimitsNameTheAccountByItsType(t *testing.T) {
 }
 
 func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T) {
+	t.Parallel()
+
 	settings := configFromEnv(config.NewEnv(nil)).Limits
 	owner := account{id: 7, kind: `App\Models\User`}
 
@@ -72,6 +78,8 @@ func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T
 }
 
 func TestAChallengeFromAKnownBrowserCountsTheAccountsMinuteApart(t *testing.T) {
+	t.Parallel()
+
 	settings := configFromEnv(config.NewEnv(nil)).Limits
 	owner := account{id: 7, kind: `App\Models\User`}
 
@@ -87,6 +95,8 @@ func TestAChallengeFromAKnownBrowserCountsTheAccountsMinuteApart(t *testing.T) {
 }
 
 func TestEmailCodeChallengeLimitsFollowEmailCodesAsSignIn(t *testing.T) {
+	t.Parallel()
+
 	settings := configFromEnv(config.NewEnv(nil)).Limits
 	owner := account{id: 7, kind: `App\Models\User`}
 

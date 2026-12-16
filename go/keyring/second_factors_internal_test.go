@@ -14,6 +14,8 @@ import (
 )
 
 func TestCodesLoseTheSpacesAndDashesTheyrePastedWith(t *testing.T) {
+	t.Parallel()
+
 	for typed, want := range map[string]string{
 		"123 456":      "123456",
 		"123-456":      "123456",
@@ -28,6 +30,8 @@ func TestCodesLoseTheSpacesAndDashesTheyrePastedWith(t *testing.T) {
 }
 
 func TestOnlyKeyringsAndFortifysFormsAreRecoveryCodes(t *testing.T) {
+	t.Parallel()
+
 	for typed, want := range map[string]string{
 		"ABCD-efgh-2345-6723-4567-abcd-ef": "abcdefgh234567234567abcdef",
 		"abcd efgh 2345 6723 4567 abcd ef": "abcdefgh234567234567abcdef",
@@ -45,6 +49,8 @@ func TestOnlyKeyringsAndFortifysFormsAreRecoveryCodes(t *testing.T) {
 }
 
 func TestRecoveryCodesAreThePHPPackagesKeyedHashOfTheCanonicalForm(t *testing.T) {
+	t.Parallel()
+
 	code, _ := canonicalRecoveryCode("AAAA AAAA-AAAA-AAAA-AAAA-AAAA-AA")
 
 	// hash_hmac('sha256', 'aaaaaaaaaaaaaaaaaaaaaaaaaa', hash_hkdf('sha256',
@@ -56,7 +62,12 @@ func TestRecoveryCodesAreThePHPPackagesKeyedHashOfTheCanonicalForm(t *testing.T)
 }
 
 func TestANewSetIsEightCodesOf26Base32CharactersInGroupsOfFour(t *testing.T) {
-	k := New[stubAuthenticatable]()
+	t.Parallel()
+
+	k := New[struct {
+		authenticatable
+		ID int64
+	}]()
 	k.config.Factors.RecoveryCodes = 8
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 
@@ -98,6 +109,8 @@ func TestANewSetIsEightCodesOf26Base32CharactersInGroupsOfFour(t *testing.T) {
 }
 
 func TestTheLastStepReadsAsPHPStoredIt(t *testing.T) {
+	t.Parallel()
+
 	meta := func(raw string) *string { return &raw }
 
 	for raw, want := range map[string]int64{
@@ -125,6 +138,8 @@ func TestTheLastStepReadsAsPHPStoredIt(t *testing.T) {
 }
 
 func TestTheDigestComesFromTheMetaAndDefaultsToSHA1(t *testing.T) {
+	t.Parallel()
+
 	meta := func(raw string) *string { return &raw }
 
 	for raw, want := range map[string]totp.Algorithm{`{}`: totp.SHA1, `{"algorithm":"sha512"}`: totp.SHA512, `{"algorithm":null}`: totp.SHA1} {
@@ -143,6 +158,8 @@ func TestTheDigestComesFromTheMetaAndDefaultsToSHA1(t *testing.T) {
 }
 
 func TestMetaIsWrittenBackAsPHPsArrayCastWritesIt(t *testing.T) {
+	t.Parallel()
+
 	meta := func(raw string) *string { return &raw }
 
 	for _, c := range []struct {
@@ -165,6 +182,8 @@ func TestMetaIsWrittenBackAsPHPsArrayCastWritesIt(t *testing.T) {
 }
 
 func TestAUsedUpSetIsNoFactor(t *testing.T) {
+	t.Parallel()
+
 	set := authenticator{ID: "codes", Factor: "recovery", remaining: 1}
 	if got := set.categories(); len(got) != 1 || got[0] != possession {
 		t.Errorf("a set with a code left proves %v", got)

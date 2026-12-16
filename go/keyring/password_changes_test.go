@@ -132,6 +132,8 @@ func metaOf(row eventRow) string {
 }
 
 func TestAChangeSavesTheNewPasswordAndSignsEveryOtherSessionOut(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, passwords(passwordAction{}), announcements(&announced))
 	client.FreezeSecond()
@@ -188,6 +190,8 @@ func TestAChangeSavesTheNewPasswordAndSignsEveryOtherSessionOut(t *testing.T) {
 }
 
 func TestTheCurrentPasswordAgainIsRefusedBeforeAnythingChanges(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	createUser(t, client, "taylor@example.test")
 	before := passwordHash(t, client, "taylor@example.test")
@@ -206,6 +210,8 @@ func TestTheCurrentPasswordAgainIsRefusedBeforeAnythingChanges(t *testing.T) {
 }
 
 func TestANewPasswordBcryptWouldCutShortIsRefusedWithEveryRuleItBreaks(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{saving: func(input map[string]any) string { return input["password"].(string) }}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -220,6 +226,8 @@ func TestANewPasswordBcryptWouldCutShortIsRefusedWithEveryRuleItBreaks(t *testin
 }
 
 func TestPasswordsAreChangedAndComparedInNFC(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -231,6 +239,8 @@ func TestPasswordsAreChangedAndComparedInNFC(t *testing.T) {
 }
 
 func TestTheOtherSessionsEndAsPasswordChangedEvenWhenAskedToStay(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
@@ -261,6 +271,8 @@ func TestTheOtherSessionsEndAsPasswordChangedEvenWhenAskedToStay(t *testing.T) {
 }
 
 func TestSignOutOthersIsTakenAsLaravelsBooleanRuleTakesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -279,6 +291,8 @@ func TestSignOutOthersIsTakenAsLaravelsBooleanRuleTakesIt(t *testing.T) {
 }
 
 func TestTheCurrentPasswordIsAskedForAndChecked(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -312,6 +326,8 @@ func TestTheCurrentPasswordIsAskedForAndChecked(t *testing.T) {
 }
 
 func TestAnAccountWithoutAPasswordSetsItsFirstWithoutOneAndItsDatedUntilAReset(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}), webRoutes(func(route *routing.Router) {
 		route.Post("/test/sign-in", func(r *web.Request) *web.Response {
 			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
@@ -438,6 +454,8 @@ func matchesStored(t testing.TB, client *laraveltest.Client, chosen string) bool
 }
 
 func TestAnActionThatFailsAfterSavingStillSignsTheOthersOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{then: errors.New("an observer failed")}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -476,6 +494,8 @@ func TestAnActionThatFailsAfterSavingStillSignsTheOthersOut(t *testing.T) {
 }
 
 func TestAnActionThatReturnsWithoutSavingIsAnError(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{skip: true}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -489,6 +509,8 @@ func TestAnActionThatReturnsWithoutSavingIsAnError(t *testing.T) {
 }
 
 func TestAnActionThatSavesTheCurrentPasswordAgainLeavesThisBrowserSignedIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{saving: func(input map[string]any) string { return input["current_password"].(string) }}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -505,6 +527,8 @@ func TestAnActionThatSavesTheCurrentPasswordAgainLeavesThisBrowserSignedIn(t *te
 }
 
 func TestAChangeForgetsResetLinksDistrustsDevicesAndClearsTheSignInLimits(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, withDevices, tight))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -530,6 +554,8 @@ func TestAChangeForgetsResetLinksDistrustsDevicesAndClearsTheSignInLimits(t *tes
 }
 
 func TestAChangeNeedsAFreshVerificationAndCountsAgainstTheSessionChangesLimit(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) { cfg.Limits.SessionChanges = 2 }))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -549,6 +575,8 @@ func TestAChangeNeedsAFreshVerificationAndCountsAgainstTheSessionChangesLimit(t 
 }
 
 func TestTheFlowsAreOnlyThereOnceTurnedOnAndNeedTheirActions(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -573,6 +601,8 @@ func TestTheFlowsAreOnlyThereOnceTurnedOnAndNeedTheirActions(t *testing.T) {
 }
 
 func TestABrowserAChangeSignedOutIsToldItsSessionEndedWhenItComesBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -609,6 +639,8 @@ func (u unreadableUsers) Find(ctx context.Context, id string) (*user, error) {
 // PHP package's savedOver() takes one: whoever knew the old one is signed
 // out, and the change fails without saying it was done.
 func TestAChangeSavedButNotReadBackStillSignsTheOthersOut(t *testing.T) {
+	parallel(t)
+
 	armed := &atomic.Bool{}
 	client := newApp(t, passwords(passwordAction{after: func(context.Context) { armed.Store(true) }}).
 		FindUsersWith(unreadableUsers{armed: armed}))
@@ -653,6 +685,8 @@ func signingInWithoutAPassword(route *routing.Router) {
 // dated like any other set from a session. On PostgreSQL it rolls back with
 // the user's row lock, and so does the date.
 func TestAFirstPasswordSavedByAnActionThatThenFailsIsDated(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{then: errors.New("an observer failed")}), webRoutes(signingInWithoutAPassword))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -716,6 +750,8 @@ func TestTheActionsRunWithADeadlineBeforeTheLockLapses(t *testing.T) {
 // the guard's cookie holds the old password's hash (and, signing the others
 // out, the old remember token): the change signed it in again without it.
 func TestAChangeLeavesTheChangingBrowserToSignInAgainOnceItsSessionIsLost(t *testing.T) {
+	parallel(t)
+
 	for _, others := range []bool{true, false} {
 		t.Run(strconv.FormatBool(others), func(t *testing.T) {
 			client := newApp(t, passwords(passwordAction{}))
@@ -741,6 +777,8 @@ func TestAChangeLeavesTheChangingBrowserToSignInAgainOnceItsSessionIsLost(t *tes
 // PasswordChanged isn't dispatched: here the reset links can't be
 // forgotten.
 func TestAStepAfterTheSaveFailingLeavesTheRestDoneAndTheChangeUnannounced(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, withDevices))
 	events := eventtest.New(client, eventtest.Only(keyring.PasswordChanged[user]{}))
 	createUser(t, client, "taylor@example.test")
@@ -775,6 +813,8 @@ func TestAStepAfterTheSaveFailingLeavesTheRestDoneAndTheChangeUnannounced(t *tes
 // taken before the change is signed out, and the browser that changed it
 // isn't.
 func TestAStaleCookieDriverCopyIsSignedOutByAChange(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")

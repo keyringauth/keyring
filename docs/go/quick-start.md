@@ -57,7 +57,7 @@ return laravel.Options{
 
 `models.User` is your user type, and the three actions are yours: see [Installation](installation.md#preparing-your-user-model) and [Registration](sign-in-flow.md#registration). The [contract app's actions](../../go/contract-app/actions/) are the PHP package's stubs written in Go, ready to copy. Keyring brings its migrations, so run `go run . migrate`.
 
-With `Features.EmailVerification` on, your user type needs an `EmailVerifiedAt` field, as a new Laravel for Go application's has. That keeps the registration form from revealing who has an account, since a new user stays signed out until they verify their address.
+With `Features.EmailVerification` on, your user type needs an `EmailVerifiedAt` field, as a new Laravel for Go application's has, and the `auth.MustVerifyEmail` methods. That keeps the registration form from revealing who has an account, since a new user stays signed out until they verify their address.
 
 > [!NOTE]
 > New users can't sign in until they follow the verification link, so your app must send mail. With `MAIL_MAILER=log`, the link is written to the log.
@@ -155,7 +155,7 @@ cfg.Features.Impersonation = true
 |---|---|---|
 | `Registration` | `/register`, through your `CreatesNewUsers`, given with `CreateUsersWith`. Needs `EmailVerification` unless `Registration.RevealTaken` is on. | [Registration](sign-in-flow.md#registration) |
 | `ResetPasswords` | Forgot and reset password, through your `ResetsUserPasswords`, given with `ResetPasswordsWith`. | [Resetting the Password](protected-changes.md#resetting-the-password) |
-| `EmailVerification` | The verification routes, and the `verify-email` and `email-verification` pages. Needs an `EmailVerifiedAt` field on the user type. | [Email Verification](protected-changes.md#email-verification) |
+| `EmailVerification` | The verification routes, and the `verify-email` and `email-verification` pages. Needs a user type that's an `auth.MustVerifyEmail` with an `EmailVerifiedAt` field. | [Email Verification](protected-changes.md#email-verification) |
 | `UpdatePasswords` | `PUT /user/password`, through your `UpdatesUserPasswords`, given with `UpdatePasswordsWith`. The password becomes protected. | [Changing the Password](protected-changes.md#changing-the-password) |
 | `ManageAuthenticators` | Adding, renaming and removing sign-in methods. Required for users to set any up. | [Managing Authenticators](authenticators.md) |
 | `Devices` | A device cookie, "trust this device", the list of signed-in devices, and "this wasn't me" links. | [Devices & Sessions](devices-and-sessions.md) |

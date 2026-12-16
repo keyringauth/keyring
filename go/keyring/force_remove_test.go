@@ -23,6 +23,8 @@ import (
 // does, whatever the policy, the freeze or the password would say.
 
 func TestForcingOneOffDoesWhatKeyringsOwnRemovalDoes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	fake := mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -65,6 +67,8 @@ func TestForcingOneOffDoesWhatKeyringsOwnRemovalDoes(t *testing.T) {
 }
 
 func TestForcingOffOneThatIsntTheUsersRemovesNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	theirs := addTotp(t, client, createUser(t, client, "other@example.test"), 0)
@@ -83,6 +87,8 @@ func TestForcingOffOneThatIsntTheUsersRemovesNothing(t *testing.T) {
 }
 
 func TestForcingOffEveryOneOfAFactorOrEveryOneTheUserHas(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -126,6 +132,8 @@ func TestForcingOffEveryOneOfAFactorOrEveryOneTheUserHas(t *testing.T) {
 }
 
 func TestForcingOffEveryOneOfNoFactorIsRefusedRatherThanRemovingEveryOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	addTotp(t, client, id, 0)
@@ -144,6 +152,8 @@ func TestForcingOffEveryOneOfNoFactorIsRefusedRatherThanRemovingEveryOne(t *test
 }
 
 func TestForcingOffUnconfirmedOnesTakesThemToo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -212,6 +222,8 @@ func TestForcingOffFromTheApplicationsResetActionDoesntWaitOnTheResetsLock(t *te
 }
 
 func TestForcingOneOffStopsTrustingTheUsersDevices(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -245,6 +257,8 @@ func subjectsTo(fake *mailtest.Fake, address string) []string {
 }
 
 func TestForcingOffOneOfAFactorKeyringForGoCantCheckCountsAsOneItCountsOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -268,6 +282,8 @@ func TestForcingOffOneOfAFactorKeyringForGoCantCheckCountsAsOneItCountsOn(t *tes
 }
 
 func TestForceRemoveDeletesDormantEmailCodeRowsWhenCodesSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
 	}))

@@ -109,6 +109,8 @@ func listening[E any](got *[]E) laraveltest.Option {
 }
 
 func TestTickingRememberMeTiesACookieToTheRememberedRecord(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -137,6 +139,8 @@ func TestTickingRememberMeTiesACookieToTheRememberedRecord(t *testing.T) {
 }
 
 func TestWithoutRememberMeThereIsNoCookieAndALostSessionStaysLost(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -155,6 +159,8 @@ func TestWithoutRememberMeThereIsNoCookieAndALostSessionStaysLost(t *testing.T) 
 }
 
 func TestRememberMeIsKeptThroughTheChallenge(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	userWithApp(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -272,6 +278,8 @@ func TestTheCookiesUsedAgainFromAnotherBrowserEndTheSessionForBoth(t *testing.T)
 }
 
 func TestABrowserStillOnTheRecordRememberMeCarriedOnFromEndsItToo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -295,6 +303,8 @@ func TestABrowserStillOnTheRecordRememberMeCarriedOnFromEndsItToo(t *testing.T) 
 }
 
 func TestTheBrowsersOtherRequestsSentAlongsideJoinTheSessionItResumed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -328,6 +338,8 @@ func TestTheBrowsersOtherRequestsSentAlongsideJoinTheSessionItResumed(t *testing
 }
 
 func TestTheSameBrowserPastTheGraceIsAReuse(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -386,6 +398,8 @@ func TestBrowsersComingBackAtOnceGetOneSession(t *testing.T) {
 }
 
 func TestASessionEndedElsewhereIsntBroughtBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -402,6 +416,8 @@ func TestASessionEndedElsewhereIsntBroughtBack(t *testing.T) {
 }
 
 func TestARememberedSessionIsHeldToRememberIdle(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = time.Hour
 		cfg.Sessions.RememberIdle = 3 * time.Hour
@@ -431,6 +447,8 @@ func TestARememberedSessionIsHeldToRememberIdle(t *testing.T) {
 }
 
 func TestEndOnLapseBringsNothingBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
 	}))
@@ -446,6 +464,8 @@ func TestEndOnLapseBringsNothingBack(t *testing.T) {
 }
 
 func TestTheGuardsCookieAloneSignsThisBrowserOutAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -474,6 +494,8 @@ func TestTheGuardsCookieAloneSignsThisBrowserOutAlone(t *testing.T) {
 }
 
 func TestASessionThatEndsSignsOutThatBrowserAndLeavesTheOthersRemembered(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = time.Hour
 	}))
@@ -497,6 +519,8 @@ func TestASessionThatEndsSignsOutThatBrowserAndLeavesTheOthersRemembered(t *test
 }
 
 func TestARecordThatCantBeEndedChangesTheRememberTokenInstead(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -520,6 +544,8 @@ func TestARecordThatCantBeEndedChangesTheRememberTokenInstead(t *testing.T) {
 }
 
 func TestSigningOutTakesBothCookiesBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -538,6 +564,8 @@ func TestSigningOutTakesBothCookiesBack(t *testing.T) {
 }
 
 func TestAnotherUsersRememberedSessionIsntBroughtBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	createUser(t, client, "stranger@example.test")
@@ -565,6 +593,8 @@ func TestAnotherUsersRememberedSessionIsntBroughtBack(t *testing.T) {
 }
 
 func TestAConfirmTakesTheCookieToTheNewRecord(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -583,6 +613,8 @@ func TestAConfirmTakesTheCookieToTheNewRecord(t *testing.T) {
 }
 
 func TestAConfirmLeavesABrowserThatDidntTickItWithoutACookie(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -657,6 +689,8 @@ func TestAtTheDeviceLimitResumingRecordsNoDeviceAndSaysSo(t *testing.T) {
 }
 
 func TestRevokingOrReportingTheDeviceASessionWasTakenFromSignsItOut(t *testing.T) {
+	parallel(t)
+
 	for _, limit := range []struct {
 		name  string
 		limit int
@@ -780,6 +814,8 @@ func latestOf(t testing.TB, client *laraveltest.Client, origin string) sessionRo
 }
 
 func TestRevokingADeviceASessionMovedThroughSignsItOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	id := createUser(t, client, "taylor@example.test")
 	copied, original, devices := movedTwice(t, client)
@@ -808,6 +844,8 @@ func TestRevokingADeviceASessionMovedThroughSignsItOut(t *testing.T) {
 }
 
 func TestRevokingADeviceEndsMoreMovedSessionsThanOneStatementNames(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	id := createUser(t, client, "taylor@example.test")
 	signedInBrowser(t, client, "Browser 1")
@@ -909,6 +947,8 @@ func TestRevokingADeviceAsASessionMovesOffItSignsItOut(t *testing.T) {
 }
 
 func TestRevokingTheDeviceThisSessionWasTakenFromSignsThisBrowserOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
@@ -939,6 +979,8 @@ func TestRevokingTheDeviceThisSessionWasTakenFromSignsThisBrowserOut(t *testing.
 }
 
 func TestRevokingTheDeviceThisSessionWasTakenFromSendsABrowserToLogIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
@@ -956,6 +998,8 @@ func TestRevokingTheDeviceThisSessionWasTakenFromSendsABrowserToLogIn(t *testing
 }
 
 func TestTheApplicationsOwnRememberedSignInGetsKeyringsCookieAndComesBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(ownRememberedSignIn))
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -975,6 +1019,8 @@ func TestTheApplicationsOwnRememberedSignInGetsKeyringsCookieAndComesBack(t *tes
 }
 
 func TestARememberCookieNameOfTheApplicationsOwnIsUsed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.RememberCookie = "stay_signed_in"
 	}))
@@ -988,6 +1034,8 @@ func TestARememberCookieNameOfTheApplicationsOwnIsUsed(t *testing.T) {
 }
 
 func TestOverHTTPSTheCookieIsHeldToTheHost(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"APP_URL": "https://example.com"}))
 	createUser(t, client, "taylor@example.test")
 
@@ -1014,6 +1062,8 @@ func panickingOnce() laraveltest.Option {
 }
 
 func TestARecallThatPanicsBeforeItsSignedOutIsntRecordedAfresh(t *testing.T) {
+	parallel(t)
+
 	t.Run("past RememberIdle", func(t *testing.T) {
 		client := newApp(t, quick(func(cfg *keyring.Config) {
 			cfg.Sessions.Idle = time.Hour
@@ -1056,6 +1106,8 @@ func TestARecallThatPanicsBeforeItsSignedOutIsntRecordedAfresh(t *testing.T) {
 }
 
 func TestARecallThatFailsSignsTheBrowserOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = time.Hour
 		cfg.Sessions.RememberIdle = 3 * time.Hour
@@ -1086,6 +1138,8 @@ func TestARecallThatFailsSignsTheBrowserOut(t *testing.T) {
 }
 
 func TestTheGuardsCookieIsTakenBackAsTheGuardSetIt(t *testing.T) {
+	parallel(t)
+
 	// Served as HTTPS, reached over plain HTTP, with a session domain: the
 	// guard's cookie isn't Secure, so taking it back mustn't be either.
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"APP_URL": "https://example.com", "SESSION_DOMAIN": "example.test"}))
@@ -1188,6 +1242,8 @@ func TestARememberedSignInThatFailsSignsOutThisBrowserAlone(t *testing.T) {
 }
 
 func TestTheGuardsCookieLastsAsLongAsASession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Absolute = 2*time.Hour + 90*time.Second
 	}))
@@ -1203,6 +1259,8 @@ func TestTheGuardsCookieLastsAsLongAsASession(t *testing.T) {
 }
 
 func TestAnotherGuardsRecordIsntBroughtBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
@@ -1223,6 +1281,8 @@ func TestAnotherGuardsRecordIsntBroughtBack(t *testing.T) {
 }
 
 func TestResumingForgetsWhatTheSessionHeld(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/confirmed", func(r *web.Request) *web.Response {
 			r.Session().Put("auth.password_confirmed_at", int64(1700000000))
@@ -1249,6 +1309,8 @@ func TestResumingForgetsWhatTheSessionHeld(t *testing.T) {
 }
 
 func TestASessionThatEndsTakesKeyringsCookieBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -1265,6 +1327,8 @@ func TestASessionThatEndsTakesKeyringsCookieBack(t *testing.T) {
 }
 
 func TestASessionTheGuardLetsGoOfTakesKeyringsCookieBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -1282,6 +1346,8 @@ func TestASessionTheGuardLetsGoOfTakesKeyringsCookieBack(t *testing.T) {
 }
 
 func TestTheCookieUnderItsNameFromBeforeHTTPSStillBringsTheSessionBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"APP_URL": "https://example.com"}))
 	createUser(t, client, "taylor@example.test")
 	res := rememberMe(t, browser(client, "Browser 1"))
@@ -1307,6 +1373,8 @@ func TestTheCookieUnderItsNameFromBeforeHTTPSStillBringsTheSessionBack(t *testin
 }
 
 func TestARecordCarriedOnFromThatEndedLongAfterSaysRevokedNotIdle(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = time.Hour
 		cfg.Sessions.RememberIdle = 3 * time.Hour
@@ -1366,6 +1434,8 @@ func TestAReuseIsSaidWhenTheSessionItMovedToHadTimedOut(t *testing.T) {
 }
 
 func TestTheGuardsEmptiedCookieDoesntMarkAnOwnSignInRemembered(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		// Remembered, signed out, then signed in again without "remember
 		// me": the guard's answer empties its cookie.
@@ -1434,6 +1504,8 @@ func TestAReuseIsCaughtHoweverOftenTheStolenCookiesWereUsed(t *testing.T) {
 }
 
 func TestAUsedCookieEndsItsRecordEvenWhenWhereItLedCantBeFound(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	signedIn := rememberMe(t, browser(client, "Browser 1"))
@@ -1513,6 +1585,8 @@ func TestNothingIsSaidOfAUsedCookieWhoseSessionEndedAnotherWay(t *testing.T) {
 }
 
 func TestTheApplicationsOwnSignOutTakesKeyringsRememberCookieBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(ownLogout()))
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")

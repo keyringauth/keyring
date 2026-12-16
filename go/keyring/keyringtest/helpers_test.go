@@ -44,20 +44,21 @@ type user struct {
 
 func (u user) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
 
-func (u user) AuthPassword() string {
-	if u.Password == nil {
+func (u user) AuthPassword() string { return textOf(u.Password) }
+
+func (u user) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u user) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u user) EmailForVerification() string { return u.Email }
+
+// textOf is a *string field's value, or "" for nil.
+func textOf(text *string) string {
+	if text == nil {
 		return ""
 	}
 
-	return *u.Password
-}
-
-func (u user) AuthRememberToken() string {
-	if u.RememberToken == nil {
-		return ""
-	}
-
-	return *u.RememberToken
+	return *text
 }
 
 // password is every test user's password.

@@ -177,6 +177,8 @@ func TestEndingOneOtherSessionSignsThatBrowserOutAlone(t *testing.T) {
 }
 
 func TestEndingTheCurrentSessionIsSigningOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	first := signedInBrowser(t, client, "Browser 1")
@@ -198,6 +200,8 @@ func TestEndingTheCurrentSessionIsSigningOut(t *testing.T) {
 }
 
 func TestSomeoneElsesSessionAndOneThatNeverExistedAreA404(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	stranger := createUser(t, client, "stranger@example.test")
 	id := createUser(t, client, "taylor@example.test")
@@ -234,6 +238,8 @@ func TestSomeoneElsesSessionAndOneThatNeverExistedAreA404(t *testing.T) {
 }
 
 func TestAnythingNotShapedLikeAHandleIsA404BeforeAskingToConfirm(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -251,6 +257,8 @@ func TestAnythingNotShapedLikeAHandleIsA404BeforeAskingToConfirm(t *testing.T) {
 }
 
 func TestSigningOutEverywhereElseKeepsThisSessionAlone(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, quick(), announcements(&announced))
 	client.FreezeSecond()
@@ -314,6 +322,8 @@ func TestSigningOutEverywhereElseKeepsThisSessionAlone(t *testing.T) {
 }
 
 func TestSigningOutEverywhereElseClosesTheWaysBackIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Features.Devices = true
 	}))
@@ -384,6 +394,8 @@ func TestSigningOutEverywhereElseClosesTheWaysBackIn(t *testing.T) {
 }
 
 func TestSigningOutEverywhereElseEndsTheUsersSessionsUnderAnotherTypeForTheSameTable(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	first := signedInBrowser(t, client, "Browser 1")
@@ -413,6 +425,8 @@ func TestSigningOutEverywhereElseEndsTheUsersSessionsUnderAnotherTypeForTheSameT
 }
 
 func TestAFailedSignOutEverywhereStillGivesANewRememberTokenAndMovesOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -454,6 +468,8 @@ func TestAFailedSignOutEverywhereStillGivesANewRememberTokenAndMovesOn(t *testin
 // row in a transaction, as the PHP package's database registry does, and
 // the failure rolls it back whole: nothing ended, so nothing is announced.
 func TestWhatWasEndedBeforeAFailureIsStillAnnounced(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, quick(), announcements(&announced))
 	client.FreezeSecond()
@@ -494,6 +510,8 @@ func TestWhatWasEndedBeforeAFailureIsStillAnnounced(t *testing.T) {
 }
 
 func TestAFailedMoveToANewRecordEndsTheOneTheBrowserIsOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -623,6 +641,8 @@ func TestSigningOutEverywhereElseEndsWhereASessionMovedWhileItLooked(t *testing.
 }
 
 func TestSigningOutEverywhereElseEndsTrustWithDevicesOffToo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	first := signedInBrowser(t, client, "Browser 1")
@@ -698,6 +718,8 @@ func TestEndingASessionFollowsARecordThatWasResumedWhileItLooked(t *testing.T) {
 }
 
 func TestMovingARecordLeavesAnotherUsersAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	taylor := createUser(t, client, "taylor@example.test")
 	createUser(t, client, "stranger@example.test")
@@ -805,6 +827,8 @@ func refuseTrustChanges(t testing.TB, client *laraveltest.Client) {
 }
 
 func TestAFailedSignOutEverywhereStillEndsTheDevicesTrust(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -861,6 +885,8 @@ func (c forgetfulCache) Put(ctx context.Context, key string, value []byte, ttl t
 }
 
 func TestTheDevicesTrustEndsEvenWhenTheBrowsersCantBeForgotten(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Cache = forgetfulCache{cache.NewMemoryStore()}
 	}))
@@ -882,6 +908,8 @@ func TestTheDevicesTrustEndsEvenWhenTheBrowsersCantBeForgotten(t *testing.T) {
 }
 
 func TestEndingARecordLeavesAnotherUsersAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	taylor := createUser(t, client, "taylor@example.test")
 	createUser(t, client, "stranger@example.test")

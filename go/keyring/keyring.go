@@ -454,7 +454,10 @@ func (k *Keyring[U]) checkAccounts(cfg Config) error {
 		problems = append(problems, errors.New("keyring: users can register and add sign-in methods, but nothing proves their address is theirs first, and a sign-in method someone added to an address they don't own would outlast the owner's password reset: turn Features.EmailVerification on, or say who may add one with AllowEnrollmentWhen"))
 	}
 	if cfg.Features.EmailVerification {
-		if !verifiesEmails[U]() {
+		if !mustVerifyEmail[U]() {
+			problems = append(problems, fmt.Errorf("keyring: email verification is on, but %s isn't an auth.MustVerifyEmail: add HasVerifiedEmail and EmailForVerification methods with value receivers", reflect.TypeFor[U]()))
+		}
+		if !keepsVerification[U]() {
 			problems = append(problems, fmt.Errorf("keyring: email verification is on, but %s has no EmailVerifiedAt field (a *time.Time) or EmailVerified bool: add one", reflect.TypeFor[U]()))
 		}
 		if _, ok := k.users.(auth.EmailVerifier[U]); !ok {

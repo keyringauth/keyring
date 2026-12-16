@@ -18,7 +18,7 @@
 //! that [`Enrolls`](crate::second::Enrolls), as a second factor of the
 //! application's own takes it: see [`second`](crate::second).
 //!
-//! ```no_run
+//! ```no_run,standalone_crate
 //! # #[derive(Clone)] struct User;
 //! # impl laravel::auth::Authenticatable for User {
 //! #     type Id = i64;

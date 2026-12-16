@@ -10,6 +10,8 @@ import (
 )
 
 func TestARequirementIsBuiltAsThePHPPackagesIs(t *testing.T) {
+	t.Parallel()
+
 	for name, test := range map[string]struct {
 		got  Requirement
 		want requirement
@@ -51,6 +53,8 @@ func TestARequirementIsBuiltAsThePHPPackagesIs(t *testing.T) {
 }
 
 func TestAVerificationReadsBackAsItWasKept(t *testing.T) {
+	t.Parallel()
+
 	id := "app"
 	kept := verification{Factor: "totp", Authenticator: &id, Categories: []string{possession}, PhishingResistant: true, DeviceBound: true, Attested: true, At: 1_700_000_000}
 	public := verificationOf(kept)
@@ -72,6 +76,8 @@ func TestAVerificationReadsBackAsItWasKept(t *testing.T) {
 }
 
 func TestNoDowngradeAsksForAKeyOnlyOnceTheAccountHasAnEstablishedOne(t *testing.T) {
+	t.Parallel()
+
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	cfg := Config{EstablishedAfter: 7 * 24 * time.Hour}
 	old := time.Now().AddDate(0, 0, -30)

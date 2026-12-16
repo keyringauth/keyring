@@ -62,6 +62,8 @@ func failureCounts(t testing.TB, client *laraveltest.Client) (int64, int64) {
 }
 
 func TestTheSixthAttemptInAMinuteIsRefusedEvenWithTheRightPassword(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -84,6 +86,8 @@ func TestTheSixthAttemptInAMinuteIsRefusedEvenWithTheRightPassword(t *testing.T)
 }
 
 func TestABrowserPostingTheFormIsSentBackToItWhenLockedOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -110,6 +114,8 @@ type flashedError struct {
 }
 
 func TestEachLockoutLastsTwiceAsLongAsTheLast(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -130,6 +136,8 @@ func TestEachLockoutLastsTwiceAsLongAsTheLast(t *testing.T) {
 }
 
 func TestANameNobodyHasIsRefusedAfterAsManyFailuresAsOneWithAnAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	b := browser(client, "Browser 1")
@@ -141,6 +149,8 @@ func TestANameNobodyHasIsRefusedAfterAsManyFailuresAsOneWithAnAccount(t *testing
 }
 
 func TestTheLimitOnAnAccountCountsEveryNameThatFindsIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -156,6 +166,8 @@ func TestTheLimitOnAnAccountCountsEveryNameThatFindsIt(t *testing.T) {
 }
 
 func TestAnAttemptTheAddressRefusesIsntCountedAgainstTheAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(tight))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -172,6 +184,8 @@ func TestAnAttemptTheAddressRefusesIsntCountedAgainstTheAccount(t *testing.T) {
 }
 
 func TestFailuresInARowUpToTheCapRefuseThePasswordUntilCleared(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(tight))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -213,6 +227,8 @@ func clearAccount(t testing.TB, client *laraveltest.Client, email string) {
 }
 
 func TestSigningInClearsTheAccountsFailuresAndGivesBackTheAddressAttempt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(tight))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -239,6 +255,8 @@ func TestSigningInClearsTheAccountsFailuresAndGivesBackTheAddressAttempt(t *test
 }
 
 func TestASignInThatOpenedTheNamesMinuteLeavesNothingCountedUnderIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -256,6 +274,8 @@ func TestASignInThatOpenedTheNamesMinuteLeavesNothingCountedUnderIt(t *testing.T
 }
 
 func TestClearingTheAccountStartsItsMinuteOver(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -286,6 +306,8 @@ func knownBrowser(t testing.TB, client *laraveltest.Client) *laraveltest.Client 
 }
 
 func TestAStrangerGuessingCantLockTheOwnersBrowserOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(knownBrowsers))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -315,6 +337,8 @@ func TestAStrangerGuessingCantLockTheOwnersBrowserOut(t *testing.T) {
 }
 
 func TestANameEndingInKnownDoesntShareTheKnownBrowsersFailures(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerIP = 0
 		cfg.Limits.PerAccount = 100
@@ -338,6 +362,8 @@ func TestANameEndingInKnownDoesntShareTheKnownBrowsersFailures(t *testing.T) {
 }
 
 func TestANameEndingInKnownDoesntShareTheKnownBrowsersMinute(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerIP = 0
 		cfg.Features.Devices = true
@@ -360,6 +386,8 @@ func TestANameEndingInKnownDoesntShareTheKnownBrowsersMinute(t *testing.T) {
 }
 
 func TestWithDevicesOffTheWholeCapIsShared(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(knownBrowsers, func(cfg *keyring.Config) {
 		cfg.Features.Devices = false
 	}))
@@ -379,6 +407,8 @@ func TestWithDevicesOffTheWholeCapIsShared(t *testing.T) {
 }
 
 func TestAKnownBrowsersFailuresCountApartAndItsSuccessClearsThem(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(knownBrowsers))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -398,6 +428,8 @@ func TestAKnownBrowsersFailuresCountApartAndItsSuccessClearsThem(t *testing.T) {
 }
 
 func TestASignInClearsOnlyItsOwnKindOfBrowsersFailuresWhenBothHaveSome(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(knownBrowsers))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -426,6 +458,8 @@ func TestASignInClearsOnlyItsOwnKindOfBrowsersFailuresWhenBothHaveSome(t *testin
 }
 
 func TestTheLockStrangersReachLastsUntilTheAccountIsCleared(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(knownBrowsers))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -448,6 +482,8 @@ func TestTheLockStrangersReachLastsUntilTheAccountIsCleared(t *testing.T) {
 }
 
 func TestARefusalIsAnnouncedAsALockoutAndAWrongPasswordAsAFailure(t *testing.T) {
+	parallel(t)
+
 	var failed, lockouts, locked int
 	listeners := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners,
@@ -491,6 +527,8 @@ func TestARefusalIsAnnouncedAsALockoutAndAWrongPasswordAsAFailure(t *testing.T) 
 }
 
 func TestLockAfterHoldsAnAccountWithNoCapOnFailuresInARow(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerIP = 0
 		cfg.Limits.PerAccount = 3
@@ -521,6 +559,8 @@ func TestLockAfterHoldsAnAccountWithNoCapOnFailuresInARow(t *testing.T) {
 }
 
 func TestAnAddressesLocksGrowToLongestIPLock(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerIP = 1
 		cfg.Limits.PerAccount = 100
@@ -540,6 +580,8 @@ func TestAnAddressesLocksGrowToLongestIPLock(t *testing.T) {
 }
 
 func TestAFailureInARowCountedGoingInIsGivenBackWhenTheCheckFails(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(tight))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -560,6 +602,8 @@ func TestAFailureInARowCountedGoingInIsGivenBackWhenTheCheckFails(t *testing.T) 
 }
 
 func TestASignInUnderATypedNameGivesBackOnlyItsOwnAttempt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerIP = 0
 	}))
@@ -582,6 +626,8 @@ func TestASignInUnderATypedNameGivesBackOnlyItsOwnAttempt(t *testing.T) {
 }
 
 func TestAHeldNameNobodyHasIsRefusedWithoutLookingAtThePassword(t *testing.T) {
+	parallel(t)
+
 	var failed, lockouts int
 	listeners := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners,
@@ -626,6 +672,8 @@ func fromFlyClientIP(cfg *keyring.Config) {
 }
 
 func TestTheLimitForAnAddressGoesByTheClientIPTheApplicationWorksOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(tight, fromFlyClientIP))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -642,6 +690,8 @@ func TestTheLimitForAnAddressGoesByTheClientIPTheApplicationWorksOut(t *testing.
 }
 
 func TestAClientIPThatIsntAnAddressFallsBackToTheRequests(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(tight, fromFlyClientIP, func(cfg *keyring.Config) {
 		// Out of the way, so every 429 is the address's limit.
 		cfg.Limits.Consecutive = 100
@@ -675,6 +725,8 @@ func TestAClientIPThatIsntAnAddressFallsBackToTheRequests(t *testing.T) {
 }
 
 func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
+	parallel(t)
+
 	readingWhy := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Errors.Render = func(r *web.Request, err error) *web.Response {
 			if _, ok := errors.AsType[*web.InputError](err); !ok {
@@ -733,6 +785,8 @@ func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
 }
 
 func TestClearAccountClearsEmailCodeFailuresWhenCodesSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
 	}))

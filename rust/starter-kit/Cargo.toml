@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 # Temporary: points at laravel/rust-framework 0.x until the next crates.io release.
+# Inertia and MiniJinja (for the root view) are `laravel-rust`'s default
+# features; SQLite is the database.
 laravel-rust = { git = "https://github.com/laravel/rust-framework", branch = "0.x", default-features = false, features = ["inertia", "minijinja", "database-sqlite"] }
 # Keyring's pages as Inertia components. Outside this repository, depend on
 # the published crate instead: see the README.

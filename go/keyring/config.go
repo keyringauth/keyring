@@ -854,9 +854,10 @@ type Features struct {
 	// on: the application has to write its action first.
 	Registration bool
 	// EmailVerification is /email/verify and its emailed link, for a user
-	// type with an EmailVerifiedAt field (a *time.Time, time.Time or
-	// sql.NullTime) or an EmailVerified bool, as Laravel for Go's auth reads
-	// them, whose users Keyring finds with an auth.Users that's an
+	// type that's an auth.MustVerifyEmail, as Laravel for Go's auth asks
+	// whether an address is verified, with an EmailVerifiedAt field (a
+	// *time.Time, time.Time or sql.NullTime) or an EmailVerified bool Keyring
+	// marks, whose users Keyring finds with an auth.Users that's an
 	// auth.EmailVerifier, as auth.ModelUsers is. It's what the PHP
 	// package's MustVerifyEmail is here: with it off, no user is held back
 	// for an address they haven't verified. Off, as the Rust crate starts

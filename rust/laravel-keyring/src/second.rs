@@ -19,7 +19,7 @@
 //! with a first factor. A [`PrimaryFactor`](crate::primary::PrimaryFactor)
 //! takes one the same way.
 //!
-//! ```no_run
+//! ```no_run,standalone_crate
 //! # #[derive(Clone)] struct User;
 //! # impl laravel::auth::Authenticatable for User {
 //! #     type Id = i64;

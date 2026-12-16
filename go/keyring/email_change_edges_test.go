@@ -48,6 +48,8 @@ func revertFromOld(t testing.TB, fake *mailtest.Fake, address string) string {
 }
 
 func TestTheCurrentAddressMayConfirmFirst(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -70,6 +72,8 @@ func TestTheCurrentAddressMayConfirmFirst(t *testing.T) {
 }
 
 func TestACancelledChangeThatNeverAppliedCanStillBeUndone(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -96,6 +100,8 @@ func TestACancelledChangeThatNeverAppliedCanStillBeUndone(t *testing.T) {
 }
 
 func TestUndoingTheFirstOfTwoChangesPutsTheFirstAddressBackAndEndsTheSecond(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
@@ -132,6 +138,8 @@ func TestUndoingTheFirstOfTwoChangesPutsTheFirstAddressBackAndEndsTheSecond(t *t
 }
 
 func TestAnExpiredConfirmLinkDoesNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -150,6 +158,8 @@ func TestAnExpiredConfirmLinkDoesNothing(t *testing.T) {
 }
 
 func TestAChangeCantBeUndonePastItsRevertableUntil(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
@@ -166,6 +176,8 @@ func TestAChangeCantBeUndonePastItsRevertableUntil(t *testing.T) {
 }
 
 func TestATokenPostedAgainstAnotherChangeDoesNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	taylor := createUser(t, client, "taylor@example.test")
 	ada := createUser(t, client, "ada@example.test")
@@ -196,6 +208,8 @@ func TestATokenPostedAgainstAnotherChangeDoesNothing(t *testing.T) {
 }
 
 func TestEachLinksTokenWorksOnlyOnItsOwnRoute(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	askFor(t, signedInBrowser(t, client, "Browser 1"), "new@example.test")
@@ -219,6 +233,8 @@ func TestEachLinksTokenWorksOnlyOnItsOwnRoute(t *testing.T) {
 }
 
 func TestARecoveryCodeDoesntSkipTheCurrentAddress(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	id, _ := userWithApp(t, client, "taylor@example.test")
 	codes, _ := addRecoveryCodes(t, client, id)

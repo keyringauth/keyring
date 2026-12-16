@@ -137,6 +137,8 @@ func atAAL2(t testing.TB, client *laraveltest.Client, id int64) (*laraveltest.Cl
 }
 
 func TestAVerificationCountsFor15MinutesAndNoLonger(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -156,6 +158,8 @@ func TestAVerificationCountsFor15MinutesAndNoLonger(t *testing.T) {
 }
 
 func TestConfirmingWithThePasswordLetsTheChangeThrough(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -191,6 +195,8 @@ func TestConfirmingWithThePasswordLetsTheChangeThrough(t *testing.T) {
 }
 
 func TestAConfirmGoesBackToThePageItCameFromOnlyOnThisSite(t *testing.T) {
+	parallel(t)
+
 	for from, want := range map[string]string{
 		// Without a Referer, the root, as Laravel's url('/') writes it.
 		"":                    site(""),
@@ -223,6 +229,8 @@ func TestAConfirmGoesBackToThePageItCameFromOnlyOnThisSite(t *testing.T) {
 }
 
 func TestAConfirmMovesTheBrowserToANewSessionAndRecord(t *testing.T) {
+	parallel(t)
+
 	// With the cookie driver the session is the cookie, so a copy of it
 	// comes back with the record it was on.
 	client := steppingUpWith(t, quick(), []laraveltest.Option{laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"})})
@@ -286,6 +294,8 @@ func TestAConfirmMovesTheBrowserToANewSessionAndRecord(t *testing.T) {
 }
 
 func TestAConfirmIsLoggedWithTheFactorsItCounted(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -306,6 +316,8 @@ func TestAConfirmIsLoggedWithTheFactorsItCounted(t *testing.T) {
 }
 
 func TestAConfirmMovesLaravelsPasswordConfirmationOn(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -319,6 +331,8 @@ func TestAConfirmMovesLaravelsPasswordConfirmationOn(t *testing.T) {
 }
 
 func TestAConfirmRaisesTheLevelOfASessionThatProvedNothing(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -336,6 +350,8 @@ func TestAConfirmRaisesTheLevelOfASessionThatProvedNothing(t *testing.T) {
 }
 
 func TestAConfirmThatExpiredStartsOverOnTheConfirmPage(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -356,6 +372,8 @@ func TestAConfirmThatExpiredStartsOverOnTheConfirmPage(t *testing.T) {
 }
 
 func TestAConfirmForAnAddressChangedSinceStartsOver(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -370,6 +388,8 @@ func TestAConfirmForAnAddressChangedSinceStartsOver(t *testing.T) {
 }
 
 func TestAGuestHasNothingToConfirm(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	b := browser(client, "Browser 1")
 
@@ -385,6 +405,8 @@ func TestAGuestHasNothingToConfirm(t *testing.T) {
 }
 
 func TestAMissingPasswordIsA422(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -397,6 +419,8 @@ func TestAMissingPasswordIsA422(t *testing.T) {
 }
 
 func TestAFactorTheConfirmPageCantTakeIsA404(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -406,6 +430,8 @@ func TestAFactorTheConfirmPageCantTakeIsA404(t *testing.T) {
 }
 
 func TestTheConfirmPageForAFactorTheUserHasntGotGoesBackToTheDefault(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -415,6 +441,8 @@ func TestTheConfirmPageForAFactorTheUserHasntGotGoesBackToTheDefault(t *testing.
 }
 
 func TestAPageVisitIsSentToTheConfirmPageAndBack(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -428,6 +456,8 @@ func TestAPageVisitIsSentToTheConfirmPageAndBack(t *testing.T) {
 }
 
 func TestAJSONRequestGoesBackToThePageItCameFrom(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -440,6 +470,8 @@ func TestAJSONRequestGoesBackToThePageItCameFrom(t *testing.T) {
 }
 
 func TestAnApplicationsOwnRouteCanAskForAWindowOfItsOwn(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -454,6 +486,8 @@ func TestAnApplicationsOwnRouteCanAskForAWindowOfItsOwn(t *testing.T) {
 }
 
 func TestTurningKeyringsChangesMiddlewareOffLeavesTheApplicationsRoutesAsking(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.ChangesMiddleware = nil
 	}))
@@ -466,6 +500,8 @@ func TestTurningKeyringsChangesMiddlewareOffLeavesTheApplicationsRoutesAsking(t 
 }
 
 func TestKeyringsChangesCanAskForALevelInstead(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.ChangesMiddleware = []web.Middleware{keyring.RequireAssurance[user]{Level: keyring.AAL1}}
 	}))
@@ -477,6 +513,8 @@ func TestKeyringsChangesCanAskForALevelInstead(t *testing.T) {
 }
 
 func TestWithoutTheSessionAStepUpFailsClosed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Routes.API = func(route *routing.Router, _ *config.Config) {
 			route.Middleware(keyring.RequireFreshVerification[user]{}).Get("/fresh", noContent)
@@ -489,6 +527,8 @@ func TestWithoutTheSessionAStepUpFailsClosed(t *testing.T) {
 }
 
 func TestAUserWhoCouldntConfirmIsAskedToSetSomethingUp(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
@@ -508,6 +548,8 @@ func TestAUserWhoCouldntConfirmIsAskedToSetSomethingUp(t *testing.T) {
 }
 
 func TestAUserWhoCouldntConfirmIsSentToTheEnrollmentPage(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.EnrollmentURL = "/settings/security"
 	}))
@@ -525,6 +567,8 @@ func TestAUserWhoCouldntConfirmIsSentToTheEnrollmentPage(t *testing.T) {
 }
 
 func TestAUserWithAnAuthenticatorAppIsAskedForItAndThePassword(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b, app := atAAL2(t, client, id)
@@ -553,6 +597,8 @@ func TestAUserWithAnAuthenticatorAppIsAskedForItAndThePassword(t *testing.T) {
 }
 
 func TestHalfAConfirmMovesTheBrowserToANewSessionID(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b, _ := atAAL2(t, client, id)
@@ -568,6 +614,8 @@ func TestHalfAConfirmMovesTheBrowserToANewSessionID(t *testing.T) {
 }
 
 func TestAPasswordReachesAAL1AndNothingMore(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -578,6 +626,8 @@ func TestAPasswordReachesAAL1AndNothingMore(t *testing.T) {
 }
 
 func TestASessionShortOfTheLevelIsAskedForWhatsMissing(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	addTotp(t, client, id, 30)
@@ -592,6 +642,8 @@ func TestASessionShortOfTheLevelIsAskedForWhatsMissing(t *testing.T) {
 }
 
 func TestASessionAtAAL2GoesThroughAndALevelThatLapsedIsAskedForAgain(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b, _ := atAAL2(t, client, id)
@@ -606,6 +658,8 @@ func TestASessionAtAAL2GoesThroughAndALevelThatLapsedIsAskedForAgain(t *testing.
 }
 
 func TestEachLevelCountsOnItsOwnClock(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Levels.AAL2 = keyring.LevelLimits{Absolute: 2 * time.Hour}
 	}))
@@ -623,6 +677,8 @@ func TestEachLevelCountsOnItsOwnClock(t *testing.T) {
 }
 
 func TestAnAuthenticatorTakenOffTheAccountStopsCounting(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b, app := atAAL2(t, client, id)
@@ -637,6 +693,8 @@ func TestAnAuthenticatorTakenOffTheAccountStopsCounting(t *testing.T) {
 }
 
 func TestAnotherUsersSessionCountsForNothing(t *testing.T) {
+	parallel(t)
+
 	other := &user{}
 	client := steppingUp(t, quick(), func(route *routing.Router) {
 		route.Middleware(auth.Via(func(*web.Request) (*user, error) { return other, nil }), keyring.RequireFreshVerification[user]{}).
@@ -698,6 +756,8 @@ func setPassword(t testing.TB, client *laraveltest.Client, id int64, to string) 
 }
 
 func TestEndOnLapseLeavesASessionTheApplicationSignedInItselfAlone(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.EndOnLapse = true
 	}))
@@ -714,6 +774,8 @@ func TestEndOnLapseLeavesASessionTheApplicationSignedInItselfAlone(t *testing.T)
 }
 
 func TestAConfirmIsDroppedOnceAnAuthenticatorItCarriedIsRemoved(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(), confirmRoutes)
 	id := createUser(t, client, "taylor@example.test")
 	b, app := atAAL2(t, client, id)
@@ -732,6 +794,8 @@ func TestAConfirmIsDroppedOnceAnAuthenticatorItCarriedIsRemoved(t *testing.T) {
 }
 
 func TestAConfirmIsForgottenOnceItsDone(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(), confirmRoutes)
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -750,6 +814,8 @@ func TestAConfirmIsForgottenOnceItsDone(t *testing.T) {
 }
 
 func TestAConfirmWithNothingToConfirmWithIsForgotten(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(), confirmRoutes)
 	id := createUser(t, client, "taylor@example.test")
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
@@ -766,6 +832,8 @@ func TestAConfirmWithNothingToConfirmWithIsForgotten(t *testing.T) {
 }
 
 func TestTheConfirmPageCountsWrongAnswersAgainstTheAddressToo(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.PerIP = 3
@@ -781,6 +849,8 @@ func TestTheConfirmPageCountsWrongAnswersAgainstTheAddressToo(t *testing.T) {
 }
 
 func TestTheConfirmPagesPasswordIsCheckedAsSigningInChecksIt(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 
@@ -800,6 +870,8 @@ func TestTheConfirmPagesPasswordIsCheckedAsSigningInChecksIt(t *testing.T) {
 }
 
 func TestTheEnrollmentPageAskingForAConfirmItCantGetIsA403NotALoop(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.EnrollmentURL = "/settings/security"
 	}), func(route *routing.Router) {

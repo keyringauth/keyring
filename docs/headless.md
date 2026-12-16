@@ -728,7 +728,7 @@ const { supported, processing, error, signIn } = usePasskeyLogin({ autofill: tru
 </template>
 ```
 
-A wrong password is a `422`, and its errors land on `form.errors`. Other failures, such as a `419`, a `429` without `errors`, a network failure or a timeout, land on `form.error`, until the next submit or `form.clearErrors()`. When a second factor is needed, the answer is the `202` `challenge`, which `navigate` takes to the challenge page.
+A wrong password is a `422`, and its errors land on `form.errors`. Other failures, such as a `419` (a `403` with `X-CSRF-Error: token-mismatch` from the Go and Rust ports), a `429` without `errors`, a network failure or a timeout, land on `form.error`, until the next submit or `form.clearErrors()`. When a second factor is needed, the answer is the `202` `challenge`, which `navigate` takes to the challenge page.
 
 When the [`SingleSignOn`](sso.md) factor is registered, `loadPage(routes.login)` lists the identity providers in `providers`. Offer each with a button that calls `signInWithProvider(provider.name, { remember: form.remember })`. The provider sends the user back to a callback page of the frontend, at the path in [Single Sign-On](#single-sign-on). That page passes the query on to Laravel and goes where the answer says:
 

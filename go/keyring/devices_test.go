@@ -60,6 +60,8 @@ func deviceCookie(t testing.TB, client *laraveltest.Client, res *webtest.Respons
 }
 
 func TestASignInGivesTheBrowserADeviceCookieAsThePHPPackageSetsIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -115,6 +117,8 @@ func toLower(s string) string {
 }
 
 func TestSigningInAgainFromTheBrowserIsTheSameDevice(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -140,6 +144,8 @@ func TestSigningInAgainFromTheBrowserIsTheSameDevice(t *testing.T) {
 }
 
 func TestAnotherBrowserIsAnotherDevice(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 
@@ -152,6 +158,8 @@ func TestAnotherBrowserIsAnotherDevice(t *testing.T) {
 }
 
 func TestEveryoneOnTheBrowserMovesToANewTokenTogether(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	taylor := createUser(t, client, "taylor@example.test")
 	other := createUser(t, client, "other@example.test")
@@ -181,6 +189,8 @@ func TestEveryoneOnTheBrowserMovesToANewTokenTogether(t *testing.T) {
 }
 
 func TestANewDevicePastTheLimitTakesThePlaceOfTheOldest(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Devices.Limit = 2
 	}))
@@ -216,6 +226,8 @@ func TestANewDevicePastTheLimitTakesThePlaceOfTheOldest(t *testing.T) {
 }
 
 func TestWithDevicesOffTheBrowserIsGivenProofOfItsSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -250,6 +262,8 @@ func TestWithDevicesOffTheBrowserIsGivenProofOfItsSignIn(t *testing.T) {
 }
 
 func TestADescriberThatPanicsNamesNothingAndIsReported(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Features.Devices = true
 		cfg.Devices.Describe = func(string) string { panic("no parser") }
@@ -264,6 +278,8 @@ func TestADescriberThatPanicsNamesNothingAndIsReported(t *testing.T) {
 }
 
 func TestADescribersNameIsMadeValidBeforeItsCut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Features.Devices = true
 		cfg.Devices.Describe = func(string) string { return "ab\xffcd" }

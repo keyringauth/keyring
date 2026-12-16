@@ -11,8 +11,8 @@ The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel fo
 
 ```toml
 [dependencies]
-laravel-rust = "=0.2.0"
-laravel-keyring = { version = "0.7", features = ["inertia", "postgres"] }
+laravel-rust = "=0.3.0"
+laravel-keyring = { version = "0.8", features = ["inertia", "postgres"] }
 ```
 
 Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
@@ -137,6 +137,8 @@ cd .. && contract/bin/run-rust
 
 The integration tests are one binary, `tests/it/main.rs`, with a module for each file in `tests/it/`, as linking a binary for each file was most of what building them cost. `cargo test -p laravel-keyring --test it sessions::` runs one module's tests. The modules share a process, so a factor key a test registers is the whole binary's: give a new test's factors keys no other module uses.
 
+The doc tests are merged into one binary, as edition 2024 does, except the examples that add `KeyringServiceProvider` to an application, which are marked `standalone_crate`. Each of those declares a user provider of its own, so merged, each built all of Keyring again for it, which was most of what the doc tests cost; on their own, `no_run` examples are only type-checked. Mark a new example like them the same way.
+
 `contract/bin/run-rust` builds the contract app in `rust/contract-app`, and needs `bun install` in `contract/`, `python3` and `curl`. With no files named it runs the whole contract suite, which is what `bin/ci rust-contract` does.
 
 The tests run on SQLite in memory unless `KEYRING_TEST_DATABASE_URL` names a PostgreSQL or MySQL database, which has to exist. Each test then borrows a numbered copy of it, such as `keyring_rust_test_unit_1`, which the tests create and migrate, and the tests that race two requests against each other (two spends of one code, a revocation and a move of the same session) run on the database itself, one run at a time (they take a lock on the server), holding a row lock until both requests wait on it and deleting the rows they add. That database only gets `migrate --force`, so recreate `keyring_rust_test` after editing a migration. Those races only test something on a server: SQLite runs one writer at a time. `bin/ci rust-databases` runs the tests on both.
@@ -162,7 +164,7 @@ The crate shares its version with the PHP package, the browser package and the G
 3. Tag the merge commit and push the tag:
 
    ```bash
-   git tag rust/laravel-keyring/v0.7.1 && git push origin rust/laravel-keyring/v0.7.1
+   git tag rust/laravel-keyring/v0.8.0 && git push origin rust/laravel-keyring/v0.8.0
    ```
 
 Trusted Publishing is set up on the crate's settings page on crates.io (Settings, then Trusted Publishing), naming this repository, `rust-release.yml` and the environment `crates-io`, which the publish job runs in. Create that environment in the repository's settings and have it allow only tags matching `rust/laravel-keyring/v*`. crates.io only offers that once the crate exists, so its first version is published by hand with an API token, and every release after it from the tag.

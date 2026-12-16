@@ -48,12 +48,15 @@ impl Passkey {
 /// without NUL characters, as the PHP package's `Authenticator` model
 /// stores every name with `mb_scrub()`.
 fn name(row: &db::Row) -> laravel::Result<String> {
-    let name = match row.try_get::<Vec<u8>>("name") {
-        Ok(bytes) => scrub(&bytes),
-        Err(_) => row.try_get::<String>("name")?,
+    let name = match row.try_get::<String>("name") {
+        Ok(name) => name,
+        Err(error) => match row.try_get::<Vec<u8>>("name") {
+            Ok(bytes) => scrub(&bytes),
+            Err(_) => return Err(error),
+        },
     };
 
-    Ok(name.replace('\u{FFFD}', "?").replace('\0', ""))
+    Ok(name.replace('\0', ""))
 }
 
 fn scrub(bytes: &[u8]) -> String {
@@ -74,12 +77,23 @@ pub(super) async fn import(
     dry_run: bool,
 ) -> laravel::Result<()> {
     let mut after = 0_i64;
+    let sqlite = db::default_connection()?.driver() == db::Driver::Sqlite;
 
     loop {
-        let rows = db::query!(
-            "SELECT id, user_id, name, credential_id, credential, last_used_at, created_at
-            FROM passkeys WHERE id > {after} ORDER BY id LIMIT {CHUNK}"
-        )
+        // SQLite's name as bytes: read as text, what isn't UTF-8 would come
+        // back with each invalid sequence already replaced.
+        let rows = if sqlite {
+            db::query!(
+                "SELECT id, user_id, CAST(name AS BLOB) AS name, credential_id, credential,
+                    last_used_at, created_at
+                FROM passkeys WHERE id > {after} ORDER BY id LIMIT {CHUNK}"
+            )
+        } else {
+            db::query!(
+                "SELECT id, user_id, name, credential_id, credential, last_used_at, created_at
+                FROM passkeys WHERE id > {after} ORDER BY id LIMIT {CHUNK}"
+            )
+        }
         .select()
         .await?;
 

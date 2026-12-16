@@ -7,35 +7,31 @@ import (
 	"go.laravel.com/web"
 )
 
-type stubAuthenticatable struct{}
-
-func (stubAuthenticatable) AuthIdentifier() string    { return "" }
-func (stubAuthenticatable) AuthPassword() string      { return "" }
-func (stubAuthenticatable) AuthRememberToken() string { return "" }
-
 type (
 	pointerNamed struct {
-		stubAuthenticatable
+		authenticatable
 		Name  *string
 		Email string
 	}
 	plainlyNamed struct {
-		stubAuthenticatable
+		authenticatable
 		Name  string
 		Email string
 	}
 	nameless struct {
-		stubAuthenticatable
+		authenticatable
 		Email string
 	}
 	nothingToGoBy struct {
-		stubAuthenticatable
+		authenticatable
 		ID   int64
 		Name int
 	}
 )
 
 func TestADisplayNameIsTheNameElseWhatTheUserSignsInWith(t *testing.T) {
+	t.Parallel()
+
 	text := func(name *string) string {
 		if name == nil {
 			return "<nil>"
@@ -71,6 +67,8 @@ func TestADisplayNameIsTheNameElseWhatTheUserSignsInWith(t *testing.T) {
 // isn't GET, HEAD or OPTIONS, in any case: a page load, or a link from
 // another site, never signs out.
 func TestOnlyAnUnsafeMethodSignsOutInAnyCase(t *testing.T) {
+	t.Parallel()
+
 	k := &Keyring[nameless]{config: Config{Impersonation: Impersonation{SignOutRoutes: []string{"own.sign-out"}}}}
 
 	for _, route := range []string{"logout", "own.sign-out"} {

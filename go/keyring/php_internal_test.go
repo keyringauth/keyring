@@ -8,6 +8,8 @@ import (
 )
 
 func TestTextIsScrubbedAsMbScrubDoes(t *testing.T) {
+	t.Parallel()
+
 	// What PHP 8's mb_scrub($text, 'UTF-8') gives for each.
 	for text, want := range map[string]string{
 		"valid é":          "valid é",
@@ -29,6 +31,8 @@ func TestTextIsScrubbedAsMbScrubDoes(t *testing.T) {
 }
 
 func TestTextIsLimitedAsStrLimitDoes(t *testing.T) {
+	t.Parallel()
+
 	for _, c := range []struct {
 		text  string
 		limit int
@@ -49,6 +53,8 @@ func TestTextIsLimitedAsStrLimitDoes(t *testing.T) {
 }
 
 func TestUserAgentsAreKeptAsThePHPPackageKeepsThem(t *testing.T) {
+	t.Parallel()
+
 	if got := storedUserAgent(""); got != nil {
 		t.Errorf("no user agent is kept as %q, want none", *got)
 	}
@@ -61,6 +67,8 @@ func TestUserAgentsAreKeptAsThePHPPackageKeepsThem(t *testing.T) {
 }
 
 func TestDetailsAreWrittenAsJsonEncodeWritesThem(t *testing.T) {
+	t.Parallel()
+
 	// A variable, so 0.1 + 0.2 is added as floats are, not folded exactly.
 	tenth := 0.1
 
@@ -94,6 +102,8 @@ func TestDetailsAreWrittenAsJsonEncodeWritesThem(t *testing.T) {
 }
 
 func TestEveryTypeOfKeyringsHasThePHPPackagesSeverity(t *testing.T) {
+	t.Parallel()
+
 	for entryType, want := range map[string]Severity{
 		"signed_in": SeverityInfo, "signed_out": SeverityInfo, "session_ended": SeverityInfo, "sessions_revoked": SeverityInfo,
 		"new_device": SeverityNotice, "recovery_code_used": SeverityNotice,
@@ -116,6 +126,8 @@ func TestEveryTypeOfKeyringsHasThePHPPackagesSeverity(t *testing.T) {
 }
 
 func TestEntryIDsGoUpWithinAMillisecond(t *testing.T) {
+	t.Parallel()
+
 	ids := make([]string, 1000)
 	for i := range ids {
 		ids[i] = nextEventID()
