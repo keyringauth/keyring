@@ -50,20 +50,21 @@ runs:
     # not the CPU, so the tests run 32 at a time on the runner's four cores,
     # as they do on a workstation's: the slowest wait 8 seconds or more,
     # and four at a time, those waits were most of the run. The MySQL job
-    # runs 16 (see rust-databases).
+    # runs 16 (see rust-mysql).
     - shell: bash
       run: |
         echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
         echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
         echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
         echo RUST_TEST_THREADS=32 >> "$GITHUB_ENV"
-    # The toolchain's version, which the cache's key names: a new one
-    # builds everything again, so it starts a cache of its own.
+    # The toolchain's version and OS major release, which the cache's key names:
+    # a new toolchain or OS release starts a cache of its own, while rolling
+    # patch builds of the same runner image ($ImageVersion) share one.
     - id: rustc
       shell: bash
       run: |
         echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-        echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+        echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
     # The registry and what the dependencies built, from the last cache
     # main saved: a pull request reads main's caches, and only main saves
     # one, once per Cargo.lock, Cargo.toml and toolchain. A pull request
