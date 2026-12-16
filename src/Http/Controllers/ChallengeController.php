@@ -69,6 +69,13 @@ class ChallengeController
 
         $options = $attempt->options();
 
+        // Nothing is missing, as what it still waited for is off the account
+        // by now. It starts again, to be finished with an answer.
+        if ($options->isEmpty() && $purpose === Purpose::Confirm && $attempt->complete) {
+            $attempt = $this->attempts->start($purpose, $attempt->user(), requirement: $attempt->requirement, confirms: $attempt->confirms);
+            $options = $attempt->options();
+        }
+
         if ($options->isEmpty()) {
             $this->attempts->forget($purpose);
 

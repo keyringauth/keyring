@@ -6,6 +6,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
+use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Enums\Assurance;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
@@ -149,3 +151,17 @@ it('tells a user with nothing else the confirm page can ask for before they prov
 
     $this->getJson('/account')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
 });
+
+it('starts a confirm again once what it still waited for is off the account', function () {
+    $user = $this->user;
+    $new = Authenticator::factory()->totp()->for($user, 'authenticatable')->create(['meta' => [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]]);
+    $this->actingAs($user)->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
+    $this->postJson(route('keyring.authenticators.store', 'recovery'))->assertStatus(423);
+    $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertAccepted();
+    $this->getJson(route('keyring.confirm.challenge'))->assertJsonPath('props.factor', 'totp');
+    $new->delete();
+
+    $this->getJson(route('keyring.confirm.challenge'))->assertOk()->assertJsonPath('props.factor', 'password');
+    $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertOk();
+});
+
