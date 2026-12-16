@@ -18,7 +18,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -28,10 +27,10 @@ import (
 
 // Attestation verification for "packed" and "fido-u2f" statements, matching
 // the PHP package's Attestation / Ceremonies and the Rust crate's hardened
-// X.509 path validation: SHA-2 / Ed25519 / Ed448 signatures only, RSA >= 2048
-// bits on issuer certificates, exact issuer matching, valid-at-clock checks,
-// and format-specific checks (packed certificate requirements & AAGUID
-// extension, fido-u2f flags & zero AAGUID).
+// X.509 path validation: SHA-2 / Ed25519 signatures only (Ed448 is unavailable
+// in Go's standard library), RSA >= 2048 bits on issuer certificates, exact
+// issuer matching, valid-at-clock checks, and format-specific checks (packed
+// certificate requirements & AAGUID extension, fido-u2f flags & zero AAGUID).
 
 const (
 	// longestChain is the most certificates a maker's attestation chain may
@@ -61,13 +60,21 @@ const (
 // refusing the registration.
 var ErrAttestationRoot = errors.New("webauthn: invalid or missing attestation root certificate")
 
-// oidFidoAAGUID is FIDO's id-fido-gen-ce-aaguid extension (1.3.6.1.4.1.45724.1.1.4).
-var oidFidoAAGUID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 45724, 1, 1, 4}
+var (
+	// oidFidoAAGUID is FIDO's id-fido-gen-ce-aaguid extension (1.3.6.1.4.1.45724.1.1.4).
+	oidFidoAAGUID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 45724, 1, 1, 4}
 
-// Signature algorithm OIDs allowed on certificates in an attestation chain,
-// matching PHP's PathValidationConfig::HARDENED_ALLOWED_SIGNATURE_ALGORITHMS
-// and Rust's HARDENED_SIGNATURES: RSA PKCS#1 v1.5 and ECDSA over SHA-224 to
-// SHA-512, Ed25519 and Ed448. Never SHA-1, MD5, or RSASSA-PSS.
+	// Standard X.509 v3 extension OIDs enforced or rejected during hardened
+	// chain validation.
+	oidKeyUsage         = asn1.ObjectIdentifier{2, 5, 29, 15}
+	oidBasicConstraints = asn1.ObjectIdentifier{2, 5, 29, 19}
+	oidNameConstraints  = asn1.ObjectIdentifier{2, 5, 29, 30}
+	oidExtKeyUsage      = asn1.ObjectIdentifier{2, 5, 29, 37}
+)
+
+// Signature algorithm OIDs allowed on certificates in an attestation chain:
+// RSA PKCS#1 v1.5 and ECDSA over SHA-224 to SHA-512, and Ed25519 (Ed448 is
+// unavailable in Go's standard library). Never SHA-1, MD5, or RSASSA-PSS.
 var (
 	oidSHA224WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 14}
 	oidSHA256WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}
@@ -78,7 +85,6 @@ var (
 	oidECDSAWithSHA384 = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 3}
 	oidECDSAWithSHA512 = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 4}
 	oidEd25519         = asn1.ObjectIdentifier{1, 3, 101, 112}
-	oidEd448           = asn1.ObjectIdentifier{1, 3, 101, 113}
 )
 
 var hardenedSignatureOIDs = []asn1.ObjectIdentifier{
@@ -91,7 +97,6 @@ var hardenedSignatureOIDs = []asn1.ObjectIdentifier{
 	oidECDSAWithSHA384,
 	oidECDSAWithSHA512,
 	oidEd25519,
-	oidEd448,
 }
 
 // ParseRootCertificates reads one or more X.509 certificates from PEM text
@@ -105,6 +110,9 @@ func ParseRootCertificates(raw string) ([]*x509.Certificate, error) {
 		for {
 			block, next := pem.Decode(rest)
 			if block == nil {
+				if bytes.Contains(rest, []byte("-----BEGIN")) {
+					return nil, fmt.Errorf("%w: malformed PEM block", ErrAttestationRoot)
+				}
 				break
 			}
 			rest = next
@@ -192,9 +200,17 @@ func verifyAttestation(format string, stmt cborMap, authData authenticatorData, 
 		if err != nil {
 			return "", nil, ErrInvalid
 		}
+		if rsaPub, ok := cert.PublicKey.(*rsa.PublicKey); ok && rsaPub.N.BitLen() > LongestRSAKey {
+			return "", nil, ErrInvalid
+		}
 		certs = append(certs, cert)
 	}
 
+	var (
+		packedAlg int64
+		u2fAttPub *ecdsa.PublicKey
+		u2fPub    []byte
+	)
 	switch format {
 	case "packed":
 		if _, hasECDAA := stmt.text("ecdaaKeyId"); hasECDAA {
@@ -208,11 +224,7 @@ func verifyAttestation(format string, stmt cborMap, authData authenticatorData, 
 		if !validPackedLeaf(certs[0], authData.attested.aaguid) {
 			return "", nil, ErrInvalid
 		}
-		clientHash := sha256.Sum256(clientDataJSON)
-		signed := slices.Concat(authData.raw, clientHash[:])
-		if !verifyStatementSignature(certs[0].PublicKey, alg, signed, sig) {
-			return "", nil, ErrInvalid
-		}
+		packedAlg = alg
 
 	case "fido-u2f":
 		// WebAuthn Level 3 §8.6: x5c has exactly one element.
@@ -238,15 +250,11 @@ func verifyAttestation(format string, stmt cborMap, authData authenticatorData, 
 		if !ok || credEC.Curve != elliptic.P256() {
 			return "", nil, ErrInvalid
 		}
-		u2fPub, err := credEC.Bytes()
-		if err != nil || len(u2fPub) != 65 || u2fPub[0] != 0x04 {
+		pubBytes, err := credEC.Bytes()
+		if err != nil || len(pubBytes) != 65 || pubBytes[0] != 0x04 {
 			return "", nil, ErrInvalid
 		}
-		clientHash := sha256.Sum256(clientDataJSON)
-		u2fData := slices.Concat([]byte{0x00}, authData.rpIDHash, clientHash[:], authData.attested.id, u2fPub)
-		if !verifyECDSASignature(attPub, crypto.SHA256, u2fData, sig) {
-			return "", nil, ErrInvalid
-		}
+		u2fAttPub, u2fPub = attPub, pubBytes
 	}
 
 	if options.Roots == nil {
@@ -276,6 +284,22 @@ func verifyAttestation(format string, stmt cborMap, authData authenticatorData, 
 		return "", nil, ErrInvalid
 	}
 
+	switch format {
+	case "packed":
+		clientHash := sha256.Sum256(clientDataJSON)
+		signed := slices.Concat(authData.raw, clientHash[:])
+		if !verifyStatementSignature(certs[0].PublicKey, packedAlg, signed, sig) {
+			return "", nil, ErrInvalid
+		}
+
+	case "fido-u2f":
+		clientHash := sha256.Sum256(clientDataJSON)
+		u2fData := slices.Concat([]byte{0x00}, authData.rpIDHash, clientHash[:], authData.attested.id, u2fPub)
+		if !verifyECDSASignature(u2fAttPub, crypto.SHA256, u2fData, sig) {
+			return "", nil, ErrInvalid
+		}
+	}
+
 	trustPath := make([]string, len(certs))
 	for i, cert := range certs {
 		trustPath[i] = FormatPEM(cert.Raw)
@@ -295,7 +319,7 @@ func validPackedLeaf(cert *x509.Certificate, aaguid []byte) bool {
 	if !hasNonEmpty(cert.Subject.Country) ||
 		!hasNonEmpty(cert.Subject.Organization) ||
 		!slices.Contains(cert.Subject.OrganizationalUnit, "Authenticator Attestation") ||
-		cert.Subject.CommonName == "" {
+		strings.TrimSpace(cert.Subject.CommonName) == "" {
 		return false
 	}
 	if !cert.BasicConstraintsValid || cert.IsCA {
@@ -346,11 +370,29 @@ func isZeroBytes(b []byte) bool {
 // verifyChain reports whether certs (leaf first) chains to one of roots at
 // now under hardened path validation.
 func verifyChain(certs, roots []*x509.Certificate, now time.Time) bool {
+	if len(certs) == 0 {
+		return false
+	}
+	leaf := certs[0]
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return false
+	}
+	if hasUnsupportedCriticalExtension(leaf) {
+		return false
+	}
+	if hasExtension(leaf, oidKeyUsage) && leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return false
+	}
+	if rsaPub, ok := leaf.PublicKey.(*rsa.PublicKey); ok && rsaPub.N.BitLen() > LongestRSAKey {
+		return false
+	}
+
 	// FIDO metadata lists some models' own attestation certificate as the
-	// root. The statement signature was already verified against its key.
+	// root. Validity, critical extensions, and leaf KeyUsage are still enforced
+	// above.
 	if len(certs) == 1 {
 		for _, root := range roots {
-			if subtle.ConstantTimeCompare(certs[0].Raw, root.Raw) == 1 {
+			if subtle.ConstantTimeCompare(leaf.Raw, root.Raw) == 1 {
 				return true
 			}
 		}
@@ -365,13 +407,49 @@ func verifyChain(certs, roots []*x509.Certificate, now time.Time) bool {
 	return false
 }
 
+// hasUnsupportedCriticalExtension reports whether cert marks any extension
+// critical other than the ones chainsToRoot enforces (BasicConstraints and
+// KeyUsage). Checking cert.Extensions directly avoids Go's x509 parser silently
+// swallowing critical NameConstraints, ExtKeyUsage, PolicyConstraints,
+// InhibitAnyPolicy, PolicyMappings, CertificatePolicies, or SubjectAltName.
+func hasUnsupportedCriticalExtension(cert *x509.Certificate) bool {
+	for _, ext := range cert.Extensions {
+		if !ext.Critical {
+			continue
+		}
+		if ext.Id.Equal(oidBasicConstraints) || ext.Id.Equal(oidKeyUsage) {
+			continue
+		}
+
+		return true
+	}
+
+	return false
+}
+
+func hasExtension(cert *x509.Certificate, oid asn1.ObjectIdentifier) bool {
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oid) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // chainsToRoot checks certs -> ... -> root at now with hardened rules:
-// valid-at-clock on every certificate in the path, no unhandled critical
-// extensions on sent certificates, exact ASN.1 raw issuer/subject matching,
-// CA basic constraints and keyCertSign usage on issuers, pathLenConstraint
-// enforcement, RSA >= 2048 bits on every issuer certificate, allowed SHA-2 /
-// Ed25519 / Ed448 certificate signature algorithms only, and valid signatures.
+// valid-at-clock on every certificate in the path, no critical extensions on
+// sent certificates outside BasicConstraints and KeyUsage, no NameConstraints
+// or ExtKeyUsage on CA/intermediate certs, exact ASN.1 raw issuer/subject
+// matching, CA basic constraints and keyCertSign usage on issuers (and
+// digitalSignature on leaves when KeyUsage is present), pathLenConstraint
+// enforcement, RSA 2048..LongestRSAKey bits on issuer certificates, allowed
+// SHA-2 / Ed25519 certificate signature algorithms only, and top-down
+// signature verification from the trusted root.
 func chainsToRoot(certs []*x509.Certificate, root *x509.Certificate, now time.Time) bool {
+	if len(certs) == 0 {
+		return false
+	}
 	sent := certs
 	// If the authenticator appended the root itself to x5c, trim the duplicate
 	// trust anchor so path length checks see the real intermediates only.
@@ -386,15 +464,22 @@ func chainsToRoot(certs []*x509.Certificate, root *x509.Certificate, now time.Ti
 		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
 			return false
 		}
-		if len(cert.UnhandledCriticalExtensions) > 0 {
+		if hasUnsupportedCriticalExtension(cert) {
 			return false
 		}
+		if rsaPub, ok := cert.PublicKey.(*rsa.PublicKey); ok && rsaPub.N.BitLen() > LongestRSAKey {
+			return false
+		}
+	}
+	if hasExtension(sent[0], oidKeyUsage) && sent[0].KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return false
 	}
 
 	path := make([]*x509.Certificate, 0, len(sent)+1)
 	path = append(path, sent...)
 	path = append(path, root)
 
+	sigOIDs := make([]asn1.ObjectIdentifier, len(path)-1)
 	for i := 0; i < len(path)-1; i++ {
 		child, parent := path[i], path[i+1]
 		isIntermediate := i < len(path)-2
@@ -414,7 +499,16 @@ func chainsToRoot(certs []*x509.Certificate, root *x509.Certificate, now time.Ti
 			return false
 		}
 
-		if parent.KeyUsage != 0 && parent.KeyUsage&x509.KeyUsageCertSign == 0 {
+		// When KeyUsage is present on an issuer, keyCertSign must be set (even
+		// if the bitstring has no other recognized bits).
+		if hasExtension(parent, oidKeyUsage) && parent.KeyUsage&x509.KeyUsageCertSign == 0 {
+			return false
+		}
+
+		// Reject CA/intermediate certs carrying NameConstraints or ExtKeyUsage
+		// (even non-critical) so restricted intermediates cannot issue outside
+		// their limits.
+		if hasExtension(parent, oidNameConstraints) || hasExtension(parent, oidExtKeyUsage) {
 			return false
 		}
 
@@ -425,8 +519,8 @@ func chainsToRoot(certs []*x509.Certificate, root *x509.Certificate, now time.Ti
 			return false
 		}
 
-		// Issuer RSA keys must be at least 2048 bits.
-		if rsaPub, ok := parent.PublicKey.(*rsa.PublicKey); ok && rsaPub.N.BitLen() < hardenedRSABits {
+		// Issuer RSA keys must be at least 2048 bits and within LongestRSAKey.
+		if rsaPub, ok := parent.PublicKey.(*rsa.PublicKey); ok && (rsaPub.N.BitLen() < hardenedRSABits || rsaPub.N.BitLen() > LongestRSAKey) {
 			return false
 		}
 
@@ -434,8 +528,12 @@ func chainsToRoot(certs []*x509.Certificate, root *x509.Certificate, now time.Ti
 		if !ok || !isHardenedSignatureOID(sigOID) {
 			return false
 		}
+		sigOIDs[i] = sigOID
+	}
 
-		if !verifyX509Signature(parent.PublicKey, sigOID, child.RawTBSCertificate, child.Signature) {
+	// Verify certificate signatures top-down from the trusted root.
+	for i := len(path) - 2; i >= 0; i-- {
+		if !verifyX509Signature(path[i+1].PublicKey, sigOIDs[i], path[i].RawTBSCertificate, path[i].Signature) {
 			return false
 		}
 	}
@@ -473,7 +571,7 @@ func verifyX509Signature(pub crypto.PublicKey, sigOID asn1.ObjectIdentifier, tbs
 	switch {
 	case sigOID.Equal(oidSHA224WithRSA):
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha256.Sum224(tbs)
@@ -481,7 +579,7 @@ func verifyX509Signature(pub crypto.PublicKey, sigOID asn1.ObjectIdentifier, tbs
 		return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA224, sum[:], sig) == nil
 	case sigOID.Equal(oidSHA256WithRSA):
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha256.Sum256(tbs)
@@ -489,7 +587,7 @@ func verifyX509Signature(pub crypto.PublicKey, sigOID asn1.ObjectIdentifier, tbs
 		return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, sum[:], sig) == nil
 	case sigOID.Equal(oidSHA384WithRSA):
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha512.Sum384(tbs)
@@ -497,7 +595,7 @@ func verifyX509Signature(pub crypto.PublicKey, sigOID asn1.ObjectIdentifier, tbs
 		return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA384, sum[:], sig) == nil
 	case sigOID.Equal(oidSHA512WithRSA):
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha512.Sum512(tbs)
@@ -584,7 +682,7 @@ func verifyStatementSignature(pub crypto.PublicKey, alg int64, data, sig []byte)
 		return ed25519.Verify(edPub, data, sig)
 	case RS256:
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha256.Sum256(data)
@@ -592,7 +690,7 @@ func verifyStatementSignature(pub crypto.PublicKey, alg int64, data, sig []byte)
 		return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, sum[:], sig) == nil
 	case coseRS384:
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha512.Sum384(data)
@@ -600,7 +698,7 @@ func verifyStatementSignature(pub crypto.PublicKey, alg int64, data, sig []byte)
 		return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA384, sum[:], sig) == nil
 	case coseRS512:
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha512.Sum512(data)
@@ -608,28 +706,28 @@ func verifyStatementSignature(pub crypto.PublicKey, alg int64, data, sig []byte)
 		return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA512, sum[:], sig) == nil
 	case cosePS256:
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha256.Sum256(data)
 
-		return rsa.VerifyPSS(rsaPub, crypto.SHA256, sum[:], sig, nil) == nil
+		return rsa.VerifyPSS(rsaPub, crypto.SHA256, sum[:], sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
 	case cosePS384:
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha512.Sum384(data)
 
-		return rsa.VerifyPSS(rsaPub, crypto.SHA384, sum[:], sig, nil) == nil
+		return rsa.VerifyPSS(rsaPub, crypto.SHA384, sum[:], sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
 	case cosePS512:
 		rsaPub, ok := pub.(*rsa.PublicKey)
-		if !ok {
+		if !ok || rsaPub.N == nil || rsaPub.N.BitLen() > LongestRSAKey {
 			return false
 		}
 		sum := sha512.Sum512(data)
 
-		return rsa.VerifyPSS(rsaPub, crypto.SHA512, sum[:], sig, nil) == nil
+		return rsa.VerifyPSS(rsaPub, crypto.SHA512, sum[:], sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
 	}
 
 	return false
@@ -637,26 +735,18 @@ func verifyStatementSignature(pub crypto.PublicKey, alg int64, data, sig []byte)
 
 func verifyECDSASignature(pub *ecdsa.PublicKey, hash crypto.Hash, data, sig []byte) bool {
 	var digest []byte
-	var rawSize int
 	switch hash {
 	case crypto.SHA256:
 		sum := sha256.Sum256(data)
-		digest, rawSize = sum[:], 64
+		digest = sum[:]
 	case crypto.SHA384:
 		sum := sha512.Sum384(data)
-		digest, rawSize = sum[:], 96
+		digest = sum[:]
 	case crypto.SHA512:
 		sum := sha512.Sum512(data)
-		digest, rawSize = sum[:], 132
+		digest = sum[:]
 	default:
 		return false
-	}
-
-	if len(sig) == rawSize {
-		half := rawSize / 2
-		r, s := new(big.Int).SetBytes(sig[:half]), new(big.Int).SetBytes(sig[half:])
-
-		return ecdsa.Verify(pub, digest, r, s)
 	}
 
 	return ecdsa.VerifyASN1(pub, digest, sig)

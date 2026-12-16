@@ -428,6 +428,28 @@ func TestWebAuthnAttestationConfigValidation(t *testing.T) {
 				{Key: "dup-key", Profile: *keyring.SecurityKeys()},
 			}
 		},
+		"ML-DSA only with RequireAttestation on security-key": func(cfg *keyring.Config) {
+			cfg.WebAuthn.Algorithms = []string{"ML-DSA-65"}
+			cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys().WithAttestation()
+			cfg.WebAuthn.AttestationRoots = []string{maker.Root}
+		},
+		"ML-DSA only with RequireAttestation on passkey": func(cfg *keyring.Config) {
+			cfg.WebAuthn.Algorithms = []string{"ML-DSA-44", "ML-DSA-65"}
+			cfg.WebAuthn.RequireAttestation = true
+			cfg.WebAuthn.AttestationRoots = []string{maker.Root}
+		},
+		"ML-DSA only with RequireAttestation on custom key factor": func(cfg *keyring.Config) {
+			cfg.WebAuthn.Algorithms = []string{"ML-DSA-87"}
+			cfg.WebAuthn.Keys = []keyring.KeyFactor{
+				{Key: "pq-key", Profile: *keyring.SecurityKeys().WithAttestation()},
+			}
+			cfg.WebAuthn.AttestationRoots = []string{maker.Root}
+		},
+		"empty Algorithms with only security keys enabled": func(cfg *keyring.Config) {
+			cfg.Factors.Passkeys = false
+			cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys()
+			cfg.WebAuthn.Algorithms = nil
+		},
 	}
 
 	for name, configure := range cases {
@@ -655,6 +677,221 @@ func TestInstallCommandSupportsSecurityKeys(t *testing.T) {
 		AssertOutputContains("cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys()").
 		AssertOutputContains("cfg.Features.ManageAuthenticators = true").
 		AssertOutputContains("cfg.EnrollmentURL =")
+}
+
+func TestCrossFactorCredentialIsolation(t *testing.T) {
+	parallel(t)
+
+	maker := keyringtest.NewVirtualManufacturer()
+	client := managing(t, func(cfg *keyring.Config) {
+		cfg.Limits.PerAccount = 50
+		cfg.Limits.PerIP = 50
+		cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys().WithAttestation()
+		cfg.WebAuthn.Keys = []keyring.KeyFactor{
+			{Key: "staff-key", Profile: *keyring.SecurityKeys().WithAttestation()},
+		}
+		cfg.WebAuthn.AttestationRoots = []string{maker.Root}
+	})
+	id := createUser(t, client, "taylor@example.test")
+	kt := keyringtest.New[user](t, client)
+
+	passkey := keyringtest.NewVirtualAuthenticator()
+	passkey.Origin = "http://localhost"
+	passkey.AddTo(kt, &user{ID: id})
+
+	secKey := maker.Key(testYubiKeyAAGUID)
+	secKey.Origin = "http://localhost"
+	secKey.AddToAs(kt, &user{ID: id}, "security-key")
+
+	staffKey := maker.Key(testOtherKeyAAGUID)
+	staffKey.Origin = "http://localhost"
+	staffKey.AddToAs(kt, &user{ID: id}, "staff-key")
+
+	// security-key and staff-key cannot sign in at POST /login/passkey.
+	for name, wrong := range map[string]*keyringtest.VirtualAuthenticator{
+		"security-key": secKey,
+		"staff-key":    staffKey,
+	} {
+		b := client.NewBrowser()
+		opts := b.GetJSON("/login/passkey/options").AssertOK().JSON[map[string]map[string]any]()["options"]
+		b.PostJSON("/login/passkey", map[string]any{"credential": wrong.Assert(t, opts)}).AssertUnprocessable()
+		_ = name
+	}
+
+	// On challenge endpoints, a credential from one factor cannot answer another factor's challenge.
+	challengeOpts := func(t *testing.T, b *laraveltest.Client, factor string) map[string]any {
+		t.Helper()
+
+		return b.GetJSON("/login/challenge/" + factor).AssertOK().JSON[struct {
+			Props struct {
+				Challenge struct {
+					Options map[string]any `json:"options"`
+				} `json:"challenge"`
+			} `json:"props"`
+		}]().Props.Challenge.Options
+	}
+
+	crossCases := []struct {
+		target string
+		wrong  *keyringtest.VirtualAuthenticator
+		right  *keyringtest.VirtualAuthenticator
+	}{
+		{target: "passkey", wrong: secKey, right: passkey},
+		{target: "passkey", wrong: staffKey, right: passkey},
+		{target: "security-key", wrong: passkey, right: secKey},
+		{target: "security-key", wrong: staffKey, right: secKey},
+		{target: "staff-key", wrong: passkey, right: staffKey},
+		{target: "staff-key", wrong: secKey, right: staffKey},
+	}
+
+	for _, tc := range crossCases {
+		b := client.NewBrowser()
+		b.PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": password}).AssertStatus(202)
+		opts := challengeOpts(t, b, tc.target)
+		b.PostJSON("/login/challenge/"+tc.target, map[string]any{
+			"credential": tc.wrong.Assert(t, opts),
+		}).AssertUnprocessable()
+
+		// Right key for the same factor succeeds on fresh challenge options.
+		opts = challengeOpts(t, b, tc.target)
+		b.PostJSON("/login/challenge/"+tc.target, map[string]any{
+			"credential": tc.right.Assert(t, opts),
+		}).AssertOK()
+	}
+}
+
+func TestUnregisteredSecurityKeyFailsClosed(t *testing.T) {
+	parallel(t)
+
+	// App does NOT enable WebAuthn.SecurityKeys (nil).
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	kt := keyringtest.New[user](t, client)
+
+	// User has a confirmed security-key row (e.g. left over after config change or from PHP).
+	kt.Add(&user{ID: id}, keyringtest.SecurityKey(false).Established())
+
+	// Signing in with password must fail closed with 422 unavailable, never letting the user in.
+	b := client.NewBrowser()
+	b.PostJSON("/login", map[string]any{
+		"email":    "taylor@example.test",
+		"password": password,
+	}).AssertUnprocessable().AssertJSONPath("reason", "unavailable")
+}
+
+func TestMLDSARefusedWithRequireAttestation(t *testing.T) {
+	parallel(t)
+
+	if !webauthn.MLDSAAvailable() {
+		t.Skip("ML-DSA unavailable in this FIPS build")
+	}
+
+	maker := keyringtest.NewVirtualManufacturer()
+	client := managing(t, func(cfg *keyring.Config) {
+		cfg.Limits.Forms = 0
+		cfg.WebAuthn.SecurityKeys = keyring.SecurityKeys().WithAttestation()
+		cfg.WebAuthn.AttestationRoots = []string{maker.Root}
+		cfg.WebAuthn.Algorithms = []string{"ES256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
+	})
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowserWithPasswordAlone(t, client)
+
+	offeredAlgs := func(options map[string]any) []int64 {
+		raw, _ := options["pubKeyCredParams"].([]any)
+		out := make([]int64, 0, len(raw))
+		for _, entry := range raw {
+			m, _ := entry.(map[string]any)
+			if alg, ok := m["alg"].(float64); ok {
+				out = append(out, int64(alg))
+			}
+		}
+
+		return out
+	}
+
+	// Passkey (RequireAttestation=false) still offers ES256 and all ML-DSA algorithms.
+	passkeyOpts := beginWebAuthnEnrollment(t, b, "passkey", map[string]any{"password": password})
+	wantPasskey := []int64{webauthn.ES256, webauthn.MLDSA44, webauthn.MLDSA65, webauthn.MLDSA87}
+	if got := offeredAlgs(passkeyOpts); !slices.Equal(got, wantPasskey) {
+		t.Fatalf("passkey pubKeyCredParams: want %v, got %v", wantPasskey, got)
+	}
+
+	// Security key (RequireAttestation=true) filters ML-DSA out, offering ES256 only.
+	secKeyOpts := beginWebAuthnEnrollment(t, b, "security-key", map[string]any{"password": password})
+	wantSecKey := []int64{webauthn.ES256}
+	if got := offeredAlgs(secKeyOpts); !slices.Equal(got, wantSecKey) {
+		t.Fatalf("security-key pubKeyCredParams: want %v, got %v", wantSecKey, got)
+	}
+
+	// An attested ML-DSA-65 key that ignores pubKeyCredParams is still refused with keyNotAcceptedMsg.
+	pqKey := keyringtest.NewMLDSAVirtualAuthenticator(65).AttestedBy(maker, keyringtest.AttestationPacked)
+	pqKey.Origin = "http://localhost"
+	b.PostJSON("/user/authenticators/security-key/confirm", map[string]any{
+		"credential": pqKey.Register(t, secKeyOpts),
+	}).AssertUnprocessable().AssertJSONPath("errors.credential.0", keyNotAcceptedMsg)
+
+	// An attested ES256 key on the same factor succeeds.
+	secKeyOpts = beginWebAuthnEnrollment(t, b, "security-key", map[string]any{"password": password})
+	es256Key := maker.Key(testYubiKeyAAGUID)
+	es256Key.Origin = "http://localhost"
+	b.PostJSON("/user/authenticators/security-key/confirm", map[string]any{
+		"credential": es256Key.Register(t, secKeyOpts),
+	}).AssertOK()
+}
+
+func TestPasskeyWithRequireAttestationAndAAGUIDsReachesAAL3(t *testing.T) {
+	parallel(t)
+
+	maker := keyringtest.NewVirtualManufacturer()
+	aal3Routes := func(route *routing.Router) {
+		route.Get("/vault", func(*web.Request) *web.Response { return web.NoContent() }).
+			Middleware(keyring.RequireAssurance[user]{Level: keyring.AAL3})
+	}
+
+	client := steppingUp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.Forms = 0
+		cfg.Features.ManageAuthenticators = true
+		cfg.WebAuthn.RequireAttestation = true
+		cfg.WebAuthn.AAGUIDs = []string{testYubiKeyAAGUID}
+		cfg.WebAuthn.AttestationRoots = []string{maker.Root}
+	}), aal3Routes)
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowserWithPasswordAlone(t, client)
+
+	// Unattested passkey is refused.
+	opts := beginWebAuthnEnrollment(t, b, "passkey", map[string]any{"password": password})
+	if opts["attestation"] != "direct" {
+		t.Fatalf("want attestation=direct for attested passkey, got %v", opts["attestation"])
+	}
+	unattested := keyringtest.NewVirtualAuthenticator()
+	unattested.Origin = "http://localhost"
+	b.PostJSON("/user/authenticators/passkey/confirm", map[string]any{
+		"credential": unattested.Register(t, opts),
+	}).AssertUnprocessable().AssertJSONPath("errors.credential.0", keyNotAcceptedMsg)
+
+	// Wrong AAGUID attested passkey is refused.
+	opts = beginWebAuthnEnrollment(t, b, "passkey", map[string]any{"password": password})
+	wrongModel := maker.Key(testOtherKeyAAGUID)
+	wrongModel.Origin = "http://localhost"
+	b.PostJSON("/user/authenticators/passkey/confirm", map[string]any{
+		"credential": wrongModel.Register(t, opts),
+	}).AssertUnprocessable().AssertJSONPath("errors.credential.0", keyNotAcceptedMsg)
+
+	// Matching attested device-bound passkey enrolls cleanly.
+	opts = beginWebAuthnEnrollment(t, b, "passkey", map[string]any{"password": password})
+	attestedPasskey := maker.Key(testYubiKeyAAGUID)
+	attestedPasskey.Origin = "http://localhost"
+	b.PostJSON("/user/authenticators/passkey/confirm", map[string]any{
+		"credential": attestedPasskey.Register(t, opts),
+	}).AssertOK()
+
+	// Signing in with the attested device-bound passkey alone (UV=true) elevates directly to AAL3.
+	guest := client.NewBrowser()
+	loginOpts := guest.GetJSON("/login/passkey/options").AssertOK().JSON[map[string]map[string]any]()["options"]
+	guest.PostJSON("/login/passkey", map[string]any{
+		"credential": attestedPasskey.Assert(t, loginOpts),
+	}).AssertOK()
+	guest.GetJSON("/vault").AssertNoContent()
 }
 
 // Keep unused errors import from drifting if tests evolve.

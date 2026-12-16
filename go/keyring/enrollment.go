@@ -363,6 +363,9 @@ func (k *Keyring[U]) beginWebAuthn(r *web.Request, user *U, profile KeyProfile, 
 		ExcludeCredentials:     []webauthn.Descriptor{},
 	}
 	for _, algorithm := range passkeyAlgorithms(k.config.WebAuthn) {
+		if profile.RequireAttestation && webauthn.IsMLDSA(algorithm) {
+			continue
+		}
 		options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
 	}
 

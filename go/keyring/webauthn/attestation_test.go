@@ -1,10 +1,13 @@
 package webauthn
 
 import (
+	"bytes"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -227,7 +230,7 @@ func signPacked(t *testing.T, key crypto.Signer, alg int64, data []byte) []byte 
 			return sig
 		case cosePS256:
 			h := sha256.Sum256(data)
-			sig, err := rsa.SignPSS(rand.Reader, k, crypto.SHA256, h[:], nil)
+			sig, err := rsa.SignPSS(rand.Reader, k, crypto.SHA256, h[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -475,7 +478,7 @@ func TestPackedAttestationSupportsStatementAlgorithmsAndMLDSACredential(t *testi
 		})
 	}
 
-	t.Run("ML-DSA-65 credential with packed ES256 attestation", func(t *testing.T) {
+	t.Run("ML-DSA-65 credential rejected when attestation is required", func(t *testing.T) {
 		t.Parallel()
 		leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, nil)
 		credKey := newKey(t, MLDSA65)
@@ -487,9 +490,8 @@ func TestPackedAttestationSupportsStatementAlgorithmsAndMLDSACredential(t *testi
 		creation.Now = now
 		creation.Roots = func(string) ([]string, error) { return []string{FormatPEM(root.der)}, nil }
 		cred := packedCredential(t, credKey, creation, testAAGUID, leaf.key, ES256, [][]byte{leaf.der}, nil)
-		reg, err := rp.VerifyRegistration(cred, creation)
-		if err != nil || reg.AttestationType != "basic" {
-			t.Fatalf("ML-DSA packed failed: %v %+v", err, reg)
+		if _, err := rp.VerifyRegistration(cred, creation); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("ML-DSA with attestation required: want ErrInvalid, got %v", err)
 		}
 	})
 }
@@ -984,4 +986,581 @@ func TestParseRootCertificates(t *testing.T) {
 	if _, err := ParseRootCertificates("garbage"); !errors.Is(err, ErrAttestationRoot) {
 		t.Fatalf("expected ErrAttestationRoot for garbage, got %v", err)
 	}
+
+	// Malformed trailing PEM block after a valid certificate must be rejected.
+	trailing := FormatPEM(r1.der) + "\n-----BEGIN CERTIFICATE-----\ntruncated-without-end"
+	if _, err := ParseRootCertificates(trailing); !errors.Is(err, ErrAttestationRoot) {
+		t.Fatalf("expected ErrAttestationRoot for malformed trailing PEM block, got %v", err)
+	}
+}
+
+func TestHardenedSecurityReviewFindings(t *testing.T) {
+	t.Parallel()
+	now := fixedNow()
+	nb, na := now.Add(-time.Hour), now.Add(24*time.Hour)
+
+	verify := func(t *testing.T, leaf testCA, chain [][]byte, roots []string, aaguid []byte) error {
+		t.Helper()
+		credKey := newKey(t, ES256)
+		c := testCreation()
+		c.Attestation = true
+		c.Now = now
+		c.Roots = func(string) ([]string, error) { return roots, nil }
+		alg := ES256
+		switch leaf.key.(type) {
+		case *rsa.PrivateKey:
+			alg = RS256
+		case ed25519.PrivateKey:
+			alg = EdDSA
+		}
+		cred := packedCredential(t, credKey, c, aaguid, leaf.key, alg, chain, nil)
+		_, err := testParty().VerifyRegistration(cred, c)
+
+		return err
+	}
+
+	t.Run("critical NameConstraints on intermediate rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		inter := newTestIntermediate(t, root, testP256(t), nb, na, func(c *x509.Certificate) {
+			c.PermittedDNSDomainsCritical = true
+			c.PermittedDNSDomains = []string{"example.com"}
+		})
+		leaf := newTestLeaf(t, inter, testP256(t), testAAGUID, nb, na, nil)
+		if err := verify(t, leaf, [][]byte{leaf.der, inter.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("non-critical NameConstraints on intermediate rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		inter := newTestIntermediate(t, root, testP256(t), nb, na, func(c *x509.Certificate) {
+			c.PermittedDNSDomainsCritical = false
+			c.PermittedDNSDomains = []string{"example.com"}
+		})
+		leaf := newTestLeaf(t, inter, testP256(t), testAAGUID, nb, na, nil)
+		if err := verify(t, leaf, [][]byte{leaf.der, inter.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("critical ExtKeyUsage on leaf rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		ekuVal, err := asn1.Marshal([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, func(c *x509.Certificate) {
+			c.ExtraExtensions = append(c.ExtraExtensions, pkix.Extension{
+				Id:       oidExtKeyUsage,
+				Critical: true,
+				Value:    ekuVal,
+			})
+		})
+		if err := verify(t, leaf, [][]byte{leaf.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("non-critical ExtKeyUsage on intermediate rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		inter := newTestIntermediate(t, root, testP256(t), nb, na, func(c *x509.Certificate) {
+			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		})
+		leaf := newTestLeaf(t, inter, testP256(t), testAAGUID, nb, na, nil)
+		if err := verify(t, leaf, [][]byte{leaf.der, inter.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("critical PolicyConstraints on leaf rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		// PolicyConstraints ::= SEQUENCE { requireExplicitPolicy [0] INTEGER OPTIONAL }
+		pcVal, err := asn1.Marshal(struct {
+			RequireExplicitPolicy int `asn1:"tag:0"`
+		}{RequireExplicitPolicy: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, func(c *x509.Certificate) {
+			c.ExtraExtensions = append(c.ExtraExtensions, pkix.Extension{
+				Id:       asn1.ObjectIdentifier{2, 5, 29, 36},
+				Critical: true,
+				Value:    pcVal,
+			})
+		})
+		if err := verify(t, leaf, [][]byte{leaf.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("CA with empty KeyUsage bitstring rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		emptyKU, err := asn1.Marshal(asn1.BitString{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inter := newTestIntermediate(t, root, testP256(t), nb, na, func(c *x509.Certificate) {
+			c.KeyUsage = 0
+			c.ExtraExtensions = append(c.ExtraExtensions, pkix.Extension{
+				Id:       oidKeyUsage,
+				Critical: true,
+				Value:    emptyKU,
+			})
+		})
+		if inter.cert.KeyUsage != 0 || !hasExtension(inter.cert, oidKeyUsage) {
+			t.Fatalf("expected empty KeyUsage extension on intermediate, got KeyUsage=%d hasExt=%v", inter.cert.KeyUsage, hasExtension(inter.cert, oidKeyUsage))
+		}
+		leaf := newTestLeaf(t, inter, testP256(t), testAAGUID, nb, na, nil)
+		if err := verify(t, leaf, [][]byte{leaf.der, inter.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("leaf with KeyUsage present without digitalSignature rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, func(c *x509.Certificate) {
+			c.KeyUsage = x509.KeyUsageKeyEncipherment
+		})
+		if err := verify(t, leaf, [][]byte{leaf.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("oversized RSA key rejected without expensive verification", func(t *testing.T) {
+		t.Parallel()
+		// 16385-bit synthetic modulus (> LongestRSAKey = 16384).
+		oversizedN := new(big.Int).SetBit(new(big.Int), LongestRSAKey, 1)
+		oversizedPub := &rsa.PublicKey{N: oversizedN, E: 65537}
+		sig := make([]byte, (LongestRSAKey/8)+1)
+
+		if verifyStatementSignature(oversizedPub, RS256, []byte("msg"), sig) {
+			t.Fatal("verifyStatementSignature accepted oversized RSA key")
+		}
+		if verifyStatementSignature(oversizedPub, cosePS256, []byte("msg"), sig) {
+			t.Fatal("verifyStatementSignature accepted oversized RSA-PSS key")
+		}
+		if verifyX509Signature(oversizedPub, oidSHA256WithRSA, []byte("tbs"), sig) {
+			t.Fatal("verifyX509Signature accepted oversized RSA key")
+		}
+
+		// Also verify full VerifyRegistration rejects a leaf cert carrying an oversized RSA key.
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		val, err := asn1.Marshal(testAAGUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leafTmpl := &x509.Certificate{
+			Subject: pkix.Name{
+				Country:            []string{"US"},
+				Organization:       []string{"Keyring Test"},
+				OrganizationalUnit: []string{"Authenticator Attestation"},
+				CommonName:         "Oversized RSA Key",
+			},
+			NotBefore:             nb,
+			NotAfter:              na,
+			BasicConstraintsValid: true,
+			IsCA:                  false,
+			KeyUsage:              x509.KeyUsageDigitalSignature,
+			ExtraExtensions:       []pkix.Extension{{Id: oidFidoAAGUID, Value: val}},
+		}
+		oversizedLeaf := makeCert(t, leafTmpl, root.cert, oversizedPub, root.key)
+
+		credKey := newKey(t, ES256)
+		c := testCreation()
+		c.Attestation = true
+		c.Now = now
+		c.Roots = func(string) ([]string, error) { return []string{FormatPEM(root.der)}, nil }
+		cred := packedCredential(t, credKey, c, testAAGUID, nil, RS256, [][]byte{oversizedLeaf.der}, func(_, _, _ []byte) []byte {
+			return cborMapBytes(
+				cborText("alg"), cborInt(RS256),
+				cborText("sig"), cborBytes(sig),
+				cborText("x5c"), cborArray(cborBytes(oversizedLeaf.der)),
+			)
+		})
+		if _, err := testParty().VerifyRegistration(cred, c); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("oversized RSA leaf cert: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("raw r||s ECDSA rejected for packed and fido-u2f", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, nil)
+		u2fLeaf := newTestLeaf(t, root, testP256(t), nil, nb, na, nil)
+
+		derToRaw := func(t *testing.T, der []byte) []byte {
+			t.Helper()
+			var rs struct{ R, S *big.Int }
+			if _, err := asn1.Unmarshal(der, &rs); err != nil {
+				t.Fatal(err)
+			}
+			raw := make([]byte, 64)
+			rs.R.FillBytes(raw[:32])
+			rs.S.FillBytes(raw[32:])
+
+			return raw
+		}
+
+		// Packed raw r||s rejected.
+		credKey := newKey(t, ES256)
+		c := testCreation()
+		c.Attestation = true
+		c.Now = now
+		c.Roots = func(string) ([]string, error) { return []string{FormatPEM(root.der)}, nil }
+		packedRaw := packedCredential(t, credKey, c, testAAGUID, leaf.key, ES256, [][]byte{leaf.der}, func(_, _, sig []byte) []byte {
+			return cborMapBytes(
+				cborText("alg"), cborInt(ES256),
+				cborText("sig"), cborBytes(derToRaw(t, sig)),
+				cborText("x5c"), cborArray(cborBytes(leaf.der)),
+			)
+		})
+		if _, err := testParty().VerifyRegistration(packedRaw, c); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("packed raw r||s ECDSA: want ErrInvalid, got %v", err)
+		}
+
+		// fido-u2f raw r||s rejected.
+		u2fKey := newKey(t, ES256)
+		u2fKey.flags = flagUserPresent
+		cU2F := testCreation()
+		cU2F.UserVerification = "preferred"
+		cU2F.Attestation = true
+		cU2F.Now = now
+		cU2F.Roots = func(string) ([]string, error) { return []string{FormatPEM(root.der)}, nil }
+		u2fRaw := u2fCredential(t, u2fKey, cU2F, nil, u2fLeaf.key.(*ecdsa.PrivateKey), [][]byte{u2fLeaf.der}, func(sig []byte) []byte {
+			return derToRaw(t, sig)
+		})
+		if _, err := testParty().VerifyRegistration(u2fRaw, cU2F); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("fido-u2f raw r||s ECDSA: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("64-byte ASN.1 DER ECDSA signature accepted", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		credKey := newKey(t, ES256)
+		c := testCreation()
+		c.Attestation = true
+		c.Now = now
+		c.Roots = func(string) ([]string, error) { return []string{FormatPEM(root.der)}, nil }
+
+		// Build authData and clientDataJSON first so we know the exact hash z.
+		clientData, _ := json.Marshal(map[string]any{
+			"type": "webauthn.create", "challenge": c.Challenge, "origin": testOrigin, "crossOrigin": false,
+		})
+		rpHash := sha256.Sum256([]byte(c.RPID))
+		authData := slices.Concat(
+			rpHash[:],
+			[]byte{credKey.flags | flagAttested},
+			binary.BigEndian.AppendUint32(nil, 0),
+			testAAGUID,
+			binary.BigEndian.AppendUint16(nil, uint16(len(credKey.id))),
+			credKey.id,
+			credKey.cose(t),
+		)
+		clientHash := sha256.Sum256(clientData)
+		signed := slices.Concat(authData, clientHash[:])
+		digest := sha256.Sum256(signed)
+		z := new(big.Int).SetBytes(digest[:])
+
+		// Construct a valid P-256 keypair and (r, s) whose DER encoding is
+		// exactly 64 bytes (6 overhead + 32-byte r + 26-byte s = 64):
+		// pick random k with 32-byte positive DER r, fix 26-byte s, and solve
+		// for private key d = (k*s - z) * r^-1 mod n.
+		n := elliptic.P256().Params().N
+		s := new(big.Int).SetBit(big.NewInt(1), 200, 1) // 26 DER bytes (high byte 0x01)
+		var attPub *ecdsa.PublicKey
+		var der64 []byte
+		for range 1000 {
+			ephem := testP256(t)
+			k := ephem.D
+			r := new(big.Int).Mod(ephem.X, n)
+			if r.Sign() == 0 || r.BitLen() < 249 || r.BitLen() > 255 {
+				continue
+			}
+			rInv := new(big.Int).ModInverse(r, n)
+			if rInv == nil {
+				continue
+			}
+			d := new(big.Int).Mul(k, s)
+			d.Sub(d, z)
+			d.Mul(d, rInv)
+			d.Mod(d, n)
+			if d.Sign() == 0 {
+				continue
+			}
+			dBytes := make([]byte, 32)
+			d.FillBytes(dBytes)
+			ecdhKey, err := ecdh.P256().NewPrivateKey(dBytes)
+			if err != nil {
+				continue
+			}
+			pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), ecdhKey.PublicKey().Bytes())
+			if err != nil {
+				continue
+			}
+			encoded, err := asn1.Marshal(struct{ R, S *big.Int }{R: r, S: s})
+			if err != nil || len(encoded) != 64 {
+				continue
+			}
+			attPub = pub
+			der64 = encoded
+			break
+		}
+		if attPub == nil || len(der64) != 64 {
+			t.Fatal("failed to construct 64-byte DER ECDSA signature")
+		}
+
+		val, err := asn1.Marshal(testAAGUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leafTmpl := &x509.Certificate{
+			Subject: pkix.Name{
+				Country:            []string{"US"},
+				Organization:       []string{"Keyring Test"},
+				OrganizationalUnit: []string{"Authenticator Attestation"},
+				CommonName:         "64-Byte DER Leaf",
+			},
+			NotBefore:             nb,
+			NotAfter:              na,
+			BasicConstraintsValid: true,
+			IsCA:                  false,
+			KeyUsage:              x509.KeyUsageDigitalSignature,
+			ExtraExtensions:       []pkix.Extension{{Id: oidFidoAAGUID, Value: val}},
+		}
+		leaf := makeCert(t, leafTmpl, root.cert, attPub, root.key)
+
+		obj := cborMapBytes(
+			cborText("fmt"), cborText("packed"),
+			cborText("attStmt"), cborMapBytes(
+				cborText("alg"), cborInt(ES256),
+				cborText("sig"), cborBytes(der64),
+				cborText("x5c"), cborArray(cborBytes(leaf.der)),
+			),
+			cborText("authData"), cborBytes(authData),
+		)
+		cred := map[string]any{
+			"id": Encode(credKey.id), "rawId": Encode(credKey.id), "type": "public-key",
+			"response": map[string]any{
+				"clientDataJSON":    Encode(clientData),
+				"attestationObject": Encode(obj),
+				"transports":        []any{"usb"},
+			},
+		}
+		if _, err := testParty().VerifyRegistration(cred, c); err != nil {
+			t.Fatalf("valid 64-byte DER ECDSA signature was rejected: %v", err)
+		}
+	})
+
+	t.Run("RSA-PSS with non-hash salt length rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := newTestLeaf(t, root, rsaKey, testAAGUID, nb, na, nil)
+		credKey := newKey(t, ES256)
+		c := testCreation()
+		c.Attestation = true
+		c.Now = now
+		c.Roots = func(string) ([]string, error) { return []string{FormatPEM(root.der)}, nil }
+
+		cred := packedCredential(t, credKey, c, testAAGUID, nil, cosePS256, [][]byte{leaf.der}, func(authData, clientData, _ []byte) []byte {
+			ch := sha256.Sum256(clientData)
+			h := sha256.Sum256(slices.Concat(authData, ch[:]))
+			// SaltLength: 16 != SHA-256 hash length (32).
+			badSig, err := rsa.SignPSS(rand.Reader, rsaKey, crypto.SHA256, h[:], &rsa.PSSOptions{SaltLength: 16})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return cborMapBytes(
+				cborText("alg"), cborInt(cosePS256),
+				cborText("sig"), cborBytes(badSig),
+				cborText("x5c"), cborArray(cborBytes(leaf.der)),
+			)
+		})
+		if _, err := testParty().VerifyRegistration(cred, c); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("RSA-PSS non-hash salt: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("multiple roots with same subject DN: weak 1024-bit RSA + strong P-256", func(t *testing.T) {
+		t.Parallel()
+		weakKey, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		weakRoot := newTestRoot(t, weakKey, nb, na, nil)
+		strongRoot := newTestRoot(t, testP256(t), nb, na, nil)
+
+		strongLeaf := newTestLeaf(t, strongRoot, testP256(t), testAAGUID, nb, na, nil)
+		weakLeaf := newTestLeaf(t, weakRoot, testP256(t), testAAGUID, nb, na, nil)
+
+		bothRoots := []string{FormatPEM(weakRoot.der), FormatPEM(strongRoot.der)}
+		// Leaf signed by strong root passes even when weak root with same DN comes first.
+		if err := verify(t, strongLeaf, [][]byte{strongLeaf.der}, bothRoots, testAAGUID); err != nil {
+			t.Fatalf("strong leaf with colliding weak root should pass: %v", err)
+		}
+		// Leaf signed by weak 1024-bit root is still rejected.
+		if err := verify(t, weakLeaf, [][]byte{weakLeaf.der}, bothRoots, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("weak leaf with colliding strong root: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("ASN.1 PrintableString vs UTF8String DN mismatch rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, func(c *x509.Certificate) {
+			c.Subject = pkix.Name{CommonName: "Exact DN Root"}
+		})
+		// Build a RawSubject with the same CN string encoded as UTF8String instead
+		// of PrintableString (Go defaults ASCII CN to PrintableString).
+		utf8DN, err := asn1.Marshal(pkix.RDNSequence{
+			{{
+				Type:  asn1.ObjectIdentifier{2, 5, 4, 3},
+				Value: asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagUTF8String, Bytes: []byte("Exact DN Root")},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(utf8DN) == string(root.cert.RawSubject) {
+			t.Fatal("expected UTF8String DN to differ from PrintableString RawSubject")
+		}
+		fakeParent := *root.cert
+		fakeParent.RawSubject = utf8DN
+		leaf := newTestLeaf(t, testCA{cert: &fakeParent, key: root.key}, testP256(t), testAAGUID, nb, na, nil)
+		if err := verify(t, leaf, [][]byte{leaf.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("ASN.1 DN encoding mismatch: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("Ed25519 X.509 issuer chain accepted", func(t *testing.T) {
+		t.Parallel()
+		_, rootKey, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, interKey, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := newTestRoot(t, rootKey, nb, na, nil)
+		inter := newTestIntermediate(t, root, interKey, nb, na, nil)
+		leaf := newTestLeaf(t, inter, testP256(t), testAAGUID, nb, na, nil)
+		if err := verify(t, leaf, [][]byte{leaf.der, inter.der}, []string{FormatPEM(root.der)}, testAAGUID); err != nil {
+			t.Fatalf("Ed25519 X.509 issuer chain failed: %v", err)
+		}
+	})
+
+	t.Run("SHA-1 and MD5 RSA issuer signatures rejected", func(t *testing.T) {
+		t.Parallel()
+		rsaRootKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := newTestRoot(t, rsaRootKey, nb, na, nil)
+
+		// SHA-1 RSA issuer rejected.
+		sha1Leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, func(c *x509.Certificate) {
+			c.SignatureAlgorithm = x509.SHA1WithRSA
+		})
+		if err := verify(t, sha1Leaf, [][]byte{sha1Leaf.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("SHA1WithRSA issuer: want ErrInvalid, got %v", err)
+		}
+
+		// MD5 RSA issuer rejected: rewrite a valid leaf's TBSCertificate
+		// signature OID from sha256WithRSAEncryption (..11) to
+		// md5WithRSAEncryption (..4) — same byte length — and sign with MD5.
+		baseLeaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, nil)
+		var parsed rawCertificate
+		if _, err := asn1.Unmarshal(baseLeaf.der, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		sha256OIDBytes, err := asn1.Marshal(oidSHA256WithRSA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		md5OID := asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 4}
+		md5OIDBytes, err := asn1.Marshal(md5OID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tbsFull := bytes.Replace(parsed.TBSCertificate.FullBytes, sha256OIDBytes, md5OIDBytes, 1)
+		if bytes.Equal(tbsFull, parsed.TBSCertificate.FullBytes) {
+			t.Fatal("failed to patch TBSCertificate signature OID to MD5")
+		}
+		md5Alg := pkix.AlgorithmIdentifier{
+			Algorithm:  md5OID,
+			Parameters: asn1.NullRawValue,
+		}
+		sum := md5.Sum(tbsFull)
+		md5Sig, err := rsa.SignPKCS1v15(rand.Reader, rsaRootKey, crypto.MD5, sum[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		md5DER, err := asn1.Marshal(rawCertificate{
+			TBSCertificate:     asn1.RawValue{FullBytes: tbsFull},
+			SignatureAlgorithm: md5Alg,
+			SignatureValue:     asn1.BitString{Bytes: md5Sig, BitLength: len(md5Sig) * 8},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		md5Cert, err := x509.ParseCertificate(md5DER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		md5Leaf := testCA{cert: md5Cert, der: md5DER, key: baseLeaf.key}
+		if err := verify(t, md5Leaf, [][]byte{md5Leaf.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("MD5WithRSA issuer: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("expired leaf-as-own-root rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		expiredLeaf := newTestLeaf(t, root, testP256(t), testAAGUID, now.Add(-48*time.Hour), now.Add(-time.Hour), nil)
+		if err := verify(t, expiredLeaf, [][]byte{expiredLeaf.der}, []string{FormatPEM(expiredLeaf.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("expired leaf-as-own-root: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("leaf-as-own-root with critical ExtKeyUsage rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		ekuVal, err := asn1.Marshal([]asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, func(c *x509.Certificate) {
+			c.ExtraExtensions = append(c.ExtraExtensions, pkix.Extension{
+				Id:       oidExtKeyUsage,
+				Critical: true,
+				Value:    ekuVal,
+			})
+		})
+		if err := verify(t, leaf, [][]byte{leaf.der}, []string{FormatPEM(leaf.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("critical EKU leaf-as-own-root: want ErrInvalid, got %v", err)
+		}
+	})
+
+	t.Run("whitespace-only CommonName on packed leaf rejected", func(t *testing.T) {
+		t.Parallel()
+		root := newTestRoot(t, testP256(t), nb, na, nil)
+		leaf := newTestLeaf(t, root, testP256(t), testAAGUID, nb, na, func(c *x509.Certificate) {
+			c.Subject.CommonName = "   "
+		})
+		if err := verify(t, leaf, [][]byte{leaf.der}, []string{FormatPEM(root.der)}, testAAGUID); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("whitespace CommonName packed leaf: want ErrInvalid, got %v", err)
+		}
+	})
 }

@@ -1241,7 +1241,7 @@ func (c Config) check() error {
 	}
 	if c.hasWebAuthn() {
 		if len(c.WebAuthn.Algorithms) == 0 {
-			refuse("WebAuthn.Algorithms is empty, which would refuse every passkey: list the signatures keys may use, such as ES256 and EdDSA, or turn Factors.Passkeys off")
+			refuse("WebAuthn.Algorithms is empty, which would refuse every WebAuthn key: list the signatures keys may use, such as ES256 and EdDSA, or turn WebAuthn factors off")
 		}
 		known := true
 		for _, name := range c.WebAuthn.Algorithms {

@@ -178,6 +178,9 @@ func (rp RelyingParty) VerifyRegistration(credential any, options Creation) (Reg
 	if err != nil || !slices.Contains(algorithms, key.Algorithm) || !rp.Takes(key) {
 		return Registered{}, ErrInvalid
 	}
+	if options.Attestation && IsMLDSA(key.Algorithm) {
+		return Registered{}, ErrInvalid
+	}
 
 	attType := "none"
 	var trustPath []string

@@ -108,6 +108,8 @@ cfg.WebAuthn.Algorithms = []string{"ML-DSA-65", "ML-DSA-44", "ML-DSA-87", "ES256
 
 An authenticator picks the first algorithm in the list it supports, so keep `ES256` and `EdDSA` for everything else. Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are (1312, 1952 or 2592 bytes), and checks pure ML-DSA signatures with an empty context, not HashML-DSA. See [Post-Quantum](security.md#post-quantum) for what else post-quantum protection needs.
 
+Keyring checks ML-DSA keys with `none` attestation only. ML-DSA isn't offered on a profile that [requires attestation](#requiring-attestation), and an ML-DSA key sent anyway is refused. A profile that requires attestation while `WebAuthn.Algorithms` lists only ML-DSA stops `Register`.
+
 ## Attestation and AAGUIDs
 
 By default, Keyring asks for `none` attestation and accepts any authenticator, including synced passkeys. Each key's AAGUID is stored, though without attestation that's only what the key claims.
@@ -133,7 +135,7 @@ Certificate chain verification enforces these checks at the application's clock:
 
 - Every certificate in the chain and the matched root must be valid at the current time.
 - Issuer certificates must be CAs with `keyCertSign` (when key usage is present) and obey `pathlen`.
-- Issuer signatures must use SHA-2 (RSA PKCS#1 v1.5 or ECDSA), Ed25519, or Ed448 — never SHA-1, MD5, or RSA-PSS.
+- Issuer signatures must use SHA-2 (RSA PKCS#1 v1.5 or ECDSA) or Ed25519 — never SHA-1, MD5, or RSA-PSS. Ed448 isn't available in Go's standard library.
 - Issuer RSA keys must be at least 2048 bits.
 - `packed` leaf certificates must be X.509 v3, non-CA, have `OU=Authenticator Attestation` with non-empty `C`, `O`, and `CN`, and match the AAGUID extension (`1.3.6.1.4.1.45724.1.1.4`) when present.
 - `fido-u2f` statements must carry a single P-256 certificate, an ES256 credential key, an all-zero AAGUID, and clear UV/BE/BS flags.

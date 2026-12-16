@@ -256,7 +256,22 @@ func checkWebAuthnProfiles(c Config) []string {
 		seen[key] = true
 	}
 
+	allKnown := len(c.WebAuthn.Algorithms) > 0
+	for _, name := range c.WebAuthn.Algorithms {
+		if _, ok := webauthn.AlgorithmNamed(name); !ok {
+			allKnown = false
+			break
+		}
+	}
+	available := passkeyAlgorithms(c.WebAuthn)
+	hasNonMLDSA := slices.ContainsFunc(available, func(alg int64) bool {
+		return !webauthn.IsMLDSA(alg)
+	})
+
 	checkProfile := func(factor string, profile KeyProfile) {
+		if profile.RequireAttestation && allKnown && len(available) > 0 && !hasNonMLDSA {
+			refuse("can't add a key of the [%s] factor: it asks for attestation, and WebAuthn.Algorithms lists only ML-DSA, which Keyring checks with none attestation only. List ES256, EdDSA or RS256 in WebAuthn.Algorithms, or turn RequireAttestation off for it", factor)
+		}
 		if profile.AAGUIDs != nil {
 			if !profile.RequireAttestation {
 				refuse("can't limit the [%s] factor to certain AAGUIDs without checking attestation: nothing vouches for the AAGUID a key reports. Set RequireAttestation on it", factor)
