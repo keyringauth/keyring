@@ -1311,7 +1311,9 @@ impl KeyringConfig {
                     || self.webauthn.passkeys.iter().any(|keys| &keys.key == key)
             }
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
-            crate::login::Factor::Sso => crate::sso::enabled(self),
+            // Also without a provider left: a link is at one that's gone then,
+            // as it is in the PHP package, and keeps nobody out.
+            crate::login::Factor::Sso => self.features.sso,
             crate::login::Factor::Code(key) => self
                 .code_factors
                 .iter()

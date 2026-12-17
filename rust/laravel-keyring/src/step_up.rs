@@ -251,6 +251,10 @@ where
         return Ok(None);
     }
 
+    // Not built on a code it doesn't take, or the confirm would be met
+    // before it began.
+    let counting = without_codes_unless(&requirement, counting);
+
     require::<P>(
         request,
         session,
@@ -580,17 +584,21 @@ fn reached(
     level: u8,
     requirement: &Requirement,
 ) -> bool {
-    let counting = proved.counting_toward(config, level);
-    let counting = if requirement.accepts_recovery_codes {
-        counting
-    } else {
-        counting
-            .into_iter()
-            .filter(|proof| proof.factor != crate::login::Factor::Recovery)
-            .collect()
-    };
+    let counting = without_codes_unless(requirement, proved.counting_toward(config, level));
 
     proved.level(config, 0) >= level && requirement.is_met_by(&counting)
+}
+
+/// The proofs without recovery codes, unless the requirement takes them.
+fn without_codes_unless(requirement: &Requirement, proofs: Vec<Proof>) -> Vec<Proof> {
+    if requirement.accepts_recovery_codes {
+        return proofs;
+    }
+
+    proofs
+        .into_iter()
+        .filter(|proof| proof.factor != Factor::Recovery)
+        .collect()
 }
 
 /// Whether the user proved what `requirement` asks at or after `since`, with
