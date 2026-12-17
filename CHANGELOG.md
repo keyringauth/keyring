@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v0.8.2 - 2026-12-17
 
 ### Security
 
