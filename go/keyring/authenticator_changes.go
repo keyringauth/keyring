@@ -1045,7 +1045,16 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 
 	var gone []authenticator
 	err := changing(ctx, owner, func(ctx context.Context) error {
-		u, err := loadKeyring(ctx, k.config, owner, k.hasPassword(ctx, user))
+		// As they're stored: a password saved since the caller loaded them
+		// is one to count on too.
+		now, err := k.findUser(ctx, owner.id)
+		if err != nil {
+			return err
+		}
+		if now == nil {
+			now = user
+		}
+		u, err := loadKeyring(ctx, k.config, owner, k.hasPassword(ctx, now))
 		if err != nil {
 			return err
 		}

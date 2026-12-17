@@ -693,3 +693,76 @@ func insertSSOLink(t testing.TB, client *laraveltest.Client, userID int64, provi
 
 	return id
 }
+
+func TestPasswordFromSupportCountsWithTheUserLoadedOnce(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
+		unlimited(cfg)
+		cfg.Features.ManageAuthenticators = true
+		cfg.Factors.Passkeys = true
+	}))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
+		t.Fatal(err)
+	}
+	passkey := newPasskey(t).add(t, client, id, nil)
+	backdate(t, client, passkey, 30)
+	addAppAgo(t, client, id, 30)
+	newer := newPasskey(t).add(t, client, id, nil)
+	if _, err := db.Table("keyring_authenticators").Where("id", "=", newer).Update(client.Context(), db.Values{
+		"meta":       `{"user_verified":true,"added_without_password":true}`,
+		"created_at": client.Now().UTC().Add(-24 * time.Hour).Format(time.DateTime),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A support tool may load the user once, and make each call with that
+	// value, which has no password.
+	ctx, k, u := client.Context(), keyring.From[user](client.Context()), loadUser(t, client, id)
+	if _, err := k.ForceRemoveAuthenticator(ctx, u, passkey); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.ForceSetPassword(ctx, u, "support chose this one"); err != nil {
+		t.Fatal(err)
+	}
+	client.Travel(time.Second)
+	if _, err := k.ForceRemoveAuthenticators(client.Context(), u, "totp"); err != nil {
+		t.Fatal(err)
+	}
+
+	b := browser(client, "Owner")
+	signIn(b, "taylor@example.test", "support chose this one").AssertOK()
+	b.DeleteJSON("/user/authenticators/"+newer, map[string]any{"password": "support chose this one"}).AssertOK()
+}
+
+func TestConfirmIsNotBuiltOnARecoveryCodeItDoesNotTake(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		unlimited(cfg)
+		cfg.Factors.RecoveryCodes = 8
+	}), webRoutes(func(route *routing.Router) {
+		route.Get("/aal1", ok).Middleware(auth.Authenticate{}, keyring.RequireAssurance[user]{Level: keyring.AAL1})
+		route.Post("/drop", func(r *web.Request) *web.Response {
+			r.Session().Forget("keyring.verified.password")
+
+			return web.NoContent()
+		})
+	}))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	addAppAgo(t, client, id, 30)
+	codes, set := addRecoveryCodes(t, client, id)
+	backdate(t, client, set, 30)
+
+	b := browser(client, "Owner")
+	signIn(b, "taylor@example.test", password).AssertStatus(202)
+	b.PostJSON("/login/challenge/recovery", map[string]any{"code": codes[0]}).AssertOK()
+	b.PostJSON("/drop", nil).AssertNoContent()
+
+	assertConfirmRequired(t, b.GetJSON("/aal1"))
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+	b.GetJSON("/aal1").AssertOK()
+}

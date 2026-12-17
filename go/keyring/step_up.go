@@ -661,7 +661,9 @@ func (k *Keyring[U]) unlessReachedChecked(r *web.Request, user *U, level int, re
 		return nil, nil
 	}
 
-	return k.require(r, user, u, required, p.countingToward(level, 0), confirms)
+	// Not built on a code it doesn't take, or the confirm would be met
+	// before it began.
+	return k.require(r, user, u, required, withRecoveryCodesIf(required, p.countingToward(level, 0)), confirms)
 }
 
 // checksEvery reports whether Keyring for Go can check every factor the
