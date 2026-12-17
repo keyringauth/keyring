@@ -1,6 +1,8 @@
-import { Form, Head, router, useForm, usePage } from '@inertiajs/react'
+import { Form, Head, useForm, usePage } from '@inertiajs/react'
+import { json } from '@keyringjs/keyring/react'
 import { MailCheck } from 'lucide-react'
-import type { FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
+import AlertError from '@/components/alert-error'
 import Heading from '@/components/heading'
 import InputError from '@/components/input-error'
 import StatusMessage from '@/components/status-message'
@@ -9,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
+import { attempt, refresh } from '@/keyring/requests'
 import { formatDate } from '@/lib/utils'
 
 interface PendingEmail {
@@ -27,6 +30,19 @@ interface PendingEmail {
 export default function Profile({ pendingEmail }: { pendingEmail: PendingEmail | null }) {
   const { auth } = usePage().props
   const email = useForm({ email: '' })
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+
+  async function cancelEmailChange() {
+    setCancelling(true)
+    const { result, errors } = await attempt(() => json('DELETE', '/user/email'))
+    setCancelling(false)
+    setCancelError(errors?.message ?? null)
+
+    if (result !== undefined) {
+      refresh(['pendingEmail'])
+    }
+  }
 
   function changeEmail(event: FormEvent) {
     event.preventDefault()
@@ -105,7 +121,9 @@ export default function Profile({ pendingEmail }: { pendingEmail: PendingEmail |
                 )}
                 , until {formatDate(pendingEmail.expiresAt)}. The links are in your email.
               </p>
-              <Button variant="outline" size="sm" className="mt-1" onClick={() => router.delete('/user/email', { preserveScroll: true })}>
+              {cancelError && <AlertError errors={[cancelError]} />}
+              <Button variant="outline" size="sm" className="mt-1" disabled={cancelling} onClick={() => void cancelEmailChange()}>
+                {cancelling && <Spinner />}
                 Cancel the change
               </Button>
             </AlertDescription>
