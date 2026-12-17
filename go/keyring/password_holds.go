@@ -519,11 +519,11 @@ func (k *Keyring[U]) pullDetour(r *web.Request, user *U, key string) (string, er
 		return "", nil
 	}
 
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return "", err
 	}
-	if canConfirm(r, required, nil, answering(withoutFallbacks(managedOf(authenticators)), purposeConfirm)) {
+	if u.withoutFallbacks().canConfirm(required, nil) {
 		return saved.URL, nil
 	}
 	r.Session().Put(key, raw)

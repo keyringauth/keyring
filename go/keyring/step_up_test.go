@@ -538,13 +538,18 @@ func TestAUserWhoCouldntConfirmIsAskedToSetSomethingUp(t *testing.T) {
 	b.PostJSON("/own-sign-in", map[string]any{}).AssertNoContent()
 
 	b.PostJSON("/change", map[string]any{}).AssertForbidden().AssertExactJSON(map[string]any{
+		"status":  "cannot-confirm",
+		"message": "We can't confirm that it's you with the sign-in methods on your account.",
+	})
+	b.WithHeader("Accept", "text/html").Post("/change", nil).AssertForbidden()
+	// Raising a level still asks the user to set something up.
+	b.GetJSON("/aal2").AssertForbidden().AssertExactJSON(map[string]any{
 		"status":   "enroll-first",
 		"message":  "Set up another way to sign in, like an authenticator app or a passkey, before going on.",
 		"redirect": nil,
 	})
-	b.WithHeader("Accept", "text/html").Post("/change", nil).AssertForbidden()
-	// Visiting the confirm page has nothing to offer either.
-	b.GetJSON("/confirm").AssertForbidden().AssertJSONPath("status", "enroll-first")
+	// Visiting the confirm page has nothing to confirm with either.
+	b.GetJSON("/confirm").AssertForbidden().AssertJSONPath("status", "cannot-confirm")
 }
 
 func TestAUserWhoCouldntConfirmIsSentToTheEnrollmentPage(t *testing.T) {
@@ -560,8 +565,9 @@ func TestAUserWhoCouldntConfirmIsSentToTheEnrollmentPage(t *testing.T) {
 	b := browser(client, "Browser 1")
 	b.PostJSON("/own-sign-in", map[string]any{}).AssertNoContent()
 
-	b.PostJSON("/change", map[string]any{}).AssertForbidden().AssertJSONPath("redirect", "/settings/security")
-	b.WithHeader("Accept", "text/html").WithoutRedirects().Post("/change", nil).
+	b.PostJSON("/change", map[string]any{}).AssertForbidden().AssertJSONPath("status", "cannot-confirm")
+	b.GetJSON("/aal2").AssertForbidden().AssertJSONPath("redirect", "/settings/security")
+	b.WithHeader("Accept", "text/html").WithoutRedirects().Get("/aal2").
 		AssertRedirect(site("/settings/security")).
 		AssertSessionHas("status", "enroll-first")
 }
@@ -824,7 +830,7 @@ func TestAConfirmWithNothingToConfirmWithIsForgotten(t *testing.T) {
 	b := browser(client, "Browser 1")
 	b.PostJSON("/own-sign-in", map[string]any{}).AssertNoContent()
 
-	b.GetJSON("/confirm").AssertForbidden().AssertJSONPath("status", "enroll-first")
+	b.GetJSON("/confirm").AssertForbidden().AssertJSONPath("status", "cannot-confirm")
 
 	if confirmStands(t, b) {
 		t.Error("a confirm with nothing to offer is still in progress")

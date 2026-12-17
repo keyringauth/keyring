@@ -438,14 +438,14 @@ func TestAProofLetsNewRecoveryCodesReplaceTheSetAndFreezesTheAccountAgain(t *tes
 		t.Fatal("the established set wasn't replaced")
 	}
 
-	// Replacing a set the account counted on starts the freeze over.
+	// Replacing recovery codes doesn't record changed_at: the account has
+	// everything it had, so someone who lost a device can still take it off.
 	changed, _ := db.Table("keyring_sign_in_changes").WhereNotNull("changed_at").Count(client.Context())
-	if changed != 1 {
+	if changed != 0 {
 		t.Fatalf("%d", changed)
 	}
-	until := client.Now().UTC().Add(7 * 24 * time.Hour).Format("2006-01-02T15:04:05+00:00")
 	b.PatchJSON("/user/authenticators/"+app, map[string]any{"name": "Renamed"}).AssertUnprocessable().
-		AssertJSONPath("frozen.reason", "recent-change").AssertJSONPath("frozen.until", until)
+		AssertJSONPath("frozen.reason", "new-authenticator")
 }
 
 func TestThePasswordIsAskedForAgainWhenTheSecondFactorWentMeanwhile(t *testing.T) {

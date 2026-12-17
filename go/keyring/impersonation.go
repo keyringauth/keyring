@@ -1696,16 +1696,28 @@ func (k *Keyring[U]) Impersonate(r *web.Request, user *U) (*web.Response, error)
 }
 
 // stepUpToStart runs next behind Impersonation.Middleware, what starting
-// asks of the impersonator's session. A bearer request skips it, as
-// starting refuses it whatever the session proved ([RefusalBearer]): the
-// client is told so, rather than asked to confirm first and refused after.
+// asks of the impersonator's session, swapping RequireAssurance for
+// requireCountedAssurance so AAL2+ must be reached with what the
+// impersonator's account counts on, as the PHP package's
+// StepUpToImpersonate. A bearer request skips it, as starting refuses it
+// whatever the session proved ([RefusalBearer]): the client is told so,
+// rather than asked to confirm first and refused after.
 func (k *Keyring[U]) stepUpToStart(r *web.Request, next web.Next) *web.Response {
 	if carriesBearer(r) {
 		return next(r)
 	}
 	handler := next
 	for i := len(k.config.Impersonation.Middleware) - 1; i >= 0; i-- {
-		m, inner := k.config.Impersonation.Middleware[i], handler
+		m := k.config.Impersonation.Middleware[i]
+		switch typed := m.(type) {
+		case RequireAssurance[U]:
+			m = requireCountedAssurance[U]{typed}
+		case *RequireAssurance[U]:
+			if typed != nil {
+				m = requireCountedAssurance[U]{*typed}
+			}
+		}
+		inner := handler
 		handler = func(r *web.Request) *web.Response { return m.Handle(r, inner) }
 	}
 

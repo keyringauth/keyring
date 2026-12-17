@@ -781,7 +781,7 @@ func TestGoogle(t *testing.T) {
 			t.Errorf("asked %s", authorize)
 		}
 		b.GetJSON(google.signIn(authorize, account{subject: "42", authTime: unix(nowOf(client))})).AssertOK()
-		assertConfirmRequired(t, b.DeleteJSON("/user/sessions", nil))
+		assertConfirmRequired(t, b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}))
 	})
 	t.Run("always takes the claims parameter", func(t *testing.T) {
 		client, _ := setUp(t, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.Reauthenticate })
@@ -1102,7 +1102,7 @@ func TestGitHub(t *testing.T) {
 		b := browser(client, "Elsewhere")
 		b.GetJSON(gh.signIn(startSSOAt(t, b, "gh"))).AssertOK().AssertJSONPath("status", "authenticated")
 		// Its sign ins are never fresh.
-		assertConfirmRequired(t, b.DeleteJSON("/user/sessions", nil))
+		assertConfirmRequired(t, b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}))
 	})
 	t.Run("keeps the public address without user:email", func(t *testing.T) {
 		client, p, gh := setUp(t)
@@ -1317,7 +1317,7 @@ func TestAnApplicationsDriversFreshnessCountsUnlessTheProviderSaysOtherwise(t *t
 			b := browser(client, "Elsewhere")
 			b.GetJSON(corpSignIn(t, startSSOAt(t, b, "corp"), "ada")).AssertOK()
 
-			res := b.DeleteJSON("/user/sessions", nil)
+			res := b.PostJSON("/user/authenticators/totp", map[string]any{"password": password})
 			if c.fresh {
 				res.AssertOK()
 			} else {
@@ -1355,7 +1355,7 @@ func TestASignInsFreshnessIsTheProvidersSay(t *testing.T) {
 			b := browser(client, "Elsewhere")
 			b.GetJSON(p.signIn(startSSO(t, b, ""), account{subject: "sub-1", authTime: c.authTime(client)})).AssertOK()
 
-			res := b.DeleteJSON("/user/sessions", nil)
+			res := b.PostJSON("/user/authenticators/totp", map[string]any{"password": password})
 			if c.fresh {
 				res.AssertOK()
 			} else {

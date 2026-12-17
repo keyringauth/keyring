@@ -279,9 +279,87 @@ func (k *Keyring[U]) provedBy(r *web.Request, user *U) (proved, error) {
 		return counted, err
 	}
 
-	counted.all, err = stillOnAccount(r, owner, recordedVerifications(r))
+	recorded := withoutExpiredReplaced(recordedVerifications(r), counted.now)
+	counted.all, err = stillOnAccount(r, owner, recorded)
 
 	return counted, err
+}
+
+// withoutExpiredReplaced drops verifications of replaced recovery code sets
+// older than replacedCodesFor, as the PHP package's SessionAssurance::all().
+func withoutExpiredReplaced(verifications []verification, now int64) []verification {
+	since := now - replacedCodesFor
+
+	return slices.DeleteFunc(slices.Clone(verifications), func(v verification) bool {
+		return v.OfReplacedCodes && v.At < since
+	})
+}
+
+// recoveryCodesUsed returns the recovery codes used in this session that
+// would go on counting if their set were replaced now: one of an
+// established set, or of one this session has replaced already, as the PHP
+// package's SessionAssurance::recoveryCodesUsed().
+func (k *Keyring[U]) recoveryCodesUsed(r *web.Request, user *U) ([]verification, error) {
+	recorded := recordedVerifications(r)
+	if !slices.ContainsFunc(recorded, func(v verification) bool { return v.Factor == "recovery" }) {
+		return nil, nil
+	}
+
+	u, err := k.keyringOf(r, user)
+	if err != nil {
+		return nil, err
+	}
+	p, err := k.provedBy(r, user)
+	if err != nil {
+		return nil, err
+	}
+
+	established := u.withoutNewRecoveryCodes().of("recovery")
+	var used []verification
+	for _, v := range p.all {
+		if v.Factor == "recovery" && (v.OfReplacedCodes || slices.ContainsFunc(established, v.isOf)) {
+			used = append(used, v)
+		}
+	}
+
+	return used, nil
+}
+
+// recoveryCodesReplaced moves used recovery code verifications in this
+// session onto the account's new recovery code set, marked as of replaced
+// codes, as the PHP package's SessionAssurance::recoveryCodesReplaced().
+func (k *Keyring[U]) recoveryCodesReplaced(r *web.Request, user *U, used []verification) error {
+	if len(used) == 0 {
+		return nil
+	}
+
+	u, err := k.keyringOf(r, user)
+	if err != nil {
+		return err
+	}
+	codes := u.of("recovery")
+	if len(codes) == 0 {
+		return nil
+	}
+	nowID := codes[0].ID
+
+	stored := storedVerifications(r)
+	for _, v := range used {
+		if v.Authenticator != nil && *v.Authenticator == nowID {
+			continue
+		}
+		if v.Authenticator != nil {
+			delete(stored, *v.Authenticator)
+		}
+		moved := v
+		id := nowID
+		moved.Authenticator = &id
+		moved.OfReplacedCodes = true
+		stored[nowID] = moved
+	}
+	r.Session().Put(verifiedKey, stored)
+
+	return nil
 }
 
 // stillOnAccount is the verifications whose authenticator is still one of
@@ -367,7 +445,7 @@ func (k *Keyring[U]) SessionAssurance(r *web.Request) *SessionAssurance {
 				return proved{lapsed: map[string]int64{}, cfg: k.config}, nil
 			}
 			counted := proved{lapsed: lapsedLevels(r), now: unixNow(r), cfg: k.config}
-			recorded := recordedVerifications(r)
+			recorded := withoutExpiredReplaced(recordedVerifications(r), counted.now)
 
 			if user := signedInAs[U](r); user != nil {
 				owner := accountOf(k.config, user)
@@ -456,6 +534,19 @@ func (a *SessionAssurance) ProvedSince(since time.Time) ([]Verification, error) 
 	return publicVerifications(counted.provedSince(since.Unix())), nil
 }
 
+// ProvedOrCameBackSince returns the verifications proved at or after since,
+// and those whose proof time is unknown (such as an identity provider whose
+// sign ins are never fresh) that were checked at or after since, as the PHP
+// package's SessionAssurance::provedOrCameBackSince().
+func (a *SessionAssurance) ProvedOrCameBackSince(since time.Time) ([]Verification, error) {
+	counted, err := a.load()
+	if err != nil {
+		return nil, err
+	}
+
+	return publicVerifications(counted.provedOrCameBackSince(since.Unix())), nil
+}
+
 // SignedInLevel returns the level this session signed in at, as the PHP
 // package's SessionAssurance::signedInLevel(): LevelNone for one Keyring
 // didn't sign in itself, such as an application's own auth.Login.
@@ -513,6 +604,20 @@ func (p proved) level(since int64) int {
 // freshness asks.
 func (p proved) provedSince(since int64) []verification {
 	return slices.DeleteFunc(slices.Clone(p.all), func(v verification) bool { return v.provedAt() < since })
+}
+
+// provedOrCameBackSince is provedSince plus verifications whose proof time
+// is unknown that came back at or after since, as
+// SessionAssurance::provedOrCameBackSince().
+func (p proved) provedOrCameBackSince(since int64) []verification {
+	return slices.DeleteFunc(slices.Clone(p.all), func(v verification) bool {
+		at := v.At
+		if known := v.provedAtIfKnown(); known != nil {
+			at = *known
+		}
+
+		return at < since
+	})
 }
 
 // parkedProofs is what a session proved, kept aside while the browser

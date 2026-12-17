@@ -237,7 +237,7 @@ func RevokeSessionForTest[U auth.Authenticatable](ctx context.Context, user *U, 
 // does.
 func BeginConfirmCarryingForTest[U auth.Authenticatable](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
-	_, err := From[U](r).beginConfirm(r, user, aal2(), []verification{app})
+	_, err := From[U](r).beginConfirm(r, user, aal2(), []verification{app}, confirmsLevel)
 
 	return err
 }

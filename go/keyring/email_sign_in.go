@@ -599,7 +599,7 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
+		u, err := loadKeyring(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}
@@ -610,7 +610,7 @@ func (k *Keyring[U]) attemptEmailCode(r *web.Request, pending *emailSignIn, sett
 			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(proof)}},
 			errorKey: "code", owner: owner,
 		}
-		required, err := k.runSteps(r, steps, authenticators, nil)
+		required, err := k.runSteps(r, steps, u, nil, confirmsNone)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 

@@ -246,22 +246,16 @@ func (k *Keyring[U]) hasPassword(ctx context.Context, user *U) bool {
 	return k.passwordOf(ctx, user) != ""
 }
 
-// hasSecondFactor reports whether the user has a second factor, as the PHP
-// package's UserKeyring::hasSecondFactor(): their authenticators, recovery
-// codes aside, could prove two kinds of factor.
+// hasSecondFactor reports whether the user has a second factor that the
+// account counts on, as the PHP package's PasswordRules::for() checks
+// UserKeyring::counted()->hasSecondFactor().
 func (k *Keyring[U]) hasSecondFactor(ctx context.Context, user *U) (bool, error) {
-	authenticators, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
+	u, err := loadKeyring(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
 	if err != nil {
 		return false, err
 	}
 
-	now := unixNow(ctx)
-	var provable []verification
-	for _, a := range withoutFallbacks(authenticators) {
-		provable = append(provable, a.wouldProve(now))
-	}
-
-	return aal2().isMetBy(provable), nil
+	return u.counted().hasSecondFactor(), nil
 }
 
 // optionalText is a string or *string field of the user's, if the type has

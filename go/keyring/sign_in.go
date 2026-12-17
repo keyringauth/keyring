@@ -269,7 +269,7 @@ func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Iden
 	if identity == nil {
 		return "", errNoIdentity
 	}
-	adding, err := k.ssoNewLink(identity)
+	adding, err := k.ssoNewLink(ctx, identity)
 	if err != nil {
 		return "", err
 	}

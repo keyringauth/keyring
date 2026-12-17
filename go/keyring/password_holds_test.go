@@ -342,9 +342,12 @@ func TestSettingTheHeldPasswordAfterARemovalIsRefused(t *testing.T) {
 	parallel(t)
 
 	client := holding(t, signingInByEmailToo)
-	createUser(t, client, "taylor@example.test")
+	id := createUser(t, client, "taylor@example.test")
+	addAppAgo(t, client, id, 8)
 	hold(t, client, "Found in a breach")
-	b := signedInBrowser(t, client, "Browser 1")
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertStatus(202)
+	b.PostJSON("/login/challenge/totp", map[string]any{"code": codeFor(t, client, appSecret, 0)}).AssertOK()
 	b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
 	b.DeleteJSON("/user/password", removal(fresh)).AssertOK()
 

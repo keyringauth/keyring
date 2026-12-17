@@ -295,7 +295,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 			return false, err
 		}
 
-		authenticators, err := loadAuthenticators(r, k.config, *owner, true)
+		u, err := loadKeyring(r, k.config, *owner, true)
 		if err != nil {
 			return false, err
 		}
@@ -310,7 +310,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(proof)}},
 			errorKey: k.config.Username, owner: *owner,
 		}
-		required, err := k.runSteps(r, steps, authenticators, nil)
+		required, err := k.runSteps(r, steps, u, nil, confirmsNone)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 

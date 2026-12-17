@@ -2,7 +2,6 @@ package keyring
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +21,10 @@ import (
 // for a recent verification and RequireAssurance for a level. Either one
 // that isn't met starts a confirm, which the confirm page (confirm.go)
 // takes, and answers with a 423 naming that page.
+
+func init() {
+	statusMessages["cannot-confirm"] = "We can't confirm that it's you with the sign-in methods on your account."
+}
 
 // Level is an assurance level, as the PHP package's Assurance names them.
 type Level int
@@ -165,7 +168,7 @@ func (s *StepUp[U]) UnlessMet(r *web.Request, level *Level, since *time.Time) (*
 	}
 
 	if !hasSince {
-		return s.k.unlessReached(r, user, levelInt, assuranceRequirement(levelInt))
+		return s.k.unlessReached(r, user, levelInt, assuranceRequirement(levelInt), false)
 	}
 
 	return s.k.unlessFreshAtLevel(r, user, sinceUnix, levelInt)
@@ -192,7 +195,7 @@ func (s *StepUp[U]) Meets(r *web.Request, level *Level, since *time.Time) (bool,
 		return false, err
 	}
 
-	authenticators, err := s.k.authenticatorsOf(r, user)
+	u, err := s.k.keyringOf(r, user)
 	if err != nil {
 		return false, err
 	}
@@ -200,7 +203,7 @@ func (s *StepUp[U]) Meets(r *web.Request, level *Level, since *time.Time) (bool,
 	if err != nil {
 		return false, err
 	}
-	if !s.k.checksEvery(r, user, authenticators) {
+	if !s.k.checksEvery(r, user, u) {
 		return false, nil
 	}
 
@@ -208,11 +211,11 @@ func (s *StepUp[U]) Meets(r *web.Request, level *Level, since *time.Time) (bool,
 		return reached(counted, levelInt, assuranceRequirement(levelInt)), nil
 	}
 
-	required, err := s.k.freshRequirement(r, user, authenticators, levelInt)
+	required, err := s.k.toChange(r, user, u, levelInt)
 	if err != nil {
 		return false, err
 	}
-	if verifiedSinceAtLevel(counted, sinceUnix, required, levelInt) {
+	if verifiedSinceAtLevel(counted, sinceUnix, required, levelInt, u) {
 		return true, nil
 	}
 	if levelInt == 0 {
@@ -220,13 +223,13 @@ func (s *StepUp[U]) Meets(r *web.Request, level *Level, since *time.Time) (bool,
 	}
 
 	// In turn, as a confirm would ask them.
-	if !canConfirm(r, required, nil, answering(authenticators, purposeConfirm)) && reached(counted, levelInt, assuranceRequirement(levelInt)) {
-		freshOnly, err := s.k.freshRequirement(r, user, authenticators, 0)
+	if !(confirming{u}).isPossible(required, confirmsChange, nil) && reached(counted, levelInt, assuranceRequirement(levelInt)) {
+		freshOnly, err := s.k.toChange(r, user, u, 0)
 		if err != nil {
 			return false, err
 		}
 
-		return verifiedSince(counted, sinceUnix, freshOnly), nil
+		return verifiedSinceAtLevel(counted, sinceUnix, freshOnly, 0, u), nil
 	}
 
 	return false, nil
@@ -314,6 +317,118 @@ func (m RequireFreshVerification[U]) Handle(r *web.Request, next web.Next) *web.
 	})
 }
 
+// RequireOwner lets a request through when the signed-in user proved what
+// their account counts on within Within (15 minutes when it's zero), as
+// the PHP package's keyring.owner middleware: for something that only ends
+// what somebody else may have, such as signing out other sessions or
+// removing a new sign-in method. An owner has to be able to, whatever else
+// is on the account by then, so it asks for less than
+// [RequireFreshVerification] does: nothing that's new, and any sign in of
+// theirs will do, also through an identity provider that never says when
+// they signed in there. Anything that adds or changes takes
+// [RequireFreshVerification].
+type RequireOwner[U auth.Authenticatable] struct {
+	// Within is how long ago the user may have proved it at most. Zero is
+	// 15 minutes.
+	Within time.Duration
+}
+
+// Handle lets a request from a recently confirmed owner through.
+func (m RequireOwner[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	if m.Within < 0 {
+		return web.Fail(fmt.Errorf("keyring: RequireOwner.Within is %s: give it how long ago the user may have proved who they are, or zero for 15 minutes", m.Within))
+	}
+	window := cmp.Or(m.Within, defaultWindow)
+
+	return stepUp[U](r, next, "RequireOwner", func(k *Keyring[U], user *U) (*web.Response, error) {
+		return k.unlessOwner(r, user, unixNow(r)-seconds(window))
+	})
+}
+
+// requireCountedAssurance is what RequireAssurance is in
+// Impersonation.Middleware, as the PHP package's RequireCountedAssurance:
+// a level of AAL2 or above must be reached with what the impersonator's
+// account counts on.
+type requireCountedAssurance[U auth.Authenticatable] struct {
+	RequireAssurance[U]
+}
+
+func (m requireCountedAssurance[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	level, required, err := m.asks()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return stepUp[U](r, next, "RequireAssurance", func(k *Keyring[U], user *U) (*web.Response, error) {
+		return k.unlessReached(r, user, level, required, level >= 2)
+	})
+}
+
+// changesToTakeAway returns Config.ChangesMiddleware with RequireOwner in
+// place of RequireFreshVerification, for the same window, as the PHP
+// package's ChangesMiddleware::toTakeAway().
+func (k *Keyring[U]) changesToTakeAway() []web.Middleware {
+	swapped := make([]web.Middleware, len(k.config.ChangesMiddleware))
+	for i, m := range k.config.ChangesMiddleware {
+		switch m := m.(type) {
+		case RequireFreshVerification[U]:
+			swapped[i] = RequireOwner[U]{Within: m.Within}
+		case *RequireFreshVerification[U]:
+			if m != nil {
+				swapped[i] = RequireOwner[U]{Within: m.Within}
+			} else {
+				swapped[i] = m
+			}
+		default:
+			swapped[i] = m
+		}
+	}
+
+	return swapped
+}
+
+// confirmChange returns middleware that picks between Config.ChangesMiddleware
+// and changesToTakeAway() depending on what the route acts on, as the PHP
+// package's ConfirmChange middleware: "ending" always takes
+// changesToTakeAway(); "password" returns 404 when AllowPasswordsWhen
+// refuses the user and takes changesToTakeAway() when the password is new;
+// "authenticator" takes changesToTakeAway() when the named authenticator is
+// new.
+func (k *Keyring[U]) confirmChangeMiddleware(what string) web.Middleware {
+	return web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		if what == "ending" {
+			return through(r, next, k.changesToTakeAway()...)
+		}
+
+		user := auth.User[U](r)
+		if user == nil {
+			return through(r, next, k.config.ChangesMiddleware...)
+		}
+		if what == "password" && !k.AllowsPassword(r, user) {
+			return web.Abort(http.StatusNotFound)
+		}
+
+		u, err := k.keyringOf(r, user)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		var isNew bool
+		if what == "password" {
+			isNew = k.hasPassword(r, user) && !u.takesCurrentPassword()
+		} else {
+			a, found := u.find(r.PathValue("authenticator"))
+			isNew = found && !u.counts(a)
+		}
+
+		if isNew {
+			return through(r, next, k.changesToTakeAway()...)
+		}
+
+		return through(r, next, k.config.ChangesMiddleware...)
+	})
+}
+
 // RequireAssurance lets a request through once the session has reached an
 // assurance level, as the PHP package's keyring:aal2 middleware: AAL2
 // unless Level says otherwise. What the session proved counts toward each
@@ -345,7 +460,7 @@ func (m RequireAssurance[U]) Handle(r *web.Request, next web.Next) *web.Response
 	}
 
 	return stepUp[U](r, next, "RequireAssurance", func(k *Keyring[U], user *U) (*web.Response, error) {
-		return k.unlessReached(r, user, level, required)
+		return k.unlessReached(r, user, level, required, false)
 	})
 }
 
@@ -402,22 +517,22 @@ func stepUp[U auth.Authenticatable](r *web.Request, next web.Next, name string, 
 }
 
 // unlessFresh is RequireFreshVerification's decision, as the PHP package's
-// StepUp::unlessFresh() without a level: what freshRequirement asks,
-// proved at or after since, or else a confirm that asks for it afresh. Nil
-// lets the request through; an account with a factor Keyring for Go can't
-// check never is (see checksEvery).
+// StepUp::unlessFresh() without a level: what toChange asks, proved at or
+// after since with what the account counts on, or else a confirm that asks
+// for it afresh. Nil lets the request through; an account with a factor
+// Keyring for Go can't check never is (see checksEvery).
 func (k *Keyring[U]) unlessFresh(r *web.Request, user *U, since int64) (*web.Response, error) {
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return nil, err
 	}
-	known := k.checksEvery(r, user, authenticators)
+	known := k.checksEvery(r, user, u)
 
-	return k.unlessFreshChecked(r, user, since, authenticators, known)
+	return k.unlessFreshChecked(r, user, since, u, known)
 }
 
-func (k *Keyring[U]) unlessFreshChecked(r *web.Request, user *U, since int64, authenticators []authenticator, known bool) (*web.Response, error) {
-	required, err := k.freshRequirement(r, user, authenticators, 0)
+func (k *Keyring[U]) unlessFreshChecked(r *web.Request, user *U, since int64, u userKeyring, known bool) (*web.Response, error) {
+	required, err := k.toChange(r, user, u, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -426,11 +541,11 @@ func (k *Keyring[U]) unlessFreshChecked(r *web.Request, user *U, since int64, au
 	if err != nil {
 		return nil, err
 	}
-	if known && verifiedSince(counted, since, required) {
+	if known && verifiedSinceAtLevel(counted, since, required, 0, u) {
 		return nil, nil
 	}
 
-	return k.require(r, user, authenticators, required, nil)
+	return k.require(r, user, u, required, nil, confirmsChange)
 }
 
 // unlessFreshAtLevel is the PHP package's StepUp::unlessFresh($request,
@@ -443,11 +558,11 @@ func (k *Keyring[U]) unlessFreshAtLevel(r *web.Request, user *U, since int64, le
 		return k.unlessFresh(r, user, since)
 	}
 
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return nil, err
 	}
-	required, err := k.freshRequirement(r, user, authenticators, level)
+	required, err := k.toChange(r, user, u, level)
 	if err != nil {
 		return nil, err
 	}
@@ -455,68 +570,104 @@ func (k *Keyring[U]) unlessFreshAtLevel(r *web.Request, user *U, since int64, le
 	if err != nil {
 		return nil, err
 	}
-	known := k.checksEvery(r, user, authenticators)
+	known := k.checksEvery(r, user, u)
 
-	if known && verifiedSinceAtLevel(counted, since, required, level) {
+	if known && verifiedSinceAtLevel(counted, since, required, level, u) {
 		return nil, nil
 	}
 
-	if !canConfirm(r, required, nil, answering(authenticators, purposeConfirm)) {
-		res, err := k.unlessReachedChecked(r, user, level, assuranceRequirement(level), authenticators, known)
+	if !(confirming{u}).isPossible(required, confirmsChange, nil) {
+		res, err := k.unlessReachedChecked(r, user, level, assuranceRequirement(level), u, known, false)
 		if err != nil || res != nil {
 			return res, err
 		}
 
-		return k.unlessFreshChecked(r, user, since, authenticators, known)
+		return k.unlessFreshChecked(r, user, since, u, known)
 	}
 
-	return k.require(r, user, authenticators, required, nil)
+	return k.require(r, user, u, required, nil, confirmsChange)
+}
+
+// unlessOwner is RequireOwner's decision, as the PHP package's
+// StepUp::unlessOwner(): what the account counts on, verified at or after
+// since (including coming back from an identity provider that never says
+// when). An unregistered factor stands in nobody's way here.
+func (k *Keyring[U]) unlessOwner(r *web.Request, user *U, since int64) (*web.Response, error) {
+	u, err := k.keyringOf(r, user)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := k.policyFor(r, user, u)
+	if err != nil {
+		return nil, err
+	}
+	c := confirming{u}
+	recently := c.requirement(policy, true, nil)
+	ever := c.requirement(policy, false, nil)
+
+	p, err := k.provedBy(r, user)
+	if err != nil {
+		return nil, err
+	}
+	proved := p.provedOrCameBackSince(since)
+	if c.isMet(recently, proved, confirmsTakeAway) || c.isMet(ever, proved, confirmsTakeAway) {
+		return nil, nil
+	}
+
+	ask := ever
+	if c.isPossible(recently, confirmsChange, nil) {
+		ask = recently
+	}
+
+	return k.require(r, user, u, ask, nil, confirmsTakeAway)
 }
 
 // unlessReached is RequireAssurance's decision, as the PHP package's
 // StepUp::unlessReached(): the session must have reached the level, and
 // what still counts toward it must meet the requirement. What's missing is
-// asked for, building on what still counts. An account with a factor
-// Keyring for Go can't check never reaches a level (see checksEvery).
-func (k *Keyring[U]) unlessReached(r *web.Request, user *U, level int, required requirement) (*web.Response, error) {
-	authenticators, err := k.authenticatorsOf(r, user)
+// asked for, building on what still counts. With counted, only what the
+// account counts on meets it (confirmsLevel).
+func (k *Keyring[U]) unlessReached(r *web.Request, user *U, level int, required requirement, counted bool) (*web.Response, error) {
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return nil, err
 	}
-	known := k.checksEvery(r, user, authenticators)
+	known := k.checksEvery(r, user, u)
 
-	return k.unlessReachedChecked(r, user, level, required, authenticators, known)
+	return k.unlessReachedChecked(r, user, level, required, u, known, counted)
 }
 
-func (k *Keyring[U]) unlessReachedChecked(r *web.Request, user *U, level int, required requirement, authenticators []authenticator, known bool) (*web.Response, error) {
-	counted, err := k.provedBy(r, user)
+func (k *Keyring[U]) unlessReachedChecked(r *web.Request, user *U, level int, required requirement, u userKeyring, known, counted bool) (*web.Response, error) {
+	p, err := k.provedBy(r, user)
 	if err != nil {
 		return nil, err
+	}
+	confirms := confirmsNone
+	if counted {
+		confirms = confirmsLevel
 	}
 	if !known {
 		// Asked afresh, so the confirm page takes an answer and refuses
 		// it, rather than finding nothing left to ask.
-		return k.require(r, user, authenticators, required, nil)
+		return k.require(r, user, u, required, nil, confirms)
 	}
-	if reached(counted, level, required) {
+	var isReached bool
+	if confirms == confirmsNone {
+		isReached = reached(p, level, required)
+	} else {
+		isReached = p.level(0) >= level && confirming{u}.isMet(required, p.countingToward(level, 0), confirms)
+	}
+	if isReached {
 		return nil, nil
 	}
 
-	return k.require(r, user, authenticators, required, counted.countingToward(level, 0))
+	return k.require(r, user, u, required, p.countingToward(level, 0), confirms)
 }
 
 // checksEvery reports whether Keyring for Go can check every factor the
-// user has an authenticator of. One it can't would count for nothing, so
-// what's asked would fall to the factors it knows: a password alone could
-// pass where the PHP package asks for a passkey too. So a step-up fails
-// closed instead, and starts a confirm afresh, which the confirm page
-// refuses once it's answered with the same 422 signing in answers such an
-// account (the PHP package's DetermineRequirement), or answers
-// enroll-first when the factors Keyring for Go knows couldn't meet what's
-// asked. The account is reported on each request, as signing in reports it
-// on each attempt.
-func (k *Keyring[U]) checksEvery(r *web.Request, user *U, authenticators []authenticator) bool {
-	factors := unregistered(authenticators)
+// user has an authenticator of.
+func (k *Keyring[U]) checksEvery(r *web.Request, user *U, u userKeyring) bool {
+	factors := u.unregistered()
 	if len(factors) == 0 {
 		return true
 	}
@@ -545,22 +696,15 @@ func reached(counted proved, level int, required requirement) bool {
 	return counted.level(0) >= level && required.isMetBy(withRecoveryCodesIf(required, counted.countingToward(level, 0)))
 }
 
-// verifiedSince reports whether the user proved what the requirement asks
-// at or after since, by when they really proved it, with a recovery code
-// counting only where it takes one, as the PHP package's
-// StepUp::verifiedSince().
-func verifiedSince(counted proved, since int64, required requirement) bool {
-	return required.isMetBy(withRecoveryCodesIf(required, counted.provedSince(since)))
-}
-
-// verifiedSinceAtLevel reports whether verifiedSince holds and, when level
-// is positive, the session has also reached level.
-func verifiedSinceAtLevel(counted proved, since int64, required requirement, level int) bool {
+// verifiedSinceAtLevel reports whether the user proved what required asks
+// at or after since with what the account counts on, and when level is
+// positive, that the session has also reached level.
+func verifiedSinceAtLevel(counted proved, since int64, required requirement, level int, u userKeyring) bool {
 	if level > 0 && !reached(counted, level, assuranceRequirement(level)) {
 		return false
 	}
 
-	return verifiedSince(counted, since, required)
+	return confirming{u}.isMet(required, counted.provedSince(since), confirmsChange)
 }
 
 // withRecoveryCodesIf is the verifications without recovery codes, unless
@@ -575,39 +719,56 @@ func withRecoveryCodesIf(required requirement, verifications []verification) []v
 
 // require starts a confirm for the requirement, building on what was
 // proved (nothing, to ask afresh), and answers with the 423, as the PHP
-// package's StepUp::require(): or the 403 enroll-first when the confirm
-// page couldn't meet it with what the account has, where the user would
-// prove what they can and be stuck. Whoever is impersonating the user
-// can't prove anything as them: that's the 403 impersonating.
-func (k *Keyring[U]) require(r *web.Request, user *U, authenticators []authenticator, required requirement, proved []verification) (*web.Response, error) {
+// package's StepUp::require(): or cannot-confirm / enroll-first when the
+// confirm page couldn't meet it. Whoever is impersonating the user gets
+// the 403 impersonating.
+func (k *Keyring[U]) require(r *web.Request, user *U, u userKeyring, required requirement, proved []verification, confirms confirmsKind) (*web.Response, error) {
 	if parkedOf(r) != nil {
 		return refuseImpersonating(r), nil
 	}
-	if !canConfirm(r, required, proved, answering(authenticators, purposeConfirm)) {
+	if confirms != confirmsNone && !(confirming{u}).isPossible(required, confirms, proved) && (confirms != confirmsLevel || u.canConfirm(required, proved)) {
+		return k.cannotConfirm(r), nil
+	}
+	if (confirms == confirmsNone || confirms == confirmsLevel) && !u.canConfirm(required, proved) {
 		return k.enrollFirst(r, user, "", &required), nil
 	}
 
-	if _, err := k.beginConfirm(r, user, required, proved); err != nil {
+	if _, err := k.beginConfirm(r, user, required, proved, confirms); err != nil {
 		return nil, err
 	}
 
 	return k.confirmationRequired(r), nil
 }
 
+// cannotConfirm refuses someone whom nothing their account counts on can
+// confirm, as the PHP package's StepUp::cannotConfirm().
+func (k *Keyring[U]) cannotConfirm(r *web.Request) *web.Response {
+	message := statusMessages["cannot-confirm"]
+	if wantsJSON(r) {
+		return web.JSON(struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}{"cannot-confirm", message}).WithStatus(http.StatusForbidden)
+	}
+
+	return web.Abortf(http.StatusForbidden, "%s", message)
+}
+
 // beginConfirm starts a confirm, or carries on with the one in progress
-// when it's for the same requirement, so a page that asks again halfway
-// through doesn't lose what the user already proved, as the PHP package's
-// StepUp::begin().
-func (k *Keyring[U]) beginConfirm(r *web.Request, user *U, required requirement, proved []verification) (attempt, error) {
+// when it's for the same requirement and confirm kind, so a page that asks
+// again halfway through doesn't lose what the user already proved, as the
+// PHP package's StepUp::begin().
+func (k *Keyring[U]) beginConfirm(r *web.Request, user *U, required requirement, proved []verification, confirms confirmsKind) (attempt, error) {
 	current, _, err := k.currentAttempt(r, purposeConfirm, idOf(user))
 	if err != nil {
 		return attempt{}, err
 	}
-	if current != nil && current.Requirement.same(required) {
+	if current != nil && current.Requirement.same(required) && current.Confirms == confirms {
 		return *current, nil
 	}
 
 	started := newAttempt(r, k.config, purposeConfirm, user, proved, required)
+	started.Confirms = confirms
 
 	return started, saveAttempt(r, started)
 }
@@ -620,22 +781,26 @@ func (k *Keyring[U]) authenticatorsOf(r *web.Request, user *U) ([]authenticator,
 	return k.hinted(user, all), err
 }
 
-// freshRequirement is what a fresh verification asks of the user, as the
-// PHP package's StepUp::freshRequirement(): the strongest combination
-// their account can give, at least what signing in would ask of them, and
-// something they have whenever they have one, so a stolen session and one
-// phished factor can't add new ones without the rest. With a level, that
-// level's requirement too. A recovery code stands in for a lost factor
-// beside another one, never as the whole of it.
-//
-// The policy is asked twice: about this browser as a sign in would find
-// it, and about one nothing is known of. The stricter answer stands, so a
-// policy that asks more of a new device is heard here, and one that asks
-// less of a trusted device gets no discount. Each is brought down to what
-// the account can prove, as if it said IfEnrolled. Only what can be proved
-// recently counts: a single sign-on link whose sign ins are never fresh is
-// left out.
-func (k *Keyring[U]) freshRequirement(r *web.Request, user *U, authenticators []authenticator, level int) (requirement, error) {
+// toChange returns what confirming a change requires for user, as the PHP
+// package's StepUp::toChange().
+func (k *Keyring[U]) toChange(r *web.Request, user *U, u userKeyring, level int) (requirement, error) {
+	policy, err := k.policyFor(r, user, u)
+	if err != nil {
+		return requirement{}, err
+	}
+	var also *requirement
+	if level > 0 {
+		req := forLevel(level)
+		also = &req
+	}
+
+	return confirming{u}.requirement(policy, true, also), nil
+}
+
+// policyFor is what signing in would ask of user as far as they can,
+// taking the stricter answer between this browser and an unknown device,
+// as the PHP package's StepUp::policyFor().
+func (k *Keyring[U]) policyFor(r *web.Request, user *U, u userKeyring) (requirement, error) {
 	here := unknownAttempt()
 	device, err := k.deviceOf(r, accountOf(k.config, user))
 	if err != nil {
@@ -643,68 +808,7 @@ func (k *Keyring[U]) freshRequirement(r *web.Request, user *U, authenticators []
 	}
 	here.ResolveDevice(device)
 
-	return freshWith(r, k.config, authenticators, level, k.ask(r, user, here), k.ask(r, user, unknownAttempt())), nil
-}
-
-// freshWith is what a fresh verification asks of an account with these
-// authenticators, given what the policy answered (the default policy when
-// it answered nothing), with a level's requirement too when level is set.
-func freshWith(ctx context.Context, cfg Config, authenticators []authenticator, level int, asked ...requirement) requirement {
-	if len(asked) == 0 {
-		asked = []requirement{aal2().ifEnrolled()}
-	}
-	// Only what a confirm can prove recently: a link whose sign ins are
-	// never fresh can't, so a user with one and a second factor, and no
-	// password, gives the second factor alone.
-	keyring := freshlyProvable(ctx, withoutFallbacks(authenticators))
-	policy := applyPolicy(ctx, cfg, asked[0], authenticators, true)
-	for _, other := range asked[1:] {
-		policy = policy.atLeast(applyPolicy(ctx, cfg, other, authenticators, true))
-	}
-
-	// Together they must still be something the account can prove, or it
-	// could never add anything again.
-	required := reachable(ctx, cfg, policy.atLeast(strongest(ctx, cfg, keyring, policy)), keyring)
-
-	if slices.ContainsFunc(keyring, func(a authenticator) bool { return slices.Contains(a.baseCategories(), possession) }) {
-		required = required.atLeast(aal1().including(possession))
-	}
-	if level > 0 {
-		required = required.atLeast(forLevel(level))
-	}
-
-	required = required.freshlyProved()
-	if required.Factors < 2 {
-		return required.withoutRecoveryCodes()
-	}
-
-	return required
-}
-
-// strongest is the most the account's established authenticators can
-// prove together, as the PHP package's StepUp::strongest(): an attested
-// key, or a key that can't leave its device, with a recovery code taken in
-// its place as at sign in, else AAL2 as far as the account reaches it.
-func strongest(ctx context.Context, cfg Config, keyring []authenticator, policy requirement) requirement {
-	var established []verification
-	now := unixNow(ctx)
-	for _, a := range keyring {
-		if a.isEstablished(ctx, cfg.EstablishedAfter) {
-			established = append(established, a.wouldProve(now))
-		}
-	}
-
-	instead := []string{"recovery"}
-	if policy.NoDowngrade {
-		instead = policy.DowngradeExceptions
-	}
-	for _, key := range []requirement{aal3(), aal2().deviceBound()} {
-		if key.isMetBy(established) {
-			return key.acceptingInstead(instead)
-		}
-	}
-
-	return reachable(ctx, cfg, aal2(), keyring)
+	return k.requirementOf(r, user, here, u, true).atLeast(k.requirementOf(r, user, unknownAttempt(), u, true)), nil
 }
 
 // withoutFallbacks is the authenticators without recovery codes: a way
@@ -713,67 +817,10 @@ func withoutFallbacks(authenticators []authenticator) []authenticator {
 	return slices.DeleteFunc(slices.Clone(authenticators), func(a authenticator) bool { return a.Factor == "recovery" })
 }
 
-// canConfirm reports whether a confirm could meet the requirement: what
-// the session proved, built on as the confirm does, with everything the
-// confirm page can ask for, as the PHP package's UserKeyring::canConfirm().
-func canConfirm(ctx context.Context, required requirement, proved []verification, authenticators []authenticator) bool {
-	return required.isMetBy(append(slices.Clone(proved), askable(ctx, authenticators)...))
-}
-
-// askable is what each authenticator the confirm page can ask for would
-// prove. The callers give the authenticators that answer the purpose
-// (answering): a single sign-on link only answers a step-up.
-func askable(ctx context.Context, authenticators []authenticator) []verification {
-	now := unixNow(ctx)
-	var verifications []verification
-	for _, a := range authenticators {
-		verifications = append(verifications, a.wouldProve(now))
-	}
-
-	return verifications
-}
-
-// usefulFor is the authenticators that would bring the verifications
-// closer to the requirement, which the confirm page offers, as the PHP
-// package's UserKeyring::usefulFor(), in the order it offers them: the
-// user's default first, then by factor, then oldest first. One already
-// used isn't offered again, nor recovery codes where a code couldn't
-// finish it.
-func usefulFor(ctx context.Context, required requirement, verifications []verification, authenticators []authenticator) []authenticator {
-	now := unixNow(ctx)
-	var useful []authenticator
-	for _, a := range offerOrder(authenticators) {
-		used := slices.ContainsFunc(verifications, func(v verification) bool { return v.keyOf() == a.ID })
-		if used || !required.wouldProgress(verifications, a.wouldProve(now)) {
-			continue
-		}
-		if a.Factor == "recovery" && !codeCouldFinish(ctx, required, verifications, a, authenticators) {
-			continue
-		}
-		useful = append(useful, a)
-	}
-
-	return useful
-}
-
-// codeCouldFinish reports whether spending a recovery code could finish the
-// attempt, as the PHP package's UserKeyring::codeCouldFinish(): a code
-// stands in for a lost possession factor, so what's left mustn't need
-// another one, or it would be spent and the user still stuck.
-func codeCouldFinish(ctx context.Context, required requirement, verifications []verification, set authenticator, authenticators []authenticator) bool {
-	if !required.AcceptsRecoveryCodes {
-		return false
-	}
-
-	rest := slices.DeleteFunc(askable(ctx, authenticators), func(v verification) bool { return slices.Contains(v.Categories, possession) })
-
-	return required.isMetBy(append(append(slices.Clone(verifications), set.wouldProve(unixNow(ctx))), rest...))
-}
-
 // factorPriorities are how far up the confirm page offers each factor, as
 // the PHP package's factors' priority(): the higher first, 50 for any
 // other.
-var factorPriorities = map[string]int{"passkey": 100, "security-key": 90, "totp": 60, "password": 40, "email-code": 30, "recovery": 0}
+var factorPriorities = map[string]int{"passkey": 100, "security-key": 90, "totp": 60, "password": 40, "email-code": 30, "sso": 30, "recovery": 0}
 
 // securityKeyPriority is how far up a custom WebAuthn security-key factor is
 // offered, matching WebAuthn::securityKeys() priority (90).

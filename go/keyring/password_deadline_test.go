@@ -233,8 +233,8 @@ func TestAChangeStoppedAtItsDeadlineEndsWhatTheOldPasswordStarted(t *testing.T) 
 	if ended := endedFor(t, client, "password_changed"); ended != 2 {
 		t.Errorf("%d sessions ended for password_changed, want 2", ended)
 	}
-	if rows := resetRows(t, client); len(rows) != 0 {
-		t.Error("the reset link outlived a change that may have saved")
+	if rows := resetRows(t, client); len(rows) != 1 {
+		t.Error("the reset link didn't outlive the password change")
 	}
 }
 
@@ -470,8 +470,8 @@ func TestAChangeWhoseClientGoesAwayEndsWhatTheOldPasswordStarted(t *testing.T) {
 	if ended := endedFor(t, client, "password_changed"); ended != 1 {
 		t.Errorf("%d sessions ended for password_changed, want 1", ended)
 	}
-	if rows := resetRows(t, client); len(rows) != 0 {
-		t.Error("the reset link outlived a change that may have saved")
+	if rows := resetRows(t, client); len(rows) != 1 {
+		t.Error("the reset link didn't outlive the password change")
 	}
 	if len(loggedOf(t, client, "password_outcome_unknown")) != 1 {
 		t.Error("the change whose client went away wasn't said as unknown")
@@ -694,11 +694,12 @@ func TestAFirstPasswordAChangeStoppedEarlyMayStillSetIsDated(t *testing.T) {
 	}).UpdatePasswordsWith(lateAction{land: land}), webRoutes(signingInWithoutAPassword))
 	deadlineForTest(t)
 	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
 		t.Fatal(err)
 	}
 	b := browser(client, "Browser 1")
-	b.PostJSON("/test/sign-in", nil).AssertNoContent()
+	b.PostJSON("/test/sign-in?totp="+app, nil).AssertNoContent()
 
 	b.PutJSON("/user/password", map[string]any{"password": fresh, "password_confirmation": fresh}).AssertStatus(500)
 	landLate(t, client, land)

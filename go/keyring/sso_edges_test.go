@@ -456,6 +456,9 @@ func TestALinkWhoseProviderWasRenamedOrRemoved(t *testing.T) {
 				client := newApp(t, quick(ssoOn, unlimited))
 				p := newIdP(t, client)
 				linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
+				if _, err := db.Table("users").Update(client.Context(), db.Values{"password": nil}); err != nil {
+					t.Fatal(err)
+				}
 				providerOfLink(t, client, "renamed")
 				if authTime == nil {
 					authTime = unix(nowOf(client) - 3600)
@@ -464,7 +467,7 @@ func TestALinkWhoseProviderWasRenamedOrRemoved(t *testing.T) {
 				b := browser(client, "Elsewhere")
 				b.GetJSON(p.signIn(startSSO(t, b, ""), account{subject: "sub-1", authTime: authTime})).AssertOK()
 
-				assertConfirmRequired(t, b.DeleteJSON("/user/sessions", nil))
+				assertConfirmRequired(t, b.PostJSON("/user/authenticators/totp", map[string]any{}))
 				if got := lastLinkMeta(t, client); !strings.Contains(got, `"provider":"idp"`) {
 					t.Errorf("meta %s", got)
 				}

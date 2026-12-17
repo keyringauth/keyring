@@ -51,6 +51,12 @@ func (k *Keyring[U]) removePassword(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	u, err := k.keyringOf(r, user)
+	if err != nil {
+		return web.Fail(err)
+	}
+	takesCurrent := u.takesCurrentPassword()
+
 	var errs validation.Errors
 	signOutOthers := true
 	if value, present := input["sign_out_others"]; present {
@@ -61,28 +67,37 @@ func (k *Keyring[U]) removePassword(r *web.Request) *web.Response {
 		signOutOthers = chosen || !ok
 	}
 	current := ""
-	switch typed := input["current_password"].(type) {
-	case nil:
-		errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field is required."}})
-	case string:
-		if typed == "" {
+	if takesCurrent {
+		switch typed := input["current_password"].(type) {
+		case nil:
 			errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field is required."}})
+		case string:
+			if typed == "" {
+				errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field is required."}})
+			}
+			current = typed
+		default:
+			errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field must be a string."}})
 		}
-		current = typed
-	default:
-		errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field must be a string."}})
 	}
 	if errs != nil {
 		return web.Fail(&web.InputError{Fields: errs})
 	}
 
-	hashed := passwordOf(user)
-	if !hash.Check(forVerifying(current, hashed), hashed) {
-		return web.Fail(refusedBecause(ReasonInvalidProof, "current_password", wrongCurrentMessage))
+	if takesCurrent {
+		hashed := passwordOf(user)
+		if !hash.Check(forVerifying(current, hashed), hashed) {
+			return web.Fail(refusedBecause(ReasonInvalidProof, "current_password", wrongCurrentMessage))
+		}
 	}
 
-	if err := k.removeFrom(r, user, signOutOthers); err != nil {
-		return k.refusedRemoval(r, err)
+	proved, err := k.proves(r, user, input, "remove", "password", nil)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	if err := k.removeFrom(r, user, signOutOthers, proved); err != nil {
+		return k.refusedRemoval(r, user, err)
 	}
 
 	return statusAnswer(r, "password-removed")
@@ -108,7 +123,7 @@ func (e *passwordKept) Unwrap() error {
 // freeze as the PHP package's SignInChangesFrozen answers it for the
 // password, a 422 on password with the freeze and nothing that could skip
 // it, as nothing skips it for the password; anything else as it is.
-func (k *Keyring[U]) refusedRemoval(r *web.Request, err error) *web.Response {
+func (k *Keyring[U]) refusedRemoval(r *web.Request, user *U, err error) *web.Response {
 	frozen, ok := errors.AsType[*frozenError](err)
 	if !ok {
 		return web.Fail(err)
@@ -118,10 +133,18 @@ func (k *Keyring[U]) refusedRemoval(r *web.Request, err error) *web.Response {
 		return web.Fail(invalidOn("password", message))
 	}
 
+	skip := []string{}
+	if frozen.provable {
+		skip, err = k.skipFactors(r, user)
+		if err != nil {
+			return web.Fail(err)
+		}
+	}
+
 	return web.JSON(ordered{
 		{"message", message},
 		{"errors", ordered{{"password", []string{message}}}},
-		{"frozen", ordered{{"reason", frozen.freeze.Reason}, {"until", iso8601(frozen.freeze.Until)}, {"skip", []string{}}}},
+		{"frozen", ordered{{"reason", frozen.freeze.Reason}, {"until", iso8601(frozen.freeze.Until)}, {"skip", skip}}},
 	}).WithStatus(http.StatusUnprocessableEntity)
 }
 
@@ -133,7 +156,7 @@ func (k *Keyring[U]) refusedRemoval(r *web.Request, err error) *web.Response {
 // frozen, and none is removed when what's left couldn't sign in, or meet a
 // policy that isn't only for those who have what it asks; either refusal
 // dispatches PasswordRemovalRefused once the lock is let go.
-func (k *Keyring[U]) removeFrom(r *web.Request, user *U, signOutOthers bool) error {
+func (k *Keyring[U]) removeFrom(r *web.Request, user *U, signOutOthers, proved bool) error {
 	owner := accountOf(k.config, user)
 	checked := passwordOf(user)
 
@@ -149,11 +172,11 @@ func (k *Keyring[U]) removeFrom(r *web.Request, user *U, signOutOthers bool) err
 		if stored == nil {
 			return auth.ErrUnauthenticated
 		}
-		if passwordOf(stored) != checked {
+		if passwordOf(stored) != checked || !k.hasPassword(ctx, stored) {
 			return refusedBecause(ReasonInvalidProof, "current_password", wrongCurrentMessage)
 		}
 
-		destructive, err := k.ensurePasswordMayGo(ctx, stored)
+		destructive, err := k.ensurePasswordMayGo(ctx, stored, proved)
 		if err != nil {
 			return err
 		}
@@ -195,28 +218,30 @@ func (k *Keyring[U]) removeFrom(r *web.Request, user *U, signOutOthers bool) err
 // meet the policy for a sign in Keyring knows nothing of unless it only
 // asks those who have what it asks for. No freeze skip lets the password
 // through.
-func (k *Keyring[U]) ensurePasswordMayGo(ctx context.Context, user *U) (bool, error) {
+func (k *Keyring[U]) ensurePasswordMayGo(ctx context.Context, user *U, proved bool) (bool, error) {
 	owner := accountOf(k.config, user)
-	all, err := loadAuthenticators(ctx, k.config, owner, true)
+	u, err := loadKeyring(ctx, k.config, owner, true)
 	if err != nil {
 		return false, err
 	}
-	password := ofFactor(all, "password")
-	destructive := countedOn(ctx, k.config, password[0])
+	passwords := u.of("password")
+	if len(passwords) == 0 {
+		return false, nil
+	}
+	left := u.withoutPassword()
 
-	if destructive {
-		found, err := k.frozen(ctx, owner, all)
-		if err != nil {
-			return false, err
-		}
-		if found != nil {
-			return false, &passwordKept{reason: "frozen", err: &frozenError{freeze: *found, now: unixNow(ctx)}}
-		}
+	destructive, err := k.ensureMayLose(ctx, owner, u, passwords, false, proved, func() bool {
+		return u.wouldRestOnNew(left, false)
+	})
+	if frozen, ok := errors.AsType[*frozenError](err); ok {
+		return false, &passwordKept{reason: "frozen", err: frozen}
+	}
+	if err != nil {
+		return false, err
 	}
 
-	left := managedOf(without(all, password...))
 	asked := k.ask(ctx, user, unknownAttempt())
-	if !canSignIn(left) || !asked.IfEnrolled && !asked.isMetBy(proofsOf(ctx, left)) {
+	if !left.canSignIn() || !asked.IfEnrolled && !left.canMeet(asked) {
 		return false, &passwordKept{reason: "last_factor", err: invalidOn("password", lastFactorMessage)}
 	}
 
@@ -233,7 +258,7 @@ func (k *Keyring[U]) erasePassword(ctx context.Context, owner account, user *U, 
 	if err := k.users.UpdatePassword(changingProtected(ctx, passwordAttribute), user, ""); err != nil {
 		return nil, err
 	}
-	if err := datePassword(ctx, owner, nil); err != nil {
+	if err := datePassword(ctx, owner, nil, false); err != nil {
 		return nil, err
 	}
 	if err := k.distrustDevices(ctx, owner, nil); err != nil {
@@ -264,7 +289,6 @@ func (k *Keyring[U]) afterRemoval(ctx context.Context, saved *U, before string) 
 	var failures firstFailure
 
 	failures.note(ctx, cancelEmailChanges(ctx, k.config, owner))
-	failures.note(ctx, k.forgetResetLinks(ctx, saved))
 	failures.note(ctx, liftHold(ctx, owner, before))
 
 	return failures.err
@@ -306,11 +330,12 @@ func (k *Keyring[U]) ForceRemovePassword(ctx context.Context, user *U) (bool, er
 		// application doesn't let them have one) starts no freeze.
 		destructive := false
 		if k.AllowsPassword(ctx, stored) {
-			all, err := loadAuthenticators(ctx, k.config, owner, true)
+			u, err := loadKeyring(ctx, k.config, owner, true)
 			if err != nil {
 				return err
 			}
-			destructive = countedOn(ctx, k.config, ofFactor(all, "password")[0])
+			passwords := u.of("password")
+			destructive = len(passwords) > 0 && u.countsOn(passwords[0])
 		}
 
 		saved, err = k.erasePassword(ctx, owner, stored, destructive)

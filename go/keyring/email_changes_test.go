@@ -322,7 +322,7 @@ func TestBothAddressesConfirmAndTheChangeApplies(t *testing.T) {
 	}
 }
 
-func TestASessionThatProvedAnEstablishedSecondFactorConfirmsFromTheNewAddressAlone(t *testing.T) {
+func TestASessionThatProvedAnEstablishedSecondFactorStillAsksTheCurrentAddress(t *testing.T) {
 	parallel(t)
 
 	client, fake := changingEmails(t, emailChanges())
@@ -331,15 +331,17 @@ func TestASessionThatProvedAnEstablishedSecondFactorConfirmsFromTheNewAddressAlo
 
 	askFor(t, here, "new@example.test")
 
-	here.GetJSON("/user/email").AssertJSONPath("pending.needsCurrentConfirmation", false)
-	if rows := changeRows(t, client); rows[0].CurrentToken != nil {
-		t.Error("the change kept a token for the current address")
+	here.GetJSON("/user/email").AssertJSONPath("pending.needsCurrentConfirmation", true)
+	if rows := changeRows(t, client); rows[0].CurrentToken == nil {
+		t.Error("the change waived confirmation from the current address without a signature")
 	}
-	if links := changeLinksIn(t, fake, "taylor@example.test", "Your email address is being changed", "/email-changes/"); len(links) != 1 || !strings.Contains(links[0], "/revert/") {
-		t.Errorf("the current address was sent %v, want the link to undo it alone", links)
+	if links := changeLinksIn(t, fake, "taylor@example.test", "Your email address is being changed", "/email-changes/"); len(links) != 2 {
+		t.Errorf("the current address was sent %v, want confirm and revert links", links)
 	}
 
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).
+		AssertOK().AssertJSONPath("status", "email-change-confirmed")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).
 		AssertOK().AssertJSONPath("status", "email-changed")
 	if addressOf(t, client, id) != "new@example.test" {
 		t.Error("the change didn't apply")
@@ -369,6 +371,7 @@ func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 	revert := changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/revert/")
 
@@ -490,6 +493,7 @@ func TestTheOldAddressStaysReservedWhileTheChangeCanBeUndone(t *testing.T) {
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 	k := keyring.From[user](client.Context())
 
@@ -565,6 +569,7 @@ func TestAChangeIsCancelledWhenTheNewAddressWasTakenMeanwhile(t *testing.T) {
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	createUser(t, client, "new@example.test")
 
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-change-invalid")
@@ -581,6 +586,7 @@ func TestAChangeIsCancelledWhenTheAddressMovedSinceItWasAsked(t *testing.T) {
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"email": "moved@example.test"}); err != nil {
 		t.Fatal(err)
 	}
@@ -766,6 +772,7 @@ func TestWithSignOutOthersOffTheOtherSessionsStay(t *testing.T) {
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
 
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 
 	if !signedIn(t, elsewhere) || !signedIn(t, here) {
@@ -785,6 +792,7 @@ func TestAConfirmFromAnotherAccountsBrowserLeavesItAlone(t *testing.T) {
 	signIn(other, "other@example.test", password).AssertOK()
 	before := other.GetJSON("/user/sessions").Cookie(sessionCookie(client))
 
+	pressLink(t, other, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, other, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 
 	if !signedIn(t, other) || other.GetJSON("/user/sessions").Cookie(sessionCookie(client)) != nil && before == nil {

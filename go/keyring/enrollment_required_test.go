@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -81,6 +80,7 @@ func enrolling(t testing.TB, configure ...func(cfg *keyring.Config)) *laraveltes
 		route.Get("/enrolled/aal3", ok).Middleware(keyring.RequireEnrollment[user]{Level: keyring.AAL3})
 		route.Get("/enrolled/bad", ok).Middleware(keyring.RequireEnrollment[user]{Level: 4})
 		route.Get("/guarded", ok).Middleware(keyring.RequireAssurance[user]{PhishingResistant: true})
+		route.Get("/aal2", ok).Middleware(keyring.RequireAssurance[user]{Level: keyring.AAL2})
 		route.Get("/fresh", ok).Middleware(keyring.RequireFreshVerification[user]{})
 	}))
 }
@@ -356,12 +356,10 @@ func TestAConfirmThatCantGoOnSavesThePageItWasFor(t *testing.T) {
 	client := enrolling(t, func(cfg *keyring.Config) { cfg.ChangesMiddleware = nil })
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 30)
-	b := withApp(t, client, app)
-	client.Travel(16 * time.Minute)
+	b := withPassword(t, client)
 
-	// Sent to confirm for the page, the password given, then the app goes.
-	navigating(b).Get("/fresh").AssertRedirect(site("/confirm"))
-	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertStatus(202)
+	// Sent to confirm for the page, then the app goes.
+	navigating(b).Get("/aal2").AssertRedirect(site("/confirm"))
 	if _, err := db.Table("keyring_authenticators").Where("id", "=", app).Delete(client.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +367,7 @@ func TestAConfirmThatCantGoOnSavesThePageItWasFor(t *testing.T) {
 	b.GetJSON("/session-has?key=keyring.continue_after_enrollment").AssertJSONPath("has", true)
 
 	// Handed back once the account could confirm what the page asks.
-	if added := addedApp(t, client, b); added["continue"] != site("/fresh") {
+	if added := addedApp(t, client, b); added["continue"] != site("/aal2") {
 		t.Fatalf("%v", added)
 	}
 }
@@ -380,11 +378,9 @@ func TestAConfirmThatCantGoOnForgetsAPageElsewhere(t *testing.T) {
 	client := enrolling(t, func(cfg *keyring.Config) { cfg.ChangesMiddleware = nil })
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 30)
-	b := withApp(t, client, app)
-	client.Travel(16 * time.Minute)
+	b := withPassword(t, client)
 
-	navigating(b).Get("/fresh").AssertRedirect(site("/confirm"))
-	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertStatus(202)
+	navigating(b).Get("/aal2").AssertRedirect(site("/confirm"))
 	if _, err := db.Table("keyring_authenticators").Where("id", "=", app).Delete(client.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +396,7 @@ func TestAConfirmThatCantGoOnForgetsAPageElsewhere(t *testing.T) {
 func TestAConfirmPageVisitedOnItsOwnSavesNothing(t *testing.T) {
 	parallel(t)
 
-	client := enrolling(t)
+	client := enrolling(t, func(cfg *keyring.Config) { cfg.ChangesMiddleware = nil })
 	id := createUser(t, client, "taylor@example.test")
 	// Nothing to confirm with.
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
@@ -410,7 +406,7 @@ func TestAConfirmPageVisitedOnItsOwnSavesNothing(t *testing.T) {
 	// Whatever someone last left there isn't what the confirm was for.
 	b.PostJSON("/intend-billing", map[string]any{}).AssertNoContent()
 
-	navigating(b).Get("/confirm").AssertRedirect(site("/settings/security"))
+	navigating(b).Get("/confirm").AssertForbidden()
 	b.GetJSON("/session-has?key=keyring.continue_after_enrollment").AssertJSONPath("has", false)
 	secret := beganApp(t, b, map[string]any{})
 	added := b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertOK().JSON[map[string]any]()

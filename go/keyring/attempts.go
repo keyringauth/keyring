@@ -75,6 +75,10 @@ type attempt struct {
 	// Carried is how many of the verifications it started with: what a
 	// confirm built on. The rest were proved during the attempt.
 	Carried int `json:"carried"`
+	// Confirms is what a confirm that it's the owner is for, which only
+	// what the account counts on can answer. Empty for a sign in and for a
+	// plain step-up to a level.
+	Confirms confirmsKind `json:"confirms,omitempty"`
 	// Credentials stand in for the user's password hash and address, so a
 	// password or address changed since ends the sign in.
 	Credentials string `json:"credentials"`
@@ -140,9 +144,31 @@ func credentialsOf[U auth.Authenticatable](user *U) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// complete reports whether what it has proved meets its requirement.
-func (a attempt) complete() bool {
-	return a.Requirement != nil && a.Requirement.isMetBy(a.Verifications)
+// complete reports whether what it has proved meets its requirement, and
+// for a confirm that it's the owner, shows that, as the PHP package's
+// Attempt::$complete.
+func (a attempt) complete(u userKeyring) bool {
+	if a.Requirement == nil {
+		return false
+	}
+	if a.Confirms != confirmsNone {
+		return confirming{u}.isMet(*a.Requirement, a.Verifications, a.Confirms)
+	}
+
+	return a.Requirement.isMetBy(a.Verifications)
+}
+
+// options returns the authenticators the challenge or confirm page can
+// offer next, as the PHP package's Attempt::options().
+func (a attempt) options(u userKeyring) []authenticator {
+	if a.Requirement == nil {
+		return nil
+	}
+	if a.Confirms != confirmsNone {
+		return confirming{u}.options(*a.Requirement, a.Verifications, a.Confirms)
+	}
+
+	return u.usefulFor(*a.Requirement, a.Verifications, a.Purpose)
 }
 
 // added is what it proved itself, without what it started with.
@@ -271,7 +297,7 @@ func (k *Keyring[U]) storedAttempt(r *web.Request, purpose string, signedIn int6
 		return nil, nil, nil
 	}
 	var kept attempt
-	if json.Unmarshal([]byte(decrypted), &kept) != nil || kept.Purpose != purpose || kept.Requirement == nil {
+	if json.Unmarshal([]byte(decrypted), &kept) != nil || kept.Purpose != purpose || kept.Requirement == nil || !kept.Confirms.known() {
 		return nil, nil, nil
 	}
 	if purpose == purposeConfirm && kept.UserID != signedIn {

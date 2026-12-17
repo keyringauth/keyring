@@ -58,6 +58,9 @@ const (
 	// RequiresAFreshVerificationToChangeSignInMethods: adding a sign-in
 	// method needs a recent verification. Skipped when users can't add any.
 	RequiresAFreshVerificationToChangeSignInMethods = "requires_a_fresh_verification_to_change_sign_in_methods"
+	// RequiresARecentVerificationToEndOtherSessions: ending other sessions
+	// without a recent verification asks for one (423).
+	RequiresARecentVerificationToEndOtherSessions = "requires_a_recent_verification_to_end_other_sessions"
 	// LetsEveryEnrollableFactorBeginEnrolling: every factor a user can add
 	// begins adding, but single sign-on, which needs a provider to send the
 	// user to. Skipped when users can't add any.
@@ -88,6 +91,7 @@ var Checks = []string{
 	RegistersATakenAddressLikeAFreeOne,
 	ProtectsEmailAndPassword,
 	RequiresAFreshVerificationToChangeSignInMethods,
+	RequiresARecentVerificationToEndOtherSessions,
 	LetsEveryEnrollableFactorBeginEnrolling,
 	RevokesTheSessionOnSignOut,
 	AnnouncesEachSessionThatEnds,
@@ -234,6 +238,8 @@ func (c Conformance[U]) Check(t testing.TB, name string) Outcome {
 		return run.protects()
 	case RequiresAFreshVerificationToChangeSignInMethods:
 		return run.needsFresh()
+	case RequiresARecentVerificationToEndOtherSessions:
+		return run.needsRecentToEndSessions()
 	case LetsEveryEnrollableFactorBeginEnrolling:
 		return run.beginsEnrolling()
 	case RevokesTheSessionOnSignOut:
@@ -568,6 +574,20 @@ func (r *conformanceRun[U]) needsFresh() Outcome {
 	res := kt.ActingAs(user, Assurance(keyring.AAL1).FreshAt(aDayAgo)).WithHeader("Accept", "application/json").PostJSON(enroll, map[string]any{})
 	if res.Status != 423 {
 		return failed("Adding a sign-in method without a recent verification should ask for one (423), but POST %s answered %d.", enroll, res.Status)
+	}
+
+	return passed()
+}
+
+func (r *conformanceRun[U]) needsRecentToEndSessions() Outcome {
+	client, kt := r.app()
+	user := r.user()
+
+	sessions := r.path("/user/sessions")
+	aDayAgo := client.Now().Add(-24 * time.Hour)
+	res := kt.ActingAs(user, Assurance(keyring.AAL1).FreshAt(aDayAgo)).WithHeader("Accept", "application/json").Delete(sessions)
+	if res.Status != 423 {
+		return failed("Ending other sessions without a recent verification should ask for one (423), but DELETE %s answered %d.", sessions, res.Status)
 	}
 
 	return passed()
