@@ -348,16 +348,32 @@ where
         if wrote
             .as_ref()
             .is_err_and(|error| error.is::<sessions::OutOfTime>())
-        {
-            if let Err(also) =
+            && let Err(also) =
                 unsettled::mark(&account, &checked, unsettled::Via::Change, None).await
+        {
+            laravel::report(also);
+        }
+
+        // Under the same lock as the password, so the two go together: a
+        // password set from a session without typing the old one isn't
+        // established until it's had a while, as the PHP package's
+        // `datePassword()` notes. Dated whenever one was saved, by an action
+        // that failed after its write too, and one stopped early may still.
+        if change.current.is_none() {
+            let saved = match &wrote {
+                Err(error) if error.is::<sessions::OutOfTime>() => true,
+                _ => match users.find(&user.auth_id()).await {
+                    Ok(saved) => saved.is_some_and(|saved| hash_of(&saved) != checked),
+                    Err(_) => wrote.is_ok(),
+                },
+            };
+
+            if saved && let Err(also) = crate::changes::date_password(&account, true, is_lost).await
             {
-                laravel::report(also);
-            }
-            // A password set without proving the old one is dated as new.
-            if change.current.is_none()
-                && let Err(also) = crate::changes::date_password(&account, true, is_lost).await
-            {
+                if wrote.is_ok() {
+                    return Err(also);
+                }
+                // The action's failure is the one returned.
                 laravel::report(also);
             }
         }
@@ -372,14 +388,6 @@ where
                 unsettled::settled_by(&account, &hash_of(&saved), unsettled::Via::Change).await
         {
             laravel::report(also);
-        }
-
-        // Under the same lock as the password, so the two go together: a
-        // password set from a session without typing the old one isn't
-        // established until it's had a while, as the PHP package's
-        // `datePassword()` notes.
-        if change.current.is_none() {
-            crate::changes::date_password(&account, true, is_lost).await?;
         }
 
         Ok(())
@@ -790,7 +798,7 @@ where
 {
     let remove = laravel::config()
         .get::<ForceRemove<U>>()
-        .map(|remove| std::sync::Arc::clone(&remove.0))
+        .map(|support| std::sync::Arc::clone(&support.remove))
         .ok_or_else(|| {
             laravel::Error::msg(
                 "force_remove_password() needs KeyringServiceProvider added for this user type",
@@ -803,8 +811,27 @@ where
 type Boxed<T> = std::pin::Pin<Box<dyn std::future::Future<Output = laravel::Result<T>> + Send>>;
 
 /// [`force_remove_password`] for the users one provider finds, set as the
-/// provider is added, so the function needs only the user.
-pub(crate) struct ForceRemove<U>(pub(crate) std::sync::Arc<dyn Fn(U) -> Boxed<bool> + Send + Sync>);
+/// provider is added, so the function needs only the user. With it, how that
+/// provider finds the user again ([`stored`]).
+pub(crate) struct ForceRemove<U> {
+    remove: std::sync::Arc<dyn Fn(U) -> Boxed<bool> + Send + Sync>,
+    find: std::sync::Arc<dyn Fn(U) -> Boxed<Option<U>> + Send + Sync>,
+}
+
+/// The user as they're stored now, for a function that's given only the
+/// user: the one it's given may be from before another password was saved.
+/// That one, where it's gone, or Keyring's provider wasn't added for it.
+pub(crate) async fn stored<U: Authenticatable>(user: &U) -> laravel::Result<U> {
+    let find = laravel::config()
+        .get::<ForceRemove<U>>()
+        .map(|support| std::sync::Arc::clone(&support.find));
+
+    Ok(match find {
+        Some(find) => find(user.clone()).await?,
+        None => None,
+    }
+    .unwrap_or_else(|| user.clone()))
+}
 
 impl<U> ForceRemove<U> {
     pub(crate) fn of<P>() -> Self
@@ -813,13 +840,22 @@ impl<U> ForceRemove<U> {
         U: Authenticatable + ReceivesMail,
         U::Id: IntegerId,
     {
-        Self(std::sync::Arc::new(|user: U| {
-            Box::pin(async move {
-                let users = laravel::container::resolve::<P>().await?;
+        Self {
+            remove: std::sync::Arc::new(|user: U| {
+                Box::pin(async move {
+                    let users = laravel::container::resolve::<P>().await?;
 
-                force_remove::<P>(&*users, &user).await
-            })
-        }))
+                    force_remove::<P>(&*users, &user).await
+                })
+            }),
+            find: std::sync::Arc::new(|user: U| {
+                Box::pin(async move {
+                    let users = laravel::container::resolve::<P>().await?;
+
+                    users.find(&user.auth_id()).await
+                })
+            }),
+        }
     }
 }
 
@@ -891,7 +927,6 @@ where
     Ok(true)
 }
 
-/// Set a new password without proving a current one (matching PHP's
 /// Set a user's password without proving the previous one (as PHP's
 /// `PasswordChanges::change($user, $save, null)` for support tooling):
 /// validates that the password is non-empty, not unchanged, and not held,
@@ -918,7 +953,7 @@ where
 
     let hashed = laravel::hash::make(&normalized).await?;
 
-    let before = sessions::holding(&account, || async {
+    let before = crate::changes::holding(&account, || async {
         let Some(stored) = users.find(&user.auth_id()).await? else {
             return Err(unauthenticated());
         };
@@ -935,9 +970,17 @@ where
             false
         };
 
-        crate::protection::changing(Some(&["password"]), users.update_password(&stored, &hashed))
+        // Both or neither: without its date, the password would count at once.
+        laravel::db::transaction(async |_| {
+            crate::protection::changing(
+                Some(&["password"]),
+                users.update_password(&stored, &hashed),
+            )
             .await?;
-        crate::changes::date_password(&account, true, is_lost).await?;
+
+            crate::changes::date_password(&account, true, is_lost).await
+        })
+        .await?;
 
         Ok(before)
     })

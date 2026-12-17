@@ -1487,7 +1487,9 @@ where
     let account = Account::of(user, config)?;
 
     let removed = holding(&account, || async {
-        let all = load(user, config).await?;
+        // As they're stored: a password saved since the caller loaded them
+        // is one to count on too.
+        let all = load(&crate::passwords::stored(user).await?, config).await?;
         // Every stored row (including unconfirmed and email-code rows while
         // emailed codes sign in), gauged against the confirmed ones.
         let stored = authenticators::load_all_stored(config, user.auth_id().to_i64()?).await?;
