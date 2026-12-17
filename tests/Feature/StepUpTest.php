@@ -1647,4 +1647,30 @@ describe('asking from a controller', function () {
         'a moment beyond the leeway' => [null, '+6 seconds', 'A verification can\'t be asked for since a moment in the future.'],
         'a level and a moment in the future' => [Assurance::AAL2, '+1 day', 'A verification can\'t be asked for since a moment in the future.'],
     ]);
+
+    it('reports what a fresh verification asks of the signed-in user', function () {
+        Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(10)]);
+        $this->actingAs($this->user);
+
+        expect(app(StepUp::class)->freshRequirement(request())->factors)->toBe(2)
+            ->and(app(StepUp::class)->freshRequirement(request(), Assurance::AAL2)->factors)->toBe(2);
+    });
+
+    it('leaves a recovery code proof alone when another authenticator is added beside it', function () {
+        Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(10)]);
+        $generated = app(RecoveryCodes::class)->generate()['codes'];
+        Authenticator::factory()->recoveryCodes($generated)->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(10)]);
+
+        signIn();
+        $this->post(route('keyring.login.verify', 'recovery'), ['code' => $generated[0]])->assertRedirect();
+
+        $used = app(SessionAssurance::class)->recoveryCodesUsed();
+        expect($used)->toHaveCount(1);
+
+        // Another authenticator is added without replacing the recovery codes set.
+        app(SessionAssurance::class)->recoveryCodesReplaced($used);
+
+        expect(app(SessionAssurance::class)->all())
+            ->toContainEqual($used[0]);
+    });
 });

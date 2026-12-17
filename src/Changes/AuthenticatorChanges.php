@@ -761,17 +761,12 @@ class AuthenticatorChanges
      * takes it, typed again. Beside one the account doesn't count on it was
      * alone already, so then its length is no reason to keep that. It's checked under the password's rate limits,
      * and a wrong one counts as a failed password, as one would at a
-     * step-up. True once it's checked, false when the user has none to
-     * sign in with.
+     * step-up.
      *
      * @throws ValidationException
      */
     protected function ensurePasswordStandsAlone(Authenticatable&Model $user, #[\SensitiveParameter] string $password, bool $counted = true): bool
     {
-        if (! $this->hasPassword($user)) {
-            return false;
-        }
-
         $passwords = $this->keyring->factor(Password::KEY);
 
         $checked = $this->checks->check(
@@ -794,15 +789,6 @@ class AuthenticatorChanges
         }
 
         return true;
-    }
-
-    /**
-     * Whether the user has a password to sign in with: one is set, and the
-     * app registers the password factor.
-     */
-    protected function hasPassword(Authenticatable&Model $user): bool
-    {
-        return $this->keyring->hasPassword($user);
     }
 
     protected function passwordToRemove(): ValidationException

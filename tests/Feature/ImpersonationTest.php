@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Closure;
 use Illuminate\Auth\EloquentUserProvider;
 use Illuminate\Auth\Events\Authenticated as LaravelAuthenticated;
 use Illuminate\Auth\Events\Login;
@@ -600,7 +599,33 @@ describe('starting', function () {
         'the level alone' => [['keyring:aal2']],
         'by class' => [[RequireAssurance::class.':aal2']],
         'the level without its name, as it is by default' => [['keyring']],
+        'explicit counted modifier' => [['keyring:aal2,counted', 'keyring.fresh:15m']],
     ]);
+
+    it('lets an app\'s own route ask for counted AAL2 directly with keyring:aal2,counted', function () {
+        Route::middleware(['web', 'auth', 'keyring.not-impersonating', 'keyring:aal2,counted', 'keyring.fresh:15m'])
+            ->post('/admin/impersonate/{user}', function (Request $request, User $user) {
+                Keyring::impersonate($request, $user);
+
+                return response()->json(['status' => 'impersonation-started']);
+            });
+
+        $this->admin->forceFill(['password' => null])->saveQuietly();
+        $this->totp->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
+        $link = Authenticator::factory()->sso('fake')->established()->for($this->admin, 'authenticatable')->create();
+        Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        new FakeIdentityProvider()->register('fake');
+
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+        $this->postJson("/admin/impersonate/{$this->user->id}")
+            ->assertForbidden()
+            ->assertJsonPath('status', 'cannot-confirm');
+
+        $this->totp->forceFill(['created_at' => now()->subWeek()])->save();
+        $this->flushSession();
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+        $this->postJson("/admin/impersonate/{$this->user->id}")->assertOk();
+    });
 
     it('asks for what counts on the confirm page, and not for what\'s new', function () {
         config(['keyring.impersonation.middleware' => ['keyring:aal2']]);

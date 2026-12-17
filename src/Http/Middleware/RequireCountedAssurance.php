@@ -25,8 +25,9 @@ class RequireCountedAssurance extends RequireAssurance
     public function handle(Request $request, Closure $next, string $level = 'aal2', string ...$also): Response
     {
         $assurance = Assurance::fromName($level);
+        [$counted, $modifiers] = $this->parse($also);
 
-        return $this->stepUp->unlessReached($request, $assurance, Requirement::named($level, ...$also), counted: $assurance->atLeast(Assurance::AAL2))
+        return $this->stepUp->unlessReached($request, $assurance, Requirement::named($level, ...$modifiers), counted: $counted || $assurance->atLeast(Assurance::AAL2))
             ?? $next($request);
     }
 }
