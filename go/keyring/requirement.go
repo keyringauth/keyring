@@ -119,17 +119,17 @@ func passwordProof(ctx context.Context) verification {
 // package's Requirement, kept as its toArray() keeps it.
 type requirement struct {
 	Factors                      int      `json:"factors"`
-	Steps                        int      `json:"steps"`
+	Steps                        int      `json:"steps,omitempty"`
 	Categories                   []string `json:"categories"`
 	PhishingResistant            bool     `json:"phishing_resistant"`
-	DeviceBound                  bool     `json:"device_bound"`
-	AttestedKey                  bool     `json:"attested_key"`
+	DeviceBound                  bool     `json:"device_bound,omitempty"`
+	AttestedKey                  bool     `json:"attested_key,omitempty"`
 	IfEnrolled                   bool     `json:"if_enrolled"`
-	NoDowngrade                  bool     `json:"no_downgrade"`
-	DowngradeExceptions          []string `json:"downgrade_exceptions"`
-	PhishingResistanceExceptions []string `json:"phishing_resistance_exceptions"`
+	NoDowngrade                  bool     `json:"no_downgrade,omitempty"`
+	DowngradeExceptions          []string `json:"downgrade_exceptions,omitempty"`
+	PhishingResistanceExceptions []string `json:"phishing_resistance_exceptions,omitempty"`
 	AcceptsRecoveryCodes         bool     `json:"accepts_recovery_codes"`
-	Fresh                        bool     `json:"fresh"`
+	Fresh                        bool     `json:"fresh,omitempty"`
 }
 
 // aal1 asks for one factor of any kind.

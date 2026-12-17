@@ -11,7 +11,6 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
-	"go.laravel.com/queue"
 
 	keyring "keyringauth.com/go"
 )
@@ -63,7 +62,6 @@ func queuedToTheDatabase(box *mailbox) []laraveltest.Option {
 		laraveltest.Env(map[string]string{"QUEUE_CONNECTION": "database", "MAIL_MAILER": "mailbox"}),
 		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 			options.Mailers = map[string]mail.Transport{"mailbox": box}
-			options.Migrations = append(options.Migrations, db.Migration{Name: "0001_01_01_000002_create_jobs_table", Run: queue.CreateTables})
 		}),
 	}
 }

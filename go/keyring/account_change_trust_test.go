@@ -26,60 +26,62 @@ import (
 func TestRequireOwnerMiddlewareAllowsCountedAndExpires(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick(ssoOn, unlimited, func(cfg *keyring.Config) {
-		cfg.Features.ManageAuthenticators = true
-		cfg.Factors.Passkeys = true
-	}), webRoutes(func(route *routing.Router) {
-		route.Get("/danger", ok).Middleware(auth.Authenticate{}, keyring.RequireOwner[user]{Within: 15 * time.Minute})
-	}))
-	client.FreezeSecond()
-	p := newIdP(t, client)
-	id, b := linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
-	linkID := rowOf(t, client, id, "sso").ID
-	backdate(t, client, linkID, 30)
-	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
-		t.Fatal(err)
-	}
-	key := newPasskey(t)
-	key.add(t, client, id, nil)
+	t.Run("counted SSO link passes and expires, while uncounted passkey is refused", func(t *testing.T) {
+		client := newApp(t, quick(ssoOn, unlimited, func(cfg *keyring.Config) {
+			cfg.Features.ManageAuthenticators = true
+			cfg.Factors.Passkeys = true
+		}), webRoutes(func(route *routing.Router) {
+			route.Get("/danger", ok).Middleware(auth.Authenticate{}, keyring.RequireOwner[user]{Within: 15 * time.Minute})
+		}))
+		client.FreezeSecond()
+		p := newIdP(t, client)
+		id, b := linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
+		linkID := rowOf(t, client, id, "sso").ID
+		backdate(t, client, linkID, 30)
+		if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
+			t.Fatal(err)
+		}
+		key := newPasskey(t)
+		key.add(t, client, id, nil)
 
-	// Proving only the new passkey is not enough for RequireOwner.
-	withNew := browser(client, "NewKey")
-	signInWithPasskey(withNew, key.assert(t, loginOptions(t, withNew))).AssertOK()
-	assertConfirmRequired(t, withNew.GetJSON("/danger"))
+		// Proving only the new passkey is not enough for RequireOwner.
+		withNew := browser(client, "NewKey")
+		signInWithPasskey(withNew, key.assert(t, loginOptions(t, withNew))).AssertOK()
+		assertConfirmRequired(t, withNew.GetJSON("/danger"))
 
-	// Proving the counted SSO link passes, and expires after 15 minutes.
-	withLink := browser(client, "Link")
-	withLink.GetJSON(p.signIn(startSSO(t, withLink, ""), account{subject: "sub-1", authTime: unix(nowOf(client))})).AssertOK()
-	withLink.GetJSON("/danger").AssertOK()
+		// Proving the counted SSO link passes, and expires after 15 minutes.
+		withLink := browser(client, "Link")
+		withLink.GetJSON(p.signIn(startSSO(t, withLink, ""), account{subject: "sub-1", authTime: unix(nowOf(client))})).AssertOK()
+		withLink.GetJSON("/danger").AssertOK()
 
-	client.Travel(16 * time.Minute)
-	assertConfirmRequired(t, withLink.GetJSON("/danger"))
-
-	// A provider whose freshness is Never still satisfies RequireOwner on
-	// return, while RequireFreshVerification refuses with cannot-confirm.
-	neverClient := newApp(t, quick(ssoOn, unlimited, func(cfg *keyring.Config) {
-		cfg.Features.ManageAuthenticators = true
-		cfg.SSO.Providers[0].Freshness = keyring.Never
-	}), webRoutes(func(route *routing.Router) {
-		route.Get("/danger", ok).Middleware(auth.Authenticate{}, keyring.RequireOwner[user]{Within: 15 * time.Minute})
-	}))
-	neverClient.FreezeSecond()
-	p2 := newIdP(t, neverClient)
-	id2, _ := linkedUser(t, neverClient, p2, "taylor@example.test", account{subject: "sub-1"})
-	backdate(t, neverClient, rowOf(t, neverClient, id2, "sso").ID, 30)
-	if _, err := db.Table("users").Where("id", "=", id2).Update(neverClient.Context(), db.Values{"password": nil}); err != nil {
-		t.Fatal(err)
-	}
-	neverB := browser(neverClient, "Never")
-	neverB.GetJSON(p2.signIn(startSSO(t, neverB, ""), account{subject: "sub-1", authTime: unix(nowOf(neverClient))})).AssertOK()
-	neverB.GetJSON("/danger").AssertOK()
-	neverB.DeleteJSON("/user/sessions", nil).AssertOK()
-	neverB.PostJSON("/user/authenticators/totp", map[string]any{}).AssertForbidden().AssertExactJSON(map[string]any{
-		"status":  "cannot-confirm",
-		"message": "We can't confirm that it's you with the sign-in methods on your account.",
+		client.Travel(16 * time.Minute)
+		assertConfirmRequired(t, withLink.GetJSON("/danger"))
+		_ = b
 	})
-	_ = b
+
+	t.Run("provider with Never freshness satisfies RequireOwner but fresh refuses with cannot-confirm", func(t *testing.T) {
+		neverClient := newApp(t, quick(ssoOn, unlimited, func(cfg *keyring.Config) {
+			cfg.Features.ManageAuthenticators = true
+			cfg.SSO.Providers[0].Freshness = keyring.Never
+		}), webRoutes(func(route *routing.Router) {
+			route.Get("/danger", ok).Middleware(auth.Authenticate{}, keyring.RequireOwner[user]{Within: 15 * time.Minute})
+		}))
+		neverClient.FreezeSecond()
+		p2 := newIdP(t, neverClient)
+		id2, _ := linkedUser(t, neverClient, p2, "taylor@example.test", account{subject: "sub-1"})
+		backdate(t, neverClient, rowOf(t, neverClient, id2, "sso").ID, 30)
+		if _, err := db.Table("users").Where("id", "=", id2).Update(neverClient.Context(), db.Values{"password": nil}); err != nil {
+			t.Fatal(err)
+		}
+		neverB := browser(neverClient, "Never")
+		neverB.GetJSON(p2.signIn(startSSO(t, neverB, ""), account{subject: "sub-1", authTime: unix(nowOf(neverClient))})).AssertOK()
+		neverB.GetJSON("/danger").AssertOK()
+		neverB.DeleteJSON("/user/sessions", nil).AssertOK()
+		neverB.PostJSON("/user/authenticators/totp", map[string]any{}).AssertForbidden().AssertExactJSON(map[string]any{
+			"status":  "cannot-confirm",
+			"message": "We can't confirm that it's you with the sign-in methods on your account.",
+		})
+	})
 }
 
 func TestChangesMiddlewareToTakeAwaySwapsFreshForOwner(t *testing.T) {
