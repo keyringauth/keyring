@@ -103,7 +103,7 @@ app.get("/admin")
 
 ## Impersonating
 
-There's no helper to act as an impersonated session. Start one through `POST /impersonate/{user}` with a session that has proved what `impersonation.requires_aal2` and `fresh_for` ask, and carry the session cookie to the next request.
+There's no helper to act as an impersonated session. Start one through `POST /impersonate/{user}` with a session that has proved what `impersonation.requires_aal2` (two counted factors) and `fresh_for` ask, and carry the session cookie to the next request. `with_assurance(Assurance::Aal2)` stands for a password and an authenticator app, so give the admin an established authenticator app or use `verified_with()` for a passkey.
 
 ## Faking Factors
 

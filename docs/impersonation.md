@@ -45,7 +45,7 @@ php artisan migrate
 
 The migration adds three columns to `keyring_sessions`, which only Keyring's `database` session registry driver (`sessions.driver`) needs. The `cache` driver needs no migration. Without the columns, the first start throws `Keyring\Exceptions\MissingMigration`.
 
-Starting needs two factors proved in the last 15 minutes. If your app only signs in with a password, ask for a recent password instead:
+Starting needs two factors that the account counts on, proved in the last 15 minutes. A second factor added this week beside an identity provider doesn't qualify until it's a week old. If your app only signs in with a password, ask for a recent password instead:
 
 ```php
 'impersonation' => [
@@ -119,7 +119,7 @@ import { impersonate } from '@keyringjs/keyring'
 await impersonate(user.id)     // { status: 'impersonation-started', redirect: 'https://example.com/dashboard' }
 ```
 
-One who hasn't proved two factors in the last 15 minutes is [sent to confirm](step-up.md), with a `423` for JSON clients. One with no second factor goes to [`enrollment_url`](configuration.md#account-changes-and-enrollment), or gets a `403`. A client signed in with a [bearer token](headless.md#bearer-tokens) skips both: it's refused straight away, rather than asked to confirm and refused after. A refusal is always a `403`, including for an ID nobody has, so the answer doesn't reveal which accounts exist. JSON clients get `{"status": "impersonation-refused", "message": "You can't sign in as that user."}`.
+One who hasn't proved two counted factors in the last 15 minutes is [sent to confirm](step-up.md), with a `423` for JSON clients. One with no second factor goes to [`enrollment_url`](configuration.md#account-changes-and-enrollment), or gets a `403`. One whose only second factor is too new to count gets a `403` `cannot-confirm`. A client signed in with a [bearer token](headless.md#bearer-tokens) skips both: it's refused straight away, rather than asked to confirm and refused after. A refusal is always a `403`, including for an ID nobody has, so the answer doesn't reveal which accounts exist. JSON clients get `{"status": "impersonation-refused", "message": "You can't sign in as that user."}`.
 
 Success goes to `impersonation.redirect_url`, `home` by default. Load the page in full afterwards, so nothing from the other account stays on screen.
 
@@ -150,7 +150,7 @@ Route::post('/admin/users/{user}/impersonate', function (Request $request, User 
     Keyring::impersonate($request, $user);   // throws ImpersonationRefused
 
     return redirect('/dashboard')->header('Clear-Site-Data', '"storage"');
-})->middleware(['auth', 'keyring.not-impersonating', 'keyring:aal2', 'keyring.fresh:15m'])->block();
+})->middleware(['auth', 'keyring.not-impersonating', 'keyring:aal2,counted', 'keyring.fresh:15m'])->block();
 
 Route::delete('/admin/impersonation', function (Request $request) {
     if (! Keyring::impersonating($request)) {

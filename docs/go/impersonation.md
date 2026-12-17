@@ -46,7 +46,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 The migration that adds the impersonation columns to `keyring_sessions` already runs with Keyring's others, so the table is ready, and sessions a PHP application impersonates on a shared database keep their columns.
 
-Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. In Go that's `Impersonation.Middleware`, a list of middleware values, which `Register` fills in with `RequireAssurance[U]{Level: keyring.AAL2}` and `RequireFreshVerification[U]{Within: 15 * time.Minute}` when you leave it `nil`. For an application that only signs in with a password:
+Starting needs AAL2 and two counted factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. A second factor added this week beside an identity provider doesn't count until it's a week old. In Go that's `Impersonation.Middleware`, a list of middleware values, which `Register` fills in with `RequireAssurance[U]{Level: keyring.AAL2}` and `RequireFreshVerification[U]{Within: 15 * time.Minute}` when you leave it `nil`. Keyring swaps direct `RequireAssurance` values (not wrapped ones) for counted assurance. For an application that only signs in with a password:
 
 ```go
 cfg.Impersonation.Middleware = []web.Middleware{
@@ -87,7 +87,7 @@ They're there while `Features.Impersonation` is on, in the `web` group with its 
 
 ### Starting
 
-The browser package's `impersonate(user.id)` works unchanged. One who hasn't proved what `Impersonation.Middleware` asks is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`. A refusal is a `403`, the same for every reason:
+The browser package's `impersonate(user.id)` works unchanged. One who hasn't proved what `Impersonation.Middleware` asks is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`, and one whose only second factor is too new to count gets `403` `cannot-confirm`. A refusal is a `403`, the same for every reason:
 
 ```json
 { "status": "impersonation-refused", "message": "You can't sign in as that user." }

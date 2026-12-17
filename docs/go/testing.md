@@ -101,10 +101,10 @@ It takes `FreshAt(at)` too. An authenticator that isn't confirmed proves nothing
 
 ## Impersonating
 
-There's no helper to act as an impersonated session. [Starting an impersonation](impersonation.md#starting) takes two factors proved in the last 15 minutes by default, and the impersonation carries on in the browser that started it, so sign the admin in through Keyring's routes in a browser of its own, with an authenticator app `kt.Add` gave them, and start through Keyring's route:
+There's no helper to act as an impersonated session. [Starting an impersonation](impersonation.md#starting) takes two counted factors proved in the last 15 minutes by default. Give the admin an established authenticator app and sign them in through Keyring's routes:
 
 ```go
-app := kt.Add(&admin, keyringtest.TOTP())
+app := kt.Add(&admin, keyringtest.TOTP().Established())
 
 browser := client.NewBrowser().WithHeader("Accept", "application/json")
 browser.PostJSON("/login", map[string]any{"email": admin.Email, "password": "password"}).AssertStatus(202)
@@ -115,7 +115,7 @@ browser.PostJSON("/impersonate/"+strconv.FormatInt(user.ID, 10), map[string]any{
     AssertJSONPath("status", "impersonation-started")
 ```
 
-`admin` and `user` are users your test created, with your own `AllowImpersonationWhen` letting one impersonate the other. Later requests from the same browser carry on as the user, and `browser.DeleteJSON("/impersonate")` goes back to the admin. `kt.ActingAs(&admin, keyringtest.Assurance(keyring.AAL2))` can start one too, but every request it makes runs as the admin, so it can't carry on as the user: once it's started, the session's record is the user's, so Keyring signs the next `ActingAs(&admin)` request out with a `401` (`signed-out`). Step-up can't be met while impersonating, so a route behind `RequireAssurance` or `RequireFreshVerification` answers `403` until the impersonation stops. After stopping, the admin is at AAL1 with nothing fresh.
+`admin` and `user` are users your test created, with your own `AllowImpersonationWhen` letting one impersonate the other. Later requests from the same browser carry on as the user, and `browser.DeleteJSON("/impersonate")` goes back to the admin. `kt.ActingAs(&admin, keyringtest.Assurance(keyring.AAL2))` stands for a password and an authenticator app, and only starts an impersonation when the admin has those counted on their account (use `keyringtest.VerifiedWith(passkey)` for a passkey). Every request it makes runs as the admin, so it can't carry on as the user. Step-up can't be met while impersonating, so a route behind `RequireAssurance` or `RequireFreshVerification` answers `403` until the impersonation stops. After stopping, the admin is at AAL1 with nothing fresh.
 
 ## Faking Factors
 

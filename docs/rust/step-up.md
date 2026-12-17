@@ -17,10 +17,11 @@
 
 ## Introduction
 
-Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has two middleware for it, in `laravel_keyring::http`:
+Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has three middleware for it, in `laravel_keyring::http`:
 
 - `RequireAssurance` requires the session to have reached an [assurance level](policies.md#assurance-levels), as `keyring:{level}`.
-- `RequireFreshVerification` requires a verification within a time window, as `keyring.fresh:{window}`.
+- `RequireFreshVerification` requires a recent verification of what the account counts on, as `keyring.fresh:{window}`.
+- `RequireOwner` requires a recent proof of what the account counts on, for ending sessions or removing new methods, as `keyring.owner:{window}`.
 
 Laravel for Rust has no middleware names, so they're values on a route or group rather than strings:
 
@@ -72,9 +73,9 @@ SessionAssurance::of(&session).level(0).await?.at_least(Assurance::Aal2);
 
 ## Fresh Verification
 
-`RequireFreshVerification::<Users>::new()` lets the request through when the user verified, in the last 15 minutes, the strongest combination their account can give, and at least what signing in would ask. `within(duration)` gives a route a window of its own, as `keyring.fresh:5m`. What counts as the strongest combination is the PHP package's, as its [docs](../step-up.md#fresh-verification) describe.
+`RequireFreshVerification::<Users>::new()` lets the request through when the user verified what their account counts on within the last 15 minutes. `within(duration)` gives a route a window of its own, as `keyring.fresh:5m`. What the account counts on matches the [PHP docs](../step-up.md#fresh-verification). Where nothing counted can confirm recently, it answers `403` `cannot-confirm` instead of `enroll-first`.
 
-Keyring asks for this on its own sensitive routes for `changes_fresh_for`, 15 minutes by default, in place of the PHP package's `changes_middleware`. Those routes cover managing authenticators, ending sessions, signing out devices, changing the password and starting an email change. `changes_fresh_for` doesn't reach `RequireFreshVerification` on your own routes, and `None` turns it off on Keyring's.
+Keyring asks for this on its own sensitive routes for `changes_fresh_for`, 15 minutes by default, in place of the PHP package's `changes_middleware`. Routes that only end something — sessions, devices, a pending email change, or a new authenticator or password — use `RequireOwner` for the same window. `changes_fresh_for` doesn't reach `RequireFreshVerification` on your own routes, and `None` turns it off on Keyring's.
 
 ## Asking From a Controller
 
