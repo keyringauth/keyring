@@ -36,7 +36,7 @@ use crate::account::Account;
 use crate::actions::{self, Actions};
 use crate::config::KeyringConfig;
 use crate::events;
-use crate::login::{Category, Factor, normalise_username, unix_now};
+use crate::login::{Factor, normalise_username, unix_now};
 use crate::sessions::{self, EndReason};
 use crate::user::IntegerId;
 
@@ -192,7 +192,7 @@ fn seconds(duration: std::time::Duration) -> i64 {
 }
 
 fn config() -> KeyringConfig {
-    laravel::config().section::<KeyringConfig>().clone()
+    crate::config::current()
 }
 
 /// The change with this ID, if it's one of the users' Keyring keeps.
@@ -313,6 +313,10 @@ pub(crate) struct Asked<'a> {
     pub session: &'a Session,
     /// When this session signed in, from its record.
     pub signed_in_at: Option<i64>,
+    /// Whether the request carried a valid freeze-skip signature for this
+    /// address (`skips::proves(..., "email", ...)`), which waives confirming
+    /// from the current address.
+    pub proved: bool,
 }
 
 /// Ask to change the user's address to `email`, as the PHP package's
@@ -353,9 +357,7 @@ where
         laravel::str::random(48),
         laravel::str::random(48),
     ];
-    let needs_current =
-        !proved_established_second_factor(asked.session, &account, asked.signed_in_at, &config)
-            .await?;
+    let needs_current = !asked.proved;
     let saved = sessions::holding(&account, || async {
         // A session that has ended since this request began, as an undo
         // signs every session out, asks for nothing.
@@ -433,8 +435,12 @@ async fn insert(
     let id = crate::security_log::next_id();
     let (kind, owner, attribute) = (&account.kind, account.id, &config.email);
     let value = laravel::crypt::encrypt_string(email)?;
-    let previous = laravel::crypt::encrypt_string(current)?;
-    let previous_hash = reserved::lookup_hash(current)?;
+    let previous = (!current.is_empty())
+        .then(|| laravel::crypt::encrypt_string(current))
+        .transpose()?;
+    let previous_hash = (!current.is_empty())
+        .then(|| reserved::lookup_hash(current))
+        .transpose()?;
     let confirm = hash_token(&tokens[0]);
     let current_token = needs_current.then(|| hash_token(&tokens[1]));
     let revert = hash_token(&tokens[2]);
@@ -455,61 +461,6 @@ async fn insert(
     .await?;
 
     Ok(id)
-}
-
-/// Whether the current address's confirmation can be skipped, as the PHP
-/// package's `sessionProvedEstablishedSecondFactor()`: this session proved
-/// something the user has (not a recovery code) that the account has had
-/// for `email_changes.established_after`, and since before the session
-/// signed in. A newer one doesn't count, or whoever got in could add one,
-/// prove it and skip the check. Only this account's own count.
-async fn proved_established_second_factor(
-    session: &Session,
-    account: &Account,
-    signed_in_at: Option<i64>,
-    config: &KeyringConfig,
-) -> laravel::Result<bool> {
-    let Some(signed_in_at) = signed_in_at else {
-        return Ok(false);
-    };
-
-    let proved = crate::assurance::all(session).await?;
-    let ids: Vec<String> = proved
-        .iter()
-        .filter(|proof| {
-            proof.factor != Factor::Recovery && proof.categories().contains(&Category::Possession)
-        })
-        .filter_map(|proof| proof.authenticator.clone())
-        .collect();
-
-    if ids.is_empty() {
-        return Ok(false);
-    }
-
-    let before = signed_in_at.min(unix_now() - seconds(config.email_changes.established_after));
-    let (kind, id) = (&account.kind, account.id);
-
-    // Compared here rather than in SQL, so a time in any format the column
-    // holds reads as the time it is.
-    let rows = db::query!(
-        "SELECT created_at FROM keyring_authenticators
-        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND id IN ({...ids})
-            AND confirmed_at IS NOT NULL"
-    )
-    .select()
-    .await?;
-
-    let mut found = 0;
-    for row in &rows {
-        if row
-            .try_get::<Option<Timestamp>>("created_at")?
-            .is_some_and(|created| created.as_second() < before)
-        {
-            found += 1;
-        }
-    }
-
-    Ok(found > 0)
 }
 
 /// The emails a change sends, after the answer.
@@ -567,27 +518,32 @@ impl Mail {
         .await;
 
         // The owner hears about it whatever became of the other email: the
-        // notice carries their way to undo it.
-        let confirm = self
-            .current_token
-            .as_ref()
-            .map(|token| link("confirm", token));
+        // notice carries their way to undo it. Skipped when the account had
+        // no address before.
+        let to_current = if self.current.is_empty() {
+            Ok(())
+        } else {
+            let confirm = self
+                .current_token
+                .as_ref()
+                .map(|token| link("confirm", token));
 
-        let to_current = crate::emails::send(
-            &self.current,
-            config.notifications.email_change_notice_message(
-                &crate::notifications::EmailChangeNotice {
-                    email: crate::codes::mask_address(&self.email),
-                    revert_url: link("revert", &self.revert),
-                    confirm_url: confirm,
-                    contact: config.support_contact.clone(),
-                    greeting: config
-                        .notifications
-                        .greeting(crate::notifications::Notifiable::Address(&self.current)),
-                },
-            ),
-        )
-        .await;
+            crate::emails::send(
+                &self.current,
+                config.notifications.email_change_notice_message(
+                    &crate::notifications::EmailChangeNotice {
+                        email: crate::codes::mask_address(&self.email),
+                        revert_url: link("revert", &self.revert),
+                        confirm_url: confirm,
+                        contact: config.support_contact.clone(),
+                        greeting: config
+                            .notifications
+                            .greeting(crate::notifications::Notifiable::Address(&self.current)),
+                    },
+                ),
+            )
+            .await
+        };
 
         to_new.and(to_current)
     }
@@ -1048,13 +1004,7 @@ where
     let again = sessions::holding(&account, || {
         db::transaction(async |_| {
             close_later_changes(&account, &fresh, &config).await?;
-            remove_authenticators_added_since(
-                &user,
-                &account,
-                unestablished_since(&fresh, &config),
-                &config,
-            )
-            .await
+            remove_authenticators_added_since(&user, &account, &fresh, &config).await
         })
     })
     .await;
@@ -1149,13 +1099,7 @@ where
     }
 
     let user = users.find(&user.auth_id()).await?.unwrap_or(user);
-    let removed = remove_authenticators_added_since(
-        &user,
-        account,
-        unestablished_since(&change, config),
-        config,
-    )
-    .await?;
+    let removed = remove_authenticators_added_since(&user, account, &change, config).await?;
 
     let at = stored(now);
     db::query!(
@@ -1218,31 +1162,44 @@ async fn moved_address(
 
 /// Since when a sign-in method could be the work of whoever asked for the
 /// change, as the PHP package's `unestablishedSince()`: it wasn't
-/// established yet when they asked, or it was added after their session
+/// established yet when they asked (using the longer of
+/// `authenticator_changes.established_after` and
+/// `email_changes.established_after`), or it was added after their session
 /// signed in.
 fn unestablished_since(change: &Stored, config: &KeyringConfig) -> i64 {
     let asked = change.created_at.unwrap_or_else(unix_now);
-    let established_before = asked - seconds(config.email_changes.established_after);
+    let settles = config
+        .authenticator_changes
+        .established_after
+        .max(config.email_changes.established_after);
+    let established_before = asked - seconds(settles);
 
     change.signed_in_at.unwrap_or(asked).min(established_before)
 }
 
-/// Remove the user's authenticators added since `since`, confirmed or not,
-/// as the PHP package's query finds them, one by one with the failures in
-/// a row counted against each. Recovery codes go too when what went was
-/// the last factor they recover, as they do when the user removes it.
-/// Neither the freeze holds these back, nor do they start one. Returns what
-/// went, for the caller to announce once its transaction has committed.
+/// Remove the user's authenticators added since `unestablished_since`,
+/// confirmed or not, sparing what a younger account began with when the
+/// change was asked for (`keyring::began_with`), as the PHP package's
+/// `removeAuthenticatorsAddedSince()`.
 async fn remove_authenticators_added_since<U>(
     user: &U,
     account: &Account,
-    since: i64,
+    change: &Stored,
     config: &KeyringConfig,
 ) -> laravel::Result<Vec<events::Authenticator>>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
+    let since = unestablished_since(change, config);
+    let asked = change.created_at.unwrap_or_else(unix_now);
+    let all = crate::changes::load(user, config).await?;
+    let changed = crate::changes::changed_at(account).await?;
+    let stays: Vec<String> = crate::login::keyring::began_with(&all, changed, config, asked)
+        .into_iter()
+        .map(|authenticator| authenticator.id)
+        .collect();
+
     // Load every stored row directly (confirmed, unconfirmed, and stored
     // email-code rows even while emailed codes sign in), matching PHP.
     let stored =
@@ -1251,10 +1208,10 @@ where
 
     // One with no date is passed over, as the PHP package's query passes it
     // over. The password has no row to remove.
-    for authenticator in stored
-        .iter()
-        .filter(|authenticator| authenticator.created_at.is_some_and(|added| added >= since))
-    {
+    for authenticator in stored.iter().filter(|authenticator| {
+        authenticator.created_at.is_some_and(|added| added >= since)
+            && !stays.contains(&authenticator.id)
+    }) {
         crate::changes::delete(account, &[authenticator]).await?;
         removed.push(events::Authenticator::from(authenticator));
     }
@@ -1450,7 +1407,8 @@ mod tests {
     #[test]
     fn methods_added_since_the_session_signed_in_or_before_they_were_established_are_suspect() {
         let mut config = KeyringConfig::default();
-        config.email_changes.established_after = std::time::Duration::from_secs(100);
+        config.authenticator_changes.established_after = std::time::Duration::from_secs(100);
+        config.email_changes.established_after = std::time::Duration::from_secs(50);
         let mut change = change();
         change.created_at = Some(1_000);
 
@@ -1459,10 +1417,15 @@ mod tests {
         change.signed_in_at = Some(10);
         assert_eq!(unestablished_since(&change, &config), 10);
 
+        // Goes back as far as the longer of authenticator_changes.established_after
+        // and email_changes.established_after.
         change.signed_in_at = Some(950);
         assert_eq!(unestablished_since(&change, &config), 900);
 
         change.signed_in_at = None;
         assert_eq!(unestablished_since(&change, &config), 900);
+
+        config.email_changes.established_after = std::time::Duration::from_secs(200);
+        assert_eq!(unestablished_since(&change, &config), 800);
     }
 }

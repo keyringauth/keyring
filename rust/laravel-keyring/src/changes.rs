@@ -98,8 +98,9 @@ fn human(seconds: i64) -> String {
 /// A change that was refused.
 #[derive(Debug)]
 pub(crate) enum Refused {
-    /// The account is frozen: a `422` on `authenticator` with the freeze.
-    Frozen(Freeze),
+    /// The account is frozen: a `422` on `authenticator` (or `password`)
+    /// with the freeze and whether a freeze-skip proof is allowed.
+    Frozen(Freeze, bool),
     /// Anything else, such as a validation error, as it's answered.
     Error(laravel::Error),
     /// Saved, and then something failed, such as a listener of the
@@ -160,10 +161,16 @@ where
 }
 
 /// Note when the account's password was set, as the PHP package's
-/// `datePassword()`: now, for a first one set from a session, which isn't
-/// established until it's had `established_after`; or nothing, once a
-/// reset proves whoever chose it has the address.
-pub(crate) async fn date_password(account: &Account, set_now: bool) -> laravel::Result<()> {
+/// `datePassword()`: now, for one set from a session without typing the one
+/// before it, which isn't established until it's had `established_after`; or
+/// nothing, once a reset proves whoever chose it has the address. With
+/// `is_lost`, the password it replaced counted on the account, so `changed_at`
+/// moves to `now` too.
+pub(crate) async fn date_password(
+    account: &Account,
+    set_now: bool,
+    is_lost: bool,
+) -> laravel::Result<()> {
     let (kind, id, now) = (&account.kind, account.id, crate::time::now());
 
     if !set_now {
@@ -185,51 +192,37 @@ pub(crate) async fn date_password(account: &Account, set_now: bool) -> laravel::
     .await?;
 
     if let Some(row) = existing {
-        db::query!(
-            "UPDATE keyring_sign_in_changes SET password_set_at = {now}, updated_at = {now}
-            WHERE id = {row}"
-        )
-        .update()
-        .await?;
+        if is_lost {
+            db::query!(
+                "UPDATE keyring_sign_in_changes
+                SET password_set_at = {now}, changed_at = {now}, updated_at = {now}
+                WHERE id = {row}"
+            )
+            .update()
+            .await?;
+        } else {
+            db::query!(
+                "UPDATE keyring_sign_in_changes SET password_set_at = {now}, updated_at = {now}
+                WHERE id = {row}"
+            )
+            .update()
+            .await?;
+        }
     } else {
         let row = laravel::str::ulid().to_string().to_lowercase();
+        let changed = is_lost.then_some(now);
 
         db::query!(
             "INSERT INTO keyring_sign_in_changes
-                (id, authenticatable_type, authenticatable_id, password_set_at, created_at,
-                    updated_at)
-            VALUES ({row}, {kind}, {id}, {now}, {now}, {now})"
+                (id, authenticatable_type, authenticatable_id, changed_at, password_set_at,
+                    created_at, updated_at)
+            VALUES ({row}, {kind}, {id}, {changed}, {now}, {now}, {now})"
         )
         .insert()
         .await?;
     }
 
     Ok(())
-}
-
-/// Whether the account's password is established, as the PHP package's
-/// `UserKeyring::isEstablished()` reads the password: unless it's a first
-/// one set from a session less than `established_after` ago.
-pub(crate) async fn password_established(
-    account: &Account,
-    config: &KeyringConfig,
-) -> laravel::Result<bool> {
-    let (kind, id) = (&account.kind, account.id);
-    let set_at = db::query!(
-        "SELECT password_set_at FROM keyring_sign_in_changes
-        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
-    )
-    .scalar::<Option<laravel::time::Timestamp>>()
-    .await?
-    .flatten();
-
-    Ok(keyring::is_established(
-        &Authenticator {
-            created_at: set_at.map(laravel::time::Timestamp::as_second),
-            ..Authenticator::password()
-        },
-        config,
-    ))
 }
 
 /// The user's authenticators as they are now, the password among them.
@@ -258,22 +251,9 @@ where
     authenticators::load_unconfirmed(config, user.auth_id().to_i64()?).await
 }
 
-/// Whether the account counts on it: a factor, or recovery codes with some
-/// left, that it has had for `established_after`, or a step to an address
-/// of its own ([`Factor::brings_its_own_address`]) it has had that long,
-/// which the owner's sign ins go through as they would a factor. The PHP
-/// package's `countedOn()`.
-fn counted_on(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
-    keyring::is_established(authenticator, config)
-        && authenticator.usable()
-        && (Proof::new(authenticator.factor.clone()).authenticates()
-            || authenticator.factor.brings_its_own_address()
-            || matches!(authenticator.factor, Factor::Other(_)))
-}
-
 /// When the account last lost something it counted on, from
 /// `keyring_sign_in_changes`.
-async fn changed_at(account: &Account) -> laravel::Result<Option<i64>> {
+pub(crate) async fn changed_at(account: &Account) -> laravel::Result<Option<i64>> {
     let (kind, id) = (&account.kind, account.id);
 
     Ok(db::query!(
@@ -327,23 +307,33 @@ pub(crate) async fn frozen(
 }
 
 /// Whether losing these takes something the account counts on, refused
-/// while it's frozen unless `ignore_freeze` says otherwise.
-async fn ensure_may_lose(
+/// while it's frozen unless `ignore_freeze` says otherwise, or `proved`
+/// when the change doesn't leave the account resting on something new.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn ensure_may_lose(
     account: &Account,
     authenticators: &[Authenticator],
+    changed_at: Option<i64>,
     lost: &[&Authenticator],
     ignore_freeze: bool,
+    proved: bool,
+    rests_on_new: impl FnOnce() -> bool,
     config: &KeyringConfig,
-) -> laravel::Result<Result<bool, Freeze>> {
-    let destructive = lost
-        .iter()
-        .any(|authenticator| counted_on(authenticator, config));
+) -> laravel::Result<Result<bool, (Freeze, bool)>> {
+    let destructive = lost.iter().any(|authenticator| {
+        matches!(authenticator.factor, Factor::Other(_))
+            || keyring::counts_on(authenticator, authenticators, changed_at, config)
+    });
 
     if destructive
         && !ignore_freeze
         && let Some(freeze) = frozen(account, authenticators, config).await?
     {
-        return Ok(Err(freeze));
+        let provable = !rests_on_new();
+
+        if !proved || !provable {
+            return Ok(Err((freeze, provable)));
+        }
     }
 
     Ok(Ok(destructive))
@@ -419,9 +409,12 @@ pub(crate) async fn ensure_may_add(
     factor: &Factor,
     config: &KeyringConfig,
 ) -> laravel::Result<Option<Freeze>> {
+    let changed = changed_at(account).await?;
+
     if factor.multiple()
         || !authenticators.iter().any(|authenticator| {
-            &authenticator.factor == factor && counted_on(authenticator, config)
+            &authenticator.factor == factor
+                && keyring::counts_on(authenticator, authenticators, changed, config)
         })
     {
         return Ok(None);
@@ -499,11 +492,16 @@ pub(crate) struct Added {
 ///
 /// With the session it came in, the session has to still be signed in when
 /// it's saved.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "add()'s arguments, including ignore_freeze and proved"
+)]
 pub(crate) async fn add<U>(
     user: &U,
     adding: Adding,
     session: Option<&Session>,
     ignore_freeze: bool,
+    proved: bool,
     password_confirmed: bool,
     config: &KeyringConfig,
     encrypter: &laravel::crypt::Encrypter,
@@ -517,6 +515,7 @@ where
         adding,
         session,
         ignore_freeze,
+        proved,
         password_confirmed,
         config,
         encrypter,
@@ -536,6 +535,7 @@ pub(crate) async fn add_checked<U, C, Checked>(
     adding: Adding,
     session: Option<&Session>,
     ignore_freeze: bool,
+    proved: bool,
     password_confirmed: bool,
     config: &KeyringConfig,
     encrypter: &laravel::crypt::Encrypter,
@@ -565,6 +565,7 @@ where
                 &account,
                 &adding,
                 ignore_freeze,
+                proved,
                 password_confirmed,
                 config,
                 encrypter,
@@ -577,10 +578,10 @@ where
 
     let (authenticator, recovery_set, recovery_codes) = match saved {
         Ok(Ok(saved)) => saved,
-        Ok(Err(Refused::Frozen(freeze))) => {
+        Ok(Err(Refused::Frozen(freeze, provable))) => {
             refuse_enrollment(user, &factor, "frozen").await?;
 
-            return Err(Refused::Frozen(freeze));
+            return Err(Refused::Frozen(freeze, provable));
         }
         Ok(Err(Refused::Error(error))) => {
             if error
@@ -638,11 +639,16 @@ where
 
 /// [`add`]'s writes, under its lock and in one transaction. A refusal is
 /// `Ok(Err(..))`, decided before anything is written.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "save_adding carries add()'s options"
+)]
 async fn save_adding<U>(
     user: &U,
     account: &Account,
     adding: &Adding,
     ignore_freeze: bool,
+    proved: bool,
     password_confirmed: bool,
     config: &KeyringConfig,
     encrypter: &laravel::crypt::Encrypter,
@@ -654,6 +660,7 @@ where
     let factor = &adding.factor;
     let is_recovery = *factor == Factor::Recovery;
     let all = load(user, config).await?;
+    let changed = changed_at(account).await?;
 
     // Checked again here, where no other change can come between: a factor
     // that was established when the enrollment began may have gone since.
@@ -689,10 +696,35 @@ where
                 .filter(|authenticator| authenticator.factor == Factor::Recovery),
         );
     }
+    let replaced_owned: Vec<Authenticator> = replaced.iter().map(|a| (*a).clone()).collect();
 
-    let destructive = match ensure_may_lose(account, &all, &lost, ignore_freeze, config).await? {
-        Ok(destructive) => destructive,
-        Err(freeze) => return Ok(Err(Refused::Frozen(freeze))),
+    let destructive = match ensure_may_lose(
+        account,
+        &all,
+        changed,
+        &lost,
+        ignore_freeze,
+        proved,
+        || {
+            !is_recovery
+                && keyring::would_rest_on_new(
+                    &all,
+                    &keyring::without(&all, &replaced_owned),
+                    changed,
+                    true,
+                    config,
+                )
+        },
+        config,
+    )
+    .await?
+    {
+        Ok(destructive) => {
+            destructive
+                && !is_recovery
+                && !keyring::rests_on_what_it_began_with(&all, changed, &replaced_owned, config)
+        }
+        Err((freeze, provable)) => return Ok(Err(Refused::Frozen(freeze, provable))),
     };
 
     delete(account, &replaced).await?;
@@ -1023,12 +1055,23 @@ where
         };
         let authenticator = &authenticator;
 
+        let changed = changed_at(&account).await?;
+
         if let Some(name) = &name
             && name != &authenticator.name
-            && let Err(freeze) =
-                ensure_may_lose(&account, &all, &[authenticator], ignore_freeze, config).await?
+            && let Err((freeze, provable)) = ensure_may_lose(
+                &account,
+                &all,
+                changed,
+                &[authenticator],
+                ignore_freeze,
+                false,
+                || false,
+                config,
+            )
+            .await?
         {
-            return Ok(Err(Refused::Frozen(freeze)));
+            return Ok(Err(Refused::Frozen(freeze, provable)));
         }
 
         let (kind, id, row, now) = (
@@ -1113,33 +1156,38 @@ fn left_after<'a>(
     (left, cascade)
 }
 
-/// Whether removing it leaves the account with no second factor.
-fn leaves_no_second_factor(
+/// Whether removing it takes the current password: the account counts on
+/// its password and losing this authenticator leaves no second factor.
+fn takes_password_to_lose(
     all: &[Authenticator],
     authenticator: &Authenticator,
+    changed: Option<i64>,
     config: &KeyringConfig,
 ) -> bool {
-    keyring::has_second_factor(all, config)
+    keyring::takes_current_password(all, changed, config)
+        && keyring::has_second_factor(all, config)
         && !keyring::has_second_factor(&left_after(all, authenticator).0, config)
 }
 
 /// Remove an authenticator, unless that would leave the user unable to sign
 /// in the way their policy requires, as the PHP package's `remove()`.
-/// Removing the last second factor takes the password, which on its own has
-/// to be long enough (`passwords.min_without_mfa`). Removing one the
-/// account counts on is refused while it's frozen, unless `ignore_freeze`
-/// says otherwise, and freezes it in turn. One that isn't established can
-/// always go, so the owner can remove one someone else added.
-///
-/// The user is found again under the lock, so a password another session
-/// removed since this request began isn't counted on to sign in with; one
-/// that's gone meanwhile is signed out (`401`).
+/// Removing the last second factor takes the password when the account
+/// counts on it, which on its own has to be long enough
+/// (`passwords.min_without_mfa`) when the removed factor counted. Removing
+/// one the account counts on is refused while it's frozen, unless
+/// `ignore_freeze` says otherwise or `proved` (when what's left wouldn't
+/// rest on something new), and freezes it in turn.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remove()'s arguments, including ignore_freeze and proved"
+)]
 pub(crate) async fn remove<P>(
     users: &P,
     user: &P::User,
     id: &str,
     password: Option<&str>,
     ignore_freeze: bool,
+    proved: bool,
     request: &laravel::http::Request,
     config: &KeyringConfig,
 ) -> Result<Authenticator, Refused>
@@ -1156,6 +1204,7 @@ where
     let checked_hash = match password.filter(|password| !password.is_empty()) {
         Some(password) => {
             let all = load(user, config).await?;
+            let changed = changed_at(&account).await?;
 
             match all.iter().find(|authenticator| {
                 !authenticator.is_virtual()
@@ -1163,8 +1212,16 @@ where
                     && authenticator.id == id
             }) {
                 Some(owned)
-                    if leaves_no_second_factor(&all, owned, config)
-                        && stands_alone(user, &all, password, request, config).await? =>
+                    if takes_password_to_lose(&all, owned, changed, config)
+                        && stands_alone(
+                            user,
+                            &all,
+                            password,
+                            keyring::counts(owned, &all, changed, config),
+                            request,
+                            config,
+                        )
+                        .await? =>
                 {
                     user.auth_password().map(|hash| hash.as_str().to_owned())
                 }
@@ -1174,64 +1231,71 @@ where
         None => None,
     };
 
-    let removed =
-        holding(&account, || async {
-            let Some(user) = users.find(&user.auth_id()).await? else {
-                return Err(laravel::abort(401));
-            };
-            let user = &user;
-            let all = load(user, config).await?;
-            // An unconfirmed one is the user's to remove too, gauged against
-            // the confirmed ones.
-            let Some(authenticator) = owned_among(user, &all, id, config).await? else {
-                return Ok(Removal::NotOwned);
-            };
+    let removed = holding(&account, || async {
+        let Some(user) = users.find(&user.auth_id()).await? else {
+            return Err(laravel::abort(401));
+        };
+        let user = &user;
+        let all = load(user, config).await?;
+        let changed = changed_at(&account).await?;
+        // An unconfirmed one is the user's to remove too, gauged against
+        // the confirmed ones.
+        let Some(authenticator) = owned_among(user, &all, id, config).await? else {
+            return Ok(Removal::NotOwned);
+        };
 
-            let destructive =
-                match ensure_may_lose(&account, &all, &[&authenticator], ignore_freeze, config)
-                    .await?
-                {
-                    Ok(destructive) => destructive,
-                    Err(freeze) => return Ok(Removal::Frozen(authenticator, freeze)),
-                };
-
-            let (left, cascade) = left_after(&all, &authenticator);
-            // As the PHP package asks it, about a sign in Keyring knows
-            // nothing of: no device and no risk.
-            let policy = crate::policy::ask(
-                user,
-                &crate::policy::Attempt::unknown(crate::events::Purpose::Login),
-            );
-
-            if !keyring::can_sign_in(&left)
-                || (!policy.if_enrolled && !keyring::can_meet(&left, &policy, config))
-            {
-                return Ok(Removal::LastFactor(authenticator));
+        let (left, cascade) = left_after(&all, &authenticator);
+        let destructive = match ensure_may_lose(
+            &account,
+            &all,
+            changed,
+            &[&authenticator],
+            ignore_freeze,
+            proved,
+            || keyring::would_rest_on_new(&all, &left, changed, false, config),
+            config,
+        )
+        .await?
+        {
+            Ok(destructive) => destructive,
+            Err((freeze, provable)) => {
+                return Ok(Removal::Frozen(authenticator, freeze, provable));
             }
+        };
 
-            // Without a password checked above against the hash still stored
-            // now, removing what's now the last second factor asks for one.
-            let password_still_checked = checked_hash.as_deref().is_some_and(|checked| {
-                user.auth_password().is_some_and(|stored| {
-                    bool::from(checked.as_bytes().ct_eq(stored.as_str().as_bytes()))
-                })
-            });
+        // As the PHP package asks it, about a sign in Keyring knows
+        // nothing of: no device and no risk.
+        let policy = crate::policy::ask(
+            user,
+            &crate::policy::Attempt::unknown(crate::events::Purpose::Login),
+        );
 
-            if !password_still_checked
-                && leaves_no_second_factor(&all, &authenticator, config)
-                && crate::passwords::has_password(user)
-                && config.registers(&Factor::Password)
-            {
-                return Err(invalid("password", PASSWORD_TO_REMOVE));
-            }
+        if !keyring::can_sign_in(&left, config)
+            || (!policy.if_enrolled && !keyring::can_meet(&left, &policy, config))
+        {
+            return Ok(Removal::LastFactor(authenticator));
+        }
 
-            let mut gone = vec![&authenticator];
-            gone.extend(cascade);
-            take(&account, &gone, destructive).await?;
+        // Without a password checked above against the hash still stored
+        // now, removing what's now the last second factor asks for one.
+        let password_still_checked = checked_hash.as_deref().is_some_and(|checked| {
+            user.auth_password().is_some_and(|stored| {
+                bool::from(checked.as_bytes().ct_eq(stored.as_str().as_bytes()))
+            })
+        });
 
-            Ok(Removal::Removed(authenticator))
-        })
-        .await?;
+        if !password_still_checked && takes_password_to_lose(&all, &authenticator, changed, config)
+        {
+            return Err(invalid("password", PASSWORD_TO_REMOVE));
+        }
+
+        let mut gone = vec![&authenticator];
+        gone.extend(cascade);
+        take(&account, &all, changed, &gone, destructive, config).await?;
+
+        Ok(Removal::Removed(authenticator))
+    })
+    .await?;
 
     // Refused out here, once the lock is let go.
     match removed {
@@ -1245,10 +1309,10 @@ where
             Ok(authenticator)
         }
         Removal::NotOwned => Err(Refused::Error(refuse_access(user, id).await)),
-        Removal::Frozen(authenticator, freeze) => {
+        Removal::Frozen(authenticator, freeze, provable) => {
             refuse_removal(user, &authenticator, "frozen").await?;
 
-            Err(Refused::Frozen(freeze))
+            Err(Refused::Frozen(freeze, provable))
         }
         Removal::LastFactor(authenticator) => {
             refuse_removal(user, &authenticator, "last_factor").await?;
@@ -1260,18 +1324,25 @@ where
 
 /// Take authenticators off the account, as removing one does: with their
 /// failures in a row, the user's devices no longer trusted, and the freeze
-/// started over when the account counted on what went. Under the account's
-/// lock, in one transaction.
+/// started over when the account counted on what went (and doesn't rest on
+/// what it began with). Under the account's lock, in one transaction.
 async fn take(
     account: &Account,
+    all: &[Authenticator],
+    changed: Option<i64>,
     gone: &[&Authenticator],
     destructive: bool,
+    config: &KeyringConfig,
 ) -> laravel::Result<()> {
+    let gone_owned: Vec<Authenticator> = gone.iter().map(|a| (*a).clone()).collect();
+    let record =
+        destructive && !keyring::rests_on_what_it_began_with(all, changed, &gone_owned, config);
+
     db::transaction(async |_| {
         delete(account, gone).await?;
         crate::devices::distrust(account, None).await?;
 
-        if destructive {
+        if record {
             record_change(account).await?;
         }
 
@@ -1317,7 +1388,7 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let config = laravel::config().section::<KeyringConfig>().clone();
+    let config = crate::config::current();
 
     force_remove(user, id, &config).await
 }
@@ -1379,7 +1450,7 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let config = laravel::config().section::<KeyringConfig>().clone();
+    let config = crate::config::current();
     let mut chosen: Vec<Authenticator> =
         authenticators::load_all_stored(&config, user.auth_id().to_i64()?)
             .await?
@@ -1424,17 +1495,28 @@ where
             return Ok(Vec::new());
         };
 
+        let changed = changed_at(&account).await?;
+
         // Ignoring the freeze, it only says whether this starts it over. One
         // of a factor the application doesn't have can't say whether it was
         // counted on, so it's taken to be, as the freeze fails closed.
         let destructive = matches!(authenticator.factor, Factor::Other(_))
-            || ensure_may_lose(&account, &all, &[authenticator], true, config)
-                .await?
-                .unwrap_or(true);
+            || ensure_may_lose(
+                &account,
+                &all,
+                changed,
+                &[authenticator],
+                true,
+                false,
+                || false,
+                config,
+            )
+            .await?
+            .unwrap_or(true);
         let (_, cascade) = left_after(&all, authenticator);
         let mut gone = vec![authenticator];
         gone.extend(cascade);
-        take(&account, &gone, destructive).await?;
+        take(&account, &all, changed, &gone, destructive, config).await?;
 
         Ok(gone
             .into_iter()
@@ -1462,7 +1544,7 @@ where
 enum Removal {
     Removed(Authenticator),
     NotOwned,
-    Frozen(Authenticator, Freeze),
+    Frozen(Authenticator, Freeze, bool),
     LastFactor(Authenticator),
 }
 
@@ -1487,6 +1569,7 @@ async fn stands_alone<U>(
     user: &U,
     all: &[Authenticator],
     password: &str,
+    counted: bool,
     request: &laravel::http::Request,
     config: &KeyringConfig,
 ) -> laravel::Result<bool>
@@ -1509,16 +1592,18 @@ where
         ));
     }
 
-    let min = config.passwords.min_without_mfa;
+    if counted {
+        let min = config.passwords.min_without_mfa;
 
-    if unicode_normalization::UnicodeNormalization::nfc(password).count() < min {
-        return Err(invalid(
-            "password",
-            &format!(
-                "Without a second factor your password needs at least {min} characters. Change \
-                 it first, then remove this."
-            ),
-        ));
+        if unicode_normalization::UnicodeNormalization::nfc(password).count() < min {
+            return Err(invalid(
+                "password",
+                &format!(
+                    "Without a second factor your password needs at least {min} characters. Change \
+                     it first, then remove this."
+                ),
+            ));
+        }
     }
 
     Ok(true)
@@ -1633,9 +1718,10 @@ where
     U: Authenticatable + laravel::notification::ReceivesMail,
     U::Id: IntegerId,
 {
-    let config = laravel::config().section::<KeyringConfig>().clone();
+    let config = crate::config::current();
     let account = Account::of(user, &config)?;
     let all = load(user, &config).await?;
+    let changed = changed_at(&account).await?;
     let freeze = frozen(&account, &all, &config).await?;
 
     let address = user.mail_address();
@@ -1647,9 +1733,11 @@ where
             !authenticator.is_virtual() && !matches!(authenticator.factor, Factor::Other(_))
         })
         .map(|authenticator| {
-            let mut presented = authenticator.present_managed(email);
+            let mut presented = authenticator.present_managed(email, &config);
             presented["isDefault"] = json!(authenticator.is_default);
-            presented["frozen"] = json!(freeze.is_some() && counted_on(authenticator, &config));
+            presented["frozen"] = json!(
+                freeze.is_some() && keyring::counts_on(authenticator, &all, changed, &config)
+            );
             presented
         })
         .collect();
@@ -1979,6 +2067,7 @@ mod tests {
             &totp,
             None,
             false,
+            false,
             &request(),
             &config,
         )
@@ -2006,7 +2095,7 @@ mod tests {
             gone: Some(user.id),
         };
 
-        let refused = remove(&now, &user, &totp, None, false, &request(), &config)
+        let refused = remove(&now, &user, &totp, None, false, false, &request(), &config)
             .await
             .expect_err("the removal was refused");
 

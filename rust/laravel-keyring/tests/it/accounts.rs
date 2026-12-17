@@ -463,6 +463,15 @@ async fn a_reset_unlinks_identity_providers(app: Application) -> laravel::Result
     .insert()
     .await?;
     support::totp(id, kind).await?;
+    let older = laravel::time::tz::Offset::UTC.to_datetime(laravel::time::Timestamp::from_second(
+        laravel::now().timestamp().as_second() - 8 * 24 * 60 * 60,
+    )?);
+    db::query!(
+        "UPDATE keyring_authenticators SET created_at = {older}
+        WHERE authenticatable_id = {id} AND factor = 'totp'"
+    )
+    .update()
+    .await?;
     php_reset_link(EMAIL, 0).await?;
 
     Browser::new(&app, "Browser 1")
@@ -680,7 +689,8 @@ async fn a_change_stopped_at_its_deadline_ends_what_the_old_password_started(
     land(&CHANGE_LANDS, id).await?;
 
     assert_eq!(ended_sessions().await?, ["password_changed"]);
-    assert_eq!(reset_links().await?, Some(0));
+    // Reset links go with the address and outlive a password change.
+    assert_eq!(reset_links().await?, Some(1));
 
     Ok(())
 }

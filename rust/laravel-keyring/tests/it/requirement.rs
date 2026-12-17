@@ -225,12 +225,16 @@ fn would_progress_offers_only_what_brings_it_closer() {
 }
 
 #[test]
-fn recovery_codes_count_until_refused() {
+fn recovery_codes_count_when_already_proved_and_without_recovery_codes_differs() {
     let recovery = [proved("recovery")];
 
+    assert_ne!(
+        Requirement::aal1(),
+        Requirement::aal1().without_recovery_codes()
+    );
     assert!(Requirement::aal1().is_met_by(&recovery));
     assert!(
-        !Requirement::aal1()
+        Requirement::aal1()
             .without_recovery_codes()
             .is_met_by(&recovery)
     );

@@ -203,6 +203,7 @@ where
             &user,
             self.level,
             self.requirement.clone(),
+            false,
         )
         .await?
         {
@@ -220,14 +221,25 @@ mod tests {
     struct Users;
 
     #[test]
-    fn a_recovery_code_alone_never_reaches_aal1() {
-        let recovery = [Proof::new(Factor::Recovery)];
+    fn a_recovery_code_is_never_offered_alone_for_aal1() {
+        let config = crate::config::KeyringConfig::default();
+        let mut codes = crate::login::authenticators::Authenticator::password();
+        codes.id = "codes".to_owned();
+        codes.factor = Factor::Recovery;
+        codes.secret = Some(r#"["hash"]"#.to_owned());
+        let keyring = [
+            crate::login::authenticators::Authenticator::password(),
+            codes,
+        ];
 
-        assert!(
-            !RequireAssurance::<Users>::aal1()
-                .requirement
-                .is_met_by(&recovery)
+        let offered = RequireAssurance::<Users>::aal1().requirement.options(
+            &[],
+            &keyring,
+            &config,
+            crate::login::Purpose::Confirm,
         );
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].factor, Factor::Password);
         assert!(
             RequireAssurance::<Users>::aal1()
                 .requirement

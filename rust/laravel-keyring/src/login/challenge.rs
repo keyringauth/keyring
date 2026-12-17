@@ -88,6 +88,7 @@ pub(crate) struct Answer<'a, U> {
 pub(crate) async fn answer<U>(
     attempt: &mut Attempt,
     authenticators: &[Authenticator],
+    changed_at: Option<i64>,
     answer: Answer<'_, U>,
     config: &KeyringConfig,
 ) -> laravel::Result<Answered>
@@ -110,7 +111,7 @@ where
 
     // Out of guesses, nothing can finish it. Failing it here rather than
     // refusing keeps the account's counts counting.
-    let options = attempt.options(authenticators, config);
+    let options = attempt.options(authenticators, changed_at, config);
     let authenticator = if attempt.exhausted {
         None
     } else {
@@ -487,7 +488,7 @@ where
     })
     .await?;
 
-    Ok(if attempt.complete() {
+    Ok(if attempt.complete(authenticators, changed_at, config) {
         Answered::Complete
     } else {
         Answered::Challenge
@@ -766,6 +767,7 @@ where
     let answered = answer(
         &mut attempt,
         candidates,
+        None,
         Answer {
             user,
             request,

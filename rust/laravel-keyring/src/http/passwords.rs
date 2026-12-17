@@ -68,15 +68,22 @@ where
     }
 
     let email = normalise_username(&email.unwrap_or_default());
+    let requested_at = laravel::now().timestamp();
 
-    laravel::task::background(async move { send_reset_link::<P>(&email, &config).await })?;
+    laravel::task::background(
+        async move { send_reset_link::<P>(&email, &config, requested_at).await },
+    )?;
 
     status(&request, "reset-link-sent", None)
 }
 
 /// Laravel's `PasswordBroker::sendResetLink()`: nothing for an address
 /// nobody has, or one sent a link within `passwords.throttle`.
-async fn send_reset_link<P>(email: &str, config: &KeyringConfig) -> laravel::Result<()>
+async fn send_reset_link<P>(
+    email: &str,
+    config: &KeyringConfig,
+    requested_at: laravel::time::Timestamp,
+) -> laravel::Result<()>
 where
     P: UserProvider,
     P::User: ReceivesMail,
@@ -98,12 +105,12 @@ where
         return Ok(());
     };
 
-    if tokens::recently_created(&address, config).await? {
+    if tokens::recently_created_at(&address, config, requested_at).await? {
         return Ok(());
     }
 
     let key = laravel::config().app.key.clone().unwrap_or_default();
-    let token = tokens::create(&address, key.as_bytes()).await?;
+    let token = tokens::create_at(&address, key.as_bytes(), requested_at).await?;
     let url = crate::emails::link(&crate::urls::path(&format!(
         "/reset-password/{token}?{}",
         url::form_urlencoded::Serializer::new(String::new())
@@ -206,7 +213,8 @@ where
     // it short: once the action has run, whoever knew the old password is
     // signed out whether or not anyone is waiting for the answer.
     let users = users.clone();
-    let reset = laravel::task::spawn(async move {
+    let task_config = config.clone();
+    let reset = laravel::task::spawn(crate::config::propagate(task_config, async move {
         let Some(user) = users.find_by_email(&email).await? else {
             return Ok(None);
         };
@@ -223,7 +231,7 @@ where
                 Reset::Refused => None,
             },
         )
-    })
+    }))
     .await
     .unwrap_or_else(|failed| Err(failed.into()));
 
@@ -293,12 +301,16 @@ where
     let mut errors = InvalidInput::new();
     let sign_out_others = sign_out_others(&input, &mut errors);
 
-    // Users who only sign in with passkeys have no password to type.
+    // Only an account that counts on its password takes typing the current
+    // one (`takes_current_password()`). A password set from a session that
+    // doesn't count yet can be replaced by the owner without knowing it.
+    let all = crate::changes::load(&*user, &config).await?;
+    let changed_at = crate::changes::changed_at(&account).await?;
+    let takes_current = passwords::has_password(&*user)
+        && crate::login::keyring::takes_current_password(&all, changed_at, &config);
+
     let mut wrong_current = false;
-    let current = match user
-        .auth_password()
-        .filter(|_| passwords::has_password(&*user))
-    {
+    let current = match user.auth_password().filter(|_| takes_current) {
         Some(hash) => match input.get("current_password") {
             None | Some(Value::Null) => {
                 errors.add(
@@ -354,14 +366,15 @@ where
     // In a task of its own, as a reset is, so a client that goes away
     // mid-change can't cut short what follows the action.
     let (changed, request) = {
-        let (auth, users, session, user) = (
+        let (auth, users, session, user, task_config) = (
             auth.clone(),
             users.clone(),
             session.clone(),
             (*user).clone(),
+            config.clone(),
         );
 
-        laravel::task::spawn(async move {
+        laravel::task::spawn(crate::config::propagate(task_config, async move {
             let changed = passwords::change(
                 &auth,
                 &*users,
@@ -378,7 +391,7 @@ where
             .await;
 
             (changed, request)
-        })
+        }))
         .await?
     };
     changed?;
@@ -439,27 +452,57 @@ where
     let input: Input = request.parse()?;
     let mut errors = InvalidInput::new();
     let sign_out_others = sign_out_others(&input, &mut errors);
-    let current = super::required_string(&input, "current_password", &mut errors);
 
-    let Some(current) = current.filter(|_| errors.is_empty()) else {
-        return Err(errors.into());
+    let all = crate::changes::load(&*user, &config).await?;
+    let changed_at = crate::changes::changed_at(&account).await?;
+    let takes_current = crate::login::keyring::takes_current_password(&all, changed_at, &config);
+    let current = if takes_current {
+        super::required_string(&input, "current_password", &mut errors)
+    } else {
+        None
     };
 
-    let checked = passwords::rules::for_verifying(&current, Some(hash.as_str()));
-
-    // As a wrong one to change it is.
-    if !laravel::hash::check(checked, hash.as_str()).await {
-        return Err(crate::changes::invalid_because(
-            RefusalReason::InvalidProof,
-            "current_password",
-            passwords::WRONG_CURRENT,
-        ));
+    if !errors.is_empty() {
+        return Err(errors.into());
     }
 
-    match passwords::remove(&auth, &*users, &user, &session, &request, sign_out_others).await {
+    if let Some(current) = current {
+        let checked = passwords::rules::for_verifying(&current, Some(hash.as_str()));
+
+        // As a wrong one to change it is.
+        if !laravel::hash::check(checked, hash.as_str()).await {
+            return Err(crate::changes::invalid_because(
+                RefusalReason::InvalidProof,
+                "current_password",
+                passwords::WRONG_CURRENT,
+            ));
+        }
+    }
+
+    let proved = crate::changes::skips::proves(
+        &*user, &session, &request, &input, "remove", "password", None, &config,
+    )
+    .await?;
+
+    match passwords::remove(
+        &auth,
+        &*users,
+        &user,
+        &session,
+        &request,
+        sign_out_others,
+        proved,
+    )
+    .await
+    {
         Ok(()) => status(&request, "password-removed", None),
-        Err(crate::changes::Refused::Frozen(freeze)) => {
-            super::authenticators::frozen(&request, "password", &freeze, &[])
+        Err(crate::changes::Refused::Frozen(freeze, provable)) => {
+            let skip = if provable {
+                crate::changes::skips::factors(&session, &all, &config).await?
+            } else {
+                Vec::new()
+            };
+            super::authenticators::frozen(&request, "password", &freeze, &skip)
         }
         Err(
             crate::changes::Refused::Error(error) | crate::changes::Refused::AfterSaved(_, error),

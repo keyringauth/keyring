@@ -95,9 +95,13 @@ where
     U::Id: IntegerId,
 {
     match refused {
-        Refused::Frozen(freeze) => {
-            let all = changes::load(user, config).await?;
-            let skip = skips::factors(session, &all, config).await?;
+        Refused::Frozen(freeze, provable) => {
+            let skip = if provable {
+                let all = changes::load(user, config).await?;
+                skips::factors(session, &all, config).await?
+            } else {
+                Vec::new()
+            };
 
             frozen(request, "authenticator", &freeze, &skip)
         }
@@ -211,11 +215,6 @@ where
     let config = config();
     let user = user.0;
 
-    // Beginning sends codes and does the work of a key's options, so it's
-    // limited as confirming is, where the PHP package leaves it out of its
-    // `keyring` limiter.
-    limit_forms(&user, "keyring.authenticators.store", &config).await?;
-
     let factor = enrollable(&user, &request, &config).await?;
     let input = input(&request);
 
@@ -243,7 +242,9 @@ where
         &session,
         &request,
         &input,
-        skips::change("replace", factor.key(), None),
+        "replace",
+        factor.key(),
+        None,
         &config,
     )
     .await?;
@@ -254,7 +255,14 @@ where
     {
         changes::refuse_enrollment(&user, &factor, "frozen").await?;
 
-        return refused(&request, Refused::Frozen(freeze), &user, &session, &config).await;
+        return refused(
+            &request,
+            Refused::Frozen(freeze, true),
+            &user,
+            &session,
+            &config,
+        )
+        .await;
     }
 
     // Enrolling a code factor sends a code, wherever the user asks for it
@@ -392,10 +400,15 @@ where
         ));
     }
 
+    let account = Account::of(&user, &config)?;
+    let used_codes =
+        crate::assurance::recovery_codes_used(&session, &account, &all, &config).await?;
+
     let added = changes::add(
         &user,
         adding,
         Some(&session),
+        false,
         enrollment.state_bool(PROVED),
         enrollment.state_bool(PASSWORD_CONFIRMED),
         &config,
@@ -412,6 +425,15 @@ where
         // session still gets its new ID, as the PHP package's `confirm()`
         // has it. The failure is the one returned.
         Err(Refused::AfterSaved(saved, error)) => {
+            if !used_codes.is_empty() {
+                let now_id = changes::load(&user, &config).await.ok().and_then(|now| {
+                    now.into_iter()
+                        .find(|a| a.factor == Factor::Recovery)
+                        .map(|a| a.id)
+                });
+                crate::assurance::recovery_codes_replaced(&session, &used_codes, now_id.as_deref());
+            }
+
             let _ = after_change(
                 &*users,
                 &user,
@@ -444,6 +466,18 @@ where
         Err(refusal) => return refused(&request, refusal, &user, &session, &config).await,
     };
 
+    if !used_codes.is_empty() {
+        let now_id = if factor == Factor::Recovery {
+            Some(added.authenticator.id.clone())
+        } else {
+            changes::load(&user, &config)
+                .await?
+                .into_iter()
+                .find_map(|a| (a.factor == Factor::Recovery).then_some(a.id))
+        };
+        crate::assurance::recovery_codes_replaced(&session, &used_codes, now_id.as_deref());
+    }
+
     after_change(
         &*users,
         &user,
@@ -457,7 +491,7 @@ where
 
     let address = user.mail_address();
     let email = address.as_ref().map(laravel::mail::Address::email);
-    let mut data = json!({ "authenticator": added.authenticator.present_managed(email) });
+    let mut data = json!({ "authenticator": added.authenticator.present_managed(email, &config) });
     if let Some(codes) = added.recovery_codes {
         data["recoveryCodes"] = json!(codes);
     }
@@ -656,7 +690,9 @@ where
                 &session,
                 &request,
                 &input,
-                skips::change("rename", &authenticator.id, Some(name)),
+                "rename",
+                &authenticator.id,
+                Some(name),
                 &config,
             )
             .await?
@@ -669,7 +705,8 @@ where
             &request,
             "authenticator-updated",
             json!({ "authenticator": updated.present_managed(
-                user.mail_address().as_ref().map(laravel::mail::Address::email)
+                user.mail_address().as_ref().map(laravel::mail::Address::email),
+                &config,
             ) }),
         ),
         Err(refusal) => refused(&request, refusal, &user, &session, &config).await,
@@ -710,19 +747,18 @@ where
     // A proof of an established method, for removing this one, lets it
     // past the freeze.
     let proved = skips::proves(
-        &user,
-        &session,
-        &request,
-        &input,
-        skips::change("remove", &id, None),
-        &config,
+        &user, &session, &request, &input, "remove", &id, None, &config,
     )
     .await?;
 
     let others = sign_out_others(&input);
     let owned_before = others && changes::owned(&user, &id, &config).await?.is_some();
 
-    match changes::remove(&*users, &user, &id, password, proved, &request, &config).await {
+    match changes::remove(
+        &*users, &user, &id, password, false, proved, &request, &config,
+    )
+    .await
+    {
         Ok(_) => {
             after_change(&*users, &user, &session, &request, &config, None, others).await?;
 
@@ -844,11 +880,9 @@ where
         &session,
         &all,
         &factor,
-        skips::change(
-            action.as_deref().unwrap_or_default(),
-            target.as_deref().unwrap_or_default(),
-            name.as_deref(),
-        ),
+        action.as_deref().unwrap_or_default(),
+        target.as_deref().unwrap_or_default(),
+        name.as_deref(),
         &config,
     )
     .await?;

@@ -198,6 +198,8 @@ struct Verification {
     provider_acr: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     signs_in: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    of_replaced_codes: bool,
 }
 
 impl Verification {
@@ -218,6 +220,7 @@ impl Verification {
             provider_amr: proof.provider_amr.clone(),
             provider_acr: proof.provider_acr.clone(),
             signs_in: proof.signs_in,
+            of_replaced_codes: proof.of_replaced_codes,
         }
     }
 
@@ -242,6 +245,7 @@ impl Verification {
             // a verification back, whatever the factor says now.
             recorded: Some(Categories::named(&self.categories)),
             signs_in: self.signs_in,
+            of_replaced_codes: self.of_replaced_codes,
             ..Proof::new(factor)
         }
     }
@@ -409,7 +413,11 @@ async fn kept(
     session: &(impl Store + Sync),
     owner: Option<&Account>,
 ) -> laravel::Result<Vec<Proof>> {
-    let proved = recorded(session);
+    let since = unix_now().saturating_sub(Proof::REPLACED_FOR);
+    let proved: Vec<Proof> = recorded(session)
+        .into_iter()
+        .filter(|proof| !proof.of_replaced_codes || proof.at >= since)
+        .collect();
     let ids: Vec<&str> = proved
         .iter()
         .filter_map(|proof| proof.authenticator.as_deref())
@@ -531,6 +539,89 @@ impl<'a, S: Store + Sync> Counted<'a, S> {
             .cloned()
             .collect()
     }
+
+    /// What was proved at or after `since`, and what can't say when it was
+    /// proved ([`Proof::UNKNOWN`]) by when it was checked (`at`), as the PHP
+    /// package's `SessionAssurance::provedOrCameBackSince()`.
+    pub(crate) fn proved_or_came_back_since(&self, since: i64) -> Vec<Proof> {
+        self.all
+            .iter()
+            .filter(|proof| proof.proved_at_if_known().unwrap_or(proof.at) >= since)
+            .cloned()
+            .collect()
+    }
+}
+
+/// The recovery codes used in this session that should keep counting if
+/// their set is replaced now, as the PHP package's
+/// `SessionAssurance::recoveryCodesUsed()`: one of an established set, or
+/// one this session already replaced.
+pub(crate) async fn recovery_codes_used(
+    session: &Session,
+    owner: &Account,
+    authenticators: &[crate::login::authenticators::Authenticator],
+    config: &KeyringConfig,
+) -> laravel::Result<Vec<Proof>> {
+    if !recorded(session)
+        .iter()
+        .any(|proof| proof.factor == Factor::Recovery)
+    {
+        return Ok(Vec::new());
+    }
+
+    let established: Vec<&crate::login::authenticators::Authenticator> = authenticators
+        .iter()
+        .filter(|authenticator| {
+            authenticator.factor == Factor::Recovery
+                && crate::login::keyring::is_established(authenticator, config)
+        })
+        .collect();
+
+    Ok(kept(session, Some(owner))
+        .await?
+        .into_iter()
+        .filter(|proof| {
+            proof.factor == Factor::Recovery
+                && (proof.of_replaced_codes || established.iter().any(|set| proof.is_of(set)))
+        })
+        .collect())
+}
+
+/// Re-key proofs of replaced recovery codes in this session onto the newly
+/// created set with `of_replaced_codes = true`, as the PHP package's
+/// `SessionAssurance::recoveryCodesReplaced()`.
+pub(crate) fn recovery_codes_replaced(session: &Session, used: &[Proof], new_set_id: Option<&str>) {
+    let Some(now_id) = new_set_id else {
+        return;
+    };
+
+    if used.is_empty() {
+        return;
+    }
+
+    let mut stored = session.get::<Map<String, Value>>(KEY).unwrap_or_default();
+
+    for proof in used {
+        if proof.authenticator.as_deref() == Some(now_id) {
+            continue;
+        }
+
+        if let Some(old_id) = proof.authenticator.as_deref() {
+            stored.remove(old_id);
+        }
+
+        let updated = Proof {
+            authenticator: Some(now_id.to_owned()),
+            of_replaced_codes: true,
+            ..proof.clone()
+        };
+
+        if let Ok(value) = serde_json::to_value(Verification::of(&updated)) {
+            stored.insert(now_id.to_owned(), value);
+        }
+    }
+
+    session.put(KEY, stored);
 }
 
 /// The highest level the session holds now, as the PHP package's

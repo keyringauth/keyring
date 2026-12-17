@@ -410,8 +410,8 @@ async fn a_provider_that_is_never_fresh_is_never_a_recent_verification(
     let provider = Idp::serve(vec![key.jwk("k")]);
     let mut browser = signed_in_through_link(&app, &provider, &key).await;
 
-    // Signed in a moment ago, and still not a recent verification.
-    browser.delete("/user/sessions").await.assert_status(423);
+    // Signed in a moment ago, and still not a recent verification for changes.
+    browser.get("/danger").await.assert_status(423);
 
     // So the confirm page asks for the password, and never offers the link.
     let page = browser.get("/confirm").await.json();
@@ -792,7 +792,6 @@ async fn not_recent(app: &Application, change: impl FnOnce(&mut serde_json::Map<
     back(&mut browser, &provider, &key, &url, SUBJECT, change).await;
     browser.last().assert_ok();
 
-    browser.delete("/user/sessions").await.assert_status(423);
     browser.get("/danger").await.assert_status(423);
 }
 

@@ -345,7 +345,7 @@ impl<'a> Context<'a> {
         U: Authenticatable,
         U::Id: IntegerId,
     {
-        let config = laravel::config().section::<KeyringConfig>().clone();
+        let config = crate::config::current();
         let seen = events::Attempt {
             purpose: attempt.purpose,
             verifications: attempt.verifications.clone(),
