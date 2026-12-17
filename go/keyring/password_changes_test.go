@@ -374,7 +374,7 @@ func TestAnAccountWithoutAPasswordSetsItsFirstWithoutOneAndItsDatedUntilAReset(t
 func passwordSetAt(t testing.TB, client *laraveltest.Client) *string {
 	t.Helper()
 
-	at, err := db.SelectOne[*string](client.Context(), "select cast(password_set_at as text) from keyring_sign_in_changes")
+	at, err := db.SelectOne[*string](client.Context(), "select cast(password_set_at as "+textCast(client.Context())+") from keyring_sign_in_changes")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,10 +464,10 @@ func TestAnActionThatFailsAfterSavingStillSignsTheOthersOut(t *testing.T) {
 
 	here.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
 
-	// On PostgreSQL the write rolls back with the transaction that holds
+	// On PostgreSQL and MySQL the write rolls back with the transaction that holds
 	// the user's row, so nothing changed and nobody is signed out. SQLite
 	// has no row lock, and the write stands.
-	if db.From(client.Context()).Dialect() == db.Postgres {
+	if db.From(client.Context()).Dialect() != db.SQLite {
 		if matchesStored(t, client, fresh) || !signedIn(t, elsewhere) || !signedIn(t, here) {
 			t.Error("a change that rolled back still changed something")
 		}
@@ -699,7 +699,7 @@ func TestAFirstPasswordSavedByAnActionThatThenFailsIsDated(t *testing.T) {
 	b.PutJSON("/user/password", map[string]any{"password": fresh, "password_confirmation": fresh}).AssertStatus(500)
 
 	saved := matchesStored(t, client, fresh)
-	if db.From(client.Context()).Dialect() == db.Postgres {
+	if db.From(client.Context()).Dialect() != db.SQLite {
 		if saved {
 			t.Error("a change that rolled back was saved")
 		}
@@ -779,7 +779,7 @@ func TestAChangeLeavesTheChangingBrowserToSignInAgainOnceItsSessionIsLost(t *tes
 func TestAStepAfterTheSaveFailingLeavesTheRestDoneAndTheChangeUnannounced(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, passwords(passwordAction{}, withDevices))
+	client := newApp(t, passwords(passwordAction{}, withDevices), withDDL)
 	events := eventtest.New(client, eventtest.Only(keyring.PasswordChanged[user]{}))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")

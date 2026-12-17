@@ -62,6 +62,7 @@ fn configured_with(
         routing.web(|route| {
             route.get("/banner", banner);
             route.post("/own/sign-out", own_sign_out);
+            route.post("/own/keyring-sign-out", keyring_sign_out);
             route.any("/own/any-method", own_sign_out);
         });
     })
@@ -80,6 +81,17 @@ async fn own_sign_out(
     auth: laravel::auth::Auth<User>,
 ) -> laravel::Result<laravel::http::StatusCode> {
     auth.logout().await?;
+
+    Ok(laravel::http::StatusCode::NO_CONTENT)
+}
+
+/// Keyring's sign out, called by a route of the application's own.
+async fn keyring_sign_out(
+    auth: laravel::auth::Auth<User>,
+    session: Session,
+    request: laravel::http::Request,
+) -> laravel::Result<laravel::http::StatusCode> {
+    laravel_keyring::Sessions::<support::Users>::sign_out(&auth, &session, &request, false).await?;
 
     Ok(laravel::http::StatusCode::NO_CONTENT)
 }
@@ -576,6 +588,61 @@ async fn signing_out_while_impersonating_takes_back_the_remember_cookie_and_chan
     );
 
     Ok(())
+}
+
+/// Sign out at `path` while impersonating, with the registry failing as the
+/// impersonation's own record is ended: the browser's cookies are the
+/// admin's, so the user's remember token isn't changed in the record's
+/// place, as it is for a browser signed out alone.
+async fn signs_out_without_changing_the_users_token(
+    app: &Application,
+    path: &str,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = remembered_impersonating(app).await?;
+    db::query!("UPDATE users SET remember_token = 'tayl0r' WHERE id = {taylor}")
+        .update()
+        .await?;
+    let token = remember_token(ADMIN).await?;
+    assert!(token.is_some());
+
+    // The admin's parked record, which has no impersonator, still ends.
+    support::refuse_sessions(
+        "fail_end",
+        "UPDATE",
+        "NEW.end_reason = 'logged_out' AND NEW.impersonator_id IS NOT NULL",
+    )
+    .await?;
+
+    browser.post(path, json!({})).await.assert_server_error();
+
+    support::accept_sessions("fail_end").await?;
+
+    assert_eq!(remember_token(TAYLOR).await?.as_deref(), Some("tayl0r"));
+    assert_eq!(remember_token(ADMIN).await?, token);
+    // Signed out all the same, and the impersonation's record is the only
+    // one left open.
+    assert!(browser.cookie(REMEMBER_WEB).is_none());
+    assert!(!browser.signed_in().await);
+    let open = db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(open, Some(1));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn signing_out_while_impersonating_leaves_the_users_token_when_the_record_cant_be_ended(
+    app: Application,
+) -> laravel::Result<()> {
+    signs_out_without_changing_the_users_token(&app, "/logout").await
+}
+
+#[laravel::test(app = app)]
+async fn keyrings_sign_out_while_impersonating_leaves_the_users_token_when_the_record_cant_be_ended(
+    app: Application,
+) -> laravel::Result<()> {
+    signs_out_without_changing_the_users_token(&app, "/own/keyring-sign-out").await
 }
 
 // The user changing their password elsewhere: Laravel for Rust's guard lets the
@@ -1128,9 +1195,7 @@ async fn applied_change(owner: i64) -> laravel::Result<String> {
     mac.update(b"taylor@old.test");
     let hash = hex::encode(mac.finalize().into_bytes());
 
-    let id = laravel::str::Ulid::from_parts(1_800_000_000_001, 1)
-        .to_string()
-        .to_lowercase();
+    let id = support::ulid_from_parts(1_800_000_000_001, 1);
     let value = laravel::crypt::encrypt_string(TAYLOR)?;
     let previous = laravel::crypt::encrypt_string("taylor@old.test")?;
     let confirm = hex::encode(sha2::Sha256::digest(b"confirm-1"));

@@ -178,12 +178,17 @@ type managedRow struct {
 func managedRows(t testing.TB, client *laraveltest.Client, id int64) []managedRow {
 	t.Helper()
 
+	as := textCast(client.Context())
 	rows, err := db.Select[managedRow](client.Context(), `select id, authenticatable_type, factor, name, secret, credential_id, public_key,
-		sign_count, cast(aaguid as text) as aaguid, attestation, transports, meta, is_default, cast(confirmed_at as text) as confirmed_at,
-		cast(created_at as text) as created_at, cast(last_used_at as text) as last_used_at
+		sign_count, cast(aaguid as `+as+`) as aaguid, attestation, transports, meta, is_default, cast(confirmed_at as `+as+`) as confirmed_at,
+		cast(created_at as `+as+`) as created_at, cast(last_used_at as `+as+`) as last_used_at
 		from keyring_authenticators where authenticatable_id = ? order by created_at, id`, id)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i := range rows {
+		rows[i].Transports = compactJSON(client.Context(), rows[i].Transports)
+		rows[i].Meta = compactJSON(client.Context(), rows[i].Meta)
 	}
 
 	return rows
@@ -413,7 +418,7 @@ func TestARightCodeAddsTheAppAsThePHPPackageStoresItWithRecoveryCodes(t *testing
 	app := rowOf(t, client, id, "totp")
 	step := totp.Timestep(client.Now())
 	if app.ID != added["id"] || app.Type != `App\Models\User` || app.Name != "Phone" || decrypted(t, client, app.Secret) != secret || !app.IsDefault ||
-		*app.Meta != `{"last_timestep":`+itoa(step)+`,"algorithm":"sha1"}` || app.LastUsed != nil || app.SignCount != 0 {
+		!sameJSON(client.Context(), text(app.Meta), `{"last_timestep":`+itoa(step)+`,"algorithm":"sha1"}`) || app.LastUsed != nil || app.SignCount != 0 {
 		t.Fatalf("%+v", app)
 	}
 	set := rowOf(t, client, id, "recovery")
@@ -599,7 +604,7 @@ func TestAPasskeyIsAddedAsWebauthnLibStoresItAndSignsInAlone(t *testing.T) {
 		}
 	}
 	if *row.CredentialID != key.credentialID() || *row.AAGUID != "00000000-0000-0000-0000-000000000000" || *row.Transports != `["internal","hybrid"]` || row.Attestation != nil ||
-		*row.Meta != `{"user_verified":true,"backup_eligible":false,"backed_up":false}` || row.IsDefault {
+		!sameJSON(client.Context(), text(row.Meta), `{"user_verified":true,"backup_eligible":false,"backed_up":false}`) || row.IsDefault {
 		t.Fatalf("%+v", row)
 	}
 	point, _ := key.key.PublicKey.Bytes()
@@ -824,12 +829,15 @@ func TestRenamingAndChoosingTheDefault(t *testing.T) {
 func rowOf2(t testing.TB, client *laraveltest.Client, id string) managedRow {
 	t.Helper()
 
+	as := textCast(client.Context())
 	row, err := db.SelectOne[managedRow](client.Context(), `select id, authenticatable_type, factor, name, secret, credential_id, public_key, sign_count,
-		cast(aaguid as text) as aaguid, attestation, transports, meta, is_default, cast(confirmed_at as text) as confirmed_at,
-		cast(created_at as text) as created_at, cast(last_used_at as text) as last_used_at from keyring_authenticators where id = ?`, id)
+		cast(aaguid as `+as+`) as aaguid, attestation, transports, meta, is_default, cast(confirmed_at as `+as+`) as confirmed_at,
+		cast(created_at as `+as+`) as created_at, cast(last_used_at as `+as+`) as last_used_at from keyring_authenticators where id = ?`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	row.Transports = compactJSON(client.Context(), row.Transports)
+	row.Meta = compactJSON(client.Context(), row.Meta)
 
 	return row
 }
@@ -848,7 +856,7 @@ func TestSomeoneElsesAuthenticatorIsA404AndGoesOnRecord(t *testing.T) {
 	b.DeleteJSON("/user/authenticators/nothing", map[string]any{}).AssertNotFound()
 
 	refused := loggedOf(t, client, "access_refused")
-	if len(refused) != 3 || *refused[0].Meta != `{"resource":"authenticator","id":"`+theirs+`"}` {
+	if len(refused) != 3 || !sameJSON(client.Context(), text(refused[0].Meta), `{"resource":"authenticator","id":"`+theirs+`"}`) {
 		t.Fatalf("%+v", refused)
 	}
 	if row := rowOf2(t, client, theirs); row.Name != "Authenticator app" {
@@ -1081,7 +1089,7 @@ func TestAnEstablishedPasskeyProvesOneChange(t *testing.T) {
 	secret := beganApp(t, b, map[string]any{})
 	second := b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertOK().
 		JSON[map[string]any]()["authenticator"].(map[string]any)["id"].(string)
-	if meta := rowOf2(t, client, second).Meta; *meta != `{"last_timestep":`+itoa(totp.Timestep(client.Now()))+`,"algorithm":"sha1","added_without_password":true}` {
+	if meta := rowOf2(t, client, second).Meta; !sameJSON(client.Context(), text(meta), `{"last_timestep":`+itoa(totp.Timestep(client.Now()))+`,"algorithm":"sha1","added_without_password":true}`) {
 		t.Fatalf("%s", *meta)
 	}
 
@@ -1281,7 +1289,7 @@ func TestATotpAddedWithAnotherDigestKeepsIt(t *testing.T) {
 
 	key, _ := totp.Key(secret)
 	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": totp.Code(key, totp.SHA256, totp.Timestep(client.Now()))}).AssertOK()
-	if meta := rowOf(t, client, id, "totp").Meta; !strings.HasSuffix(*meta, `"algorithm":"sha256"}`) {
+	if meta := rowOf(t, client, id, "totp").Meta; !strings.Contains(text(meta), `"algorithm":"sha256"`) {
 		t.Fatalf("%s", *meta)
 	}
 }

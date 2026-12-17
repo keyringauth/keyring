@@ -245,7 +245,7 @@ Keyring keeps the session registry in `keyring_sessions` on the application's da
 | Setting | Default | Notes |
 |---|---|---|
 | `Impersonation.Lifetime` | One hour | How long an impersonation lasts. `Sessions.Absolute` caps it, and `Register` refuses one under a second while `Features.Impersonation` is on. |
-| `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and the activity its start and end. There's no activity feed yet, so nothing reads `ShowInActivity`. |
+| `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and whether `Activity()` shows its start and end. |
 | `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
 | `Impersonation.RedirectURL`, `ReturnURL` | Empty | Where starting goes, and where going back goes. Empty is `Home`. |
 | `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad pattern signs out every such request to a route it matches. `Register` refuses an empty name. |
@@ -310,14 +310,16 @@ The signals and the response are code: `RiskSignals()` adds signals, as `Keyring
 | `SecurityLog.ContextKey` | `trace_id` | Where your application keeps a request's ID in its log context (`log.With`). Without one, Keyring makes a UUID per request. Empty writes no request IDs. |
 | `SecurityLog.Refusals`, `RefusalsPer` | 20, one hour | How many entries of one refused kind are written per account or address. Zero `Refusals` is no limit. |
 | `SecurityLog.Alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
+| `SecurityLog.Unlisted` | Empty | Application entry types left out of `Activity()`. Keyring's own types are never left out. |
 | `SecurityLog.KeepFor` | 180 days | How long `keyring:prune` keeps an entry. Zero is 180 days, so a `SecurityLog` set whole doesn't delete the log. A negative one stops `Register`. |
-| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. A type Keyring doesn't send stops `Register`. |
+| `Notifications.On` | Empty | Opt-in security emails to turn on, by type (`clone_suspected`). An unknown type stops `Register`. |
+| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. An unknown type stops `Register`. |
 | `Notifications.Mail`, `Notifications.AccountMail` | `nil` | Your own security emails, and your own registration, verification and reset emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `SupportContact` | Empty | Where to get help, which every security email ends with. |
 | `LinkRoot` | `APP_URL` | Where the links in Keyring's emails start, as `Keyring::linkRootUsing()`: a `func(ctx context.Context) string`. |
 | `ClientIP` | `nil` | The visitor's address, for an application that works it out itself, such as from a header its host sets: a `func(r *web.Request) string`. Every limit keyed by address, the log, the emails, the sessions and the devices go by it. `nil`, or an answer that isn't an IP address or has an IPv6 zone, takes `r.IP()`. See [Trusted Proxies](security.md#trusted-proxies). |
 
-There's no `security_log.channel`, `security_log.unlisted` or `recordIpsUsing` yet. See [Security Log & Emails](security-log-and-emails.md).
+There's no `security_log.channel`: Laravel for Go has no named log channels. See [Security Log & Emails](security-log-and-emails.md).
 
 ## Pending Logins, Timebox and Rate Limits
 
@@ -356,27 +358,27 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::respondWith(...)` | Not available. See [Responses](sign-in-flow.md#responses). |
 | `Keyring::page($name, $component)` | `Page(name, component)` in the config, or `RenderPage(name, render)` for a closure. See [Pages](sign-in-flow.md#pages). |
 | `Keyring::risk()->signals([...])->respond(...)` | `RiskSignals()` and `RespondToRisk()`. See [Risk](risk.md). |
-| `Keyring::notifications([...])` | `Notifications` in the config: `Off`, `Mail` and `AccountMail`. |
+| `Keyring::notifications([...])` | `Notifications` in the config: `On`, `Off`, `Mail` and `AccountMail`. |
 | `Keyring::greetUsing($callback)`, `greeting($notifiable)` | `GreetUsing()` and `Greeting()`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::createUsersUsing()`, `resetUserPasswordsUsing()`, `updateUserPasswordsUsing()`, `validateEmailChangesUsing()` | `CreateUsersWith()`, `ResetPasswordsWith()`, `UpdatePasswordsWith()` and `ValidateEmailChangesWith()`. |
 | `Keyring::routes()` | `Routes()`, with `Config.Routes` off. |
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `RequirePasswordChange()`, `RequiresPasswordChange()`, `PasswordChangeReason()` and `CancelPasswordChange()`. |
-| `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
+| `Keyring::unlock($user, $factor = null)` | `Unlock()` and `UnlockFactor()`. `ClearAccount()` starts the account's sign-in limits over. |
 | `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()`, `allowPasswordsWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()`, `AllowImpersonationWhen()` and `AllowPasswordsWhen()`. |
 | `Keyring::allowsPassword()` | `AllowsPassword()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `Impersonate()` and `StopImpersonating()`. |
 | `Keyring::rememberLastLoginMethodWhen()`, `lastLoginMethod()`, `forgetLastLoginMethod()` | `RememberLastLoginMethodWhen()`, `LastLoginMethod()` and `ForgetLastLoginMethod()`. |
 | `Keyring::linkRootUsing()` | `LinkRoot` in the config. |
 | `Keyring::sso()` | `cfg.SSO.Extend()`, and `StartSSO()`, `CompleteSSO()`, `LinkedSSO()` and `LinkNewAccount()`. |
-| `Keyring::recordIpsUsing()` | Not available yet. |
+| `Keyring::recordIpsUsing()` | `RecordIPsUsing()` and `RecordedIP()`. See [What's Stored](security-log-and-emails.md#whats-stored). |
 | `Keyring::describeDevicesUsing()` | `Devices.Describe` in the config. |
 | `Keyring::findUsersUsing()` | `FindUsersWith()`. |
 | `Keyring::normalizeUsernamesUsing()` | Not available: usernames are trimmed and lowercased. |
 | `Keyring::signInAfterRegistering()` | `Registration.RevealTaken` in the config. |
 | `Keyring::withoutProtection()` | `WithoutProtection()`. |
 | `Keyring::fake()` | `keyringtest.New[U](t, client).Fake()`. See [Faking Factors](testing.md#faking-factors). |
-| `Keyring::activity()`, `unlistedActivityTypes()` | Not available yet. `PullAlerts()`, `CountEntries()` and `AccountsFrom()` read the log. |
+| `Keyring::activity()`, `unlistedActivityTypes()` | `Activity()` and `UnlistedActivityTypes()`. `PullAlerts()`, `CountEntries()` and `AccountsFrom()` also read the log. |
 | `Keyring::for($user)` | `SignInMethods()` for what a settings page shows. `UserHandle()` gives the handle a new passkey of the user's knows them by, and `GenerateRecoveryCodes()` makes a set of codes. |
 
 These answer questions about your setup:

@@ -175,11 +175,13 @@ pub fn configure_with(
             app.singleton(|_| async { Ok(Users) });
         })
         .with_auth(|auth, config| {
-            auth.session::<Users>();
+            let keyring = config.section::<KeyringConfig>();
+            auth.session::<Users>()
+                .remember_for(keyring.sessions.absolute);
             // Keyring's login and email verification pages, so Laravel for
             // Rust's `Authenticate` and `RequireVerifiedEmail` middleware
             // send guests to `/login` and unverified users to `/email/verify`.
-            laravel_keyring::http::auth_pages::<User>(auth, config.section::<KeyringConfig>());
+            laravel_keyring::http::auth_pages::<User>(auth, keyring);
         })
         .with_migrations(migrations())
         .with_middleware(|middleware, config| {

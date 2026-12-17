@@ -179,10 +179,11 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. It runs 
 
 `"remember": true` with the password (or a passkey) signs in with Laravel for Rust's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. When Laravel for Rust's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`sessions.remember_idle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
 
-Two differences from the PHP package, both down to Laravel for Rust:
+As in the PHP package:
 
-- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since Laravel for Rust doesn't say its remember cookie was set. Its remember cookie brings nobody back.
-- Every sign-out uses `Auth::logout`, which gives the user a new remember token, so any sign-out also stops "remember me" in the user's other browsers.
+- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded as remembered as soon as Laravel for Rust's `LoggedIn` event fires, and gets `remembered_session`, so its remember cookie brings it back like any other.
+- Signing out on purpose uses `Auth::logout`, which gives the user a new remember token, so it also stops "remember me" in the user's other browsers: `POST /logout`, ending this browser's own session or signing its device out from the sessions and devices routes, and `Sessions::sign_out(.., false)`.
+- A sign-out Keyring does itself uses `Auth::logout_current_device`, which leaves the remember token alone, so the user's other remembered browsers stay signed in: a session that ran out, was revoked or was reused, an impersonation ending, and `Sessions::sign_out(.., true)`. Only when the session's record can't be ended does the user get a new remember token instead, since the browser's cookies would otherwise bring it back.
 
 Over a [bearer token](headless.md#bearer-tokens), `"remember": true` is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but no cookie is sent: once the server's session is gone, nothing brings a bearer session back.
 
@@ -258,11 +259,11 @@ A browser that still holds the device cookie under its plain name from before th
 
 `laravel_keyring::http::AuthenticateSession` checks each signed-in request, as the PHP package's does. The provider puts it at the end of the `web` group, followed by `RequirePasswordChange`, which does nothing until a user is held for a new password. Just ahead of `StartSession` it puts `BlockSession`, the session lock, and `EndUnsavedSignIns`. With `sessions.middleware` off, add `AuthenticateSession` and `RequirePasswordChange` yourself, and Keyring's own routes are a `500` naming `AuthenticateSession` until you do.
 
-On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in, with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `Auth::login`, and ends the record of one it signs out itself with `auth.logout()` once the handler returns. It runs [risk signals](risk.md#checkpoints) that check every request.
+On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in, with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `Auth::login` as soon as Laravel for Rust's `LoggedIn` event fires, and ends the record of one it signs out itself with `auth.logout()` or `auth.logout_current_device()` as soon as `LoggedOut` or `CurrentDeviceLoggedOut` does, before the handler carries on. A sign in of your own that can't be recorded is signed out again, and the request fails with the error once the handler returns, whatever it answered. Your own `LoggedIn` and `UserAuthenticated` listeners don't run for it. It runs [risk signals](risk.md#checkpoints) that check every request.
 
 With `features.bearer_tokens` on, the provider also puts `BearerTokens` first in the group, `BearerSession` just ahead of `BlockSession` and `BearerCsrf` just after `StartSession`. They read a [bearer token](headless.md#bearer-tokens) in the session cookie's place, so the session lock, the registry and everything else on this page work for a bearer session as they do for a cookie one, and a bearer session is listed and ended like any other.
 
-`AuthenticateSession` tells a sign in by Laravel for Rust's remember cookie from one the application made by the session ID changing as it asks for the user, since Laravel for Rust doesn't say how the user was loaded. That only works while it's the first thing in the request to ask: keep any middleware that loads the user after it. Signed-in routes outside the `web` group don't get it, so keep them in the group.
+`AuthenticateSession` tells a sign in by Laravel for Rust's remember cookie from one the application made with `Auth::via_remember()`, which answers the same whichever middleware loaded the user first, so middleware of your own that asks for the user ahead of it is fine. Signed-in routes outside the `web` group don't get it, so keep them in the group.
 
 ### Your Own StartSession
 

@@ -193,7 +193,7 @@ Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`,
 
 A refusal is an `*keyring.ImpersonationRefusedError`, logged on the impersonator's account. Its `Reason` says why, for your own code, and its message and its answer are the same whatever the reason, so `web.Fail(err)` never tells the browser why. Find it with `errors.AsType[*keyring.ImpersonationRefusedError](err)`.
 
-`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, the session is emptied, but Laravel for Go has no way to make the guard forget a user without `auth.Logout`, which would change the user's remember token: `auth.User` still returns the impersonated user for the rest of the request. Answer straight away, with a redirect, rather than carry on as them.
+`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, it uses `auth.LogoutCurrentDevice` so `auth.User` returns `nil` for the rest of the request without rotating anyone's remember token. The exception is when another request ended the impersonation first: this request's session is emptied and nothing else is touched, cookies included, and Laravel for Go has no way to make the guard forget a user without taking back its remember cookie, so `auth.User` still returns the impersonated user for the rest of the request. `StopImpersonating` returns `nil` either way, so answer straight away on `nil`, with a redirect, rather than carry on as whoever `auth.User` returns.
 
 `k.Impersonator(r)` loads who is impersonating, or `nil`, as `Keyring::impersonator()`.
 
@@ -317,7 +317,7 @@ As in the PHP package: the start and end are logged on both accounts as `imperso
 
 `keyring.ImpersonationStarted[U]` (`Impersonator`, `User`, `Handle`) and `keyring.ImpersonationEnded[U]` (`Impersonator`, `User`, `Reason`, `Returned`, `Handle`) fire as the PHP package's events. `Handle` is the impersonated session's, as the user's sessions list knows it. The impersonated session's record ends as `impersonation_ended`, which `RegisteredSessionEnded` gives. See [Events](events.md#sessions-and-devices).
 
-`Impersonation.ShowInActivity` is there for the PHP package's `show_in_activity`, but Keyring for Go has no activity feed yet, so nothing reads it.
+Setting `Impersonation.ShowInActivity` to `new(false)` leaves `impersonation_started` and `impersonation_ended` out of `Keyring.Activity()`. The entries are still written to `keyring_events`.
 
 ## How It Works
 

@@ -170,7 +170,14 @@ cfg.LinkRoot = func(ctx context.Context) string {
 
 ## Storing Less About Requests
 
-Not available yet: there's no `recordIpsUsing()`, so the log, the emails, the sessions and the devices keep `r.IP()`, or what `ClientIP` gives. See [What's Stored](security-log-and-emails.md#whats-stored).
+`RecordIPsUsing` decides what Keyring stores for an address across the security log, emails, sessions and devices. Rate limits always use the real client IP:
+
+```go
+k := keyring.New[models.User]().
+	RecordIPsUsing(func(_ *web.Request) string { return "" })
+```
+
+Returning `""` stores no address at all. See [What's Stored](security-log-and-emails.md#whats-stored) for keeping a shortened address instead.
 
 ## Accounts an Admin Approves
 
@@ -185,7 +192,7 @@ k := keyring.New[models.User]().
 
 It's asked on every signed-in request, so answer from the user you're given rather than with a query. An account it turns away is answered as one that doesn't exist, by every way in. A browser already signed in is signed out on its next request, which also ends every other session the account has, with their "remember me" cookies and trusted devices. A new user registered where registration hides who has an account isn't signed in until they've verified their address, and this keeps them out after that too. See the [PHP recipe](../recipes.md#accounts-an-admin-approves).
 
-When an admin revokes approval, sign the account out too, with `go run . keyring:sign-out` and the user's ID. There's no public way yet to do it from your own code, as the PHP package's `Sessions::signOutEverywhere()` does. See [For Administrators](devices-and-sessions.md#for-administrators).
+When an admin revokes approval, sign the account out too with `k.SignOutEverywhere(ctx, user, nil)` or `go run . keyring:sign-out`. See [For Administrators](devices-and-sessions.md#for-administrators).
 
 ## An App Whose Every Page Needs AAL2
 

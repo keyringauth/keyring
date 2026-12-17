@@ -1149,6 +1149,17 @@ pub struct WebAuthn {
     /// digits and dashes, or that another factor has, stops the application
     /// booting. None to start.
     pub keys: Vec<KeyFactor>,
+    /// More WebAuthn passkey factors that can sign in alone, each under a key
+    /// of its own, as the PHP package's `WebAuthn::passkeys()->as('staff-passkey')`:
+    /// a second kind of passkey with its own attestation or model rules, say.
+    /// Each is enrolled at `/user/authenticators/{key}` as a discoverable
+    /// passkey, signs in at `GET /login/{key}/options` and `POST /login/{key}`
+    /// (and [`sign_in::attempt`](crate::sign_in::attempt) with
+    /// [`SignInWith::Factor`](crate::sign_in::SignInWith::Factor)), and
+    /// answers on the challenge and confirm pages. A key that isn't lowercase
+    /// letters, digits and dashes, or that another factor has, stops the
+    /// application booting. None to start.
+    pub passkeys: Vec<KeyFactor>,
     /// The root certificates a key's attestation has to chain to, for a
     /// factor that asks for attestation: PEM certificates, trusted for
     /// every model, as the PHP package's `ConfiguredRoots`. Unused once
@@ -1160,13 +1171,10 @@ pub struct WebAuthn {
     /// date, say. `None` trusts `attestation_roots` for every model.
     pub trusts: Option<std::sync::Arc<dyn TrustsAuthenticators>>,
     /// The signatures keys may use, in order of preference: `ES256` and
-    /// `RS256`, and the post-quantum `ML-DSA-44`, `ML-DSA-65` and
-    /// `ML-DSA-87` (FIPS 204), each offered only once it's listed. The PHP
-    /// package's default also lists `EdDSA`, which this crate can't check,
-    /// so it's left out of what browsers are offered and an Ed25519 key is
-    /// refused. With `RS256`, an RSA key shorter than `minimum_rsa_bits` is
-    /// refused, and an ML-DSA key whose public key isn't as long as its
-    /// algorithm's is refused always.
+    /// `EdDSA` by default, and `RS256` and the post-quantum `ML-DSA-44`,
+    /// `ML-DSA-65` and `ML-DSA-87` (FIPS 204) once listed. With `RS256`, an
+    /// RSA key shorter than `minimum_rsa_bits` is refused, and an ML-DSA key
+    /// whose public key isn't as long as its algorithm's is refused always.
     pub algorithms: Vec<String>,
     /// The shortest RSA key RS256 takes, in bits: never under 2048.
     pub minimum_rsa_bits: usize,
@@ -1272,6 +1280,16 @@ impl KeyProfile {
             aaguids: None,
         }
     }
+
+    /// Passkeys as `WebAuthn::passkeys()` sets them up: user verification
+    /// required, no attestation.
+    pub fn passkeys() -> Self {
+        Self {
+            require_user_verification: true,
+            require_attestation: false,
+            aaguids: None,
+        }
+    }
 }
 
 impl KeyringConfig {
@@ -1290,6 +1308,7 @@ impl KeyringConfig {
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
             crate::login::Factor::Key(key) => {
                 self.webauthn.keys.iter().any(|keys| &keys.key == key)
+                    || self.webauthn.passkeys.iter().any(|keys| &keys.key == key)
             }
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
             crate::login::Factor::Sso => crate::sso::enabled(self),
@@ -1549,9 +1568,20 @@ impl WebAuthn {
             crate::login::Factor::Key(key) => self
                 .keys
                 .iter()
+                .chain(self.passkeys.iter())
                 .find(|keys| &keys.key == key)
                 .map(|keys| keys.profile.clone()),
             _ => None,
+        }
+    }
+
+    /// Whether the factor is a discoverable passkey factor that can sign in
+    /// alone: the built-in `passkey` or one of `webauthn.passkeys`.
+    pub(crate) fn is_passkey(&self, factor: &crate::login::Factor) -> bool {
+        match factor {
+            crate::login::Factor::Passkey => true,
+            crate::login::Factor::Key(key) => self.passkeys.iter().any(|keys| &keys.key == key),
+            _ => false,
         }
     }
 }
@@ -1932,9 +1962,10 @@ impl KeyringConfig {
                 aaguids: None,
                 security_keys: None,
                 keys: Vec::new(),
+                passkeys: Vec::new(),
                 attestation_roots: Vec::new(),
                 trusts: None,
-                algorithms: vec!["ES256".to_owned()],
+                algorithms: vec!["ES256".to_owned(), "EdDSA".to_owned()],
                 minimum_rsa_bits: 2048,
             },
             devices: Devices {

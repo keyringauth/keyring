@@ -1,9 +1,10 @@
 // Package migrations holds Keyring's tables, one migration for each of the
 // PHP package's, under the same names, so a database that either side
 // migrated has the same tables: the same columns, types, lengths,
-// nullability, defaults, indexes and index names, on SQLite and PostgreSQL.
-// MySQL and MariaDB aren't checked yet: Laravel for Go's Timestamp is a datetime
-// there, where PHP's is a timestamp, and MariaDB's uuid differs.
+// nullability, defaults, indexes and index names, on SQLite, PostgreSQL
+// and MySQL 8.4 (on MySQL, Laravel for Go's Timestamp creates datetime
+// columns where PHP creates timestamp; Keyring reads and writes either).
+// MariaDB's uuid type isn't checked yet.
 //
 // Keyring registers them itself, so an application's migrate runs them with
 // its own. A database the PHP package migrated already has them in its

@@ -82,6 +82,11 @@ where
 
     let user = openly(&*users, &config, input).await?;
 
+    // Laravel's `Registered`, for the application's listeners. One that
+    // fails is reported: the account exists by now, and is still mailed its
+    // link and signed in.
+    crate::auth_events::announce(laravel::auth::events::Registered { user: user.clone() }).await;
+
     // Mailed the verification link, counted with what the address is sent
     // if a new one is asked for, as Laravel's `Registered` listener mails it.
     send_verification(&user, &config).await?;
@@ -190,7 +195,11 @@ where
     let config = config.clone();
 
     if let Some(user) = created {
-        laravel::task::background(async move { send_verification(&user, &config).await })?;
+        laravel::task::background(async move {
+            crate::auth_events::announce(laravel::auth::events::Registered { user: user.clone() })
+                .await;
+            send_verification(&user, &config).await
+        })?;
 
         return Ok(());
     }
@@ -201,7 +210,7 @@ where
         laravel::hash::make(laravel::str::random(32)).await?;
     }
 
-    let pending = match users.find_for_login(&email).await? {
+    let pending = match users.find_by_email(&email).await? {
         Some(user) if !verified(&user).await? => Some(user),
         _ => None,
     };
@@ -344,7 +353,7 @@ async fn taken<P: UserProvider>(users: &P, email: &str) -> laravel::Result<bool>
 
     let found = match actions::of::<P::User>().await?.taken(email).await? {
         Some(taken) => taken,
-        None => users.find_for_login(email).await?.is_some(),
+        None => users.find_by_email(email).await?.is_some(),
     };
 
     Ok(found || crate::email_changes::reserved::held(email, None, &super::config()).await?)

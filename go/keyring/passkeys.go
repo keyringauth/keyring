@@ -626,7 +626,7 @@ type identifiedPasskey struct {
 // nobody's.
 func (k *Keyring[U]) identifyPasskey(r *web.Request, answer *webauthn.Assertion) (*authenticator, *U, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "authenticatable_id", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "authenticatable_id", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
 		Where("factor", "=", "passkey").
 		Where("credential_id", "=", webauthn.Encode(answer.RawID)).
 		WhereNotNull("confirmed_at").
@@ -647,8 +647,7 @@ func (k *Keyring[U]) identifyPasskey(r *web.Request, answer *webauthn.Assertion)
 		return nil, nil, nil
 	}
 
-	found := rows[0].authenticator
-	found.verifiesUser = k.config.WebAuthn.RequireUserVerification || metaValue(found.Meta, "user_verified") == true
+	found := rows[0].read(r, k.config)
 
 	return &found, user, nil
 }
@@ -735,8 +734,8 @@ func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, an
 		id := passkey.ID
 		checked = passkeyCheck{
 			proof: &verification{
-				Factor: "passkey", Authenticator: &id, Categories: categories, PhishingResistant: true,
-				At: unixNow(ctx), DeviceBound: !eligible,
+				Factor: passkey.Factor, Authenticator: &id, Categories: categories, PhishingResistant: true,
+				At: unixNow(ctx), DeviceBound: !eligible, Attested: passkey.attested,
 			},
 			userVerified: verified,
 		}
@@ -759,12 +758,13 @@ func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, an
 // never count here.
 func verifyPasskey[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error) {
 	answer, _ := webauthn.ParseAssertion(input["credential"])
+	factor := shown.Factor
 
 	var kept string
-	if state, ok := current.State["passkey"].(map[string]any); ok {
+	if state, ok := current.State[factor].(map[string]any); ok {
 		kept, _ = state["options"].(string)
 	}
-	delete(current.State, "passkey")
+	delete(current.State, factor)
 	options := ""
 	if kept != "" {
 		var err error
@@ -779,7 +779,7 @@ func verifyPasskey[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, 
 	answered := shown
 	if id := webauthn.Encode(answer.RawID); shown.CredentialID == nil || *shown.CredentialID != id {
 		at := slices.IndexFunc(candidates, func(a authenticator) bool {
-			return a.Factor == "passkey" && a.CredentialID != nil && *a.CredentialID == id
+			return a.Factor == factor && a.CredentialID != nil && *a.CredentialID == id
 		})
 		if at < 0 {
 			return nil, nil
@@ -798,26 +798,27 @@ func verifyPasskey[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, 
 	return checked.proof, nil
 }
 
-// passkeyChallenge is what the challenge or confirm page sends for a
-// passkey, as the PHP package's WebAuthn::challenge(): new options for any
-// of the user's passkeys to sign, kept in the attempt to check the answer
-// against. They ask the key to verify the user when the factor does.
-func (k *Keyring[U]) passkeyChallenge(shown *attempt, authenticators []authenticator) (map[string]any, error) {
+// passkeyChallenge is what the challenge or confirm page sends for a WebAuthn
+// key factor, as the PHP package's WebAuthn::challenge(): new options for any
+// of the user's keys of that factor to sign, kept in the attempt to check the
+// answer against. They ask the key to verify the user when the factor does.
+func (k *Keyring[U]) passkeyChallenge(shown *attempt, factor string, authenticators []authenticator) (map[string]any, error) {
 	var keys []authenticator
 	for _, a := range authenticators {
-		if a.Factor == "passkey" {
+		if a.Factor == factor {
 			keys = append(keys, a)
 		}
 	}
 
-	options, kept, err := k.passkeyOptions(keys, k.config.WebAuthn.RequireUserVerification)
+	profile, _, _ := k.config.webAuthnProfile(factor)
+	options, kept, err := k.passkeyOptions(keys, profile.RequireUserVerification)
 	if err != nil {
 		return nil, err
 	}
 	if shown.State == nil {
 		shown.State = map[string]any{}
 	}
-	shown.State["passkey"] = map[string]any{"options": kept}
+	shown.State[factor] = map[string]any{"options": kept}
 
 	return map[string]any{"options": options}, nil
 }
@@ -972,11 +973,11 @@ func (p passkeyRecord) json() (string, error) {
 	return phpJSON(fields)
 }
 
-// PasskeyRecord is a passkey as keyring_authenticators keeps it in
-// public_key: web-auth/webauthn-lib's CredentialRecord JSON, for a key added
-// with no attestation. It's for code that adds passkeys without an
-// enrollment, such as a contract app's test hooks; Keyring's own enrollment
-// (POST /user/authenticators/passkey) writes the same.
+// PasskeyRecord is a WebAuthn key as keyring_authenticators keeps it in
+// public_key: web-auth/webauthn-lib's CredentialRecord JSON. It's for code
+// that adds keys without an enrollment, such as a contract app's test hooks;
+// Keyring's own enrollment (POST /user/authenticators/{factor}) writes the
+// same.
 type PasskeyRecord struct {
 	CredentialID []byte
 	// PublicKey is the key as COSE, the form WebAuthn registers it in (see
@@ -990,6 +991,12 @@ type PasskeyRecord struct {
 	UserVerified   bool
 	BackupEligible bool
 	BackedUp       bool
+	// AAGUID is the authenticator's RFC 4122 UUID, or all zeros when empty.
+	AAGUID string
+	// AttestationType is "none" or "basic"; empty is "none".
+	AttestationType string
+	// TrustPath holds the PEM certificates of a verified attestation chain.
+	TrustPath []string
 }
 
 // JSON is the record as the PHP package stores it.
@@ -998,10 +1005,26 @@ func (p PasskeyRecord) JSON() (string, error) {
 	for _, transport := range p.Transports {
 		transports = append(transports, transport)
 	}
+	aaguid := p.AAGUID
+	if aaguid == "" {
+		aaguid = "00000000-0000-0000-0000-000000000000"
+	}
+	attestationType := p.AttestationType
+	if attestationType == "" {
+		attestationType = "none"
+	}
+	var trustPath any = []any{}
+	if len(p.TrustPath) > 0 {
+		x5c := make([]any, 0, len(p.TrustPath))
+		for _, cert := range p.TrustPath {
+			x5c = append(x5c, cert)
+		}
+		trustPath = Meta{{Key: "x5c", Value: x5c}}
+	}
 
 	return passkeyRecord{
-		credentialID: p.CredentialID, kind: "public-key", transports: transports, attestationType: "none",
-		trustPath: []any{}, aaguid: "00000000-0000-0000-0000-000000000000", publicKey: p.PublicKey,
+		credentialID: p.CredentialID, kind: "public-key", transports: transports, attestationType: attestationType,
+		trustPath: trustPath, aaguid: aaguid, publicKey: p.PublicKey,
 		userHandle: p.UserHandle, counter: int64(p.Counter),
 		backupEligible: &p.BackupEligible, backupStatus: &p.BackedUp, uvInitialized: &p.UserVerified,
 	}.json()

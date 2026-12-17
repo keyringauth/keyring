@@ -296,7 +296,7 @@ func (k *Keyring[U]) ssoBroughtUpToDate(link authenticator, identity *Identity) 
 func saveLinkMeta(ctx context.Context, link authenticator, meta string, used bool) error {
 	now := storedNow(ctx)
 	values := db.Values{}
-	if link.Meta == nil || *link.Meta != meta {
+	if !sameMeta(link.Meta, meta) {
 		values["meta"] = meta
 	}
 	if used {
@@ -309,6 +309,91 @@ func saveLinkMeta(ctx context.Context, link authenticator, meta string, used boo
 	_, err := db.Table("keyring_authenticators").Where("id", "=", link.ID).Update(ctx, values)
 
 	return err
+}
+
+// sameMeta reports whether stored holds the same JSON value as next.
+// MySQL's JSON column reorders object keys and formats values with spaces
+// when read back, so comparing the decoded values avoids rewriting
+// unchanged rows.
+func sameMeta(stored *string, next string) bool {
+	if stored == nil {
+		return false
+	}
+	left, err := decodePHPJSON(*stored)
+	if err != nil {
+		return false
+	}
+	right, err := decodePHPJSON(next)
+	if err != nil {
+		return false
+	}
+
+	return sameJSONValue(left, right)
+}
+
+func sameJSONValue(left, right any) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	switch l := left.(type) {
+	case Meta:
+		r, ok := right.(Meta)
+		if !ok {
+			return false
+		}
+		lm, rm := metaToMap(l), metaToMap(r)
+		if len(lm) != len(rm) {
+			return false
+		}
+		for key, lval := range lm {
+			rval, exists := rm[key]
+			if !exists || !sameJSONValue(lval, rval) {
+				return false
+			}
+		}
+
+		return true
+	case []any:
+		r, ok := right.([]any)
+		if !ok || len(l) != len(r) {
+			return false
+		}
+		for i := range l {
+			if !sameJSONValue(l[i], r[i]) {
+				return false
+			}
+		}
+
+		return true
+	case int64:
+		r, ok := right.(int64)
+
+		return ok && l == r
+	case float64:
+		r, ok := right.(float64)
+
+		return ok && l == r
+	case string:
+		r, ok := right.(string)
+
+		return ok && l == r
+	case bool:
+		r, ok := right.(bool)
+
+		return ok && l == r
+	}
+
+	return false
+}
+
+func metaToMap(fields Meta) map[string]any {
+	mapped := make(map[string]any, len(fields))
+	for _, field := range fields {
+		mapped[field.Key] = field.Value
+	}
+
+	return mapped
 }
 
 // ssoIdentityKey is where the callback puts the provider's identity in

@@ -192,10 +192,11 @@ type storedPasskeyRow struct {
 func storedPasskey(t testing.TB, client *laraveltest.Client, id string) (storedPasskeyRow, map[string]any) {
 	t.Helper()
 
-	row, err := db.SelectOne[storedPasskeyRow](client.Context(), "select public_key, sign_count, meta, cast(last_used_at as text) as last_used_at from keyring_authenticators where id = ?", id)
+	row, err := db.SelectOne[storedPasskeyRow](client.Context(), "select public_key, sign_count, meta, cast(last_used_at as "+textCast(client.Context())+") as last_used_at from keyring_authenticators where id = ?", id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	row.Meta = compactJSON(client.Context(), row.Meta)
 	var record map[string]any
 	if err := json.Unmarshal([]byte(row.PublicKey), &record); err != nil {
 		t.Fatal(err)
@@ -258,8 +259,8 @@ func TestAPasskeyAloneSignsInAtAAL2AndItsRecordMovesOn(t *testing.T) {
 	if stored.SignCount != 1 || record["counter"] != 1.0 || stored.LastUsedAt == nil {
 		t.Errorf("the passkey is %+v, %v", stored, record)
 	}
-	if *stored.Meta != `{"user_verified":true,"backup_eligible":false,"backed_up":false}` {
-		t.Errorf("the meta is %s", *stored.Meta)
+	if !sameJSON(client.Context(), text(stored.Meta), `{"user_verified":true,"backup_eligible":false,"backed_up":false}`) {
+		t.Errorf("the meta is %s", text(stored.Meta))
 	}
 	assertTypes(t, events(t, client), "signed_in")
 	if meta := *events(t, client)[0].Meta; meta != `{"factors":["passkey"]}` {
@@ -955,7 +956,7 @@ func TestASyncedPasskeySignsInWithItsCountAtZero(t *testing.T) {
 	key.flags &^= flagBackedUp
 	signInWithPasskey(b, key.assert(t, loginOptions(t, b))).AssertOK()
 	stored, record = storedPasskey(t, client, row)
-	if record["backupStatus"] != false || *stored.Meta != `{"user_verified":true,"backup_eligible":true,"backed_up":false}` {
+	if record["backupStatus"] != false || !sameJSON(client.Context(), text(stored.Meta), `{"user_verified":true,"backup_eligible":true,"backed_up":false}`) {
 		t.Errorf("the passkey is %+v, %v", stored, record)
 	}
 }

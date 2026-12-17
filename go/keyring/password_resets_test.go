@@ -127,7 +127,7 @@ func TestAnAddressWithAnAccountIsEmailedALinkAndOneWithoutGetsTheSameAnswer(t *t
 		Token     string `db:"token"`
 		CreatedAt string `db:"created_at"`
 	}
-	stored, err := db.SelectOne[row](client.Context(), "select token, cast(created_at as text) as created_at from password_reset_tokens where email = 'taylor@example.test'")
+	stored, err := db.SelectOne[row](client.Context(), "select token, cast(created_at as "+textCast(client.Context())+") as created_at from password_reset_tokens where email = 'taylor@example.test'")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,10 +428,10 @@ func TestAResetActionThatFailsAfterSavingStillSignsEverySessionOut(t *testing.T)
 
 	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
 
-	// On PostgreSQL the write rolls back with the transaction that holds
+	// On PostgreSQL and MySQL the write rolls back with the transaction that holds
 	// the user's row, so nothing changed and nobody is signed out. SQLite
 	// has no row lock, and the write stands.
-	if db.From(client.Context()).Dialect() == db.Postgres {
+	if db.From(client.Context()).Dialect() != db.SQLite {
 		if matchesStored(t, client, fresh) || !signedIn(t, earlier) || len(resetRows(t, client)) != 1 {
 			t.Error("a reset that rolled back still changed something")
 		}

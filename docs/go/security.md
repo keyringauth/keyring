@@ -60,7 +60,7 @@ if err := keyring.From[models.User](ctx).ClearAccount(ctx, user); err != nil {
 }
 ```
 
-`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. There's no way yet to start one second factor's limits over.
+`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. `Keyring.UnlockFactor` starts one factor's limits over, leaving any risk lock in place.
 
 #### Locking Until a Reset
 
@@ -95,7 +95,7 @@ As in the PHP package, with these differences, each down to Laravel for Go:
 - Requests that overlap a sign in, step-up or sign-out are kept from saving the old session again (`Sessions.OverlappingRequests`, on), on the web group's `StartSession`. A `StartSession` you add yourself isn't covered.
 - A session record is ended only by its own user, stricter than the PHP package.
 
-Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout` gives the user a new one, and not while impersonating them.
+Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout`, and a `DELETE /user/devices/{device}` that ends the browser's own session with the device, give the user a new one, and not while impersonating them.
 
 [Bearer tokens](headless.md#bearer-tokens) (`Features.BearerTokens`, off) are the session ID, signed with a key derived from `APP_KEY` for tokens alone and then encrypted with it, so they hold nothing the server doesn't already keep, and a session ID from the store makes no token without the key. A value your app encrypts for anyone who asks is never taken for a token, so nobody can mint one for a session ID they chose. A token keeps working while its key is in `APP_PREVIOUS_KEYS`. They're read from the `Authorization` header alone, never the query string, body or a cookie, and never logged. A bearer request ignores the request's session cookies and skips the CSRF check: it proved the session with its token, and a browser can't add `Authorization` or `Keyring-Session` to another site's request without a CORS preflight. A token that doesn't decrypt or isn't signed, sent with `Keyring-Session: bearer`, starts a fresh session, never an error; sent without it, it leaves the request a cookie request, CSRF check and all. A bearer request passes `OriginOnly: true` too, as it carries no cookie for another site's page to ride on. Each new session ID gives a new token, with `Cache-Control: no-store, private`. Keep the `Authorization` request header, and the `Keyring-Session-Token` response header a new token comes back in, out of what your app, its proxies and its error reporter log, and keep the token where the PHP page's [Bearer Tokens](../security.md#bearer-tokens) says.
 
@@ -141,7 +141,7 @@ As in the PHP package. The security log never holds a password, code, token, sig
 
 ## What Keyring Keeps
 
-The tables are the PHP package's, so what Keyring keeps is what its [list](../security.md#what-keyring-keeps) says. There's no `recordIpsUsing()` yet, so addresses are kept as the request gives them, or as `ClientIP` does.
+The tables are the PHP package's, so what Keyring keeps matches its [list](../security.md#what-keyring-keeps). Call [`RecordIPsUsing`](security-log-and-emails.md#whats-stored) to shorten or omit stored IP addresses.
 
 ## What Your App Must Provide
 
@@ -268,7 +268,6 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 
 - **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Go can't destroy another browser's session.
 - **No attested keys.** Security keys and attestation aren't ported yet, so nothing reaches AAL3.
-- **Four security emails** (`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected`) aren't sent yet. The log entries are written.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
 - **Lock timeouts.** A request that waits the full 11 seconds for the session lock gets a `500`, not a `423`.
 - **Risk locks** a PHP application placed aren't seen here, and the other way round, as the two write cache values differently.

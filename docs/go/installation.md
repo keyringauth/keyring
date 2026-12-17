@@ -19,8 +19,8 @@ The package is early, and its API may change before 1.0. Releases are tagged `go
 ## Requirements
 
 - Go 1.27 or later.
-- `go.laravel.com` v0.3.0. Laravel for Go is a beta, and makes no promises between 0.x releases.
-- A database driver for Laravel for Go, listed in `laravel.Options.Drivers`. Keyring's tables are checked against the PHP package's on SQLite and PostgreSQL. MySQL isn't checked yet, and its timestamp columns differ (see [Differences From PHP](differences.md#not-available-yet)).
+- `go.laravel.com` v0.4.0. Laravel for Go is a beta, and makes no promises between 0.x releases.
+- A database driver for Laravel for Go, listed in `laravel.Options.Drivers`. Keyring's tables are checked on SQLite, PostgreSQL and MySQL 8.4. On MySQL, Laravel for Go creates `datetime` columns where PHP creates `timestamp`, and Keyring reads and writes either (see [Differences From PHP](differences.md#what-laravel-for-go-would-need)).
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia. Keyring's pages are Inertia components, unless you answer one yourself with `Config.RenderPage`, so add Laravel for Go's `inertia.Middleware` to the `web` group. A frontend Laravel for Go doesn't serve can use JSON instead. See [Pages](sign-in-flow.md#pages) and [Headless Frontends](headless.md).
 
@@ -191,7 +191,7 @@ What the PHP trait does, your application does where it saves and deletes users:
 
 - **`$user->keyring`** has no counterpart. `SignInMethods` gives a settings page what it shows. See [Your Settings Page](quick-start.md#your-settings-page) and [From Go](authenticators.md#from-go).
 - **Protected attributes.** Call `GuardChanges` with the columns a write changes, from the model's `Updating` hook as above, or before any write that doesn't go through the model. `Register` refuses a user type without the hook while anything is protected, unless `Config.GuardChangesManually` says you call it yourself. It refuses a protected attribute outside Keyring's flows, and an address held for someone else. Creating a user isn't a change: check its address with `AddressReserved`. See [Protected Attributes](protected-changes.md#protected-attributes).
-- **Deleting a user.** Nothing in Keyring for Go tidies up after a deleted user yet. See [Differences From PHP](differences.md#protected-attributes-and-users).
+- **Deleting a user.** Keyring listens to `model.Deleted[U]` and runs `UserDeleted` once `model.Delete` commits. For direct table deletes, call `UserDeleted` yourself. For soft deletes, call `UserSoftDeleted` instead. See [Deleting a User](protected-changes.md#deleting-a-user).
 
 `Features.EmailVerification` stands in for PHP's `MustVerifyEmail`, so a user type can implement `auth.MustVerifyEmail` for Laravel for Go's own `auth.RequireVerifiedEmail` without Keyring taking it as opting in. With the feature on, the type must implement `auth.MustVerifyEmail`, whose `HasVerifiedEmail` decides whether an address is verified, and have an `EmailVerifiedAt` (a `*time.Time`, `time.Time` or `sql.NullTime`) or an `EmailVerified bool`, which Keyring sets as it verifies an address. The users Keyring finds them with must be an `auth.EmailVerifier`, as `auth.ModelUsers` is. `Register` checks all three. As in the PHP package:
 

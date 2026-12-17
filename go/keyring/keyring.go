@@ -1,10 +1,10 @@
 // Package keyring adds sign in, second factors, passkeys and the session
 // registry to a Laravel application, as the PHP package Keyring does, with
 // the same tables, stored data and JSON, so one database or one frontend
-// works with either. The tables are checked on SQLite and PostgreSQL. On
-// MySQL and MariaDB they aren't yet: Laravel for Go's Timestamp is a datetime
-// there, where PHP's is a timestamp, and MariaDB's uuid type differs, so
-// don't share a MySQL database between the two until that's checked.
+// works with either. The tables are checked on SQLite, PostgreSQL and
+// MySQL 8.4 (Laravel for Go's Timestamp creates datetime columns on MySQL
+// where PHP creates timestamp, and Go reads and writes either). MariaDB's
+// uuid type isn't checked yet.
 //
 // Install it in bootstrap/app.go, with the application's user type:
 //
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -58,9 +59,12 @@ type Keyring[U auth.Authenticatable] struct {
 	// as the application decides it (RememberLastLoginMethodWhen), or nil
 	// for every sign in.
 	lastLoginMethodGate func(r *web.Request, user *U, method string) bool
-	// relying is the site passkeys are checked for, worked out from the
-	// settings and APP_URL as Register runs.
+	// relying is the site passkeys and security keys are checked for, worked
+	// out from the settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
+	// attestationRoots are the PEM roots loaded from WebAuthn.AttestationRoots
+	// as Register runs.
+	attestationRoots []string
 	// enrollmentGate is who may add a sign-in method, as the application
 	// decides it (AllowEnrollmentWhen), or nil for Keyring's own rule.
 	enrollmentGate func(ctx context.Context, user *U) bool
@@ -96,6 +100,10 @@ type Keyring[U auth.Authenticatable] struct {
 	// their time in, as the application decides it (TimezoneUsing), or nil
 	// for UTC.
 	noticeTimezone func(ctx context.Context, user *U) string
+	// ipRecorder is what Keyring keeps as a request's IP address in the
+	// security log, on devices and sessions, and in security emails
+	// (RecordIPsUsing), or nil to keep the request's address as it is.
+	ipRecorder func(r *web.Request) string
 }
 
 // New returns the package. Each configure function changes the settings
@@ -146,6 +154,23 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		emailCodes := *cfg.Factors.EmailCodes
 		cfg.Factors.EmailCodes = &emailCodes
 	}
+	if cfg.WebAuthn.AAGUIDs != nil {
+		cfg.WebAuthn.AAGUIDs = slices.Clone(cfg.WebAuthn.AAGUIDs)
+	}
+	if cfg.WebAuthn.SecurityKeys != nil {
+		securityKeys := cfg.WebAuthn.SecurityKeys.clone()
+		cfg.WebAuthn.SecurityKeys = &securityKeys
+	}
+	if len(cfg.WebAuthn.Keys) > 0 {
+		copied := make([]KeyFactor, len(cfg.WebAuthn.Keys))
+		for i, kf := range cfg.WebAuthn.Keys {
+			copied[i] = KeyFactor{Key: kf.Key, Profile: kf.Profile.clone()}
+		}
+		cfg.WebAuthn.Keys = copied
+	}
+	if len(cfg.WebAuthn.AttestationRoots) > 0 {
+		cfg.WebAuthn.AttestationRoots = slices.Clone(cfg.WebAuthn.AttestationRoots)
+	}
 	// keyring:aal2 and keyring.fresh:15m, the PHP package's
 	// impersonation.middleware, which need the user type.
 	if cfg.Impersonation.Middleware == nil {
@@ -161,7 +186,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		cfg.primaryFactors = append(cfg.primaryFactors, factor.settings())
 	}
 	steps, refused := k.buildSteps()
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors, cfg.WebAuthn.Keys), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
 		return err
 	}
 	// Known by their keys for the process, as the Rust crate classifies
@@ -172,21 +197,30 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, factor := range k.codeFactors {
 		codeRegistry.Store(factor.Key, struct{}{})
 	}
+	for _, factor := range cfg.WebAuthn.Keys {
+		keyFactorRegistry.Store(factor.Key, struct{}{})
+	}
 	k.steps, k.registered = steps, true
 	warnDangerouslyChanged(steps.dangerous)
-	if cfg.Factors.Passkeys {
+	if cfg.hasWebAuthn() {
 		relying, err := relyingPartyOf(cfg.WebAuthn, app.Config().App.URL)
 		if err != nil {
 			return err
 		}
 		k.relying = relying
 	}
+	roots, err := loadAttestationRoots(cfg.WebAuthn.AttestationRoots)
+	if err != nil {
+		return err
+	}
+	k.attestationRoots = roots
 	k.config = cfg
 
 	app.Services(k)
 	app.Migrations(migrations.All...)
 	app.Commands(k.commands()...)
 	app.Schedule(k.schedule)
+	app.Listeners(k.authSessionListeners()...)
 	app.Listeners(k.securityLogListeners()...)
 	// After the security log's, so a notice that can't be sent never keeps
 	// an entry from being written.
@@ -196,18 +230,26 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		laravel.ListenAtDispatch(k.noticedPasswordRemoval),
 		laravel.ListenAtDispatch(k.noticedPasswordOutcome),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
+		laravel.ListenAtDispatch(k.noticedFactorFailed), laravel.ListenAtDispatch(k.noticedRecoveryCodeUsed),
 		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
+		laravel.ListenAtDispatch(k.noticedClone), laravel.ListenAtDispatch(k.noticedAccountLocked),
 		laravel.ListenAtDispatch(k.noticedEmailChange), laravel.ListenAtDispatch(k.noticedEmailChangeRevert),
 	)
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.
 	app.Listeners(laravel.ListenAtDispatch(k.verifiedByReset))
+	// After Keyring's own listeners, so an application listener on Laravel's
+	// auth events that fails can't keep Keyring's security log or notices
+	// from running.
+	app.Listeners(k.authEventForwarders()...)
+	// Tidying up after model.Delete(ctx, user), once the delete commits.
+	app.Listeners(laravel.Listen(k.userModelDeleted))
 
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all, so whatever runs on any route, the web group's, the
 		// API group's or a bare one, writes the security log with the
 		// request's address, browser and ID.
-		m.Global.Prepend(noteRequest{clientIP: cfg.ClientIP})
+		m.Global.Prepend(noteRequest{clientIP: cfg.ClientIP, recordIP: &k.ipRecorder})
 		// The session lock for routes that list BlockSession, taken before
 		// the session is read, and around StartSession what keeps a request
 		// sent before its session got a new ID from undoing it.

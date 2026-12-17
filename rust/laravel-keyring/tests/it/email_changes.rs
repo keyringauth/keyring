@@ -89,9 +89,7 @@ pub(crate) struct PhpChange<'a> {
 
 impl PhpChange<'_> {
     fn id(&self) -> String {
-        laravel::str::Ulid::from_parts(1_800_000_000_000 + self.n, u128::from(self.n))
-            .to_string()
-            .to_lowercase()
+        support::ulid_from_parts(1_800_000_000_000 + self.n, u128::from(self.n))
     }
 
     pub(crate) async fn store(&self) -> laravel::Result<String> {

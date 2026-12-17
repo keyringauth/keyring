@@ -515,7 +515,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	if err != nil {
 		// Whatever failed may fail again as the record is ended, and the
 		// browser is signed out all the same.
-		_ = k.signOutFailedSignIn(r, remember)
+		_ = k.signOutFailedSignIn(r)
 
 		return nil, err
 	}
@@ -530,7 +530,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 		// out whatever happens to that, as the PHP package's
 		// SignIn::complete().
 		distrusted := k.distrustDevices(r, owner, nil)
-		if err := errors.Join(distrusted, k.signOutFailedSignIn(r, remember)); err != nil {
+		if err := errors.Join(distrusted, k.signOutFailedSignIn(r)); err != nil {
 			return nil, err
 		}
 
@@ -574,15 +574,10 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 
 // signOutFailedSignIn signs out this browser alone, as the PHP package's
 // SignIn::complete() does when a sign in fails after the guard signed it
-// in, and takes back the remember cookie auth.Login queued for it, which
-// the guard would otherwise still give the browser.
-func (k *Keyring[U]) signOutFailedSignIn(r *web.Request, remember bool) error {
-	signedOut := k.signOutThisBrowser(r, reasonLoggedOut)
-	if !remember {
-		return signedOut
-	}
-
-	return errors.Join(signedOut, takeBackGuardsCookie(r))
+// in: auth.LogoutCurrentDevice also takes back any remember cookie
+// auth.Login queued for it.
+func (k *Keyring[U]) signOutFailedSignIn(r *web.Request) error {
+	return k.signOutThisBrowser(r, reasonLoggedOut)
 }
 
 // earnedTrust reports whether a sign in may mark the device trusted, once
@@ -605,7 +600,7 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	// first, so a request sent alongside can't find it gone without
 	// finding it remembered.
 	replaceSession(r)
-	if err := auth.Login(r, user, remember); err != nil {
+	if err := inOwnLogin(r, func() error { return auth.Login(r, user, remember) }); err != nil {
 		return nil, false, err
 	}
 	resetAssurance(r, proved)
@@ -758,6 +753,8 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 	if loggedOut != nil {
 		r.Session().Invalidate()
 	}
+	noteRequestRecord(r, "")
+	noteRequestParked(r, nil)
 
 	return errors.Join(ended, loggedOut, k.forgetRemembered(r))
 }
@@ -770,7 +767,7 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 // on the new one, as this request's answer, sent with the session from
 // before, isn't saved. A record that hasn't moved is left to signOut.
 func (k *Keyring[U]) endWhereMoved(r *web.Request, id string, reason endReason, now int64) error {
-	user := auth.User[U](r)
+	user := signedInAs[U](r)
 	if user == nil {
 		return nil
 	}
@@ -784,8 +781,9 @@ func (k *Keyring[U]) endWhereMoved(r *web.Request, id string, reason endReason, 
 	return err
 }
 
-// logOut is auth.Logout, with a panic returned as an error, so the session
-// is emptied and saved signed out before the request fails.
+// logOut is auth.Logout wrapped in inOwnLogout, with a panic returned as an
+// error, so the session is emptied and saved signed out before the request
+// fails.
 func logOut(r *web.Request) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -793,7 +791,9 @@ func logOut(r *web.Request) (err error) {
 		}
 	}()
 
-	return auth.Logout(r)
+	return inOwnLogout(r, func() error {
+		return auth.Logout(r)
+	})
 }
 
 // logout answers POST /logout: it ends the session's record as logged_out
@@ -801,15 +801,8 @@ func logOut(r *web.Request) (err error) {
 // that's left. A JSON request gets a 204, and a browser goes to the site's
 // root, both with nothing the session cached left in the browser.
 func (k *Keyring[U]) logout(r *web.Request) *web.Response {
-	user := auth.User[U](r)
-
-	if err := k.signOut(r, reasonLoggedOut); err != nil {
+	if _, err := k.SignOut(r, false); err != nil {
 		return web.Fail(err)
-	}
-	if user != nil {
-		if err := event.Dispatch(r, LoggedOut[U]{User: user}); err != nil {
-			return web.Fail(err)
-		}
 	}
 
 	if wantsJSON(r) {

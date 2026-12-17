@@ -34,7 +34,7 @@ import (
 func fortifyApp(t testing.TB, k *keyring.Keyring[user]) *laraveltest.Client {
 	t.Helper()
 
-	client := newApp(t, k)
+	client := newApp(t, k, withDDL)
 	ctx := client.Context()
 	err := schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 		table.Text("two_factor_secret").Nullable()
@@ -319,7 +319,7 @@ func TestRecoveryCodesThatArentAListFailTheUser(t *testing.T) {
 func TestATableWithoutFortifysOtherColumnsReadsThemAsNull(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	if err := schema.Alter(client.Context(), "users", func(table *schema.Blueprint) {
 		table.Text("two_factor_secret").Nullable()
 	}); err != nil {
@@ -441,7 +441,7 @@ func TestLaravelPasskeysComeAcrossAndSignIn(t *testing.T) {
 	}
 
 	rows := importedFactors(t, client, id)
-	if len(rows) != 1 || rows[0].Factor != "passkey" || orNil(rows[0].Name) != "MacBook" || orNil(rows[0].PublicKey) != stored {
+	if len(rows) != 1 || rows[0].Factor != "passkey" || orNil(rows[0].Name) != "MacBook" || !sameJSON(client.Context(), orNil(rows[0].PublicKey), stored) {
 		t.Fatalf("the import stored %+v", rows)
 	}
 	meta := importedMeta(t, rows[0])
@@ -489,8 +489,9 @@ func TestARowLaravelPasskeysWroteComesAcrossAndSignsIn(t *testing.T) {
 	if len(rows) != 1 || orNil(rows[0].Name) != "iPhone" {
 		t.Fatalf("the import stored %+v", rows)
 	}
-	// As the PHP package's json_encode() of it: the same bytes.
-	if got := orNil(rows[0].PublicKey); got != laravelPasskeysRow {
+	// As the PHP package's json_encode() of it: the same bytes (semantically
+	// equal on MySQL, where passkeys.credential's JSON column sorts keys).
+	if got := orNil(rows[0].PublicKey); !sameJSON(client.Context(), got, laravelPasskeysRow) {
 		t.Errorf("the record is stored as %s", got)
 	}
 	var transports []string

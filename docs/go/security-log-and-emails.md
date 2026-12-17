@@ -39,6 +39,7 @@ Keyring writes each entry as a row in `keyring_events`, from its own events, as 
 | `SecurityLog.ContextKey` | `trace_id` |
 | `SecurityLog.Refusals`, `RefusalsPer` | 20, one hour |
 | `SecurityLog.Alerts` | The PHP package's: `second_factor_failed`, `device_reported`, `email_change_reverted`, `clone_suspected`, `remember_me_reused` and `session_contested` |
+| `SecurityLog.Unlisted` | Empty |
 
 Set these one field at a time. Assigning a whole struct, such as `cfg.Features = keyring.Features{Devices: true}`, leaves `SecurityLog` false and turns the table off, and `cfg.SecurityLog = keyring.SecurityLog{...}` leaves `Alerts` empty and turns the alerts off.
 
@@ -83,17 +84,20 @@ A reset link's token, a verification or "this wasn't me" link's signature, an em
 
 ### Showing Recent Activity
 
-There's no `Keyring::activity()` yet. Read a user's most recent entries from `keyring_events` yourself, newest first. `SecurityEvent` is a row of the table, with `db` tags for each column:
+`Keyring.Activity(ctx, user, limit)` returns a user's most recent entries, newest first. A zero or negative limit defaults to 25:
 
 ```go
-events, err := db.Select[keyring.SecurityEvent](ctx,
-    `select * from keyring_events
-     where authenticatable_type = ? and authenticatable_id = ?
-     order by id desc limit 25`,
-    keyring.From[models.User](ctx).Config().AuthenticatableType, user.ID)
+events, err := keyring.From[models.User](r).Activity(r, user, 25)
+if err != nil {
+    return web.Fail(err)
+}
 ```
 
-`Type` is the `type` column, `Factor`, `IP` and `Meta` are pointers for the nullable columns, and `Meta` is the JSON as stored. Leave out `impersonation_started` and `impersonation_ended` if you turn [`Impersonation.ShowInActivity`](configuration.md#impersonation) off, and any type of your own that's about a user without being something they did, in the query. `Keyring.CountEntries(ctx, user, type, within, since)` counts a user's entries of a type, and `Keyring.AccountsFrom(r, type, within, except)` counts the accounts that had entries of a type from the request's address, as the PHP package's `count()` and `accountsFrom()`.
+Each entry is a `keyring.SecurityEvent` with fields for the table's columns. `Type` is the `type` column, and `Factor`, `IP` and `Meta` are pointers for nullable columns. `Meta` holds the JSON string as stored.
+
+List application entry types that shouldn't appear in a user's activity in `SecurityLog.Unlisted`. `Activity()` leaves them out, while still logging and counting them as usual. Keyring's own entry types are never left out, even if listed.
+
+Turning [`Impersonation.ShowInActivity`](configuration.md#impersonation) off leaves `impersonation_started` and `impersonation_ended` out of `Activity()`. `Keyring.UnlistedActivityTypes()` returns the exact list `Activity()` excludes, for a query of your own. `Keyring.CountEntries(ctx, user, type, within, since)` counts a user's entries of a type, and `Keyring.AccountsFrom(r, type, within, except)` counts accounts with entries of a type from the request's recorded IP.
 
 ### Pruning
 
@@ -101,9 +105,26 @@ events, err := db.Select[keyring.SecurityEvent](ctx,
 
 ### What's Stored
 
-Entries keep the request's address and user agent, cut to one line of at most 500 characters as the PHP package's `UserAgent::from` cuts it. There's no `recordIpsUsing()` yet: the address kept is always `r.IP()`, or what [`ClientIP`](security.md#trusted-proxies) gives, in the log, the emails, the sessions and the devices. See [Differences From PHP](differences.md#the-security-log).
+Entries keep the request's address and user agent, cut to one line of at most 500 characters. To shorten or omit stored addresses, call `RecordIPsUsing` on your `*Keyring`:
 
-The table's addresses and user agents are the request's, which [Trusted Proxies](security.md#trusted-proxies) decides.
+```go
+keyring.New[models.User](configure).RecordIPsUsing(func(r *web.Request) string {
+    // Keep only the /24 for IPv4 addresses.
+    addr, err := netip.ParseAddr(r.IP())
+    if err != nil {
+        return ""
+    }
+    if addr.Is4() {
+        return netip.PrefixFrom(addr, 24).Masked().Addr().String()
+    }
+
+    return netip.PrefixFrom(addr, 48).Masked().Addr().String()
+})
+```
+
+Return `""` to store no IP address at all. `RecordIPsUsing` applies to the security log, security emails, sessions and devices. Rate limits and unnamed refusal limits always use the real client IP.
+
+`Keyring.RecordedIP(r)` returns the address Keyring will store for the request. Addresses and user agents come from the request, which [Trusted Proxies](security.md#trusted-proxies) or [`ClientIP`](security.md#trusted-proxies) decides.
 
 ### Severity
 
@@ -138,24 +159,26 @@ m.Web.Append(inertia.Middleware{
 
 Keyring's emails are a `keyring.SecurityNotice`, a `mail.Mailable`, queued to the user with Laravel for Go's mailer once any open transaction commits, with the PHP package's subjects and wording. Your user type implements `mail.Recipient`, whose `MailAddress()` says where they go. Without it, Keyring sends to the user's `Email` field. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so run a queue worker, or set `QUEUE_CONNECTION=sync`, or nothing is sent.
 
-Each type can be turned off with `Notifications.Off`, or every type replaced with an email of your own with `Notifications.Mail`:
+Each type can be turned off with `Notifications.Off`, or turned on with `Notifications.On` for types that start off (`clone_suspected`). To replace every type with an email of your own, set `Notifications.Mail`:
 
 ```go
 keyring.New[models.User](func(cfg *keyring.Config) {
     // Not sent.
     cfg.Notifications.Off = []string{"new_device"}
+    // Sent, starting off by default.
+    cfg.Notifications.On = []string{"clone_suspected"}
 })
 ```
 
-`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have, but for `password_outcome_unknown`. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel for Go hasn't got.
+`Off` turns any type off, and `On` turns on `clone_suspected`. `Register` refuses any unknown type in `On` or `Off`. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, except `password_changed` after a reset. The emails have Keyring's wording without Laravel's notification layout.
 
 ### Email Types
 
-The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `password_removed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends one of its own, `password_outcome_unknown` ("Your password may have been changed"), when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
+Keyring for Go sends `new_device`, `password_changed`, `password_removed`, `authenticator_added`, `authenticator_removed`, `second_factor_failed`, `recovery_code_used`, `recovery_codes_generated`, `account_locked`, `suspicious_activity`, `clone_suspected` (off by default), `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends `password_outcome_unknown` ("Your password may have been changed") when a reset or change action stops at its deadline. That notice goes to an unverified address too after a reset.
 
-`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
+`email_changed` also goes to the address it replaced. `email_change_reverted` goes to the address it was changed to without the device, location or IP address, since someone else may control that address. `account_locked` includes a "Reset your password" button when the `password.request` route exists, and queues off the request's goroutine so a sync queue doesn't delay the refused sign-in response.
 
-The `SecurityNotice` has `Type`, `At` (when it happened), `When` (the same moment as text, in UTC), `Timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name`, `Reasons`, `Greeting` and `Location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)), and `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()`, `Place()` and `Build()`, Keyring's own email.
+`SecurityNotice` carries `Type`, `At`, `When` (UTC text), `Timezone` (see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name`, `Remaining`, `Reasons`, `Greeting` and `Location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)). Its methods `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()`, `Place()` and `Build()` build Keyring's own email.
 
 ### Where a Sign In Came From
 
@@ -170,7 +193,7 @@ IP address: 203.0.113.7
 
 When the locator knows only the country, the line is `Location: United Kingdom`. Without a location, the line is left out: with no locator, with one that can't place the request, and with one that fails or panics, which is reported while the email still goes.
 
-The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A type in `Notifications.Off` asks nothing.
+The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A notice that is off asks nothing.
 
 A notice's `Location` is a `keyring.Location` with only the `city`, `region` and `country` the locator gave as text, in its order, and nil when nothing's left: coordinates, and whatever else a locator returns, stay off the queue. Since a [header locator](devices-and-sessions.md#locations)'s parts come from the request, each is held to what a place looks like: one line, without control or formatting characters (other than the zero-width joiners some scripts need), and not blank. A `country` must be a two-letter code, which also leaves out Cloudflare's `T1` for Tor. A `city` or `region` must be at most 64 characters, with no `/`, `:` or `@` and no dot between letters or digits, so nothing in the line looks like a link or an address. A part that doesn't fit is left out, and the rest of the location kept. `Place()` gives the line's wording, for an email of your own. A two-letter country code is named in English from the table the PHP package and the Rust crate share, which `bin/country-names` writes from ICU, so `MK` is `North Macedonia` in every port. A code it doesn't know is shown as it is.
 
@@ -329,4 +352,4 @@ laravel.Options{
 
 ## Laravel's Auth Events
 
-Laravel for Go's `auth` dispatches no events, so there's no `Failed`, `Lockout`, `Login` or `Logout` to listen to. Keyring dispatches its own instead, and its own `Registered`, `Verified` and `PasswordReset`, named after Laravel's but in the `keyring` package. Listeners built for Laravel's won't hear them. See [Events](events.md#laravels-auth-events).
+Keyring dispatches Laravel for Go's `auth` events (`auth.LoginFailed`, `auth.LoginThrottled`, `auth.LoggedIn`, `auth.UserAuthenticated`, `auth.LoggedOut`, `auth.CurrentDeviceLoggedOut`, `auth.Registered`, `auth.EmailVerified`, `auth.PasswordResetLinkSent` and `auth.PasswordReset`) alongside Keyring's own events, so listeners built for `go.laravel.com/auth` keep working. See [Events](events.md#laravels-auth-events).

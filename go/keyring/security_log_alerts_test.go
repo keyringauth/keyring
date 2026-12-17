@@ -279,7 +279,7 @@ func TestAnAlertLoggedBeforeSinceIsLeftUnseen(t *testing.T) {
 
 func TestAlertsThatCantBeReadAreReportedAndStopNoSignIn(t *testing.T) {
 	captureLog(t)
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	createUser(t, client, "taylor@example.test")
 	if err := schema.Drop(client.Context(), "keyring_events"); err != nil {
 		t.Fatal(err)
@@ -321,7 +321,7 @@ func TestAlertsLoggedInTheSameSecondComeBackNewestFirst(t *testing.T) {
 
 func TestAFailedAlertsReadLeavesTheCallersTransactionUsable(t *testing.T) {
 	captureLog(t)
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	createUser(t, client, "taylor@example.test")
 	if err := schema.Drop(client.Context(), "keyring_events"); err != nil {
 		t.Fatal(err)

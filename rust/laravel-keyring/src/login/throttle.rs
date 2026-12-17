@@ -60,8 +60,20 @@ pub(crate) enum Throttled<T> {
     /// The proof was wrong, or a limit refused it without saying so. Either
     /// way it's answered as wrong credentials.
     Failed,
-    /// A limit refused it, and says so. Seconds until it lets one through,
-    /// or `None` when waiting won't: the failures in a row reached the cap.
+    /// A limit (or a pipeline step) refused it, and says so. Seconds until it
+    /// lets one through, or `None` when waiting won't: the failures in a row
+    /// reached the cap.
+    LockedOut(Option<u64>),
+}
+
+/// What the check inside [`run`] decided.
+#[derive(Debug)]
+pub(crate) enum Check<T> {
+    /// The proof and pipeline steps passed.
+    Verified(T),
+    /// The proof was wrong or a pipeline step failed it.
+    Failed,
+    /// A pipeline step locked the attempt out without counting a failure.
     LockedOut(Option<u64>),
 }
 
@@ -331,12 +343,22 @@ fn ip_key(factor: &str, ip: IpAddr, known_to: Option<&String>) -> String {
 /// a passkey alone: only the address's, as the PHP package's
 /// `Throttle::limitsFor()` gives a factor whose proof is what finds the
 /// user. There's nobody to count against until the proof is checked.
+///
+/// All standalone passkey factors (`passkey` and every entry in
+/// `webauthn.passkeys`) share one per-IP bucket so adding more passkey
+/// factors doesn't multiply the IP rate limit.
 pub(crate) fn identifying_limits(settings: &Limits, factor: &Factor, ip: IpAddr) -> Vec<Limit> {
+    let bucket = if factor.is_passkey() {
+        Factor::Passkey.key()
+    } else {
+        factor.key()
+    };
+
     settings
         .per_ip
         .map(|per_ip| Limit {
             kind: Kind::Shared,
-            ..Limit::per_minute(format!("{}|ip|{ip}", factor.key()), per_ip, false)
+            ..Limit::per_minute(format!("{bucket}|ip|{ip}"), per_ip, false)
         })
         .into_iter()
         .collect()
@@ -521,6 +543,7 @@ where
     if Factor::EmailCode.starts_sign_in() {
         factors.push(Factor::EmailCode.key().to_owned());
     }
+    factors.extend(config.webauthn.passkeys.iter().map(|keys| keys.key.clone()));
     factors.extend(crate::primary::keys());
 
     db::query!(
@@ -579,20 +602,21 @@ where
 }
 
 /// Run an attempt under its limits, as the PHP package's
-/// `EnsureNotThrottled` step does. `verify` checks the proof, `Some` when
-/// it's right, and isn't called when a limit refuses the attempt. Each
-/// refusal is dispatched as a [`Lockout`](crate::events::Lockout) for
-/// `factor`. A wrong proof calls `failed`, for the caller to say so
-/// (`FactorFailed`), and a failure that got the factor refused for the
-/// account until its limits are cleared then calls `locked`
-/// (`AccountLocked`), in the PHP package's order. Both are called once the
-/// failure is counted, so a listener that fails can't keep it from being
-/// counted.
+/// `EnsureNotThrottled` step does. `verify` checks the proof, and isn't
+/// called when a limit refuses the attempt. Each refusal is dispatched as a
+/// [`Lockout`](crate::events::Lockout) for `factor`. A wrong proof calls
+/// `failed`, for the caller to say so (`FactorFailed`), and a failure that
+/// got the factor refused for the account until its limits are cleared then
+/// calls `locked` (`AccountLocked`), in the PHP package's order. Both are
+/// called once the failure is counted, so a listener that fails can't keep it
+/// from being counted. A pipeline step locking out releases the attempt's
+/// limits and dispatches [`Lockout`](crate::events::Lockout) without counting
+/// a failure.
 pub(crate) async fn run<T>(
     limits: Vec<Limit>,
     settings: &Limits,
     factor: &Factor,
-    verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+    verify: impl AsyncFnOnce() -> laravel::Result<Check<T>>,
     failed: impl AsyncFnOnce() -> laravel::Result<()>,
     locked: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<Throttled<T>> {
@@ -678,24 +702,24 @@ async fn counted<T>(
     settings: &Limits,
     factor: &Factor,
     refused: Option<Option<u64>>,
-    verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+    verify: impl AsyncFnOnce() -> laravel::Result<Check<T>>,
     failed: impl AsyncFnOnce() -> laravel::Result<()>,
     locked: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<Throttled<T>> {
     // A refused attempt costs no hash here: the caller's timebox evens out
     // its answer with a wrong password's.
     let verified = match refused {
-        Some(_) => Ok(None),
+        Some(_) => Ok(Check::Failed),
         None => verify().await,
     };
 
     match verified {
-        Ok(Some(value)) => {
+        Ok(Check::Verified(value)) => {
             succeeded(&limits).await?;
 
             Ok(Throttled::Verified(value))
         }
-        Ok(None) => {
+        Ok(Check::Failed) => {
             let locked_now = count_failure(&mut limits, settings).await?;
 
             // A refusal's lockout is announced where a wrong proof's failure
@@ -718,6 +742,14 @@ async fn counted<T>(
             announced?;
 
             Ok(Throttled::Failed)
+        }
+        // Locked out by a pipeline step: release any reserved consecutive
+        // failure (as PHP's EnsureNotThrottled::counted() does) and dispatch
+        // Lockout without counting a failure.
+        Ok(Check::LockedOut(retry_after)) => {
+            release(&mut limits).await?;
+
+            locked_out(factor, retry_after).await
         }
         // Neither right nor wrong: a failure in a row counted going in is
         // given back. The per-minute counts keep it.

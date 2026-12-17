@@ -254,7 +254,7 @@ func TestAResetStoppedAtItsDeadlineUnderTheUsersRowLockStillSignsOut(t *testing.
 
 	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
 
-	if db.From(client.Context()).Dialect() == db.Postgres && matchesStored(t, client, fresh) {
+	if db.From(client.Context()).Dialect() != db.SQLite && matchesStored(t, client, fresh) {
 		t.Error("the write didn't roll back with the user's row lock")
 	}
 	assertSignedOutAfterReset(t, client, earlier)

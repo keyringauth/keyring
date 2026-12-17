@@ -108,3 +108,48 @@ func TestAProvidersAnswerIsReadUpToAMebibyte(t *testing.T) {
 		t.Error(errSSOBodyTooLarge)
 	}
 }
+
+func TestSameMetaComparesDecodedJSON(t *testing.T) {
+	t.Parallel()
+
+	ptr := func(s string) *string { return &s }
+
+	cases := []struct {
+		name   string
+		stored *string
+		next   string
+		want   bool
+	}{
+		{"nil stored", nil, `{}`, false},
+		{"nil stored with empty next", nil, ``, false},
+		{"identical compact JSON", ptr(`{"email":"a@example.test","provider":"google"}`), `{"email":"a@example.test","provider":"google"}`, true},
+		{"MySQL-spaced JSON", ptr(`{"email": "a@example.test", "provider": "google"}`), `{"email":"a@example.test","provider":"google"}`, true},
+		{"reordered object keys", ptr(`{"provider": "google", "email": "a@example.test"}`), `{"email":"a@example.test","provider":"google"}`, true},
+		{"empty object spacing", ptr(`{ }`), `{}`, true},
+		{"empty object vs empty array", ptr(`{}`), `[]`, false},
+		{"nested reordered keys in array", ptr(`{"items": [1, {"b": 2, "a": 1}]}`), `{"items":[1,{"a":1,"b":2}]}`, true},
+		{"array order matters", ptr(`{"items": [1, 2]}`), `{"items":[2,1]}`, false},
+		{"int vs float preserved", ptr(`{"n": 1}`), `{"n":1.0}`, false},
+		{"equal ints", ptr(`{"n": 1}`), `{"n":1}`, true},
+		{"equal floats", ptr(`{"n": 1.5}`), `{"n":1.50}`, true},
+		{"null value matches reordered", ptr(`{"provider": "google", "email": null}`), `{"email":null,"provider":"google"}`, true},
+		{"null value differs from missing key", ptr(`{"email": null}`), `{}`, false},
+		{"different string values", ptr(`{"email": "a@example.test"}`), `{"email":"b@example.test"}`, false},
+		{"invalid stored vs empty array", ptr(`{bad`), `[]`, false},
+		{"invalid stored vs identical invalid next", ptr(`{bad`), `{bad`, false},
+		{"valid stored vs invalid next", ptr(`{}`), `{bad`, false},
+		{"empty strings are invalid JSON", ptr(``), ``, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sameMeta(tc.stored, tc.next); got != tc.want {
+				stored := "<nil>"
+				if tc.stored != nil {
+					stored = *tc.stored
+				}
+				t.Errorf("sameMeta(%q, %q) = %v, want %v", stored, tc.next, got, tc.want)
+			}
+		})
+	}
+}

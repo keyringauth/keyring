@@ -712,6 +712,32 @@ func (k *Keyring[U]) ClearAccount(ctx context.Context, user *U) error {
 	return forgetFailures(ctx, owner, factors...)
 }
 
+// clearFactor clears the rate limits and failures in a row for one factor
+// of user, as the PHP package's Throttle::clearFactor() does: a factor
+// that can start a sign in shares its limits with the others that can, so
+// they're all cleared via ClearAccount. A second factor's limits aren't
+// under the cleared mark, so its account and known-browser minute counts,
+// lockout counts, locks and failure counts are cleared directly.
+func (k *Keyring[U]) clearFactor(ctx context.Context, user *U, factor string) error {
+	if k.startsSignIn(factor) {
+		return k.ClearAccount(ctx, user)
+	}
+
+	owner := accountOf(k.config, user)
+	name := owner.key()
+
+	for _, bucket := range []string{"|account|", "|account-known|"} {
+		limit := factor + bucket + name
+		for _, key := range []string{keyOf(limit), keyOf(limit) + ":lockouts", lockOf(limit)} {
+			if err := clearRate(ctx, key); err != nil {
+				return err
+			}
+		}
+	}
+
+	return forgetFailures(ctx, owner, factor)
+}
+
 // Laravel's RateLimiter, on the cache: a count that expires a window after
 // its first hit, and a timer that says when.
 

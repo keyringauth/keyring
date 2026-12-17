@@ -288,9 +288,10 @@ type Impersonation struct {
 	// sessions "sign out everywhere else" ends.
 	ShowInSessions *bool
 	// ShowInActivity is whether an impersonation's start and end are in
-	// the user's activity, as the PHP package's show_in_activity: nil is
-	// on. They're in the security log either way. Keyring for Go has no
-	// activity feed yet, so nothing reads it until one comes.
+	// the user's activity ([Keyring.Activity]), as the PHP package's
+	// show_in_activity: nil is on. They're in the security log either way.
+	// Off, [Keyring.UnlistedActivityTypes] includes impersonation_started
+	// and impersonation_ended.
 	ShowInActivity *bool
 	// Middleware is what starting asks of the impersonator's session, after
 	// the refusal while impersonating already: by default two factors
@@ -380,10 +381,10 @@ type Factors struct {
 	SingleSignOn bool
 }
 
-// WebAuthn is how passkeys are checked, as the PHP package's
+// WebAuthn is how passkeys and security keys are checked, as the PHP package's
 // keyring.webauthn. Set the fields one at a time: assigning the whole
-// struct leaves Algorithms empty, which Register refuses while
-// Factors.Passkeys is on.
+// struct leaves Algorithms empty, which Register refuses while any WebAuthn
+// factor is on.
 type WebAuthn struct {
 	// RelyingPartyID is the relying party ID passkeys are made for: a
 	// host, such as example.com. Empty takes APP_URL's host, and localhost
@@ -408,6 +409,31 @@ type WebAuthn struct {
 	// there is one factor on the challenge page, and the policy asks for
 	// another. Signing in with a passkey alone always asks for it.
 	RequireUserVerification bool
+	// RequireAttestation is whether a passkey is only added when its
+	// attestation chains to a trusted root (AttestationRoots or Trusts),
+	// as WebAuthn::passkeys()->requireAttestation(). Off by default: most
+	// passkey managers use none attestation.
+	RequireAttestation bool
+	// AAGUIDs limits passkey enrollment to these models, by RFC 4122 UUID,
+	// as WebAuthn::passkeys()->allowOnly(...). Nil allows any model; an
+	// empty non-nil slice allows none. Needs RequireAttestation.
+	AAGUIDs []string
+	// SecurityKeys turns on hardware security keys (the security-key factor),
+	// as the PHP package's WebAuthn::securityKeys(): a second factor that
+	// never starts a sign in, enrolled at /user/authenticators/security-key.
+	// Nil leaves them off.
+	SecurityKeys *KeyProfile
+	// Keys adds more WebAuthn security-key factors under keys of their own,
+	// as the PHP package's WebAuthn::securityKeys()->as("staff-key").
+	Keys []KeyFactor
+	// AttestationRoots lists trusted root certificates for attestation
+	// verification, as the PHP package's keyring.webauthn.attestation_roots:
+	// each entry is inline PEM certificate(s) or a path to a PEM file.
+	// Ignored when Trusts is set.
+	AttestationRoots []string
+	// Trusts looks up trusted root certificates per AAGUID, as the PHP
+	// package's TrustsAuthenticators, taking precedence over AttestationRoots.
+	Trusts TrustsAuthenticators
 	// Algorithms are the signatures keys may use, in order of preference,
 	// as the PHP package names them: ES256, EdDSA, RS256, ML-DSA-44,
 	// ML-DSA-65 and ML-DSA-87. A key that signs with any other is refused.
@@ -576,9 +602,14 @@ type Passwords struct {
 // database transaction commits, as the PHP package's are: run a queue
 // worker, or the sync queue connection.
 type Notifications struct {
+	// On lists the types that start off to turn on, as listing a type in
+	// the PHP package's Keyring::notifications() does: "clone_suspected" is
+	// the one type that starts off. Register refuses a type Keyring doesn't
+	// send.
+	On []string
 	// Off lists the types Keyring sends no email for, as the PHP package's
-	// null for a type: "new_device", say. Register refuses a type the PHP
-	// package doesn't have.
+	// null for a type: "new_device", say. Register refuses a type Keyring
+	// doesn't send.
 	Off []string
 	// Mail builds the email of every security notice the application's own
 	// way, from its own views say, given the notice. Nil is Keyring's own
@@ -829,6 +860,13 @@ type SecurityLog struct {
 	// cfg.SecurityLog = keyring.SecurityLog{...}, leaves this nil and turns
 	// the alerts off.
 	Alerts []string
+	// Unlisted are entry types of your application's or a package's own
+	// that [Keyring.Activity] leaves out, as the PHP package's
+	// security_log.unlisted: entries about a user that aren't something
+	// they did. Keyring's own types are never left out, however they're
+	// spelled. Turn [Impersonation.ShowInActivity] off to leave
+	// impersonation entries out.
+	Unlisted []string
 }
 
 // Features are the parts of Keyring an application turns on, as the PHP
@@ -1214,9 +1252,9 @@ func (c Config) check() error {
 			refuse("Devices.TrustFor is %s: set it to zero or longer", c.Devices.TrustFor)
 		}
 	}
-	if c.Factors.Passkeys {
+	if c.hasWebAuthn() {
 		if len(c.WebAuthn.Algorithms) == 0 {
-			refuse("WebAuthn.Algorithms is empty, which would refuse every passkey: list the signatures keys may use, such as ES256 and EdDSA, or turn Factors.Passkeys off")
+			refuse("WebAuthn.Algorithms is empty, which would refuse every WebAuthn key: list the signatures keys may use, such as ES256 and EdDSA, or turn WebAuthn factors off")
 		}
 		known := true
 		for _, name := range c.WebAuthn.Algorithms {
@@ -1234,6 +1272,7 @@ func (c Config) check() error {
 			refuse("WebAuthn.Timeout is %s and WebAuthn.LoginOptionsFor %s: set them to zero or longer", c.WebAuthn.Timeout, c.WebAuthn.LoginOptionsFor)
 		}
 	}
+	problems = append(problems, checkWebAuthnProfiles(c)...)
 	if c.Factors.SingleSignOn {
 		if c.SSO.RequestFor < time.Second {
 			refuse("SSO.RequestFor is %s, which would end every sign in with an identity provider before the user came back: set how long they have, such as 10 minutes", c.SSO.RequestFor)
@@ -1261,6 +1300,11 @@ func (c Config) check() error {
 			refuse("Impersonation.SignOutRoutes is %q, but a route's name can't be empty: list the names of your own routes that sign out", c.Impersonation.SignOutRoutes)
 
 			break
+		}
+	}
+	for _, on := range c.Notifications.On {
+		if !slices.Contains(notificationTypes, on) {
+			refuse("Notifications.On is %q, but %q isn't a notification Keyring sends: it sends %s", c.Notifications.On, on, strings.Join(notificationTypes, ", "))
 		}
 	}
 	for _, off := range c.Notifications.Off {

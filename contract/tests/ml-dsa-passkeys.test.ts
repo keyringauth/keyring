@@ -54,12 +54,8 @@ describe('ML-DSA passkeys', () => {
       return param.alg
     })
 
-    // ES256, EdDSA where the implementation can check it (the Rust crate
-    // can't, so never offers it), then ML-DSA-44, -65 and -87.
-    expect([
-      [-7, -8, ...LEVELS.map(level => ML_DSA_COSE[level])],
-      [-7, ...LEVELS.map(level => ML_DSA_COSE[level])],
-    ]).toContainEqual(offered)
+    // ES256, EdDSA, then ML-DSA-44, -65 and -87.
+    expect(offered).toEqual([-7, -8, ...LEVELS.map(level => ML_DSA_COSE[level])])
   })
 
   for (const level of LEVELS) {

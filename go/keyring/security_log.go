@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
@@ -250,7 +252,7 @@ func (k *Keyring[U]) refusal(ctx context.Context, entry Entry[U], once string, w
 		owner := accountOf(k.config, entry.User)
 		about += owner.kind + ":" + strconv.FormatInt(owner.id, 10)
 	} else {
-		about += "ip:" + visitorOf(ctx).realIP
+		about += "ip:" + k.visitorOf(ctx).realIP
 	}
 
 	if once != "" {
@@ -423,7 +425,7 @@ func (k *Keyring[U]) aboutImpersonated(ctx context.Context, entry Entry[U], owne
 // leave off the address and browser, which are the impersonator's
 // (aboutImpersonated).
 func (k *Keyring[U]) prepare(ctx context.Context, entry Entry[U]) (*SecurityEvent, error) {
-	visitor := visitorOf(ctx)
+	visitor := k.visitorOf(ctx)
 	severity := entry.Severity
 	if !severity.known() {
 		severity = SeverityOf(entry.Type)
@@ -594,6 +596,102 @@ type visitor struct {
 
 type visitorKey struct{}
 
+// errIPRecorderPanicked is reported when RecordIPsUsing's function panics.
+var errIPRecorderPanicked = errors.New("keyring: the RecordIPsUsing function panicked, so no IP address is kept")
+
+// recordedIPLimit is the width of the ip column (VARCHAR(45)).
+const recordedIPLimit = 45
+
+// RecordIPsUsing sets what Keyring keeps as a request's IP address, in the
+// security log, on devices and sessions, and in security emails, as the PHP
+// package's Keyring::recordIpsUsing(): return a shortened address, or "" to
+// keep none. Rate limits always use the real one (r.IP(), or Config.ClientIP).
+// Nil keeps the address as it is. Values are sanitised to one line without
+// control characters and capped to 45 characters; a callback that panics is
+// reported and keeps no address.
+func (k *Keyring[U]) RecordIPsUsing(record func(r *web.Request) string) *Keyring[U] {
+	k.ipRecorder = record
+
+	return k
+}
+
+// RecordedIP is the IP address Keyring keeps for r, as the PHP package's
+// Keyring::recordedIp(): what [Keyring.RecordIPsUsing] gives, or else r's
+// client address (Config.ClientIP, or r.IP()). "" keeps none.
+func (k *Keyring[U]) RecordedIP(r *web.Request) string {
+	if ip := k.recordedIP(r); ip != nil {
+		return *ip
+	}
+
+	return ""
+}
+
+func (k *Keyring[U]) recordedIP(r *web.Request) *string {
+	if noted, ok := r.Value(visitorKey{}).(visitor); ok {
+		return noted.ip
+	}
+	if k.ipRecorder != nil {
+		return resolveRecordedIP(r, "", k.ipRecorder)
+	}
+
+	return cleanRecordedIP(resolveClientIP(r, k.config.ClientIP))
+}
+
+func (k *Keyring[U]) visitorOf(ctx context.Context) visitor {
+	if noted, ok := ctx.Value(visitorKey{}).(visitor); ok {
+		return noted
+	}
+	if r, ok := ctx.(*web.Request); ok {
+		realIP := resolveClientIP(r, k.config.ClientIP)
+
+		return visitor{
+			ip:        resolveRecordedIP(r, realIP, k.ipRecorder),
+			realIP:    realIP,
+			userAgent: storedUserAgent(r.Header.Get("User-Agent")),
+		}
+	}
+
+	return visitor{}
+}
+
+// resolveRecordedIP works out the IP address Keyring keeps for r: what
+// record gives when set (sanitised to one line without control characters
+// and capped to recordedIPLimit, failing closed to nil on a panic), or
+// else realIP.
+func resolveRecordedIP(r *web.Request, realIP string, record func(r *web.Request) string) (ip *string) {
+	if record == nil {
+		return cleanRecordedIP(realIP)
+	}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(r, fmt.Errorf("%w: %v", errIPRecorderPanicked, recovered))
+			ip = nil
+		}
+	}()
+
+	return cleanRecordedIP(record(r))
+}
+
+// cleanRecordedIP makes a recorded IP address one line without control or
+// format characters, capped to recordedIPLimit, or nil when empty.
+func cleanRecordedIP(value string) *string {
+	cleaned := cleanLine(strings.Map(func(r rune) rune {
+		switch {
+		case unicode.In(r, unicode.Zl, unicode.Zp):
+			return ' '
+		case unicode.Is(unicode.Cc, r) && !strings.ContainsRune("\t\n\v\f\r", r):
+			return -1
+		case unicode.Is(unicode.Cf, r):
+			return -1
+		}
+
+		return r
+	}, scrubbed(value)))
+
+	return nullable(limited(cleaned, recordedIPLimit))
+}
+
 // visitorOf is the request ctx is about, or none (no address or browser)
 // outside one.
 func visitorOf(ctx context.Context) visitor {
@@ -610,7 +708,7 @@ func visitorOf(ctx context.Context) visitor {
 func visitorFrom(r *web.Request) visitor {
 	ip := clientIP(r)
 
-	return visitor{ip: nullable(ip), realIP: ip, userAgent: storedUserAgent(r.Header.Get("User-Agent"))}
+	return visitor{ip: cleanRecordedIP(ip), realIP: ip, userAgent: storedUserAgent(r.Header.Get("User-Agent"))}
 }
 
 // clientIP is the visitor's IP address as Keyring goes by it: what
@@ -618,6 +716,22 @@ func visitorFrom(r *web.Request) visitor {
 func clientIP(r *web.Request) string {
 	if noted, ok := r.Value(visitorKey{}).(visitor); ok {
 		return noted.realIP
+	}
+
+	return r.IP()
+}
+
+// resolveClientIP works out the visitor's IP address from Config.ClientIP
+// when set, falling back to r.IP().
+func resolveClientIP(r *web.Request, client func(r *web.Request) string) string {
+	if client != nil {
+		// Only an address, and one without a zone: whatever else the
+		// function gives, such as a header a client filled with junk or an
+		// IPv6 address with a zone of its choosing, would key the limits
+		// and fill the log with what that client chose.
+		if ip, err := netip.ParseAddr(client(r)); err == nil && ip.Zone() == "" {
+			return ip.Unmap().String()
+		}
 	}
 
 	return r.IP()
@@ -635,20 +749,21 @@ func clientIP(r *web.Request) string {
 type noteRequest struct {
 	// clientIP is Config.ClientIP, or nil.
 	clientIP func(r *web.Request) string
+	// recordIP points to Keyring.ipRecorder, or nil.
+	recordIP *func(r *web.Request) string
 }
 
 // Handle notes the request and runs the rest of it.
 func (n noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
-	noted := visitorFrom(r)
-	if n.clientIP != nil {
-		// Only an address, and one without a zone: whatever else the
-		// function gives, such as a header a client filled with junk or an
-		// IPv6 address with a zone of its choosing, would key the limits
-		// and fill the log with what that client chose.
-		if ip, err := netip.ParseAddr(n.clientIP(r)); err == nil && ip.Zone() == "" {
-			canonical := ip.Unmap().String()
-			noted.ip, noted.realIP = nullable(canonical), canonical
-		}
+	realIP := resolveClientIP(r, n.clientIP)
+	var record func(r *web.Request) string
+	if n.recordIP != nil {
+		record = *n.recordIP
+	}
+	noted := visitor{
+		ip:        resolveRecordedIP(r, realIP, record),
+		realIP:    realIP,
+		userAgent: storedUserAgent(r.Header.Get("User-Agent")),
 	}
 	ctx := context.WithValue(r.Context(), visitorKey{}, noted)
 	ctx = log.WithHidden(ctx, requestIDKey, str.UUID())

@@ -163,7 +163,18 @@ fn members_provided(
     resetting_late: bool,
     more: impl FnOnce(&mut KeyringConfig) + 'static,
 ) -> Application {
-    let app = Application::configure()
+    let app = members_builder(provide, resetting_late, more).create();
+    app.freeze_second();
+    app
+}
+
+/// [`members_provided`], before it's created, for a test to add to.
+fn members_builder(
+    provide: impl FnOnce(KeyringServiceProvider<Members>) -> KeyringServiceProvider<Members> + 'static,
+    resetting_late: bool,
+    more: impl FnOnce(&mut KeyringConfig) + 'static,
+) -> laravel::foundation::ApplicationBuilder {
+    Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
@@ -196,9 +207,6 @@ fn members_provided(
             });
         })
         .refresh_database()
-        .create();
-    app.freeze_second();
-    app
 }
 
 /// A sign in of the application's own, as `sign_in::as_user()` makes one:
@@ -315,6 +323,8 @@ async fn an_unverified_user_verifies_with_the_pages_button(
         .assert_forbidden();
     assert!(!verified().await?);
 
+    let verified_events =
+        laravel::event::fake().only::<laravel::auth::events::EmailVerified<Member>>();
     browser
         .post(&path, json!({ "expires": expires, "signature": signature }))
         .await
@@ -322,6 +332,9 @@ async fn an_unverified_user_verifies_with_the_pages_button(
         .assert_json_path("status", "email-verified")
         .assert_json_path("justNow", true);
     assert!(verified().await?);
+    let dispatched = verified_events.dispatched::<laravel::auth::events::EmailVerified<Member>>();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].user.id, id);
 
     Ok(())
 }
@@ -1455,6 +1468,126 @@ async fn auth_pages_wires_login_and_verification_notice_for_laravels_middleware(
         .await
         .assert_ok()
         .assert_see("secret");
+
+    Ok(())
+}
+
+/// Registration that makes the member.
+struct NewMembers;
+
+impl laravel_keyring::CreatesNewUsers<Member> for NewMembers {
+    async fn validate(
+        &self,
+        input: laravel_keyring::Input,
+    ) -> laravel::Result<laravel_keyring::Input> {
+        Ok(input)
+    }
+
+    async fn create(&self, input: laravel_keyring::Input) -> laravel::Result<Member> {
+        let email = input["email"].as_str().unwrap_or_default().to_owned();
+        let hash = laravel::hash::make(input["password"].as_str().unwrap_or_default()).await?;
+        let hash = hash.as_str();
+
+        db::query!("INSERT INTO users (email, password) VALUES ({email}, {hash})")
+            .insert()
+            .await?;
+
+        Ok(Members
+            .find_for_login(&email)
+            .await?
+            .expect("the member just made"))
+    }
+}
+
+async fn failing_registered(
+    _: laravel::event::Event<laravel::auth::events::Registered<Member>>,
+) -> laravel::Result<()> {
+    Err(laravel::Error::msg("the application's listener is down"))
+}
+
+/// Members who register, in an application whose own listener on Laravel's
+/// `Registered` fails.
+fn registering_with_a_failing_listener(reveal_taken: bool) -> Application {
+    members_builder(
+        |provider| provider.create_users_using(NewMembers),
+        false,
+        move |keyring| {
+            keyring.features.registration = true;
+            keyring.registration.reveal_taken = reveal_taken;
+            keyring.registration.verified_before_sign_in = false;
+        },
+    )
+    .with_events(|events, _| {
+        events.listen(failing_registered);
+    })
+    .create()
+}
+
+fn revealing_with_a_failing_listener() -> Application {
+    registering_with_a_failing_listener(true)
+}
+
+fn hiding_with_a_failing_listener() -> Application {
+    registering_with_a_failing_listener(false)
+}
+
+#[laravel::test(app = revealing_with_a_failing_listener)]
+async fn a_failing_registered_listener_still_registers_mails_the_link_and_signs_the_user_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post(
+            "/register",
+            json!({ "email": EMAIL, "password": PASSWORD, "password_confirmation": PASSWORD }),
+        )
+        .await
+        .assert_ok();
+
+    // `Registered` is announced first, and its listener's failure is
+    // reported: the verification link is still mailed, and the member
+    // signed in.
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    assert!(emails[0].has_to(EMAIL));
+    assert!(
+        emails[0]
+            .text()
+            .is_some_and(|text| text.contains("/email/verify/"))
+    );
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+// Where registration hides who has an account, both happen in the
+// background, after the answer.
+#[laravel::test(app = hiding_with_a_failing_listener)]
+async fn a_failing_registered_listener_in_the_background_still_mails_the_link(
+    app: Application,
+) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            "/register",
+            json!({ "email": EMAIL, "password": PASSWORD, "password_confirmation": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "registration-received");
+
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    assert!(emails[0].has_to(EMAIL));
+    assert!(
+        emails[0]
+            .text()
+            .is_some_and(|text| text.contains("/email/verify/"))
+    );
+    assert!(Members.find_for_login(EMAIL).await?.is_some());
 
     Ok(())
 }

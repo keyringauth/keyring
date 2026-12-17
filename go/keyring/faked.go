@@ -65,7 +65,7 @@ func init() {
 // proves at at, as the session keeps it, or nil when there's none.
 func (k *Keyring[U]) proofOf(ctx context.Context, id string, at int64) (map[string]any, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
 		Where("id", "=", id).
 		Get[storedAuthenticator](ctx)
 	if err != nil || len(rows) == 0 || rows[0].ConfirmedAt == nil {

@@ -806,7 +806,7 @@ func TestSigningOutWhileImpersonatingTakesBackTheRememberCookiesAndChangesNoToke
 func TestASignOutThatCantEndTheAdminsSessionStillSignsOutAndChangesTheirToken(t *testing.T) {
 	parallel(t)
 
-	client := impersonatingApp(t, impersonation(&gate{}))
+	client := impersonatingApp(t, impersonation(&gate{}), withDDL)
 	b, p := started(t, client, true)
 	token := rememberToken(t, client, p.admin)
 	refuseEnding(t, client, "new.user_id = '"+itoa(p.admin)+"' and new.revoked_at is not null")
@@ -997,7 +997,7 @@ func TestStoppingComesBackWithTheSecondFactorToProveAgain(t *testing.T) {
 func TestAStartThatCantBeLoggedTakesItsRecordBack(t *testing.T) {
 	parallel(t)
 
-	client := impersonatingApp(t, impersonation(&gate{}))
+	client := impersonatingApp(t, impersonation(&gate{}), withDDL)
 	b, p := admitted(t, client, false)
 	if _, err := db.Exec(client.Context(), "drop table keyring_events"); err != nil {
 		t.Fatal(err)
@@ -1019,7 +1019,7 @@ func TestAStartThatCantBeLoggedTakesItsRecordBack(t *testing.T) {
 func TestAStartWhoseRecordCantBeSavedLeavesTheAdminWhereTheyWere(t *testing.T) {
 	parallel(t)
 
-	client := impersonatingApp(t, impersonation(&gate{}))
+	client := impersonatingApp(t, impersonation(&gate{}), withDDL)
 	b, p := admitted(t, client, false)
 	refuseInserts(t, client, "new.impersonator_id is not null")
 
@@ -1050,6 +1050,9 @@ func refuseInserts(t testing.TB, client *laraveltest.Client, condition string) {
 	if onSQLite() {
 		statements = []string{`create trigger keyring_refuse_inserts before insert on keyring_sessions
 			when ` + condition + ` begin select raise(abort, 'no inserts'); end`}
+	} else if isMySQL(client.Context()) {
+		statements = []string{`create trigger keyring_refuse_inserts before insert on keyring_sessions
+			for each row begin if ` + condition + ` then signal sqlstate '45000' set message_text = 'no inserts'; end if; end`}
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(client.Context(), statement); err != nil {

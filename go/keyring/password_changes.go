@@ -524,7 +524,7 @@ func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
 		return err
 	}
 	replaceSession(r)
-	if err := auth.Login(r, saved, false); err != nil {
+	if err := inOwnLogin(r, func() error { return auth.Login(r, saved, false) }); err != nil {
 		return err
 	}
 

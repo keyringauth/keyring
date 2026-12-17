@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Protected Attributes](#protected-attributes)
 - [Bypassing Protection](#bypassing-protection)
+- [Deleting a User](#deleting-a-user)
 - [Changing the Email Address](#changing-the-email-address)
     - [Requesting a Change](#requesting-a-change)
     - [Confirming](#confirming)
@@ -75,6 +76,26 @@ err := keyring.From[models.User](r).WithoutProtection(r, "Support ticket 42", fu
 ```
 
 The change gets a context `GuardChanges` lets through. Each use dispatches `ProtectionBypassed` with the reason, about whoever is signed in on the request (or a context made from it), and logs a `protection_bypassed` entry before the change runs. A bypass that can't be logged doesn't happen, and its error is returned.
+
+## Deleting a User
+
+When you delete a user with `model.Delete(ctx, user)`, Keyring listens to `model.Deleted[U]` and tidies up once the delete commits. It ends every session with `account_deleted`, forgets their password reset links, and deletes their rows from Keyring's tables.
+
+If you delete users directly with `db.Table` or `model.Destroy`, call `UserDeleted` after the row is gone. If you soft-delete users, call `UserSoftDeleted` instead:
+
+```go
+k := keyring.From[models.User](ctx)
+
+// After a permanent delete (not needed after model.Delete):
+err := k.UserDeleted(ctx, user)
+
+// After setting deleted_at on a soft delete:
+err = k.UserSoftDeleted(ctx, user)
+```
+
+`UserSoftDeleted` signs the user out everywhere with `account_deleted`, cycles their remember token, distrusts their devices, cancels pending email changes, and forgets their reset links. It keeps their sign-in methods, devices, and log entries in case they're restored.
+
+Both methods attempt every step whatever fails first, and join all errors. Calling either again finishes what was left. Don't call either from inside a lock Keyring holds, such as a password action or `SavesEmails`.
 
 ## Changing the Email Address
 
@@ -316,7 +337,7 @@ The reset routes are a `404` while `Factors.Password` is off, whatever `Features
 
 Everything around it is the PHP package's: a bad token gets the same `422` on `email` as an address with no account, in at least `Timebox`, with `LinkRefused`. A right one uses the link up, unlinks identity providers, signs every session out (`password_reset`), cancels an email change, clears the account's sign-in limits, lifts a risk lock, lifts a hold (or puts one back in force over the same password, even one set again after the password was removed), verifies the address where registration hides who has an account, and answers `password-reset` naming the `login` page. Nobody is signed in.
 
-A reset runs under the owner's lock, so of two resets with one link only one goes through, and it's refused once the account's address has changed since it was looked up. Your action has the same deadline as a change's. One still running then, or whose client goes away, fails the reset with a `500`, and since its outcome is unknown, the link is used up, identity providers are unlinked and every session is signed out as after a reset that saved. The hold stays. The account is marked as after a change, and once the password turns out to have changed, identity providers linked since are unlinked too. `Passwords.ResetLinkFor` (an hour) and `Passwords.ResetThrottle` stand in for Laravel's broker settings in `config/auth.php`. Laravel for Go has no `PasswordReset` event of its own; Keyring dispatches its own `PasswordReset[U]`.
+A reset runs under the owner's lock, so of two resets with one link only one goes through, and it's refused once the account's address has changed since it was looked up. Your action has the same deadline as a change's. One still running then, or whose client goes away, fails the reset with a `500`, and since its outcome is unknown, the link is used up, identity providers are unlinked and every session is signed out as after a reset that saved. The hold stays. The account is marked as after a change, and once the password turns out to have changed, identity providers linked since are unlinked too. `Passwords.ResetLinkFor` (an hour) and `Passwords.ResetThrottle` stand in for Laravel's broker settings in `config/auth.php`. Keyring dispatches `auth.PasswordResetLinkSent[U]` when a link is sent and both `keyring.PasswordReset[U]` and `auth.PasswordReset[U]` when a reset succeeds.
 
 ## Email Verification
 
@@ -324,7 +345,7 @@ With `Features.EmailVerification` on, Keyring answers `GET /email/verify` (`veri
 
 `Features.EmailVerification` stands in for PHP's `MustVerifyEmail`, since a Laravel for Go user type may implement `auth.MustVerifyEmail` for auth's own checks alone. With it on, the user type must implement `auth.MustVerifyEmail`, whose `HasVerifiedEmail` says whether the address is verified, and have an `EmailVerifiedAt` field (a `*time.Time`, `time.Time` or `sql.NullTime`) or an `EmailVerified` bool for Keyring to set, and the users Keyring finds them with must be an `auth.EmailVerifier`, as `auth.ModelUsers` is. `Register` checks all three. With it off, no user is held back for an address they haven't verified. A Go application sharing users with a PHP application that verifies should turn it on.
 
-The link is signed relative to the site, as Laravel's `temporarySignedRoute(..., absolute: false)` signs it, with `APP_KEY` and every key in `APP_PREVIOUS_KEYS`, so a link either side sends opens on the other. It lasts `VerificationLinkFor` (an hour). A refused link is a `403` with `LinkRefused`, and one opened by someone else's account a `403` with `AccessRefused`. The email is Keyring's own, with the wording of Laravel's `VerifyEmail` and the subject "Verify your email address"; `Notifications.AccountMail` replaces it. Keyring dispatches its own `Verified[U]`.
+The link is signed relative to the site, as Laravel's `temporarySignedRoute(..., absolute: false)` signs it, with `APP_KEY` and every key in `APP_PREVIOUS_KEYS`, so a link either side sends opens on the other. It lasts `VerificationLinkFor` (an hour). A refused link is a `403` with `LinkRefused`, and one opened by someone else's account a `403` with `AccessRefused`. The email is Keyring's own, with the wording of Laravel's `VerifyEmail` and the subject "Verify your email address"; `Notifications.AccountMail` replaces it. Keyring dispatches both `keyring.Verified[U]` and `auth.EmailVerified[U]`.
 
 ## Routes
 
