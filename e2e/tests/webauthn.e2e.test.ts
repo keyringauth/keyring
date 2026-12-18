@@ -543,7 +543,9 @@ describe('real-browser WebAuthn & extension E2E', () => {
 
         await login.start()
         // Wait for conditional call to open.
-        await new Promise(r => setTimeout(r, 50))
+        for (let i = 0; i < 40 && recorded.length === 0; i++) {
+          await new Promise(r => setTimeout(r, 25))
+        }
 
         const startedAt = performance.now()
         await login.signIn()
