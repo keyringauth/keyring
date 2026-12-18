@@ -1,12 +1,13 @@
 //! What a user's authenticators can prove together, as the PHP package's
-//! `UserKeyring` works it out: which are established, whether there's a
-//! second factor, and what a policy can ask of them.
+//! `UserKeyring` works it out: which are established, what the account counts
+//! on, whether there's a second factor, and what a policy can ask of them.
 
 use serde_json::Value;
 
+use super::attempts::Purpose;
 use super::authenticators::Authenticator;
-use super::factor::{Factor, Proof};
-use super::requirement::Requirement;
+use super::factor::{Categories, Category, Factor, Proof};
+use super::requirement::{self, Requirement};
 use crate::config::KeyringConfig;
 
 /// In a factor's `meta`: it was saved without the password checked for it,
@@ -14,6 +15,24 @@ use crate::config::KeyringConfig;
 /// never asks for it before it's established. The PHP package's
 /// `AuthenticatorChanges::ADDED_WITHOUT_PASSWORD`.
 pub(crate) const ADDED_WITHOUT_PASSWORD: &str = "added_without_password";
+
+/// Whether an authenticator is of a factor registered in this application
+/// (PHP's `UserKeyring::all()` excludes unregistered factors, keeping them
+/// only in `stored()`).
+pub(crate) fn is_registered(authenticator: &Authenticator) -> bool {
+    !matches!(authenticator.factor, Factor::Other(_))
+}
+
+/// Whether two authenticators represent the same one, as the PHP package's
+/// `UserKeyring::isSame()`: virtual authenticators match by factor, stored
+/// ones by ID.
+pub(crate) fn is_same(one: &Authenticator, other: &Authenticator) -> bool {
+    if one.is_virtual() || other.is_virtual() {
+        one.is_virtual() && other.is_virtual() && one.factor == other.factor
+    } else {
+        one.id == other.id
+    }
+}
 
 /// What verifying the authenticator would prove, as its factor says now. A
 /// key is something the user is as well when its factor asks every key to
@@ -33,14 +52,24 @@ pub(crate) fn would_prove(authenticator: &Authenticator, config: &KeyringConfig)
             || meta("user_verified") == Some(true));
 
     // A single sign-on link whose provider's sign ins are never fresh, or
-    // that isn't configured, proves it at `Proof::UNKNOWN`, as the PHP
-    // package's `SingleSignOn::wouldProve()`: toward a level, never a fresh
-    // verification.
+    // that isn't configured or can't be built, proves it at `Proof::UNKNOWN`,
+    // as the PHP package's `SingleSignOn::wouldProve()`. Without a buildable
+    // provider it proves no categories either (`SingleSignOn::categories()`).
+    let provider_freshness = (*factor == Factor::Sso)
+        .then(|| {
+            crate::sso::freshness_of(
+                config,
+                crate::sso::provider_name_of(config, authenticator).as_deref(),
+            )
+        })
+        .flatten();
     let never_fresh = *factor == Factor::Sso
         && matches!(
-            crate::sso::freshness_of(config, authenticator.link_provider()),
+            provider_freshness,
             None | Some(crate::sso::SsoFreshness::Never)
         );
+    let empty_categories = (*factor == Factor::Sso && provider_freshness.is_none())
+        || (*factor == Factor::Recovery && !authenticator.usable());
 
     Proof {
         user_verified,
@@ -55,6 +84,8 @@ pub(crate) fn would_prove(authenticator: &Authenticator, config: &KeyringConfig)
                 .attestation
                 .as_deref()
                 .is_some_and(|attestation| !attestation.is_empty()),
+        recorded: empty_categories.then(Categories::default),
+        signs_in: *factor == Factor::EmailCode && crate::config::EmailCodes::signs_in(config),
         ..Proof::new(factor.clone())
     }
 }
@@ -69,6 +100,7 @@ pub(crate) fn verified(
 ) -> Proof {
     let proof = Proof {
         authenticator: (!authenticator.is_virtual()).then(|| authenticator.id.clone()),
+        recorded: None,
         ..would_prove(authenticator, config)
     };
 
@@ -85,10 +117,10 @@ pub(crate) fn verified(
 /// What it would prove as far as the account can count on it yet: one that
 /// isn't established is a factor and nothing more, never phishing
 /// resistant, device bound or attested.
-fn provable_now(authenticator: &Authenticator, config: &KeyringConfig) -> Proof {
+fn provable_now(authenticator: &Authenticator, config: &KeyringConfig, at: Option<i64>) -> Proof {
     let proof = would_prove(authenticator, config);
 
-    if is_established(authenticator, config) {
+    if is_established_at(authenticator, config, at) {
         return proof;
     }
 
@@ -108,13 +140,14 @@ pub(crate) fn is_factor(authenticator: &Authenticator) -> bool {
         && Proof::new(authenticator.factor.clone()).authenticates()
 }
 
-/// Whether the account has had it long enough to count on it, as the PHP
-/// package's `UserKeyring::isEstablished()`: `established_after` since it
-/// was added. Only factors, steps to an address of their own
-/// ([`Factor::brings_its_own_address`]), recovery codes and the password can
-/// be anything else, and the password only when it's a first one set from a
-/// session. An emailed code always is.
-pub(crate) fn is_established(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
+/// Whether the account has had it long enough to count on it at `at` (or now
+/// when `None`), as the PHP package's `UserKeyring::isEstablished()`:
+/// `established_after` since it was added.
+pub(crate) fn is_established_at(
+    authenticator: &Authenticator,
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> bool {
     if !is_factor(authenticator)
         && !matches!(
             authenticator.factor,
@@ -128,21 +161,36 @@ pub(crate) fn is_established(authenticator: &Authenticator, config: &KeyringConf
     let after =
         i64::try_from(config.authenticator_changes.established_after.as_secs()).unwrap_or(i64::MAX);
 
-    authenticator
-        .created_at
-        .is_none_or(|created_at| created_at <= super::unix_now().saturating_sub(after))
+    authenticator.created_at.is_none_or(|created_at| {
+        created_at <= at.unwrap_or_else(super::unix_now).saturating_sub(after)
+    })
 }
 
-/// The authenticators the account has had long enough to count on.
+/// Whether the account has had it long enough to count on it now.
+pub(crate) fn is_established(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
+    is_established_at(authenticator, config, None)
+}
+
+/// The authenticators the account has had long enough to count on at `at`.
+pub(crate) fn established_at(
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> Vec<Authenticator> {
+    authenticators
+        .iter()
+        .filter(|authenticator| is_registered(authenticator))
+        .filter(|authenticator| is_established_at(authenticator, config, at))
+        .cloned()
+        .collect()
+}
+
+/// The authenticators the account has had long enough to count on now.
 pub(crate) fn established(
     authenticators: &[Authenticator],
     config: &KeyringConfig,
 ) -> Vec<Authenticator> {
-    authenticators
-        .iter()
-        .filter(|authenticator| is_established(authenticator, config))
-        .cloned()
-        .collect()
+    established_at(authenticators, config, None)
 }
 
 /// The authenticators that can be proved recently, as the PHP package's
@@ -154,6 +202,7 @@ pub(crate) fn freshly_provable(
 ) -> Vec<Authenticator> {
     authenticators
         .iter()
+        .filter(|authenticator| is_registered(authenticator))
         .filter(|authenticator| !would_prove(authenticator, config).never_recent())
         .cloned()
         .collect()
@@ -169,6 +218,69 @@ pub(crate) fn without_fallbacks(authenticators: &[Authenticator]) -> Vec<Authent
         .collect()
 }
 
+/// The authenticators without recovery codes that aren't established yet, as
+/// the PHP package's `UserKeyring::withoutNewRecoveryCodes()`.
+pub(crate) fn without_new_recovery_codes(
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> Vec<Authenticator> {
+    authenticators
+        .iter()
+        .filter(|authenticator| {
+            authenticator.factor != Factor::Recovery || is_established_at(authenticator, config, at)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The authenticators without the given ones.
+pub(crate) fn without(
+    authenticators: &[Authenticator],
+    excluded: &[Authenticator],
+) -> Vec<Authenticator> {
+    authenticators
+        .iter()
+        .filter(|authenticator| !excluded.iter().any(|gone| is_same(authenticator, gone)))
+        .cloned()
+        .collect()
+}
+
+/// Whether this authenticator can start a sign in on its own right now, as
+/// the PHP package's `UserKeyring::startsSignIn()`.
+pub(crate) fn starts_sign_in(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
+    authenticator.factor.starts_sign_in()
+        && (authenticator.factor != Factor::Sso || crate::sso::has_provider(config, authenticator))
+}
+
+/// Whether this authenticator counts as a way in for the account, as the PHP
+/// package's `UserKeyring::isWayIn()`: either it starts a sign in now, or
+/// it's an SSO link whose provider may still be configured (even if it can't
+/// be built right now or is a Microsoft domain tenant).
+pub(crate) fn is_way_in(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
+    starts_sign_in(authenticator, config)
+        || (authenticator.factor == Factor::Sso
+            && crate::sso::may_have_provider(config, authenticator))
+}
+
+/// Whether anything can start a sign in on its own right now, as the PHP
+/// package's `UserKeyring::canSignIn()`.
+pub(crate) fn can_sign_in(authenticators: &[Authenticator], config: &KeyringConfig) -> bool {
+    authenticators
+        .iter()
+        .filter(|authenticator| is_registered(authenticator))
+        .any(|authenticator| starts_sign_in(authenticator, config))
+}
+
+/// Whether anything in `authenticators` is a way in (`is_way_in`), as the
+/// PHP package's `UserKeyring::hasWayIn()`.
+pub(crate) fn has_way_in(authenticators: &[Authenticator], config: &KeyringConfig) -> bool {
+    authenticators
+        .iter()
+        .filter(|authenticator| is_registered(authenticator))
+        .any(|authenticator| is_way_in(authenticator, config))
+}
+
 /// Whether they could, together, meet the requirement.
 pub(crate) fn can_meet(
     authenticators: &[Authenticator],
@@ -177,7 +289,7 @@ pub(crate) fn can_meet(
 ) -> bool {
     let provable: Vec<Proof> = authenticators
         .iter()
-        .filter(|authenticator| authenticator.usable())
+        .filter(|authenticator| is_registered(authenticator) && authenticator.usable())
         .map(|authenticator| would_prove(authenticator, config))
         .collect();
 
@@ -220,20 +332,14 @@ pub(crate) fn has_recovery_codes(authenticators: &[Authenticator]) -> bool {
         .any(|authenticator| authenticator.factor == Factor::Recovery && authenticator.usable())
 }
 
-/// Whether anything can start a sign in on its own.
-pub(crate) fn can_sign_in(authenticators: &[Authenticator]) -> bool {
-    authenticators
-        .iter()
-        .any(|authenticator| authenticator.factor.starts_sign_in())
-}
-
-/// Whether adding a factor takes the password, typed for it: the account
-/// has an established one and no established second factor.
-pub(crate) fn adds_factors_with_password(
+/// Whether adding a factor takes the password, typed for it, at `at`: the
+/// account has an established one and no established second factor.
+pub(crate) fn adds_factors_with_password_at(
     authenticators: &[Authenticator],
     config: &KeyringConfig,
+    at: Option<i64>,
 ) -> bool {
-    let established = established(authenticators, config);
+    let established = established_at(authenticators, config, at);
 
     established
         .iter()
@@ -241,33 +347,414 @@ pub(crate) fn adds_factors_with_password(
         && !has_second_factor(&established, config)
 }
 
-/// The requirement as far as the user's authenticators can meet it, as the
-/// PHP package's `UserKeyring::reachable()`: all of it when they can, else
-/// the strongest version they can give. Recovery codes aren't counted on.
-///
-/// Only established authenticators decide how much that is, or a key added
-/// from a stolen session would raise what's asked and shut the owner out. A
-/// new one still counts toward meeting it when it's used. The exception is
-/// an account whose new factors took its password to add: there a new
-/// factor is asked for, as a factor and nothing more, unless it was saved
-/// without the password ([`ADDED_WITHOUT_PASSWORD`]).
-pub(crate) fn reachable(
+/// Whether adding a factor takes the password, typed for it, now.
+pub(crate) fn adds_factors_with_password(
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+) -> bool {
+    adds_factors_with_password_at(authenticators, config, None)
+}
+
+/// Whether an authenticator counts on its own at `at`, without falling back
+/// to what a young account began with, as the PHP package's
+/// `UserKeyring::countsByItself()`: recovery codes, anything established, or
+/// anything added with the password typed while that was all that guarded
+/// the account.
+pub(crate) fn counts_by_itself_at(
+    authenticator: &Authenticator,
+    all: &[Authenticator],
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> bool {
+    authenticator.factor == Factor::Recovery
+        || is_established_at(authenticator, config, at)
+        || (authenticator.meta.get(ADDED_WITHOUT_PASSWORD) != Some(&Value::Bool(true))
+            && adds_factors_with_password_at(all, config, at))
+}
+
+fn only_counts_by_itself(
+    all: &[Authenticator],
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> Vec<Authenticator> {
+    all.iter()
+        .filter(|authenticator| is_registered(authenticator))
+        .filter(|authenticator| counts_by_itself_at(authenticator, all, config, at))
+        .cloned()
+        .collect()
+}
+
+/// Only what the account counts on at `at`, as the PHP package's
+/// `UserKeyring::counted()`.
+pub(crate) fn counted_at(
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> Vec<Authenticator> {
+    let counted = only_counts_by_itself(all, config, at);
+
+    if has_way_in(&counted, config) {
+        return counted;
+    }
+
+    let is_first = |authenticator: &Authenticator| {
+        authenticator
+            .created_at
+            .is_some_and(|created| changed_at.is_none_or(|lost| created >= lost))
+    };
+
+    let first: Vec<&Authenticator> = all
+        .iter()
+        .filter(|authenticator| {
+            is_registered(authenticator)
+                && is_first(authenticator)
+                && is_way_in(authenticator, config)
+        })
+        .collect();
+    let began = first.iter().filter_map(|a| a.created_at).min();
+    let is_password = began.is_some_and(|began| {
+        first
+            .iter()
+            .any(|a| a.factor == Factor::Password && a.created_at == Some(began))
+    });
+
+    all.iter()
+        .filter(|authenticator| is_registered(authenticator))
+        .filter(|authenticator| {
+            counts_by_itself_at(authenticator, all, config, at)
+                || authenticator.created_at.is_none()
+                || began.is_some_and(|began| {
+                    is_first(authenticator)
+                        && authenticator.created_at.is_some_and(|created| {
+                            created < began
+                                || (created == began
+                                    && (!is_password || authenticator.factor == Factor::Password))
+                        })
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Only what the account counts on now.
+pub(crate) fn counted(
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+) -> Vec<Authenticator> {
+    counted_at(all, changed_at, config, None)
+}
+
+/// Whether the account counts on `authenticator` at `at`, as the PHP
+/// package's `UserKeyring::counts()`.
+pub(crate) fn counts_at(
+    authenticator: &Authenticator,
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> bool {
+    counted_at(all, changed_at, config, at)
+        .iter()
+        .any(|one| is_same(one, authenticator))
+}
+
+/// Whether the account counts on `authenticator` now.
+pub(crate) fn counts(
+    authenticator: &Authenticator,
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+) -> bool {
+    counts_at(authenticator, all, changed_at, config, None)
+}
+
+/// Whether losing `authenticator` is a destructive change that is refused
+/// while the account is frozen, as the PHP package's `UserKeyring::countsOn()`.
+pub(crate) fn counts_on_at(
+    authenticator: &Authenticator,
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> bool {
+    let is_guarded = if authenticator.factor == Factor::Sso {
+        is_way_in(authenticator, config)
+    } else if authenticator.factor.brings_its_own_address() {
+        true
+    } else {
+        would_prove(authenticator, config).authenticates()
+    };
+
+    is_guarded
+        && (is_established_at(authenticator, config, at)
+            || (!has_way_in(&established_at(all, config, at), config)
+                && counts_at(authenticator, all, changed_at, config, at)))
+}
+
+/// Whether losing `authenticator` is a destructive change now.
+pub(crate) fn counts_on(
+    authenticator: &Authenticator,
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+) -> bool {
+    counts_on_at(authenticator, all, changed_at, config, None)
+}
+
+/// Whether the account's only way in is what it began with, and that stays
+/// when `excluded` go, as the PHP package's
+/// `UserKeyring::restsOnWhatItBeganWith()`.
+pub(crate) fn rests_on_what_it_began_with_at(
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    excluded: &[Authenticator],
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> bool {
+    !has_way_in(&only_counts_by_itself(all, config, at), config)
+        && counted_at(all, changed_at, config, at)
+            .iter()
+            .any(|authenticator| {
+                is_way_in(authenticator, config)
+                    && !excluded.iter().any(|gone| is_same(gone, authenticator))
+            })
+}
+
+/// Whether the account rests on what it began with now.
+pub(crate) fn rests_on_what_it_began_with(
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    excluded: &[Authenticator],
+    config: &KeyringConfig,
+) -> bool {
+    rests_on_what_it_began_with_at(all, changed_at, excluded, config, None)
+}
+
+/// Whether changing or removing the password takes typing the current one,
+/// as the PHP package's `UserKeyring::takesCurrentPassword()`.
+pub(crate) fn takes_current_password_at(
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> bool {
+    counted_at(all, changed_at, config, at)
+        .iter()
+        .any(|authenticator| authenticator.factor == Factor::Password)
+}
+
+/// Whether changing or removing the password takes typing the current one now.
+pub(crate) fn takes_current_password(
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+) -> bool {
+    takes_current_password_at(all, changed_at, config, None)
+}
+
+/// Everything the user has (a possession factor), recovery codes excluded,
+/// as the PHP package's `UserKeyring::possessions()`.
+pub(crate) fn possessions(
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+) -> Vec<Authenticator> {
+    without_fallbacks(authenticators)
+        .into_iter()
+        .filter(|authenticator| {
+            is_registered(authenticator)
+                && would_prove(authenticator, config)
+                    .categories()
+                    .contains(&Category::Possession)
+        })
+        .collect()
+}
+
+/// The keyring without possessions the page for `purpose` can't ask for, as
+/// the PHP package's `UserKeyring::withPossessionsToAnswer()`.
+pub(crate) fn with_possessions_to_answer(
+    authenticators: &[Authenticator],
+    purpose: Purpose,
+    config: &KeyringConfig,
+) -> Vec<Authenticator> {
+    authenticators
+        .iter()
+        .filter(|authenticator| {
+            requirement::answers(authenticator, purpose, config)
+                || !would_prove(authenticator, config)
+                    .categories()
+                    .contains(&Category::Possession)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whether a change leaving `left` would leave signing in or possession on
+/// something new that doesn't count on its own, as the PHP package's
+/// `UserKeyring::wouldRestOnNew()`.
+pub(crate) fn would_rest_on_new_at(
+    all: &[Authenticator],
+    left: &[Authenticator],
+    changed_at: Option<i64>,
+    replaced: bool,
+    config: &KeyringConfig,
+    at: Option<i64>,
+) -> bool {
+    let counted = counted_at(all, changed_at, config, at);
+    let stays = only_counts_by_itself(left, config, at);
+
+    (can_sign_in(&counted, config)
+        && !can_sign_in(&stays, config)
+        && (replaced || can_sign_in(left, config)))
+        || (!possessions(&counted, config).is_empty()
+            && possessions(&stays, config).is_empty()
+            && (replaced || !possessions(left, config).is_empty()))
+}
+
+/// Whether a change leaving `left` would rest on something new now.
+pub(crate) fn would_rest_on_new(
+    all: &[Authenticator],
+    left: &[Authenticator],
+    changed_at: Option<i64>,
+    replaced: bool,
+    config: &KeyringConfig,
+) -> bool {
+    would_rest_on_new_at(all, left, changed_at, replaced, config, None)
+}
+
+/// Stored authenticators that a password reset takes off along with SSO
+/// links, as the PHP package's `UserKeyring::goesWithReset($ago)`: new
+/// factors (and new unregistered factors) added within `established_after +
+/// ago`, plus recovery codes if no factor to recover would remain.
+pub(crate) fn goes_with_reset_at(
+    stored: &[Authenticator],
+    config: &KeyringConfig,
+    ago: i64,
+    at: i64,
+) -> Vec<Authenticator> {
+    let settles =
+        i64::try_from(config.authenticator_changes.established_after.as_secs()).unwrap_or(i64::MAX);
+
+    if settles == 0 {
+        return Vec::new();
+    }
+
+    let (known, unknown): (Vec<Authenticator>, Vec<Authenticator>) =
+        stored.iter().cloned().partition(is_registered);
+    let then = at.saturating_sub(ago);
+    let has_older = !possessions(&established_at(&known, config, Some(then)), config).is_empty();
+
+    let stays = |authenticator: &Authenticator| {
+        authenticator.factor == Factor::Sso
+            || is_established_at(authenticator, config, Some(then))
+            || (has_older && !is_way_in(authenticator, config))
+    };
+
+    let left: Vec<Authenticator> = known
+        .iter()
+        .filter(|authenticator| stays(authenticator))
+        .cloned()
+        .collect();
+
+    let mut gone: Vec<Authenticator> = known
+        .into_iter()
+        .filter(|authenticator| {
+            !stays(authenticator)
+                || (authenticator.factor == Factor::Recovery && !has_factor_to_recover(&left))
+        })
+        .collect();
+
+    let cutoff = at.saturating_sub(settles.saturating_add(ago));
+    gone.extend(unknown.into_iter().filter(|authenticator| {
+        authenticator
+            .created_at
+            .is_some_and(|created| created > cutoff)
+    }));
+
+    gone
+}
+
+/// Stored authenticators that a password reset takes off now.
+pub(crate) fn goes_with_reset(
+    stored: &[Authenticator],
+    config: &KeyringConfig,
+    ago: i64,
+) -> Vec<Authenticator> {
+    goes_with_reset_at(stored, config, ago, super::unix_now())
+}
+
+/// What a younger account began with as of `at`, so undoing an email change
+/// started at `at` spares it, as the PHP package's `UserKeyring::beganWith()`.
+pub(crate) fn began_with(
+    all: &[Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+    at: i64,
+) -> Vec<Authenticator> {
+    let then_auths: Vec<Authenticator> = all
+        .iter()
+        .filter(|authenticator| {
+            is_registered(authenticator)
+                && (authenticator.is_virtual()
+                    || authenticator
+                        .created_at
+                        .is_some_and(|created| created <= at))
+        })
+        .cloned()
+        .collect();
+
+    if has_way_in(&established_at(&then_auths, config, Some(at)), config)
+        || changed_at.is_some_and(|lost| lost >= at)
+    {
+        return Vec::new();
+    }
+
+    counted_at(&then_auths, changed_at, config, Some(at))
+        .into_iter()
+        .filter(|authenticator| !authenticator.is_virtual())
+        .collect()
+}
+
+/// The proofs in `proved` that are of an authenticator in `allowed` — or of
+/// `stored` when the proof is of replaced recovery codes
+/// (`Proof::of_replaced_codes`), as the PHP package's
+/// `UserKeyring::verificationsOf()`.
+pub(crate) fn verifications_of(
+    allowed: &[Authenticator],
+    stored: &[Authenticator],
+    proved: &[Proof],
+) -> Vec<Proof> {
+    proved
+        .iter()
+        .filter(|proof| {
+            let pool = if proof.of_replaced_codes {
+                stored
+            } else {
+                allowed
+            };
+
+            pool.iter().any(|authenticator| proof.is_of(authenticator))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The requirement as far as the user's authenticators can meet it at `at`,
+/// as the PHP package's `UserKeyring::reachable()`.
+pub(crate) fn reachable_at(
     authenticators: &[Authenticator],
     requirement: Requirement,
     config: &KeyringConfig,
+    at: Option<i64>,
 ) -> Requirement {
     let keyring = without_fallbacks(authenticators);
-    let vouched = adds_factors_with_password(&keyring, config);
 
     let provable: Vec<Proof> = keyring
         .iter()
-        .filter(|authenticator| authenticator.usable())
-        .filter(|authenticator| {
-            is_established(authenticator, config)
-                || (vouched
-                    && authenticator.meta.get(ADDED_WITHOUT_PASSWORD) != Some(&Value::Bool(true)))
-        })
-        .map(|authenticator| provable_now(authenticator, config))
+        .filter(|authenticator| is_registered(authenticator) && authenticator.usable())
+        .filter(|authenticator| counts_by_itself_at(authenticator, &keyring, config, at))
+        .map(|authenticator| provable_now(authenticator, config, at))
         .collect();
 
     // What signs in without being a factor (an emailed code that signs in)
@@ -285,4 +772,13 @@ pub(crate) fn reachable(
     } else {
         requirement.limited_to(&provable)
     }
+}
+
+/// The requirement as far as the user's authenticators can meet it now.
+pub(crate) fn reachable(
+    authenticators: &[Authenticator],
+    requirement: Requirement,
+    config: &KeyringConfig,
+) -> Requirement {
+    reachable_at(authenticators, requirement, config, None)
 }

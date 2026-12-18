@@ -13,6 +13,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Changes\PasswordChanges;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Models\Authenticator;
@@ -256,6 +258,31 @@ class TestHooksController
         $reason = $request->validate(['reason' => ['nullable', 'string']])['reason'] ?? null;
 
         return new JsonResponse(['held' => Keyring::requirePasswordChange($user, $reason)], 201);
+    }
+
+    /**
+     * What a support tool does to an account: take sign-in methods off it,
+     * and set a password without the one there was.
+     */
+    public function support(Request $request): JsonResponse
+    {
+        $input = $request->validate(['removes' => ['nullable', 'string'], 'setsPassword' => ['sometimes', 'boolean']]);
+        $user = $this->owner($request);
+        $password = $request->boolean('setsPassword') ? 'support-'.Str::lower(Str::random(10)).' orchard' : null;
+
+        match ($input['removes'] ?? null) {
+            null => null,
+            'all' => app(AuthenticatorChanges::class)->forceRemoveAll($user),
+            default => app(AuthenticatorChanges::class)->forceRemoveFactor($user, $input['removes']),
+        };
+
+        if ($password !== null) {
+            app(PasswordChanges::class)->change($user, function () use ($user, $password): void {
+                $user->forceFill(['password' => $password])->save();
+            }, null);
+        }
+
+        return new JsonResponse(['password' => $password], 201);
     }
 
     /**

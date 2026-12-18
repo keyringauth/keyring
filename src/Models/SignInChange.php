@@ -17,10 +17,13 @@ use Keyring\Support\Duration;
 
 /**
  * When an account last lost or replaced a sign-in method it had for
- * "authenticator_changes.established_after", or its recovery codes: until
- * that long after, it can't do so again. And when its first password was
- * set from a session, which isn't established until that long after. One
- * per user, pruned once it no longer holds anything back.
+ * "authenticator_changes.established_after", or a password it counted on
+ * that nobody typed for it: until that long after, it
+ * can't do so again, and what was there by then isn't what the account began
+ * with (UserKeyring::counted()). And when a password was set from a session
+ * without typing the one before it, which isn't established until that long
+ * after. One per user, pruned once it no longer holds anything back, and no
+ * email change from before it can be undone (UserKeyring::beganWith()).
  *
  * @property string $id
  * @property CarbonInterface|null $changed_at
@@ -47,9 +50,10 @@ class SignInChange extends Model
     public function prunable(): Builder
     {
         $before = Duration::ago(config('keyring.authenticator_changes.established_after'));
+        $undoable = Duration::ago(Duration::seconds(config('keyring.email_changes.confirmable_for')) + Duration::seconds(config('keyring.email_changes.revertable_for')));
 
         return static::query()
-            ->where(fn (Builder $query) => $query->whereNull('changed_at')->orWhere('changed_at', '<', $before))
+            ->where(fn (Builder $query) => $query->whereNull('changed_at')->orWhere('changed_at', '<', $before->min($undoable)))
             ->where(fn (Builder $query) => $query->whereNull('password_set_at')->orWhere('password_set_at', '<', $before));
     }
 }

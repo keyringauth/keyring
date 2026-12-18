@@ -40,9 +40,9 @@ pub(crate) fn forget_all(session: &laravel::session::Session) {
 }
 
 /// The changes a proof can be for.
-pub(crate) const ACTIONS: [&str; 3] = ["remove", "replace", "rename"];
+pub(crate) const ACTIONS: [&str; 4] = ["remove", "replace", "rename", "email"];
 
-const NOT_ESTABLISHED: &str =
+pub(crate) const NOT_ESTABLISHED: &str =
     "Only a sign-in method you've had for a while, since before you signed in, can do this now.";
 const INVALID: &str = "That didn't prove it's you. Try again.";
 
@@ -53,6 +53,7 @@ async fn provers(
     session: &Session,
     authenticators: &[Authenticator],
     config: &KeyringConfig,
+    action: Option<&str>,
 ) -> laravel::Result<Vec<Authenticator>> {
     let Some(id) = session.get::<String>(sessions::KEY) else {
         return Ok(Vec::new());
@@ -74,7 +75,7 @@ async fn provers(
                 && authenticator
                     .created_at
                     .is_some_and(|created_at| created_at < before)
-                && may_prove(authenticator, config)
+                && may_prove(authenticator, config, action)
         })
         .cloned()
         .collect())
@@ -82,10 +83,13 @@ async fn provers(
 
 /// Whether it can prove a change: a phishing-resistant factor that answers
 /// challenges (a key or custom phishing-resistant factor), or an authenticator
-/// app when `skip_with_totp` says so.
-fn may_prove(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
+/// app when `skip_with_totp` says so (never for an email change, which only
+/// takes a signature of a key).
+fn may_prove(authenticator: &Authenticator, config: &KeyringConfig, action: Option<&str>) -> bool {
     (authenticator.factor.phishing_resistant() && authenticator.factor.answers_challenges())
-        || (authenticator.factor == Factor::Totp && config.authenticator_changes.skip_with_totp)
+        || (authenticator.factor == Factor::Totp
+            && config.authenticator_changes.skip_with_totp
+            && action != Some("email"))
 }
 
 /// The factors that could prove a change in this session, by key: what a
@@ -97,7 +101,7 @@ pub(crate) async fn factors(
 ) -> laravel::Result<Vec<String>> {
     let mut factors: Vec<String> = Vec::new();
 
-    for prover in provers(session, authenticators, config).await? {
+    for prover in provers(session, authenticators, config, None).await? {
         let key = prover.factor.key().to_owned();
 
         if !factors.contains(&key) {
@@ -108,8 +112,15 @@ pub(crate) async fn factors(
     Ok(factors)
 }
 
-/// The change a challenge is for. A rename is bound to the name it gives.
+/// The change a challenge is for. A rename is bound to the name it gives; an
+/// email change normalises its address so case and spaces match.
 pub(crate) fn change(action: &str, target: &str, name: Option<&str>) -> String {
+    let target = if action == "email" {
+        crate::login::normalise_username(target)
+    } else {
+        target.to_owned()
+    };
+
     match name {
         Some(name) => format!(
             "{action}:{target}:{}",
@@ -143,19 +154,22 @@ fn lifetime(config: &KeyringConfig) -> i64 {
 /// factor to answer, good for this one change, as the PHP package's
 /// `FreezeSkips::options()`: for a key, the options its browser signs. It's
 /// kept in the session until it's answered.
+#[expect(clippy::too_many_arguments, reason = "options for a specific action")]
 pub(crate) async fn options<U>(
     user: &U,
     session: &Session,
     authenticators: &[Authenticator],
     factor: &Factor,
-    change: String,
+    action: &str,
+    target: &str,
+    name: Option<&str>,
     config: &KeyringConfig,
 ) -> laravel::Result<Value>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let keys: Vec<Authenticator> = provers(session, authenticators, config)
+    let keys: Vec<Authenticator> = provers(session, authenticators, config, Some(action))
         .await?
         .into_iter()
         .filter(|prover| &prover.factor == factor)
@@ -164,6 +178,8 @@ where
     if keys.is_empty() {
         return Err(invalid("proof", NOT_ESTABLISHED));
     }
+
+    let change = change(action, target, name);
 
     let nonce = laravel::str::random(40);
     let expires_at = unix_now().saturating_add(lifetime(config));
@@ -258,18 +274,25 @@ async fn pull(session: &Session, factor: &Factor) -> laravel::Result<Option<Issu
 /// challenge issued for anything else, or answered before, a wrong code, or
 /// a method that's too new. Each try counts against the factor's rate
 /// limits, as a step-up's would.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "verifies proof for a specific action"
+)]
 pub(crate) async fn proves<U>(
     user: &U,
     session: &Session,
     request: &Request,
     input: &Map<String, Value>,
-    change: String,
+    action: &str,
+    target: &str,
+    name: Option<&str>,
     config: &KeyringConfig,
 ) -> laravel::Result<bool>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
+    let change = change(action, target, name);
     let proof = match input.get("proof") {
         None | Some(Value::Null) => return Ok(false),
         Some(Value::Object(proof)) => proof,
@@ -332,7 +355,7 @@ where
     }
 
     let authenticators = super::load(user, config).await?;
-    let keys: Vec<Authenticator> = provers(session, &authenticators, config)
+    let keys: Vec<Authenticator> = provers(session, &authenticators, config, Some(action))
         .await?
         .into_iter()
         .filter(|prover| prover.factor == factor)

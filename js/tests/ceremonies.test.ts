@@ -266,6 +266,21 @@ describe('enrolling', () => {
     expect(requests[1].body.proof.credential.id).toBe('key-1')
   })
 
+  test('proves an email change or password removal with a key', async () => {
+    answers.push(
+      { status: 200, body: { options: { challenge: 'AQID', rpId: 'localhost', allowCredentials: [{ id: 'BAU', type: 'public-key' }] } } },
+      { status: 200, body: { options: { challenge: 'AQID', rpId: 'localhost', allowCredentials: [{ id: 'BAU', type: 'public-key' }] } } },
+    )
+
+    const emailProof = await proveWithKey('passkey', { action: 'email', target: 'new@example.test' })
+    const passwordProof = await proveWithKey('passkey', { action: 'remove', target: 'password' })
+
+    expect(requests[0].body).toEqual({ action: 'email', target: 'new@example.test' })
+    expect(requests[1].body).toEqual({ action: 'remove', target: 'password' })
+    expect(emailProof).toMatchObject({ factor: 'passkey', credential: { id: 'key-1' } })
+    expect(passwordProof).toMatchObject({ factor: 'passkey', credential: { id: 'key-1' } })
+  })
+
   test('renames a frozen authenticator with a proof', async () => {
     answers.push({ status: 200, body: { authenticator: { id: 'a1', name: 'Laptop' } } })
 

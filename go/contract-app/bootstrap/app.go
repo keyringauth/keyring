@@ -27,6 +27,7 @@ import (
 	"app/factors"
 	"app/models"
 	"app/policies"
+	"app/provider"
 	"app/risk"
 	"app/routes"
 	"app/services"
@@ -88,9 +89,9 @@ func Options() laravel.Options {
 			cfg.Session.Lottery = lottery.Odds(0, 100)
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			// Outside everything else, so the moved clock is what loading
-			// the session sees too.
-			m.Global.Prepend(moveClock)
+			// Outside everything else, so the moved clock and per-request
+			// provider override are what loading the session sees too.
+			m.Global.Prepend(moveClock, provider.Other{})
 			// The last login method's cookie, left unencrypted, as the PHP
 			// package leaves it.
 			m.Web.Replace(middleware.EncryptCookies{Except: k.UnencryptedCookies()})
@@ -198,6 +199,7 @@ func Keyring(cfg *keyring.Config) {
 		contract := keyring.OIDCProvider("contract", issuer, "keyring-contract", "contract-secret")
 		contract.Label = "Contract"
 		cfg.SSO.Providers = []keyring.SSOProvider{contract}
+		cfg.SSO.ProvidersFor = provider.For(cfg.SSO.Providers)
 	}
 	cfg.Devices.Describe = func(agent string) string {
 		if strings.Contains(agent, "KeyringContractApp/") {

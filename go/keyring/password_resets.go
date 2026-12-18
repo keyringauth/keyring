@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"time"
@@ -290,6 +291,9 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 			if unhashable(password) != "" {
 				return k.everyRuleBroken(ctx, stored, input)
 			}
+			if err := k.ensureLongEnoughAlone(ctx, stored, password); err != nil {
+				return err
+			}
 
 			transactional = holdsUserRow(ctx)
 			accepted = true
@@ -420,7 +424,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 	// another address by now. Only noted: an account left with the date
 	// stays not established, the safer of the two.
 	if emailOf(saved) == named {
-		if err := datePassword(ctx, owner, nil); err != nil {
+		if err := datePassword(ctx, owner, nil, false); err != nil {
 			laravel.Report(ctx, err)
 		}
 	}
@@ -448,19 +452,35 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 	return saved, nil
 }
 
+// ensureLongEnoughAlone refuses a password chosen at a reset that is too
+// short to stand alone when the reset takes away the user's new second
+// factors and leaves no possession factor, as the PHP package's
+// PasswordChanges::ensureLongEnoughAlone().
+func (k *Keyring[U]) ensureLongEnoughAlone(ctx context.Context, user *U, password string) error {
+	u, err := loadKeyring(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
+	if err != nil {
+		return err
+	}
+	goes := u.goesWithReset(k.config.Passwords.ResetLinkFor)
+	if len(goes) > 0 && len(u.without(goes...).possessions()) == 0 {
+		if minLen := k.config.Passwords.MinWithoutMFA; utf8.RuneCountInString(normalizePassword(password)) < minLen {
+			return invalidOn("password", fmt.Sprintf("The password field must be at least %d characters.", minLen))
+		}
+	}
+
+	return nil
+}
+
 // signOutAfterReset is what a reset takes away once the password is saved,
-// as the PHP package's signOutAfterReset(): the links to identity
-// providers, then every session (password_reset), then the links once
-// more, for one added while the first look ran by a session that's now
-// signed out. Signing out everywhere cancels an email change waiting for
-// confirmation too, as the PHP package's reset does. Each is tried even
-// when one before it fails, and the first failure is returned.
+// as the PHP package's signOutAfterReset(): the links to identity providers
+// and new factors (removeAfterReset), then every session (password_reset),
+// then removeAfterReset once more for any added while the first look ran.
 func (k *Keyring[U]) signOutAfterReset(ctx context.Context, saved *U) error {
 	var failures firstFailure
-	failures.note(ctx, k.unlinkIdentityProviders(ctx, saved))
+	failures.note(ctx, k.removeAfterReset(ctx, saved))
 	_, err := k.signOutEverywhere(ctx, saved, "", reasonPasswordReset)
 	failures.note(ctx, err)
-	failures.note(ctx, k.unlinkIdentityProviders(ctx, saved))
+	failures.note(ctx, k.removeAfterReset(ctx, saved))
 
 	return failures.err
 }

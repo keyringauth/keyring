@@ -98,10 +98,12 @@ export function frozenChanges(error: unknown): FrozenChanges | null {
 }
 
 /**
- * Prove one change with an established passkey or security key, while the
- * account's sign-in methods are frozen. Asks for a challenge issued for
- * that change alone, runs the browser's ceremony, and returns the proof
- * for the change's own request. It works once, and only for that change.
+ * Prove one change with an established passkey or security key: while the
+ * account's sign-in methods are frozen (removing an authenticator or
+ * `'password'`, renaming, or replacing), or changing the `'email'` without
+ * the current address's confirmation. Asks for a challenge issued for that
+ * change alone, runs the browser's ceremony, and returns the proof for the
+ * change's own request. It works once, and only for that change.
  *
  *     const proof = await proveWithKey('passkey', { action: 'remove', target: id })
  *     await removeAuthenticator(id, undefined, { proof })

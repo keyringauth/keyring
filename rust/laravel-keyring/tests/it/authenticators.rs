@@ -1083,6 +1083,12 @@ async fn the_only_way_to_sign_in_cant_be_removed(app: Application) -> laravel::R
     let id = user_without_password(EMAIL).await?;
     let mut key = VirtualPasskey::new();
     let row = key.add_to(id).await?;
+    let older = laravel::time::tz::Offset::UTC.to_datetime(laravel::time::Timestamp::from_second(
+        laravel::now().timestamp().as_second() - 8 * 24 * 60 * 60,
+    )?);
+    db::query!("UPDATE keyring_authenticators SET created_at = {older} WHERE id = {row}")
+        .update()
+        .await?;
 
     let mut browser = Browser::new(&app, "Browser 1");
     let options = browser.get("/login/passkey/options").await.json()["options"].clone();

@@ -70,6 +70,11 @@ type verification struct {
 	// (isMetBy): it stands in for the password the inbox could reset, and
 	// for nothing more. As the PHP package's Verification::$signsIn.
 	SignsIn bool `json:"signs_in,omitempty"`
+	// OfReplacedCodes marks a recovery code of an established set that was
+	// used in this session before it made other codes, as the PHP package's
+	// Verification::$ofReplacedCodes: it goes on counting for replacedCodesFor
+	// seconds while the replacement set is still on the account.
+	OfReplacedCodes bool `json:"of_replaced_codes,omitempty"`
 }
 
 // unknownProvedAt is the AuthenticatedAt of a verification whose factor
@@ -77,6 +82,33 @@ type verification struct {
 // package's Verification::UNKNOWN: it still counts toward the session's
 // level from At, and never toward a fresh verification.
 const unknownProvedAt int64 = 0
+
+// replacedCodesFor is how many seconds a recovery code of a replaced set
+// goes on counting, as the PHP package's Verification::REPLACED_FOR.
+const replacedCodesFor int64 = 900
+
+// isOf reports whether v is a verification of a: by ID for stored
+// authenticators, or by factor for virtual ones like the password, as the
+// PHP package's Verification::isOf().
+func (v verification) isOf(a authenticator) bool {
+	if v.Authenticator == nil {
+		return v.Factor == a.Factor
+	}
+
+	return !a.virtual && *v.Authenticator == a.ID
+}
+
+// provedAtIfKnown returns when the user really proved v, or nil when that
+// time is unknown (unknownProvedAt), as the PHP package's
+// Verification::provedAtIfKnown().
+func (v verification) provedAtIfKnown() *int64 {
+	at := v.provedAt()
+	if at == unknownProvedAt {
+		return nil
+	}
+
+	return &at
+}
 
 // passwordProof is the password, proved now.
 func passwordProof(ctx context.Context) verification {
@@ -87,17 +119,17 @@ func passwordProof(ctx context.Context) verification {
 // package's Requirement, kept as its toArray() keeps it.
 type requirement struct {
 	Factors                      int      `json:"factors"`
-	Steps                        int      `json:"steps"`
+	Steps                        int      `json:"steps,omitempty"`
 	Categories                   []string `json:"categories"`
 	PhishingResistant            bool     `json:"phishing_resistant"`
-	DeviceBound                  bool     `json:"device_bound"`
-	AttestedKey                  bool     `json:"attested_key"`
+	DeviceBound                  bool     `json:"device_bound,omitempty"`
+	AttestedKey                  bool     `json:"attested_key,omitempty"`
 	IfEnrolled                   bool     `json:"if_enrolled"`
-	NoDowngrade                  bool     `json:"no_downgrade"`
-	DowngradeExceptions          []string `json:"downgrade_exceptions"`
-	PhishingResistanceExceptions []string `json:"phishing_resistance_exceptions"`
+	NoDowngrade                  bool     `json:"no_downgrade,omitempty"`
+	DowngradeExceptions          []string `json:"downgrade_exceptions,omitempty"`
+	PhishingResistanceExceptions []string `json:"phishing_resistance_exceptions,omitempty"`
 	AcceptsRecoveryCodes         bool     `json:"accepts_recovery_codes"`
-	Fresh                        bool     `json:"fresh"`
+	Fresh                        bool     `json:"fresh,omitempty"`
 }
 
 // aal1 asks for one factor of any kind.
@@ -335,6 +367,11 @@ type authenticator struct {
 	// that provider isn't configured or can't be built, as the PHP
 	// package's SingleSignOn::freshnessOf() reads it.
 	freshness SSOFreshness
+	// ssoProvider is the configured provider name resolved for a link by
+	// SSO.nameOf(meta.provider, meta.issuer, false), and ssoMayHaveProvider
+	// whether SSO.nameOf(..., true) != "" (for what an account counts on).
+	ssoProvider        string
+	ssoMayHaveProvider bool
 }
 
 // isWebAuthnKey reports whether a belongs to an enabled WebAuthn key factor.
@@ -533,8 +570,15 @@ func (row storedAuthenticator) read(ctx context.Context, cfg Config) authenticat
 	}
 	_, row.sendsCodes = cfg.codeSettingsOf(row.Factor)
 	if row.Factor == "sso" && known {
+		sso := cfg.SSO.forContext(ctx)
 		provider, _ := metaValue(row.Meta, "provider").(string)
-		row.freshness = cfg.SSO.freshnessOf(provider)
+		var issuer *string
+		if raw, ok := metaValue(row.Meta, "issuer").(string); ok {
+			issuer = &raw
+		}
+		row.ssoProvider = sso.nameOf(provider, issuer, false)
+		row.ssoMayHaveProvider = sso.nameOf(provider, issuer, true) != ""
+		row.freshness = sso.freshnessOf(row.ssoProvider)
 	}
 
 	return row.authenticator
@@ -569,22 +613,67 @@ func (a authenticator) wouldProve(now int64) verification {
 		id := a.ID
 		v.Authenticator = &id
 	}
-	// A link whose sign ins are never fresh, or whose provider isn't
-	// configured, proves a time nobody knows, as the PHP package's
-	// SingleSignOn::wouldProve(): it counts toward the level alone.
-	if a.Factor == "sso" && (a.freshness == "" || a.freshness == Never) {
-		unknown := unknownProvedAt
-		v.AuthenticatedAt = &unknown
+	// A link whose sign ins are never fresh proves a time nobody knows, as
+	// the PHP package's SingleSignOn::wouldProve(); one whose provider the
+	// app no longer has (or can't build) proves nothing at all, as
+	// UserKeyring::wouldProve().
+	if a.Factor == "sso" {
+		switch {
+		case !a.hasProvider():
+			unknown := unknownProvedAt
+			v.Categories = []string{}
+			v.AuthenticatedAt = &unknown
+		case a.freshness == Never:
+			unknown := unknownProvedAt
+			v.AuthenticatedAt = &unknown
+		}
 	}
 
 	return v
+}
+
+// hasProvider reports whether a link's identity provider is configured and
+// can be built, as the PHP package's SingleSignOn::hasProvider().
+func (a authenticator) hasProvider() bool {
+	return a.Factor == "sso" && !a.unknown && a.freshness != ""
+}
+
+// startsSignIn reports whether this authenticator can start a sign in on
+// its own, as the PHP package's UserKeyring::startsSignIn(): not an
+// account at an identity provider the app no longer has or can't build.
+func (a authenticator) startsSignIn() bool {
+	if a.unknown {
+		return false
+	}
+	if a.Factor == "sso" {
+		return a.hasProvider()
+	}
+
+	return startsSignIn(a.Factor) || (a.virtual && a.Factor == "email-code")
+}
+
+// isWayIn reports whether the account has this as a way in, also when its
+// identity provider can't be built just now or might still be configured
+// (ssoMayHaveProvider), as the PHP package's UserKeyring::isWayIn().
+func (a authenticator) isWayIn() bool {
+	return a.startsSignIn() || (a.Factor == "sso" && !a.unknown && a.ssoMayHaveProvider)
+}
+
+// presentedProvider is the configured provider name for a link, falling
+// back to what its meta keeps, as the PHP package's SingleSignOn::present().
+func (a authenticator) presentedProvider() any {
+	if a.ssoProvider != "" {
+		return a.ssoProvider
+	}
+
+	return metaValue(a.Meta, "provider")
 }
 
 // confirms reports whether the confirm page can offer a link to an
 // identity provider, as the PHP package's SingleSignOn::confirms(): its
 // provider is configured and can be built.
 func (a authenticator) confirms() bool {
-	return a.Factor == "sso" && a.freshness != ""
+	return a.hasProvider()
 }
 
 // answers reports whether a challenge (purposeLogin) or a step-up

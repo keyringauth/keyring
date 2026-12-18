@@ -45,12 +45,41 @@ const (
 )
 
 var (
-	guidPattern            = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
-	guidOnly               = regexp.MustCompile(`^` + guidPattern + `$`)
-	microsoftTenantIssuer  = regexp.MustCompile(`^` + regexp.QuoteMeta(microsoftAuthority) + `/` + guidPattern + `/v2\.0$`)
-	microsoftTenantPattern = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
-	printablePattern       = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	guidPattern               = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+	guidOnly                  = regexp.MustCompile(`^` + guidPattern + `$`)
+	microsoftTenantIssuer     = regexp.MustCompile(`^` + regexp.QuoteMeta(microsoftAuthority) + `/` + guidPattern + `/v2\.0$`)
+	microsoftTenantIssuerGUID = regexp.MustCompile(`^` + regexp.QuoteMeta(microsoftAuthority) + `/(` + guidPattern + `)/v2\.0$`)
+	microsoftTenantPattern    = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+	printablePattern          = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 )
+
+// microsoftIssues reports whether a Microsoft provider with tenant vouches
+// for identities of issuer, as the PHP package's MicrosoftProvider::issues().
+// Nil when that's not known without asking Microsoft: a tenant named by its
+// domain could be any of them.
+func microsoftIssues(tenant, issuer string) *bool {
+	boolPtr := func(v bool) *bool { return &v }
+	matches := microsoftTenantIssuerGUID.FindStringSubmatch(issuer)
+	if len(matches) != 2 {
+		return boolPtr(false)
+	}
+	if tenant == "" {
+		tenant = "common"
+	}
+	tenant = strings.ToLower(tenant)
+	switch {
+	case tenant == "common":
+		return boolPtr(true)
+	case tenant == "organizations":
+		return boolPtr(matches[1] != microsoftConsumers)
+	case tenant == "consumers":
+		return boolPtr(matches[1] == microsoftConsumers)
+	case guidOnly.MatchString(tenant):
+		return boolPtr(matches[1] == tenant)
+	default:
+		return nil
+	}
+}
 
 // oauth2 is what every one of Keyring's drivers shares: its config, its
 // settings, and the authorization code flow.

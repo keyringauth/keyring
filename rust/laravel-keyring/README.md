@@ -164,7 +164,7 @@ The crate shares its version with the PHP package, the browser package and the G
 3. Tag the merge commit and push the tag:
 
    ```bash
-   git tag rust/laravel-keyring/v0.8.1 && git push origin rust/laravel-keyring/v0.8.1
+   git tag rust/laravel-keyring/v0.8.2 && git push origin rust/laravel-keyring/v0.8.2
    ```
 
 Trusted Publishing is set up on the crate's settings page on crates.io (Settings, then Trusted Publishing), naming this repository, `rust-release.yml` and the environment `crates-io`, which the publish job runs in. Create that environment in the repository's settings and have it allow only tags matching `rust/laravel-keyring/v*`. crates.io only offers that once the crate exists, so its first version is published by hand with an API token, and every release after it from the tag.

@@ -147,6 +147,7 @@ where
             user,
             2,
             crate::Requirement::aal2(),
+            true,
         )
         .await?
     {

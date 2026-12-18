@@ -13,6 +13,7 @@ pub(crate) mod attempts;
 pub(crate) mod authenticators;
 pub(crate) mod cbor;
 pub(crate) mod challenge;
+pub(crate) mod confirming;
 pub(crate) mod ed_dsa;
 pub(crate) mod email_sign_in;
 pub(crate) mod factor;
@@ -36,6 +37,7 @@ use laravel::http::{Request, header};
 use laravel::session::Session;
 
 pub(crate) use self::attempts::Purpose;
+pub(crate) use self::confirming::{Confirming, Confirms};
 pub(crate) use self::factor::{Categories, Category, Factor, Proof, assurance};
 #[cfg(feature = "testing")]
 pub use self::passkeys::PasskeyRecord;

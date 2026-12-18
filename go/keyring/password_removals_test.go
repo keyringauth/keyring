@@ -155,8 +155,11 @@ func TestOnceThePasswordIsGoneRemovingItIsA404AndANewOneCanBeSet(t *testing.T) {
 	parallel(t)
 
 	client, _ := removing(t)
-	createUser(t, client, "taylor@example.test")
-	b := signedInBrowser(t, client, "Browser 1")
+	id := createUser(t, client, "taylor@example.test")
+	addAppAgo(t, client, id, 8)
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertStatus(202)
+	b.PostJSON("/login/challenge/totp", map[string]any{"code": codeFor(t, client, appSecret, 0)}).AssertOK()
 	b.DeleteJSON("/user/password", removal(password)).AssertOK()
 
 	b.DeleteJSON("/user/password", removal(password)).AssertNotFound()

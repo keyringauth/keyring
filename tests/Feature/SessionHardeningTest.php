@@ -239,8 +239,8 @@ describe('a password change that fails after saving', function () {
     });
 
     it('still clears what the old password started when something run after the commit throws', function () {
-        // A reset link and an email change begun before the change, and a
-        // hold waiting for a new password.
+        // An email change begun before the change, and a hold waiting for a
+        // new password. A reset link goes with the address, and stays.
         $token = PasswordBroker::broker()->createToken($this->user);
         $change = tap(new PendingChange([
             'attribute' => 'email',
@@ -257,7 +257,7 @@ describe('a password change that fails after saving', function () {
         expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
 
         expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
-            ->and(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeFalse()
+            ->and(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeTrue()
             ->and($change->fresh()->cancelled_at)->not->toBeNull()
             ->and(PasswordHold::query()->whereNull('lifted_at')->exists())->toBeFalse()
             ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull();
@@ -273,7 +273,8 @@ describe('a password change that fails after saving', function () {
         expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
 
         Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The email changes could not be cancelled.');
-        expect(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeFalse()
+        // The link goes with the address.
+        expect(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeTrue()
             ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull();
     });
 

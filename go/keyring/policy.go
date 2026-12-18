@@ -214,7 +214,8 @@ type Verification struct {
 	// SignsIn is whether it signs in without being a factor: an emailed
 	// code while emailed codes sign in. A requirement for one factor of any
 	// kind takes it as that one, and it adds nothing beside a factor.
-	SignsIn bool
+	SignsIn         bool
+	ofReplacedCodes bool
 }
 
 // ProvedAt returns when the user really proved this factor, as the PHP
@@ -239,7 +240,7 @@ func (v Verification) ProvedAt() time.Time {
 }
 
 func verificationOf(v verification) Verification {
-	public := Verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested, SignsIn: v.SignsIn}
+	public := Verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested, SignsIn: v.SignsIn, ofReplacedCodes: v.OfReplacedCodes}
 	if v.Authenticator != nil {
 		public.AuthenticatorID = *v.Authenticator
 	}
@@ -262,7 +263,7 @@ func verificationOf(v verification) Verification {
 }
 
 func (v Verification) internal() verification {
-	kept := verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested, SignsIn: v.SignsIn}
+	kept := verification{Factor: v.Factor, Categories: slices.Clone(v.Categories), PhishingResistant: v.PhishingResistant, DeviceBound: v.DeviceBound, Attested: v.Attested, SignsIn: v.SignsIn, OfReplacedCodes: v.ofReplacedCodes}
 	if v.AuthenticatorID != "" {
 		id := v.AuthenticatorID
 		kept.Authenticator = &id
@@ -449,12 +450,12 @@ func (k *Keyring[U]) Policy(ctx context.Context, user *U, attempt Attempt) Requi
 // are before adding the very key a policy asks for. What risk asked for at
 // sign in isn't added.
 func (k *Keyring[U]) RequirementFor(ctx context.Context, user *U, attempt Attempt, reachable bool) (Requirement, error) {
-	authenticators, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
+	u, err := loadKeyring(ctx, k.config, accountOf(k.config, user), k.hasPassword(ctx, user))
 	if err != nil {
 		return Requirement{}, err
 	}
 
-	return Requirement{k.requirementOf(ctx, user, attempt, authenticators, reachable)}, nil
+	return Requirement{k.requirementOf(ctx, user, attempt, u, reachable)}, nil
 }
 
 // FindDevice is the user's device for the browser that sent r, as the PHP
@@ -490,15 +491,14 @@ func (k *Keyring[U]) ask(ctx context.Context, user *U, seen Attempt) requirement
 }
 
 // requirementOf is what this user must prove for the attempt, as the PHP
-// package's Keyring::requirementFor(), with their authenticators as they
-// are now.
-func (k *Keyring[U]) requirementOf(ctx context.Context, user *U, seen Attempt, authenticators []authenticator, reach bool) requirement {
-	return applyPolicy(ctx, k.config, k.ask(ctx, user, seen), authenticators, reach)
+// package's Keyring::requirementFor(), with their keyring as it is now.
+func (k *Keyring[U]) requirementOf(ctx context.Context, user *U, seen Attempt, u userKeyring, reach bool) requirement {
+	return applyPolicy(k.ask(ctx, user, seen), u, reach)
 }
 
 // applyPolicy is what the policy answered, with IfEnrolled and NoDowngrade
-// applied to the authenticators as they are now.
-func applyPolicy(ctx context.Context, cfg Config, required requirement, authenticators []authenticator, reach bool) requirement {
+// applied to the keyring as it is now.
+func applyPolicy(required requirement, u userKeyring, reach bool) requirement {
 	if reach {
 		required = required.ifEnrolled()
 	}
@@ -506,12 +506,12 @@ func applyPolicy(ctx context.Context, cfg Config, required requirement, authenti
 	// Only a key the account has had a while raises the bar: one added
 	// from a stolen session signs in, but doesn't shut out the owner's
 	// other factors until it's established.
-	if required.NoDowngrade && !required.PhishingResistant && aal1().phishingResistant().isMetBy(establishedProofs(ctx, cfg, authenticators)) {
+	if required.NoDowngrade && !required.PhishingResistant && aal1().phishingResistant().isMetBy(u.established().provable()) {
 		required = required.withoutDowngrades()
 	}
 
 	if required.IfEnrolled {
-		return reachable(ctx, cfg, required, authenticators)
+		return u.reachable(required)
 	}
 
 	return required
@@ -519,29 +519,15 @@ func applyPolicy(ctx context.Context, cfg Config, required requirement, authenti
 
 // signInRequirement is what signing in asks of the user once a factor was
 // just proved, as the PHP package's DetermineRequirement: the policy
-// asked, with the account's authenticators as they are now, and a second
-// factor (or the step in its place) where risk asked for more.
-func (k *Keyring[U]) signInRequirement(ctx context.Context, user *U, seen Attempt, authenticators []authenticator) requirement {
-	required := k.requirementOf(ctx, user, seen, authenticators, false)
+// asked, with the account's keyring as it is now, and a second factor (or
+// the step in its place) where risk asked for more.
+func (k *Keyring[U]) signInRequirement(ctx context.Context, user *U, seen Attempt, u userKeyring) requirement {
+	required := k.requirementOf(ctx, user, seen, u, false)
 	if seen.StepUp {
-		required = required.atLeast(reachable(ctx, k.config, aal2(), authenticators))
+		required = required.atLeast(u.reachable(aal2()))
 	}
 
 	return required
-}
-
-// establishedProofs is what the authenticators the account has had long
-// enough to count on would prove, now.
-func establishedProofs(ctx context.Context, cfg Config, authenticators []authenticator) []verification {
-	now := unixNow(ctx)
-	var proofs []verification
-	for _, a := range authenticators {
-		if a.isEstablished(ctx, cfg.EstablishedAfter) {
-			proofs = append(proofs, a.wouldProve(now))
-		}
-	}
-
-	return proofs
 }
 
 // withoutDowngrades applies NoDowngrade for a user who has a

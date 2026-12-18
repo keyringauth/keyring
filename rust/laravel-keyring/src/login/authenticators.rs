@@ -93,7 +93,7 @@ impl Authenticator {
     /// with when it was added and last used, so the owner can spot one they
     /// didn't add.
     /// `email` is the user's address, which an emailed code's hint shows.
-    pub fn present_managed(&self, email: Option<&str>) -> Value {
+    pub fn present_managed(&self, email: Option<&str>, config: &KeyringConfig) -> Value {
         let time = |seconds: Option<i64>| seconds.and_then(crate::http::iso8601);
         let mut presented = json!({
             "factor": self.factor.key(),
@@ -104,7 +104,7 @@ impl Authenticator {
         });
 
         if let (Value::Object(presented), Value::Object(base)) =
-            (&mut presented, self.present(email))
+            (&mut presented, self.present(email, config))
         {
             for (key, value) in base {
                 presented.entry(key).or_insert(value);
@@ -136,6 +136,13 @@ impl Authenticator {
             .flatten()
     }
 
+    /// The issuer a single sign-on link came from, as kept in `meta`.
+    pub fn link_issuer(&self) -> Option<&str> {
+        (self.factor == Factor::Sso)
+            .then(|| self.meta.get("issuer").and_then(Value::as_str))
+            .flatten()
+    }
+
     /// Whether it proves anything: a set of recovery codes with none left
     /// doesn't, so it's never offered.
     pub fn usable(&self) -> bool {
@@ -148,7 +155,7 @@ impl Authenticator {
     /// was last here. An emailed code adds a `hint` of the address it goes
     /// to, from `email`, the user's, as the PHP package's `EmailCode`
     /// does.
-    pub fn present(&self, email: Option<&str>) -> Value {
+    pub fn present(&self, email: Option<&str>, config: &KeyringConfig) -> Value {
         let mut presented = json!({
             "factor": self.factor.key(),
             "id": if self.is_virtual() { None } else { Some(&self.id) },
@@ -171,12 +178,55 @@ impl Authenticator {
         // A link says which provider, and the address it had there last
         // time, as the PHP package's `SingleSignOn::present()`.
         if self.factor == Factor::Sso {
-            presented["provider"] = self.meta.get("provider").cloned().unwrap_or(Value::Null);
+            let provider = crate::sso::provider_name_of(config, self)
+                .map(Value::String)
+                .or_else(|| self.meta.get("provider").cloned())
+                .unwrap_or(Value::Null);
+            presented["provider"] = provider;
             presented["email"] = self.meta.get("email").cloned().unwrap_or(Value::Null);
         }
 
         presented
     }
+}
+
+/// The account's `keyring_sign_in_changes` timestamps, if any row exists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SignInChange {
+    pub changed_at: Option<i64>,
+    pub password_set_at: Option<i64>,
+}
+
+/// Read the account's `keyring_sign_in_changes` row, if any.
+pub(crate) async fn sign_in_change(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<SignInChange> {
+    let kind = &config.authenticatable_type;
+    let rows = db::query!(
+        "SELECT changed_at, password_set_at FROM keyring_sign_in_changes
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+    )
+    .select()
+    .await?;
+
+    let Some(row) = rows.first() else {
+        return Ok(SignInChange::default());
+    };
+
+    Ok(SignInChange {
+        changed_at: row
+            .try_get::<Option<laravel::time::Timestamp>>("changed_at")?
+            .map(laravel::time::Timestamp::as_second),
+        password_set_at: row
+            .try_get::<Option<laravel::time::Timestamp>>("password_set_at")?
+            .map(laravel::time::Timestamp::as_second),
+    })
+}
+
+/// When the account last lost something it counted on, if recorded.
+pub(crate) async fn changed_at(config: &KeyringConfig, id: i64) -> laravel::Result<Option<i64>> {
+    Ok(sign_in_change(config, id).await?.changed_at)
 }
 
 /// The user's confirmed authenticators, their password if they have one,
@@ -287,8 +337,8 @@ async fn load_rows(
     // Only while the application has the password factor, as the PHP
     // package's `Password::authenticators()` only runs once it's registered.
     if has_password && config.registers(&Factor::Password) {
-        // Dated only when it's a first one set from a session, which isn't
-        // established until it's had a while, as the PHP package's
+        // Dated when set from a session without proving the previous one,
+        // which isn't established until it's had a while, as the PHP package's
         // `UserKeyring::datePassword()` reads it.
         let set_at = db::query!(
             "SELECT password_set_at FROM keyring_sign_in_changes

@@ -187,8 +187,8 @@ See [Single Sign-On](sso.md).
 
 | Setting | Default | Notes |
 |---|---|---|
-| `ChangesMiddleware` | `RequireFreshVerification[U]{}`, 15 minutes | What Keyring's routes that change how the user signs in run (sessions, devices, authenticators, the password and the email address), the PHP package's `changes_middleware`. `nil` lets those routes through on any signed-in session. List others in its place, such as `RequireFreshVerification[models.User]{Within: 5 * time.Minute}`. It doesn't change `RequireFreshVerification` on your routes. |
-| `EstablishedAfter` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. Zero turns the freeze off. |
+| `ChangesMiddleware` | `RequireFreshVerification[U]{}`, 15 minutes | What Keyring's routes that change how the user signs in run (sessions, devices, authenticators, the password, and starting or cancelling an email change). Routes that only end something swap `RequireFreshVerification` for `RequireOwner`. `nil` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
+| `EstablishedAfter` | 7 days | How long before a new authenticator counts on its own, and how long the freeze lasts. Zero turns all of this off. |
 | `SkipFreezeWithTotp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `EnrollmentsFor` | 15 minutes | How long an enrollment can be confirmed for. |
 | `EnrollmentURL` | Empty | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`. |
@@ -246,7 +246,7 @@ Keyring keeps the session registry in `keyring_sessions` on the application's da
 |---|---|---|
 | `Impersonation.Lifetime` | One hour | How long an impersonation lasts. `Sessions.Absolute` caps it, and `Register` refuses one under a second while `Features.Impersonation` is on. |
 | `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and whether `Activity()` shows its start and end. |
-| `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
+| `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. Levels from AAL2 up require methods the account counts on. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
 | `Impersonation.RedirectURL`, `ReturnURL` | Empty | Where starting goes, and where going back goes. Empty is `Home`. |
 | `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad pattern signs out every such request to a route it matches. `Register` refuses an empty name. |
 
@@ -270,7 +270,7 @@ Whether a sign in is remembered is `RememberLastLoginMethodWhen()`. Set the fiel
 | `GuardChangesManually` | `false` | Your application calls `GuardChanges` itself before every write of a user, for users that aren't Laravel for Go models. Without it, `Register` refuses a user type with no `Updating` hook while anything is protected. |
 | `EmailChanges.ConfirmableFor` | 24 hours | How long a change can be confirmed from its emailed links. |
 | `EmailChanges.RevertableFor` | 7 days | How long the old address can undo a change, and stays reserved. |
-| `EmailChanges.EstablishedAfter` | 7 days | How long a second factor has to be held before the session that proved it skips confirming from the current address. |
+| `EmailChanges.EstablishedAfter` | 7 days | Deprecated: undoing a change uses `EstablishedAfter`, and this only counts where longer. |
 | `EmailChanges.SignOutOthers` | `true` | Whether applying a change signs out every other session. |
 | `EmailChanges.KeepEndedFor` | 30 days | How long `keyring:prune` keeps a change that ended. Zero is 30 days, so an `EmailChanges` set whole doesn't delete every change. A negative one stops `Register`. |
 

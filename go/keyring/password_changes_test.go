@@ -332,7 +332,7 @@ func TestAnAccountWithoutAPasswordSetsItsFirstWithoutOneAndItsDatedUntilAReset(t
 		route.Post("/test/sign-in", func(r *web.Request) *web.Response {
 			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
 			if err == nil {
-				err = keyring.SignInForTest(r, found)
+				err = keyring.SignInProvingForTest(r, found, r.URL.Query().Get("totp"))
 			}
 			if err != nil {
 				return web.Fail(err)
@@ -343,11 +343,12 @@ func TestAnAccountWithoutAPasswordSetsItsFirstWithoutOneAndItsDatedUntilAReset(t
 	}))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
 		t.Fatal(err)
 	}
 	b := browser(client, "Browser 1")
-	b.PostJSON("/test/sign-in", nil).AssertNoContent()
+	b.PostJSON("/test/sign-in?totp="+app, nil).AssertNoContent()
 
 	b.PutJSON("/user/password", map[string]any{"password": fresh, "password_confirmation": fresh}).AssertOK()
 
@@ -485,8 +486,8 @@ func TestAnActionThatFailsAfterSavingStillSignsTheOthersOut(t *testing.T) {
 	if !signedIn(t, here) {
 		t.Error("this browser was signed out")
 	}
-	if count, _ := db.Table("password_reset_tokens").Count(client.Context()); count != 0 {
-		t.Error("the reset link outlived the password")
+	if count, _ := db.Table("password_reset_tokens").Count(client.Context()); count != 1 {
+		t.Error("the reset link didn't outlive the password change")
 	}
 	if len(loggedOf(t, client, "password_changed")) != 0 {
 		t.Error("a change that failed was logged as done")
@@ -545,8 +546,8 @@ func TestAChangeForgetsResetLinksDistrustsDevicesAndClearsTheSignInLimits(t *tes
 	if trusted := trustedDevices(t, client); len(trusted) != 0 {
 		t.Errorf("devices %v are still trusted, this browser's among them", trusted)
 	}
-	if count, _ := db.Table("password_reset_tokens").Count(client.Context()); count != 0 {
-		t.Error("the reset link outlived the password")
+	if count, _ := db.Table("password_reset_tokens").Count(client.Context()); count != 1 {
+		t.Error("the reset link didn't outlive the password change")
 	}
 	if failures, _ := failureCounts(t, client); failures > 0 {
 		t.Errorf("the account still has %d failures in a row", failures)
@@ -659,19 +660,20 @@ func TestAChangeSavedButNotReadBackStillSignsTheOthersOut(t *testing.T) {
 	if reason := endReasonOf(t, client, elsewhere); reason != "password_changed" {
 		t.Errorf("the other browser's session ended for %q, want password_changed", reason)
 	}
-	if rows := resetRows(t, client); len(rows) != 0 {
-		t.Error("the reset link outlived the password")
+	if rows := resetRows(t, client); len(rows) != 1 {
+		t.Error("the reset link didn't outlive the password change")
 	}
 	events.AssertNotDispatched[keyring.PasswordChanged[user]]()
 }
 
 // signingInWithoutAPassword is a route that signs taylor@example.test in
-// as Keyring does, for an account with no password to type.
+// as Keyring does, proving an established app, for an account with no
+// password to type.
 func signingInWithoutAPassword(route *routing.Router) {
 	route.Post("/test/sign-in", func(r *web.Request) *web.Response {
 		found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
 		if err == nil {
-			err = keyring.SignInForTest(r, found)
+			err = keyring.SignInProvingForTest(r, found, r.URL.Query().Get("totp"))
 		}
 		if err != nil {
 			return web.Fail(err)
@@ -690,11 +692,12 @@ func TestAFirstPasswordSavedByAnActionThatThenFailsIsDated(t *testing.T) {
 	client := newApp(t, passwords(passwordAction{then: errors.New("an observer failed")}), webRoutes(signingInWithoutAPassword))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
 		t.Fatal(err)
 	}
 	b := browser(client, "Browser 1")
-	b.PostJSON("/test/sign-in", nil).AssertNoContent()
+	b.PostJSON("/test/sign-in?totp="+app, nil).AssertNoContent()
 
 	b.PutJSON("/user/password", map[string]any{"password": fresh, "password_confirmation": fresh}).AssertStatus(500)
 
@@ -774,8 +777,8 @@ func TestAChangeLeavesTheChangingBrowserToSignInAgainOnceItsSessionIsLost(t *tes
 }
 
 // Whatever follows the save is done even when a step of it fails, and
-// PasswordChanged isn't dispatched: here the reset links can't be
-// forgotten.
+// PasswordChanged isn't dispatched: here pending email changes can't be
+// cancelled.
 func TestAStepAfterTheSaveFailingLeavesTheRestDoneAndTheChangeUnannounced(t *testing.T) {
 	parallel(t)
 
@@ -785,7 +788,7 @@ func TestAStepAfterTheSaveFailingLeavesTheRestDoneAndTheChangeUnannounced(t *tes
 	here := signedInBrowser(t, client, "Browser 1")
 	elsewhere := signedInBrowser(t, client, "Browser 2")
 	trustEveryDevice(t, client)
-	if err := schema.Drop(client.Context(), "password_reset_tokens"); err != nil {
+	if err := schema.Drop(client.Context(), "keyring_pending_changes"); err != nil {
 		t.Fatal(err)
 	}
 

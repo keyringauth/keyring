@@ -26,17 +26,19 @@ use Keyring\Support\FactorCheck;
 use Keyring\Support\Input;
 
 /**
- * Making one change while the account is frozen, for an owner who proves
- * a sign-in method the account has had for "established_after", and since
- * before this session signed in. A passkey or security key, a factor of
+ * Making one change while the account is frozen, or giving it another
+ * address without the one it has, for an owner who proves a sign-in method
+ * the account has had for "established_after", and since before this
+ * session signed in. A passkey or security key, a factor of
  * the app's own that's phishing resistant, or an authenticator app where
  * "skip_with_totp" allows it. Never recovery codes, an emailed code or the
  * password: whoever holds the session may have those.
  *
  * The proof comes in the request that makes the change, as "proof", and
  * only counts for that change. A key answers a challenge issued for that
- * change alone ("remove" an authenticator, "rename" one to a given name,
- * or "replace" a factor's), kept in this session with the account it's
+ * change alone ("remove" an authenticator or the password, "rename" one to
+ * a given name, "replace" a factor's, or change the "email" to a given
+ * address, for which an authenticator app never does), kept in this session with the account it's
  * for. Nothing about it is remembered for the session afterwards, so a
  * copy of the session, however recently it was verified, can't make a
  * change the owner didn't sign.
@@ -52,7 +54,10 @@ class FreezeSkips
     public const string OPTIONS = 'keyring.freeze_skip';
 
     /** The changes a proof can be for. */
-    public const array ACTIONS = ['remove', 'replace', 'rename'];
+    public const array ACTIONS = ['remove', 'replace', 'rename', self::EMAIL];
+
+    /** For another address, with that as its target. */
+    public const string EMAIL = 'email';
 
     public function __construct(
         protected KeyringManager $keyring,
@@ -87,7 +92,7 @@ class FreezeSkips
     {
         abort_unless($this->keyring->hasFactor($factor), 404);
 
-        $keys = $this->provers($user, $request)->where('factor', $factor)->values();
+        $keys = $this->provers($user, $request, $action)->where('factor', $factor)->values();
         $proving = $keys->first()?->factor();
 
         if ($proving === null) {
@@ -153,7 +158,7 @@ class FreezeSkips
         /** @var array{factor: string, authenticator?: string, credential?: mixed, code?: string} $proof */
         $proof = Input::get($request, 'proof');
 
-        $keys = $this->provers($user, $request)->where('factor', $proof['factor']);
+        $keys = $this->provers($user, $request, $action)->where('factor', $proof['factor']);
 
         if (isset($proof['authenticator'])) {
             $keys = $keys->where('id', $proof['authenticator']);
@@ -261,10 +266,13 @@ class FreezeSkips
      * The authenticators that can prove a change in this session: of a
      * factor that may, added at least "established_after" ago and before
      * this session signed in. None when there's no record of when it did.
+     * Never an authenticator app for another address, whatever
+     * "skip_with_totp" says: that's for changes its owner can see and undo
+     * on the account, and after this one the reset links go elsewhere.
      *
      * @return Collection<int, Authenticator>
      */
-    protected function provers(Authenticatable&Model $user, Request $request): Collection
+    protected function provers(Authenticatable&Model $user, Request $request, ?string $action = null): Collection
     {
         $signedInAt = $this->sessions->current($request)?->authenticatedAt;
 
@@ -278,7 +286,8 @@ class FreezeSkips
             ->filter(fn (Authenticator $authenticator) => ! $authenticator->isVirtual()
                 && $authenticator->created_at !== null
                 && $authenticator->created_at->getTimestamp() < $before
-                && $this->mayProve($authenticator))
+                && $this->mayProve($authenticator)
+                && ($action !== self::EMAIL || ! $authenticator->factor() instanceof Totp))
             ->values();
     }
 
@@ -318,10 +327,15 @@ class FreezeSkips
 
     /**
      * The change a challenge is for. A rename is bound to the name it
-     * gives, so its proof can't give the key another.
+     * gives, so its proof can't give the key another. Another address is
+     * taken as it would be saved.
      */
     protected function change(string $action, string $target, ?string $name = null): string
     {
+        if ($action === self::EMAIL) {
+            $target = $this->keyring->normalizeUsername($target);
+        }
+
         return $action.':'.$target.($name === null ? '' : ':'.hash('sha256', $name));
     }
 

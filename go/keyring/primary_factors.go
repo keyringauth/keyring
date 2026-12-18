@@ -526,7 +526,7 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
+		u, err := loadKeyring(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}
@@ -539,7 +539,7 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(proof)}},
 			errorKey: factor.field(), owner: owner,
 		}
-		required, err := k.runSteps(r, steps, authenticators, nil)
+		required, err := k.runSteps(r, steps, u, nil, confirmsNone)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 

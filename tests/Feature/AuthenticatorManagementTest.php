@@ -436,9 +436,9 @@ it('counts wrong passwords at removal toward the cap on failures in a row', func
 it('asks a user without a password for none when removing the last second factor', function (array $body) {
     Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
     $this->user->forceFill(['password' => null])->saveQuietly();
-    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
 
-    $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL2)
+    $this->actingAs($this->user->fresh())->verifiedWith($this->user->keyring->of('sso')->sole(), $totp)
         ->deleteJson(route('keyring.authenticators.destroy', $totp->id), $body)
         ->assertOk();
 
@@ -451,9 +451,9 @@ it('asks a user without a password for none when removing the last second factor
 
 it('asks for no password to remove the last second factor where the app doesn\'t sign in with one', function () {
     Keyring::factors([Totp::class, RecoveryCodes::class, SingleSignOn::class]);
-    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
 
-    $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
+    $this->actingAs($this->user)->verifiedWith($this->user->keyring->of('sso')->sole(), $totp)
         ->deleteJson(route('keyring.authenticators.destroy', $totp->id), ['password' => 'wrong'])
         ->assertOk();
 });

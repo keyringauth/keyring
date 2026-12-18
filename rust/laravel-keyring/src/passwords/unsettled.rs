@@ -234,8 +234,9 @@ where
         // This request's session ends too: it may be one signed in with
         // the old password.
         let mut failures = Failures::default();
+        let config = crate::config::current();
         if mark.via == Via::Reset {
-            failures.note(super::unlink_identity_providers(&stored, account).await);
+            failures.note(super::remove_after_reset(&stored, account, &config).await);
         }
         super::take_from_old_password(
             users,
@@ -248,7 +249,7 @@ where
         )
         .await;
         if mark.via == Via::Reset {
-            failures.note(super::unlink_identity_providers(&stored, account).await);
+            failures.note(super::remove_after_reset(&stored, account, &config).await);
         }
         if let Err(error) = failures.into_result() {
             laravel::report(error);

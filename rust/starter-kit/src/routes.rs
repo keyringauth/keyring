@@ -140,11 +140,20 @@ async fn appearance() -> Page {
     inertia::render("settings/appearance", props! {})
 }
 
-async fn password(user: Authenticated<User>) -> Page {
-    inertia::render(
+async fn password(user: Authenticated<User>) -> laravel::Result<Page> {
+    let has_password = user.password.is_some();
+    let takes_current = has_password
+        && laravel_keyring::UserKeyring::of(&*user)
+            .await?
+            .takes_current_password();
+
+    Ok(inertia::render(
         "settings/password",
-        props! { hasPassword => user.password.is_some() },
-    )
+        props! {
+            hasPassword => has_password,
+            takesCurrentPassword => takes_current,
+        },
+    ))
 }
 
 /// The user's sign-in methods, what they can add, which of those take their

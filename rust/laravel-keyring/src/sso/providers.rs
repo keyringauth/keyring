@@ -11,12 +11,12 @@ use super::{
     AuthorizationRequest, Driver, Identity, IdentityProvider, SsoFailed, SsoFailure, SsoProvider,
 };
 
-const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+pub(crate) const GOOGLE_ISSUER: &str = "https://accounts.google.com";
 const MICROSOFT_AUTHORITY: &str = "https://login.microsoftonline.com";
 /// The tenant every personal Microsoft account belongs to.
 const MICROSOFT_CONSUMERS: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const MICROSOFT_TEMPLATE: &str = "https://login.microsoftonline.com/{tenantid}/v2.0";
-const GITHUB_ISSUER: &str = "https://github.com";
+pub(crate) const GITHUB_ISSUER: &str = "https://github.com";
 const GITHUB_API: &str = "https://api.github.com";
 
 /// One of Keyring's own drivers, for the provider's entry: `None` for a
@@ -148,6 +148,28 @@ impl Microsoft {
             oidc: Oidc::new(&config)?.default_label("Microsoft"),
             tenant,
         })
+    }
+
+    /// Whether tokens from a provider with this `tenant` can carry this
+    /// `issuer`, or `None` when the tenant is a domain name whose GUID the
+    /// config doesn't have, as the PHP package's `MicrosoftProvider::issues()`.
+    pub(crate) fn issues(tenant: Option<&str>, issuer: &str) -> Option<bool> {
+        let Some(guid) = tenant_issuer_guid(issuer) else {
+            return Some(false);
+        };
+
+        let tenant = tenant
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase);
+        let tenant = tenant.as_deref().unwrap_or("common");
+
+        match tenant {
+            "common" => Some(true),
+            "organizations" => Some(guid != MICROSOFT_CONSUMERS),
+            "consumers" => Some(guid == MICROSOFT_CONSUMERS),
+            value if is_guid(value) => Some(guid == value),
+            _ => None,
+        }
     }
 }
 
@@ -412,12 +434,16 @@ fn is_guid(value: &str) -> bool {
         })
 }
 
-fn is_tenant_issuer(issuer: &str) -> bool {
+fn tenant_issuer_guid(issuer: &str) -> Option<&str> {
     issuer
         .strip_prefix(MICROSOFT_AUTHORITY)
         .and_then(|rest| rest.strip_prefix('/'))
         .and_then(|rest| rest.strip_suffix("/v2.0"))
-        .is_some_and(is_guid)
+        .filter(|guid| is_guid(guid))
+}
+
+fn is_tenant_issuer(issuer: &str) -> bool {
+    tenant_issuer_guid(issuer).is_some()
 }
 
 #[cfg(test)]

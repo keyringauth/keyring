@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::authenticators::Authenticator;
+use super::confirming::{Confirming, Confirms};
 use super::factor::{Factor, Proof};
 use super::requirement::Requirement;
 use crate::config::KeyringConfig;
@@ -106,6 +107,11 @@ pub(crate) struct Attempt {
     /// second factor would give, as far as the user can give it.
     #[serde(default)]
     pub step_up: bool,
+    /// What a confirm is for, when it checks against what the account counts
+    /// on, as the PHP package's `Attempt::$confirms`. `None` for sign-in
+    /// attempts and uncounted level step-ups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirms: Option<Confirms>,
     /// Stands in for the user's password hash and address, so a password
     /// or address changed since ends the sign in. Taken from the user the password check returned,
     /// after any rehash.
@@ -149,6 +155,7 @@ impl Attempt {
             carried: 0,
             risk: None,
             step_up: false,
+            confirms: None,
             credentials: credentials(user),
         })
     }
@@ -158,15 +165,37 @@ impl Attempt {
     pub fn options<'a>(
         &self,
         authenticators: &'a [Authenticator],
+        changed_at: Option<i64>,
         config: &KeyringConfig,
     ) -> Vec<&'a Authenticator> {
-        self.requirement
-            .options(&self.verifications, authenticators, config, self.purpose)
+        match self.confirms {
+            Some(confirms) => Confirming::new(authenticators, changed_at, config).options(
+                &self.requirement,
+                &self.verifications,
+                confirms,
+            ),
+            None => {
+                self.requirement
+                    .options(&self.verifications, authenticators, config, self.purpose)
+            }
+        }
     }
 
     /// Whether what it has proved meets its requirement.
-    pub fn complete(&self) -> bool {
-        self.requirement.is_met_by(&self.verifications)
+    pub fn complete(
+        &self,
+        authenticators: &[Authenticator],
+        changed_at: Option<i64>,
+        config: &KeyringConfig,
+    ) -> bool {
+        match self.confirms {
+            Some(confirms) => Confirming::new(authenticators, changed_at, config).is_met(
+                &self.requirement,
+                &self.verifications,
+                confirms,
+            ),
+            None => self.requirement.is_met_by(&self.verifications),
+        }
     }
 
     /// What it proved itself, without what it started with.

@@ -29,7 +29,9 @@ use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
 use Keyring\KeyringManager;
 use Keyring\Login\Detours;
 use Keyring\Login\SignIn;
+use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
+use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\Input;
 use Keyring\Support\Throttle;
@@ -62,6 +64,8 @@ class AuthenticatorController
     protected SignIn $signIn { get => app(SignIn::class); }
 
     protected Detours $detours { get => app(Detours::class); }
+
+    protected SessionAssurance $assurance { get => app(SessionAssurance::class); }
 
     public function __construct(
         protected KeyringManager $keyring,
@@ -138,14 +142,16 @@ class AuthenticatorController
             throw Refused::because(RefusalReason::Expired, [$factor->errorKey() => __('keyring::keyring.enrollment_expired')]);
         }
 
+        $used = $this->assurance->recoveryCodesUsed();
+
         try {
             $recoveryCodes = $this->skippable($request, fn () => $this->changes->add(
                 $this->keyring->user(),
                 $factor,
                 $authenticator,
                 $request,
-                ignoreFreeze: $enrollment->state(static::PROVED) === true,
                 passwordConfirmed: $enrollment->state(static::PASSWORD_CONFIRMED) === true,
+                proved: $enrollment->state(static::PROVED) === true,
             ));
         } catch (Throwable $e) {
             // Asked of the database: a model keeps saying it exists after
@@ -154,7 +160,7 @@ class AuthenticatorController
                 // Saved, and then something failed, an AuthenticatorAdded
                 // listener say: the other sessions still go, if asked, and the
                 // session still gets its new ID. The failure is the one thrown.
-                rescue(fn () => $this->added($request, $factor, $authenticator));
+                rescue(fn () => $this->added($request, $factor, $authenticator, $used));
 
                 throw $e;
             }
@@ -172,7 +178,7 @@ class AuthenticatorController
             $this->enrollments->forget($factor->key());
         }
 
-        $this->added($request, $factor, $authenticator);
+        $this->added($request, $factor, $authenticator, $used);
 
         // Where they were going when sent here, as data rather than a
         // redirect: a page with new recovery codes on it has to stay up
@@ -231,7 +237,7 @@ class AuthenticatorController
         $before = $owned();
 
         try {
-            $this->skippable($request, fn () => $this->changes->remove($this->keyring->user(), $authenticator, Input::get($request, 'password'), ignoreFreeze: $proved));
+            $this->skippable($request, fn () => $this->changes->remove($this->keyring->user(), $authenticator, Input::get($request, 'password'), proved: $proved));
         } catch (Throwable $e) {
             if ($before && ! $owned()) {
                 rescue(fn () => $this->signOutOthers($request));
@@ -248,8 +254,10 @@ class AuthenticatorController
     /**
      * A challenge for one of the user's established authenticators of this
      * factor to answer, to make one change while the account is frozen:
-     * "remove" an authenticator (its ID as "target"), "rename" one to
-     * "name", or "replace" a factor's (its key). The change's own request
+     * "remove" an authenticator (its ID as "target") or the password
+     * ("password"), "rename" one to "name", or "replace" a factor's (its
+     * key). Or, frozen or not, to change the "email" to the address that's
+     * the "target" without the current one's agreement. The change's own request
      * then sends the answer as "proof". For a key, it's the options its
      * browser signs.
      */
@@ -289,9 +297,13 @@ class AuthenticatorController
      * were saved. Anything else was just proved to work. Either way the
      * session gets one new ID: enrolled() gives it one, so the sign-out
      * leaves that to it, and runs it whatever becomes of the sign-out.
+     *
+     * @param  list<Verification>  $used  the recovery codes the session had used (SessionAssurance::recoveryCodesUsed())
      */
-    protected function added(Request $request, Enrollable $factor, Authenticator $authenticator): void
+    protected function added(Request $request, Enrollable $factor, Authenticator $authenticator, array $used): void
     {
+        $this->assurance->recoveryCodesReplaced($used);
+
         if ($factor->key() === RecoveryCodes::KEY) {
             $this->signOutOthers($request);
 

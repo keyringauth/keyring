@@ -715,3 +715,12 @@ pub(crate) fn check_settings<U>(factors: &[PrimaryFactor<U>]) -> laravel::Result
 
     Ok(())
 }
+
+/// Register a primary factor's classification directly for DB-free unit tests.
+#[cfg(test)]
+pub(crate) fn register_traits_for_test(key: &str, traits: Traits) {
+    CLASSIFIED
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.to_owned(), traits);
+}

@@ -77,6 +77,8 @@ func TestEachUserSeesTheTimeInTheTimezoneTheApplicationGivesThemAndABareAddressI
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
 
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).
+		AssertOK().AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).
 		AssertOK().AssertJSONPath("status", "email-changed")
 

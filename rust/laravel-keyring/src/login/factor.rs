@@ -333,6 +333,13 @@ pub struct Proof {
     /// password the inbox could reset, and for nothing more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signs_in: bool,
+    /// Whether this recovery code proof came from an established set that
+    /// this session has since replaced with a new one, as the PHP package's
+    /// `Verification::$ofReplacedCodes`. Kept for [`Proof::REPLACED_FOR`]
+    /// seconds so the owner can finish taking off a lost phone right after
+    /// generating new recovery codes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_replaced_codes: bool,
 }
 
 impl Proof {
@@ -340,6 +347,11 @@ impl Proof {
     /// when the user proved it and didn't, as the PHP package's
     /// `Verification::UNKNOWN`.
     pub const UNKNOWN: i64 = 0;
+
+    /// How long a proof of a replaced recovery-code set keeps counting in
+    /// the session that replaced it, in seconds, as the PHP package's
+    /// `Verification::REPLACED_FOR`.
+    pub const REPLACED_FOR: i64 = 900;
 
     pub fn new(factor: Factor) -> Self {
         let factor_signs_in =
@@ -358,6 +370,16 @@ impl Proof {
             provider_acr: None,
             recorded: None,
             signs_in: factor_signs_in,
+            of_replaced_codes: false,
+        }
+    }
+
+    /// Whether this proof is of `authenticator`: by its ID, or by its factor
+    /// for one that names none, as the PHP package's `Verification::isOf()`.
+    pub(crate) fn is_of(&self, authenticator: &super::authenticators::Authenticator) -> bool {
+        match self.authenticator.as_deref() {
+            None => self.factor == authenticator.factor,
+            Some(id) => id == authenticator.id,
         }
     }
 

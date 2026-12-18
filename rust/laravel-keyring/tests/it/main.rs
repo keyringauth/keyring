@@ -9,6 +9,8 @@
 
 mod support;
 
+mod account_change_failures;
+mod account_change_trust;
 mod accounts;
 mod app_rules;
 mod assurance;

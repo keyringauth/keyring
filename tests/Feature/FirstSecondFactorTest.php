@@ -204,8 +204,8 @@ it('doesn\'t ask once the account has an established second factor', function ()
 
 it('adds the first factor of an account without a password with no password to type', function () {
     $this->user->forceFill(['password' => null])->saveQuietly();
-    Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create();
-    $this->actingAs($this->user)->withAssurance(Assurance::AAL2);
+    $passkey = Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create();
+    $this->actingAs($this->user)->verifiedWith($passkey);
 
     expect(app(AuthenticatorChanges::class)->needsPassword($this->user, Keyring::factor('totp')))->toBeFalse()
         ->and(app(AuthenticatorChanges::class)->needsPassword($this->user, Keyring::factor('passkey')))->toBeFalse();
@@ -230,7 +230,7 @@ it('takes the password from a user keyring.enrolled sends to add their first fac
 
 it('has no password to ask for where the app doesn\'t sign in with one', function () {
     Keyring::factors([WebAuthn::passkeys(), Totp::class, RecoveryCodes::class]);
-    $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+    $this->actingAs($this->user)->verifiedWith(Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create());
 
     $this->postJson(route('keyring.authenticators.store', 'totp'))->assertOk();
     $this->postJson(route('keyring.authenticators.store', 'passkey'))->assertOk();

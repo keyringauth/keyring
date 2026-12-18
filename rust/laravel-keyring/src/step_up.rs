@@ -2,19 +2,24 @@
 //! the PHP package's `StepUp` does: deciding whether what the session proved
 //! is enough, starting a confirm when it isn't, and finishing one.
 //!
-//! The `RequireFreshVerification` middleware asks [`unless_fresh`], and so
-//! can a handler that only sometimes needs a fresh verification. The confirm
-//! routes start one with [`start`] and finish it with [`confirmed`].
+//! The `RequireFreshVerification` and `RequireOwner` middleware ask
+//! [`unless_fresh`] and [`unless_owner`], and so can a handler that only
+//! sometimes needs a fresh verification. The confirm routes start one with
+//! [`start`] and finish it with [`confirmed`].
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{Request, Response};
+use laravel::http::{Json, Request, Response, StatusCode};
 use laravel::session::Session;
+use serde_json::json;
 
 use crate::account::Account;
 use crate::assurance::Counted;
 use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
-use crate::login::{Purpose, Requirement, SignInRecord, authenticators, unix_now};
+use crate::login::{
+    Confirming, Confirms, Factor, Proof, Purpose, Requirement, SignInRecord, authenticators,
+    keyring, unix_now,
+};
 use crate::sessions;
 use crate::user::IntegerId;
 
@@ -23,15 +28,7 @@ pub(crate) const CONFIRM_PAGE: &str = "/confirm";
 
 /// What a request that needs a verification from `since` on (in seconds
 /// since the epoch) is answered with, or `None` when the user has given one,
-/// as the PHP package's `StepUp::unlessFresh()`. It asks for the strongest
-/// the account can give ([`crate::policy::fresh`]), and goes by when each
-/// factor was proved, so give `since` as a fixed moment rather than one that
-/// moves on with every request.
-///
-/// Otherwise it begins a confirm and answers as
-/// `RequireFreshVerification` describes: a `423` naming the confirm page for
-/// JSON, a redirect there for anything else, or the `403` `enroll-first` for
-/// a user who couldn't meet it on the confirm page.
+/// as the PHP package's `StepUp::unlessFresh()`.
 pub(crate) async fn unless_fresh<P>(
     request: &Request,
     session: &Session,
@@ -43,12 +40,10 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let authenticators = authenticators::load(
-        config,
-        user.auth_id().to_i64()?,
-        crate::passwords::has_password(user),
-    )
-    .await?;
+    let user_id = user.auth_id().to_i64()?;
+    let authenticators =
+        authenticators::load(config, user_id, crate::passwords::has_password(user)).await?;
+    let changed_at = authenticators::changed_at(config, user_id).await?;
     let known = checks_every(user, &authenticators);
 
     unless_fresh_checked::<P>(
@@ -58,11 +53,13 @@ where
         user,
         since,
         &authenticators,
+        changed_at,
         known,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn unless_fresh_checked<P>(
     request: &Request,
     session: &Session,
@@ -70,44 +67,103 @@ async fn unless_fresh_checked<P>(
     user: &P::User,
     since: i64,
     authenticators: &[authenticators::Authenticator],
+    changed_at: Option<i64>,
     known: bool,
 ) -> laravel::Result<Option<Response>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let requirement = crate::policy::fresh(user, request, authenticators, config).await?;
+    let requirement = to_change(user, request, authenticators, changed_at, config, None).await?;
     let proved = proved(request, session, config, user).await?;
 
-    if known && requirement.is_met_by(&proved.since(since)) {
+    if known
+        && verified_since(
+            &proved,
+            config,
+            since,
+            &requirement,
+            None,
+            authenticators,
+            changed_at,
+        )
+    {
         return Ok(None);
     }
 
-    // Whoever is impersonating the user can't prove anything as them.
-    if crate::impersonation::active(session) {
-        return crate::http::refuse_while_impersonating(request).map(Some);
+    require::<P>(
+        request,
+        session,
+        config,
+        user,
+        requirement,
+        Vec::new(),
+        Some(Confirms::Change),
+        authenticators,
+        changed_at,
+    )
+    .await
+    .map(Some)
+}
+
+/// What a request that only ends something or takes away something new asks,
+/// as the PHP package's `StepUp::unlessOwner()`: what the account counts on,
+/// verified at or after `since`, including a provider that never says when
+/// (by when they came back from it). An unregistered factor does not stand
+/// in the owner's way here.
+pub(crate) async fn unless_owner<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+    since: i64,
+) -> laravel::Result<Option<Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let user_id = user.auth_id().to_i64()?;
+    let authenticators =
+        authenticators::load(config, user_id, crate::passwords::has_password(user)).await?;
+    let changed_at = authenticators::changed_at(config, user_id).await?;
+    let confirming = Confirming::new(&authenticators, changed_at, config);
+    let policy = crate::policy::for_confirm(user, request, &authenticators, config).await?;
+    let recently = confirming.requirement(&policy, true, None);
+    let ever = confirming.requirement(&policy, false, None);
+    let proved = proved(request, session, config, user)
+        .await?
+        .proved_or_came_back_since(since);
+
+    if confirming.is_met(&recently, &proved, Confirms::TakeAway)
+        || confirming.is_met(&ever, &proved, Confirms::TakeAway)
+    {
+        return Ok(None);
     }
 
-    // Without the sign-in methods to meet it on the confirm page,
-    // confirming can't help: the user would prove what they can and be
-    // stuck, or go round in a loop.
-    if !requirement.can_confirm(authenticators, config) {
-        return enroll_first(request, session, config, user, None, Some(&requirement)).map(Some);
-    }
+    let requirement = if confirming.is_possible(&recently, Confirms::Change, &[]) {
+        recently
+    } else {
+        ever
+    };
 
-    let users = laravel::container::resolve::<P>().await?;
-    begin(session, &*users, config, user, requirement).await?;
-
-    confirmation_required(request).map(Some)
+    require::<P>(
+        request,
+        session,
+        config,
+        user,
+        requirement,
+        Vec::new(),
+        Some(Confirms::TakeAway),
+        &authenticators,
+        changed_at,
+    )
+    .await
+    .map(Some)
 }
 
 /// What a request that needs the session to be at `level` is answered
-/// with, or `None` when it is, as the PHP package's `StepUp::unlessReached()`
-/// behind `keyring:aal2`: each level counts what still counts toward it on
-/// its own clock, and that has to meet `requirement` too, the level's own
-/// or one that asks more of it (`keyring:aal2,device-bound`). Otherwise it
-/// begins a confirm for the requirement, building on what still counts toward
-/// the level, and answers as [`unless_fresh`] does.
+/// with, or `None` when it is, as the PHP package's `StepUp::unlessReached()`.
+/// With `counted`, only what the account counts on meets it (`Confirms::Level`).
 pub(crate) async fn unless_reached<P>(
     request: &Request,
     session: &Session,
@@ -115,17 +171,16 @@ pub(crate) async fn unless_reached<P>(
     user: &P::User,
     level: u8,
     requirement: Requirement,
+    counted: bool,
 ) -> laravel::Result<Option<Response>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let authenticators = authenticators::load(
-        config,
-        user.auth_id().to_i64()?,
-        crate::passwords::has_password(user),
-    )
-    .await?;
+    let user_id = user.auth_id().to_i64()?;
+    let authenticators =
+        authenticators::load(config, user_id, crate::passwords::has_password(user)).await?;
+    let changed_at = authenticators::changed_at(config, user_id).await?;
     let known = checks_every(user, &authenticators);
 
     unless_reached_checked::<P>(
@@ -135,7 +190,9 @@ where
         user,
         level,
         requirement,
+        counted,
         &authenticators,
+        changed_at,
         known,
     )
     .await
@@ -149,59 +206,73 @@ async fn unless_reached_checked<P>(
     user: &P::User,
     level: u8,
     requirement: Requirement,
+    counted: bool,
     authenticators: &[authenticators::Authenticator],
+    changed_at: Option<i64>,
     known: bool,
 ) -> laravel::Result<Option<Response>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let proved = proved(request, session, config, user).await?;
+    let confirms = counted.then_some(Confirms::Level);
 
     if !known {
-        if crate::impersonation::active(session) {
-            return crate::http::refuse_while_impersonating(request).map(Some);
-        }
-
-        if !requirement.can_confirm(authenticators, config) {
-            return enroll_first(request, session, config, user, None, Some(&requirement))
-                .map(Some);
-        }
-
-        let users = laravel::container::resolve::<P>().await?;
-        begin(session, &*users, config, user, requirement).await?;
-
-        return confirmation_required(request).map(Some);
+        return require::<P>(
+            request,
+            session,
+            config,
+            user,
+            requirement,
+            Vec::new(),
+            confirms,
+            authenticators,
+            changed_at,
+        )
+        .await
+        .map(Some);
     }
 
-    if reached(&proved, config, level, &requirement) {
+    let proved = proved(request, session, config, user).await?;
+    let counting = proved.counting_toward(config, level);
+    let is_reached = match confirms {
+        None => reached(&proved, config, level, &requirement),
+        Some(confirms) => {
+            proved.level(config, 0) >= level
+                && Confirming::new(authenticators, changed_at, config).is_met(
+                    &requirement,
+                    &counting,
+                    confirms,
+                )
+        }
+    };
+
+    if is_reached {
         return Ok(None);
     }
 
-    // Whoever is impersonating the user can't prove anything as them.
-    if crate::impersonation::active(session) {
-        return crate::http::refuse_while_impersonating(request).map(Some);
-    }
+    // Not built on a code it doesn't take, or the confirm would be met
+    // before it began.
+    let counting = without_codes_unless(&requirement, counting);
 
-    let carried = proved.counting_toward(config, level);
-
-    if !requirement.can_confirm_with(authenticators, &carried, config) {
-        return enroll_first(request, session, config, user, None, Some(&requirement)).map(Some);
-    }
-
-    let users = laravel::container::resolve::<P>().await?;
-    begin_with(session, &*users, config, user, requirement, carried).await?;
-
-    confirmation_required(request).map(Some)
+    require::<P>(
+        request,
+        session,
+        config,
+        user,
+        requirement,
+        counting,
+        confirms,
+        authenticators,
+        changed_at,
+    )
+    .await
+    .map(Some)
 }
 
 /// What a request that needs a verification from `since` on, and the
 /// session at `level` when one is given, is answered with, as the PHP
-/// package's `StepUp::unlessFresh($request, $since, $level)` behind
-/// `unlessMet()`: the fresh requirement with the level's as well, in one
-/// confirm. When the account can't give both in one confirm, they're asked
-/// in turn: the level first ([`unless_reached`]), then the fresh
-/// verification alone. Without a level it's [`unless_fresh`].
+/// package's `StepUp::unlessFresh($request, $since, $level)`.
 pub(crate) async fn unless_fresh_at_level<P>(
     request: &Request,
     session: &Session,
@@ -218,22 +289,37 @@ where
         return unless_fresh::<P>(request, session, config, user, since).await;
     };
 
-    let authenticators = authenticators::load(
+    let user_id = user.auth_id().to_i64()?;
+    let authenticators =
+        authenticators::load(config, user_id, crate::passwords::has_password(user)).await?;
+    let changed_at = authenticators::changed_at(config, user_id).await?;
+    let requirement = to_change(
+        user,
+        request,
+        &authenticators,
+        changed_at,
         config,
-        user.auth_id().to_i64()?,
-        crate::passwords::has_password(user),
+        Some(level),
     )
     .await?;
-    let requirement =
-        crate::policy::fresh_at_level(user, request, &authenticators, config, Some(level)).await?;
     let proved = proved(request, session, config, user).await?;
-
     let known = checks_every(user, &authenticators);
-    if known && verified_since(&proved, config, since, &requirement, Some(level)) {
+
+    if known
+        && verified_since(
+            &proved,
+            config,
+            since,
+            &requirement,
+            Some(level),
+            &authenticators,
+            changed_at,
+        )
+    {
         return Ok(None);
     }
 
-    if !requirement.can_confirm(&authenticators, config) {
+    if in_turn(&requirement, &authenticators, changed_at, config) {
         if let Some(response) = unless_reached_checked::<P>(
             request,
             session,
@@ -241,7 +327,9 @@ where
             user,
             level,
             Requirement::for_level(level),
+            false,
             &authenticators,
+            changed_at,
             known,
         )
         .await?
@@ -256,26 +344,30 @@ where
             user,
             since,
             &authenticators,
+            changed_at,
             known,
         )
         .await;
     }
 
-    // Whoever is impersonating the user can't prove anything as them.
-    if crate::impersonation::active(session) {
-        return crate::http::refuse_while_impersonating(request).map(Some);
-    }
-
-    let users = laravel::container::resolve::<P>().await?;
-    begin(session, &*users, config, user, requirement).await?;
-
-    confirmation_required(request).map(Some)
+    require::<P>(
+        request,
+        session,
+        config,
+        user,
+        requirement,
+        Vec::new(),
+        Some(Confirms::Change),
+        &authenticators,
+        changed_at,
+    )
+    .await
+    .map(Some)
 }
 
 /// Whether [`unless_fresh_at_level`] would let the request through, asked
 /// without starting a confirm, saving the page to come back to, or sending
-/// the user to enroll, as the PHP package's `StepUp::meets()`: `since` is
-/// `None` for a level alone.
+/// the user to enroll, as the PHP package's `StepUp::meets()`.
 pub(crate) async fn meets<U>(
     request: &Request,
     session: &Session,
@@ -289,12 +381,9 @@ where
     U::Id: IntegerId,
 {
     let proved = proved(request, session, config, user).await?;
-    let authenticators = authenticators::load(
-        config,
-        user.auth_id().to_i64()?,
-        crate::passwords::has_password(user),
-    )
-    .await?;
+    let user_id = user.auth_id().to_i64()?;
+    let authenticators =
+        authenticators::load(config, user_id, crate::passwords::has_password(user)).await?;
 
     if !checks_every(user, &authenticators) {
         return Ok(false);
@@ -311,10 +400,18 @@ where
         ));
     };
 
-    let requirement =
-        crate::policy::fresh_at_level(user, request, &authenticators, config, level).await?;
+    let changed_at = authenticators::changed_at(config, user_id).await?;
+    let requirement = to_change(user, request, &authenticators, changed_at, config, level).await?;
 
-    if verified_since(&proved, config, since, &requirement, level) {
+    if verified_since(
+        &proved,
+        config,
+        since,
+        &requirement,
+        level,
+        &authenticators,
+        changed_at,
+    ) {
         return Ok(true);
     }
 
@@ -323,28 +420,133 @@ where
     };
 
     // In turn, as a confirm would ask them.
-    Ok(!requirement.can_confirm(&authenticators, config)
+    Ok(in_turn(&requirement, &authenticators, changed_at, config)
         && reached(&proved, config, level, &Requirement::for_level(level))
         && verified_since(
             &proved,
             config,
             since,
-            &crate::policy::fresh(user, request, &authenticators, config).await?,
+            &to_change(user, request, &authenticators, changed_at, config, None).await?,
             None,
+            &authenticators,
+            changed_at,
         ))
 }
 
-/// What the session proved, counted for `user` alone, as the PHP package
-/// reads it through its session guard: the session's record has to belong
-/// to them. A route whose user came from elsewhere, such as Laravel for Rust's
-/// `Authenticate::via()` with a request guard, can be on a browser session
-/// someone else signed in to, and what they proved isn't the user's. Such a
-/// session counts as having proved nothing, so the user is asked to
-/// confirm (or enroll) rather than let through. Only the user's own
-/// authenticators count.
-///
-/// `AuthenticateSession` has checked the record on most requests, and it's
-/// read from there rather than looked up again.
+#[allow(clippy::too_many_arguments)]
+async fn require<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+    requirement: Requirement,
+    carried: Vec<Proof>,
+    confirms: Option<Confirms>,
+    authenticators: &[authenticators::Authenticator],
+    changed_at: Option<i64>,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    // Whoever is impersonating the user can't prove anything as them.
+    if crate::impersonation::active(session) {
+        return crate::http::refuse_while_impersonating(request);
+    }
+
+    // Where nothing the account counts on can confirm, a confirm would be a
+    // dead end, and so would enrolling: that takes one as well. Except for
+    // someone who can't reach a level with all they have.
+    if let Some(kind) = confirms
+        && !Confirming::new(authenticators, changed_at, config).is_possible(
+            &requirement,
+            kind,
+            &carried,
+        )
+        && (kind != Confirms::Level
+            || requirement.can_confirm_with(authenticators, &carried, config))
+    {
+        return cannot_confirm(request);
+    }
+
+    // Without the sign-in methods to meet it on the confirm page, building
+    // on what's proved, confirming can't help: the user would prove what
+    // they can and be stuck, or go round in a loop.
+    if matches!(confirms, None | Some(Confirms::Level))
+        && !requirement.can_confirm_with(authenticators, &carried, config)
+    {
+        return enroll_first(request, session, config, user, None, Some(&requirement));
+    }
+
+    let users = laravel::container::resolve::<P>().await?;
+    begin_with(
+        session,
+        &*users,
+        config,
+        user,
+        requirement,
+        carried,
+        confirms,
+    )
+    .await?;
+
+    confirmation_required(request)
+}
+
+/// Refuse someone whom nothing their account counts on can confirm, as the
+/// PHP package's `StepUp::cannotConfirm()`.
+pub(crate) fn cannot_confirm(request: &Request) -> laravel::Result<Response> {
+    let message = crate::http::status_message("cannot-confirm").unwrap_or_default();
+
+    if crate::http::wants_json(request) {
+        return Ok(Response::new(Json(json!({
+            "status": "cannot-confirm",
+            "message": message,
+        })))
+        .with_status(StatusCode::FORBIDDEN));
+    }
+
+    Err(laravel::abort_with(403, message))
+}
+
+async fn to_change<U>(
+    user: &U,
+    request: &Request,
+    authenticators: &[authenticators::Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+    level: Option<u8>,
+) -> laravel::Result<Requirement>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let policy = crate::policy::for_confirm(user, request, authenticators, config).await?;
+    let also = level.map(Requirement::for_level);
+
+    Ok(
+        Confirming::new(authenticators, changed_at, config).requirement(
+            &policy,
+            true,
+            also.as_ref(),
+        ),
+    )
+}
+
+fn in_turn(
+    requirement: &Requirement,
+    authenticators: &[authenticators::Authenticator],
+    changed_at: Option<i64>,
+    config: &KeyringConfig,
+) -> bool {
+    !Confirming::new(authenticators, changed_at, config).is_possible(
+        requirement,
+        Confirms::Change,
+        &[],
+    )
+}
+
+/// What the session proved, counted for `user` alone.
 async fn proved<'a, U>(
     request: &Request,
     session: &'a Session,
@@ -382,19 +584,33 @@ fn reached(
     level: u8,
     requirement: &Requirement,
 ) -> bool {
-    proved.level(config, 0) >= level
-        && requirement.is_met_by(&proved.counting_toward(config, level))
+    let counting = without_codes_unless(requirement, proved.counting_toward(config, level));
+
+    proved.level(config, 0) >= level && requirement.is_met_by(&counting)
 }
 
-/// Whether the user proved what `requirement` asks at or after `since`, by
-/// when they really proved it, and the session has reached `level` when
-/// one is given, as the PHP package's `StepUp::verifiedSince()`.
+/// The proofs without recovery codes, unless the requirement takes them.
+fn without_codes_unless(requirement: &Requirement, proofs: Vec<Proof>) -> Vec<Proof> {
+    if requirement.accepts_recovery_codes {
+        return proofs;
+    }
+
+    proofs
+        .into_iter()
+        .filter(|proof| proof.factor != Factor::Recovery)
+        .collect()
+}
+
+/// Whether the user proved what `requirement` asks at or after `since`, with
+/// what the account counts on, as the PHP package's `StepUp::verifiedSince()`.
 fn verified_since(
     proved: &Counted<'_, Session>,
     config: &KeyringConfig,
     since: i64,
     requirement: &Requirement,
     level: Option<u8>,
+    authenticators: &[authenticators::Authenticator],
+    changed_at: Option<i64>,
 ) -> bool {
     if let Some(level) = level
         && !reached(proved, config, level, &Requirement::for_level(level))
@@ -402,25 +618,11 @@ fn verified_since(
         return false;
     }
 
-    requirement.is_met_by(&proved.since(since))
-}
-
-/// Begin a confirm for `requirement`, or carry on with the one in progress
-/// when it's for the same requirement, so a page that asks again halfway
-/// through doesn't lose what the user already proved: the PHP package's
-/// `StepUp::begin()`.
-async fn begin<P>(
-    session: &Session,
-    users: &P,
-    config: &KeyringConfig,
-    user: &P::User,
-    requirement: Requirement,
-) -> laravel::Result<()>
-where
-    P: UserProvider,
-    <P::User as Authenticatable>::Id: IntegerId,
-{
-    begin_with(session, users, config, user, requirement, Vec::new()).await
+    Confirming::new(authenticators, changed_at, config).is_met(
+        requirement,
+        &proved.since(since),
+        Confirms::Change,
+    )
 }
 
 async fn begin_with<P>(
@@ -429,7 +631,8 @@ async fn begin_with<P>(
     config: &KeyringConfig,
     user: &P::User,
     requirement: Requirement,
-    carried: Vec<crate::login::Proof>,
+    carried: Vec<Proof>,
+    confirms: Option<Confirms>,
 ) -> laravel::Result<()>
 where
     P: UserProvider,
@@ -446,11 +649,13 @@ where
     )
     .await?;
 
-    if current.is_some_and(|(attempt, _)| attempt.requirement == requirement) {
+    if current.is_some_and(|(attempt, _)| {
+        attempt.requirement == requirement && attempt.confirms == confirms
+    }) {
         return Ok(());
     }
 
-    start_with(session, config, user, requirement, carried).map(|_| ())
+    start_with(session, config, user, requirement, carried, confirms).map(|_| ())
 }
 
 /// Start a confirm for the signed-in user that has to meet `requirement`,
@@ -460,12 +665,13 @@ pub(crate) fn start<U>(
     config: &KeyringConfig,
     user: &U,
     requirement: Requirement,
+    confirms: Option<Confirms>,
 ) -> laravel::Result<Attempt>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    start_with(session, config, user, requirement, Vec::new())
+    start_with(session, config, user, requirement, Vec::new(), confirms)
 }
 
 fn start_with<U>(
@@ -473,7 +679,8 @@ fn start_with<U>(
     config: &KeyringConfig,
     user: &U,
     requirement: Requirement,
-    carried: Vec<crate::login::Proof>,
+    carried: Vec<Proof>,
+    confirms: Option<Confirms>,
 ) -> laravel::Result<Attempt>
 where
     U: Authenticatable,
@@ -489,6 +696,7 @@ where
         unix_now(),
     )?;
     attempt.carried = carried_count;
+    attempt.confirms = confirms;
     attempts::save(session, &attempt)?;
 
     Ok(attempt)
@@ -505,7 +713,7 @@ where
     let unknown: Vec<&str> = authenticators
         .iter()
         .filter_map(|authenticator| match &authenticator.factor {
-            crate::login::Factor::Other(key) => Some(key.as_str()),
+            Factor::Other(key) => Some(key.as_str()),
             _ => None,
         })
         .collect();
@@ -527,17 +735,15 @@ where
 }
 
 /// Finish a confirm that met its requirement, as the PHP package's
-/// `SignIn::confirm()`: the browser moves to a new session ID and a new
-/// record, so a copy of the session from before doesn't carry on beside the
-/// one that just proved more; what it proved is kept, with when; and the
-/// record notes the level the session has reached, with what it proved
-/// before and what the confirm added together.
+/// `SignIn::confirm()`.
 pub(crate) async fn confirmed<U>(
     session: &Session,
     request: &Request,
     config: &KeyringConfig,
     user: &U,
     attempt: &Attempt,
+    authenticators: &[authenticators::Authenticator],
+    changed_at: Option<i64>,
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
@@ -548,7 +754,21 @@ where
 
     let contested = sessions::rotate(&account, session, now).await?;
     crate::http::contested(user, contested, request.encrypter()?).await?;
-    crate::assurance::confirm(session, &attempt.verifications, attempt.added());
+
+    // Laravel's own `password.confirm` takes it as the owner's say, which
+    // only what the account counts on (without new recovery codes) can be.
+    // Beside an unregistered factor, a confirm only ends something.
+    let has_unregistered = authenticators
+        .iter()
+        .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)));
+    let added = if has_unregistered {
+        Vec::new()
+    } else {
+        let counted = keyring::counted_at(authenticators, changed_at, config, Some(now));
+        let allowed = keyring::without_new_recovery_codes(&counted, config, Some(now));
+        keyring::verifications_of(&allowed, authenticators, attempt.added())
+    };
+    crate::assurance::confirm(session, &attempt.verifications, &added);
 
     if let Some(id) = session.get::<String>(sessions::KEY) {
         sessions::elevate(&id, crate::assurance::level(session, config).await?).await?;
@@ -568,15 +788,7 @@ where
 }
 
 /// The answer for a user who hasn't set up what's needed, as the PHP
-/// package's `StepUp::enrollFirst()` and `EnrollmentRequiredResponse`: a
-/// `403` naming `enrollment_url` for JSON, and for a browser, on to that
-/// page, or a `403` without one.
-///
-/// Where they were going is saved, for the enrollment to hand back as
-/// `continue` once the account can meet `requirement`: the page itself, or
-/// `continue_to` for one of Keyring's own pages that was there on another's
-/// behalf. Without a requirement, the first sign-in method added hands it
-/// back.
+/// package's `StepUp::enrollFirst()` and `EnrollmentRequiredResponse`.
 pub(crate) fn enroll_first<U>(
     request: &Request,
     session: &Session,

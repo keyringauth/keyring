@@ -25,9 +25,8 @@ import (
 // default (PATCH /{authenticator}), removing it (DELETE /{authenticator}),
 // and a challenge for a proof that lets one change past the freeze (POST
 // /{factor}/proof-options). Every route but the proof's options takes the
-// session lock, and every one but renaming draws on the keyring limiter
-// (Limits.Forms), beginning an enrollment included, as the Rust crate's
-// audit counts it.
+// session lock, and confirm, proof-options, and removal draw on the keyring
+// limiter (Limits.Forms), matching the PHP package's routes/keyring.php.
 
 // Where an enrollment keeps what beginning it was given, as the PHP
 // package's AuthenticatorController::PROVED and PASSWORD_CONFIRMED.
@@ -54,11 +53,13 @@ func (k *Keyring[U]) authenticatorRoutes(route *routing.Router) {
 	}
 
 	route.Prefix("/user/authenticators").Group(func(route *routing.Router) {
-		route.Post("/{factor}", k.beginAdding).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.store")
-		route.Post("/{factor}/confirm", k.confirmAdding).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.confirm")
-		route.Post("/{factor}/proof-options", k.showProofOptions).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.proof-options")
-		route.Patch("/{authenticator}", k.changeAuthenticator).Middleware(BlockSession{}).Name("keyring.authenticators.update")
-		route.Delete("/{authenticator}", k.removeOne).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.destroy")
+		route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
+			route.Post("/{factor}", k.beginAdding).Middleware(BlockSession{}).Name("keyring.authenticators.store")
+			route.Post("/{factor}/confirm", k.confirmAdding).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.confirm")
+			route.Post("/{factor}/proof-options", k.showProofOptions).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.proof-options")
+			route.Patch("/{authenticator}", k.changeAuthenticator).Middleware(BlockSession{}).Name("keyring.authenticators.update")
+		})
+		route.Delete("/{authenticator}", k.removeOne).Middleware(k.confirmChangeMiddleware("authenticator"), limitForms[U]{}, BlockSession{}).Name("keyring.authenticators.destroy")
 	})
 }
 
@@ -127,7 +128,7 @@ func (a authenticator) present() ordered {
 	// A link says which provider it's at and the address it had there
 	// last, as the PHP package's SingleSignOn::present().
 	if a.Factor == "sso" {
-		presented = append(presented, MetaField{"provider", metaValue(a.Meta, "provider")}, MetaField{"email", metaValue(a.Meta, "email")})
+		presented = append(presented, MetaField{"provider", a.presentedProvider()}, MetaField{"email", metaValue(a.Meta, "email")})
 	}
 
 	return presented
@@ -147,9 +148,12 @@ func (k *Keyring[U]) refusedChange(r *web.Request, user *U, err error) *web.Resp
 		return web.Fail(invalidOn("authenticator", message))
 	}
 
-	skip, err := k.skipFactors(r, user)
-	if err != nil {
-		return web.Fail(err)
+	skip := []string{}
+	if frozen.provable {
+		skip, err = k.skipFactors(r, user)
+		if err != nil {
+			return web.Fail(err)
+		}
 	}
 
 	return web.JSON(ordered{
@@ -212,23 +216,23 @@ func (k *Keyring[U]) beginAdding(r *web.Request) *web.Response {
 		return web.Fail(&web.InputError{Fields: errs})
 	}
 
-	all, err := k.managedAuthenticators(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
-	passwordConfirmed := addsLikeAFactor(k.config, factor) && needsPasswordFor(r, k.config, all)
+	passwordConfirmed := addsLikeAFactor(k.config, factor) && u.addsFactorsWithPassword()
 	if passwordConfirmed {
 		if err := k.confirmPasswordToAdd(r, user, factor, input); err != nil {
 			return web.Fail(err)
 		}
 	}
 
-	proved, err := k.proves(r, user, input, freezeChange("replace", factor, nil))
+	proved, err := k.proves(r, user, input, "replace", factor, nil)
 	if err != nil {
 		return web.Fail(err)
 	}
 	if !proved {
-		if err := k.ensureMayAdd(r, user, factor, all); err != nil {
+		if err := k.ensureMayAdd(r, user, factor, u); err != nil {
 			return k.refusedChange(r, user, err)
 		}
 	}
@@ -241,7 +245,7 @@ func (k *Keyring[U]) beginAdding(r *web.Request) *web.Response {
 		}
 	}
 
-	started, err := k.beginEnrollment(r, user, factor, input, all)
+	started, err := k.beginEnrollment(r, user, factor, input, u.all)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -262,17 +266,17 @@ func (k *Keyring[U]) beginAdding(r *web.Request) *web.Response {
 // something the account counts on while it's frozen, such as new recovery
 // codes, as the PHP package's ensureMayAdd(), so the user isn't shown codes
 // that can't be saved. Saving it checks again.
-func (k *Keyring[U]) ensureMayAdd(r *web.Request, user *U, factor string, all []authenticator) error {
-	if k.config.multiple(factor) || !slices.ContainsFunc(ofFactor(all, factor), func(a authenticator) bool { return countedOn(r, k.config, a) }) {
+func (k *Keyring[U]) ensureMayAdd(r *web.Request, user *U, factor string, u userKeyring) error {
+	if k.config.multiple(factor) || !slices.ContainsFunc(u.of(factor), u.countsOn) {
 		return nil
 	}
 
-	found, err := k.frozen(r, accountOf(k.config, user), all)
+	found, err := k.frozen(r, accountOf(k.config, user), u)
 	if err != nil || found == nil {
 		return err
 	}
 
-	return errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "frozen"}), &frozenError{freeze: *found, now: unixNow(r)})
+	return errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "frozen"}), &frozenError{freeze: *found, now: unixNow(r), provable: true})
 }
 
 // confirmAdding answers POST /user/authenticators/{factor}/confirm: it
@@ -334,8 +338,13 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 		return web.Fail(refusedBecause(ReasonExpired, k.errorKeyOf(factor), enrollmentExpiredMessage))
 	}
 
+	used, err := k.recoveryCodesUsed(r, user)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	signOutOthers, _ := booleanRule(input["sign_out_others"])
-	result, err := k.addAuthenticator(r, user, *new, kept.flag(enrollmentProved), kept.flag(enrollmentPasswordConfirmed))
+	result, err := k.addAuthenticator(r, user, *new, false, kept.flag(enrollmentPasswordConfirmed), kept.flag(enrollmentProved))
 	forgetEnrollment(r, factor)
 	if err != nil {
 		if result == nil && db.IsUniqueViolation(err) {
@@ -348,7 +357,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 		// listener say: the other sessions still go, if asked, and the
 		// session still gets its new ID. The failure is the one returned.
 		if result != nil {
-			if also := k.afterAdding(r, user, result.authenticator, signOutOthers); also != nil {
+			if also := k.afterAdding(r, user, result.authenticator, signOutOthers, used); also != nil {
 				laravel.Report(r, also)
 			}
 		}
@@ -356,7 +365,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 		return k.refusedChange(r, user, err)
 	}
 
-	if err := k.afterAdding(r, user, result.authenticator, signOutOthers); err != nil {
+	if err := k.afterAdding(r, user, result.authenticator, signOutOthers, used); err != nil {
 		return web.Fail(err)
 	}
 
@@ -386,7 +395,10 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 // method counted as verified in this session, which gets one new ID
 // either way. New recovery codes prove nothing: confirming only says they
 // were saved.
-func (k *Keyring[U]) afterAdding(r *web.Request, user *U, saved authenticator, signOutOthers bool) error {
+func (k *Keyring[U]) afterAdding(r *web.Request, user *U, saved authenticator, signOutOthers bool, used []verification) error {
+	if err := k.recoveryCodesReplaced(r, user, used); err != nil {
+		return err
+	}
 	if saved.Factor == "recovery" {
 		if !signOutOthers {
 			return nil
@@ -520,7 +532,7 @@ func (k *Keyring[U]) changeAuthenticator(r *web.Request) *web.Response {
 
 	proved := false
 	if name != nil {
-		if proved, err = k.proves(r, user, input, freezeChange("rename", chosen.ID, name)); err != nil {
+		if proved, err = k.proves(r, user, input, "rename", chosen.ID, name); err != nil {
 			return web.Fail(err)
 		}
 	}
@@ -585,7 +597,7 @@ func (k *Keyring[U]) removeOne(r *web.Request) *web.Response {
 
 	// A proof of an established method, for removing this one, lets it
 	// past the freeze.
-	proved, err := k.proves(r, user, input, freezeChange("remove", id, nil))
+	proved, err := k.proves(r, user, input, "remove", id, nil)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -598,7 +610,7 @@ func (k *Keyring[U]) removeOne(r *web.Request) *web.Response {
 	}
 	before := signOutOthers && owned()
 
-	if err := k.removeAuthenticator(r, user, id, password, proved); err != nil {
+	if err := k.removeAuthenticator(r, user, id, password, false, proved); err != nil {
 		// Removed, and then something failed, an AuthenticatorRemoved
 		// listener say: the other sessions still go, if asked. The
 		// failure is the one returned.
@@ -692,7 +704,7 @@ func (k *Keyring[U]) showProofOptions(r *web.Request) *web.Response {
 		return web.Fail(&web.InputError{Fields: errs})
 	}
 
-	props, err := k.proofOptions(r, user, r.PathValue("factor"), freezeChange(action, target, name))
+	props, err := k.proofOptions(r, user, r.PathValue("factor"), action, target, name)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -762,11 +774,11 @@ type Frozen struct {
 // add, which take the password, and the freeze, as AuthenticatorChanges
 // decides them.
 func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods, error) {
-	all, err := k.managedAuthenticators(ctx, user)
+	u, err := k.keyringOf(ctx, user)
 	if err != nil {
 		return SignInMethods{}, err
 	}
-	found, err := k.frozen(ctx, accountOf(k.config, user), all)
+	found, err := k.frozen(ctx, accountOf(k.config, user), u)
 	if err != nil {
 		return SignInMethods{}, err
 	}
@@ -775,13 +787,13 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 		Authenticators:  []SignInMethod{},
 		Enrollable:      []string{},
 		PasswordToAdd:   []string{},
-		HasSecondFactor: hasSecondFactorIn(ctx, all),
+		HasSecondFactor: u.hasSecondFactor(),
 	}
-	for _, a := range offerOrder(all) {
+	for _, a := range offerOrder(u.all) {
 		if a.virtual {
 			continue
 		}
-		method := SignInMethod{Factor: a.Factor, ID: a.ID, Name: a.Name, IsDefault: a.IsDefault, Frozen: found != nil && countedOn(ctx, k.config, a)}
+		method := SignInMethod{Factor: a.Factor, ID: a.ID, Name: a.Name, IsDefault: a.IsDefault, Frozen: found != nil && u.countsOn(a)}
 		if a.CreatedAt != nil {
 			at := iso8601(a.CreatedAt.Unix())
 			method.CreatedAt = &at
@@ -799,7 +811,7 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 			method.Hint = &hint
 		}
 		if a.Factor == "sso" {
-			if provider, ok := metaValue(a.Meta, "provider").(string); ok {
+			if provider, ok := a.presentedProvider().(string); ok {
 				method.Provider = &provider
 			}
 			if email, ok := metaValue(a.Meta, "email").(string); ok {
@@ -820,11 +832,11 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 			// Recovery codes back up a factor, so they're offered to an
 			// account with one, or a set to replace, as the confirm takes
 			// them.
-			if factor == "recovery" && !hasFactorToRecover(all) && !hasRecoveryCodes(all) {
+			if factor == "recovery" && !u.hasFactorToRecover() && !u.hasRecoveryCodes() {
 				continue
 			}
 			methods.Enrollable = append(methods.Enrollable, factor)
-			if addsLikeAFactor(k.config, factor) && needsPasswordFor(ctx, k.config, all) {
+			if addsLikeAFactor(k.config, factor) && u.addsFactorsWithPassword() {
 				methods.PasswordToAdd = append(methods.PasswordToAdd, factor)
 			}
 		}

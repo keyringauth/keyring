@@ -196,7 +196,7 @@ describe('remembering the method', function () {
     it('remembers nothing for impersonating someone', function () {
         $admin = taylor(['email' => 'admin@example.com']);
         Keyring::allowImpersonationWhen(fn () => true);
-        $this->actingAs($admin)->withAssurance(Assurance::AAL2);
+        $this->actingAs($admin)->verifiedWith(Authenticator::factory()->totp()->established()->for($admin, 'authenticatable')->create());
 
         $response = $this->post(route('keyring.impersonation.store', $this->user->getKey()))->assertSessionHas('status', 'impersonation-started');
 

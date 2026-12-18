@@ -4,9 +4,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	laravel "go.laravel.com"
-	"go.laravel.com/laraveltest"
 )
 
 func TestARequirementIsBuiltAsThePHPPackagesIs(t *testing.T) {
@@ -78,32 +75,35 @@ func TestAVerificationReadsBackAsItWasKept(t *testing.T) {
 func TestNoDowngradeAsksForAKeyOnlyOnceTheAccountHasAnEstablishedOne(t *testing.T) {
 	t.Parallel()
 
-	ctx := laraveltest.New(t, laravel.Options{}).Context()
+	now := time.Now()
 	cfg := Config{EstablishedAfter: 7 * 24 * time.Hour}
-	old := time.Now().AddDate(0, 0, -30)
-	recent := time.Now()
+	old := now.AddDate(0, 0, -30)
+	recent := now
 	password := authenticator{ID: "password", Factor: "password", virtual: true}
 	totp := authenticator{ID: "app", Factor: "totp", CreatedAt: &old}
 	asked := aal2().ifEnrolled()
 	asked.NoDowngrade, asked.DowngradeExceptions = true, []string{"recovery"}
 
 	established := authenticator{ID: "key", Factor: "passkey", CreatedAt: &old, verifiesUser: true}
-	got := applyPolicy(ctx, cfg, asked, []authenticator{password, totp, established}, false)
+	u := userKeyring{cfg: cfg, now: now, all: []authenticator{password, totp, established}}
+	got := applyPolicy(asked, u, false)
 	if !got.PhishingResistant || !slices.Equal(got.PhishingResistanceExceptions, []string{"recovery"}) {
 		t.Errorf("with an established key it asks %+v", got)
 	}
 
 	added := authenticator{ID: "key", Factor: "passkey", CreatedAt: &recent, verifiesUser: true}
-	if got := applyPolicy(ctx, cfg, asked, []authenticator{password, totp, added}, false); got.PhishingResistant {
+	u = userKeyring{cfg: cfg, now: now, all: []authenticator{password, totp, added}}
+	if got := applyPolicy(asked, u, false); got.PhishingResistant {
 		t.Errorf("with a key added a moment ago it asks %+v", got)
 	}
 
 	// Asked to be reachable, a policy that isn't for those who have what
 	// it asks only is brought down to what they can prove.
-	if got := applyPolicy(ctx, cfg, aal3(), []authenticator{password, totp}, true); got.AttestedKey || got.Factors != 2 {
+	u = userKeyring{cfg: cfg, now: now, all: []authenticator{password, totp}}
+	if got := applyPolicy(aal3(), u, true); got.AttestedKey || got.Factors != 2 {
 		t.Errorf("reachable, AAL3 for a password and an app is %+v", got)
 	}
-	if got := applyPolicy(ctx, cfg, aal3(), []authenticator{password, totp}, false); !got.AttestedKey {
+	if got := applyPolicy(aal3(), u, false); !got.AttestedKey {
 		t.Errorf("unreachable, AAL3 is %+v", got)
 	}
 }

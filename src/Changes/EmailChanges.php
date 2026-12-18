@@ -14,7 +14,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
-use Keyring\Enums\Category;
 use Keyring\Enums\EmailConfirmation;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\AuthenticatorRemoved;
@@ -26,10 +25,8 @@ use Keyring\Exceptions\MissingNotification;
 use Keyring\Exceptions\ReservedAddressException;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\KeyringManager;
-use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PendingChange;
-use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\Duration;
 use Keyring\Support\MailText;
@@ -45,12 +42,15 @@ use function Illuminate\Support\defer;
  *
  *  1. The user re-verifies (handled by middleware) and asks for a new address.
  *  2. The new address gets a confirmation link. The current address gets a
- *     notice with a "this wasn't me" link, and must confirm too unless this
- *     session proved a second factor.
+ *     notice with a "this wasn't me" link, and must confirm too, unless an
+ *     established passkey or security key signed for this very address
+ *     (FreezeSkips). Nothing the session proved stands in for that, as a
+ *     copy of the session has it too.
  *  3. Once confirmed, the change applies, and can still be reverted from the
  *     old address for a while. Meanwhile nobody else can take the old
  *     address. Reverting signs everything out, closes any later changes, and
- *     removes sign-in methods too new to be the owner's for certain.
+ *     removes sign-in methods too new to be the owner's for certain. It
+ *     leaves the password, whoever set it, so what follows is a reset.
  *
  * Nothing reveals whether the new address belongs to another account.
  */
@@ -60,7 +60,6 @@ class EmailChanges
         protected KeyringManager $keyring,
         protected ProtectedAttributes $protection,
         protected Sessions $sessions,
-        protected SessionAssurance $assurance,
         protected ReservedAddresses $reserved,
         protected PendingEmailChanges $pending,
         protected Throttle $throttle,
@@ -71,8 +70,12 @@ class EmailChanges
      * see (the pending change, the notice to its current address) gives away
      * that it's taken. Only the email to the new address differs, and with no
      * confirmation link sent the change can never apply.
+     *
+     * $proved says an established passkey or security key signed for this
+     * address, so the current one needn't agree. An account without an
+     * address needs that: there's nobody else who could.
      */
-    public function request(Authenticatable&Model $user, string $email, Request $request): ?PendingChange
+    public function request(Authenticatable&Model $user, string $email, Request $request, bool $proved = false): ?PendingChange
     {
         $email = $this->keyring->normalizeUsername($email);
         $current = (string) $user->getAttribute($this->attribute());
@@ -91,7 +94,7 @@ class EmailChanges
         $tokens = ['confirm' => Str::random(48), 'current' => Str::random(48), 'revert' => Str::random(48)];
 
         $signedInAt = $this->signedInAt($request);
-        $needsCurrent = ! $this->sessionProvedEstablishedSecondFactor($user, $signedInAt);
+        $needsCurrent = ! $proved;
 
         $change = $this->keyring->pendingChangeModel()::query()->getConnection()->transaction(function () use ($user, $email, &$current, $tokens, $needsCurrent, $signedInAt, $request) {
             $this->cancel($user);
@@ -113,7 +116,7 @@ class EmailChanges
                 $change = new ($this->keyring->pendingChangeModel())([
                     'attribute' => $this->attribute(),
                     'value' => $email,
-                    'previous_value' => $current,
+                    'previous_value' => $current === '' ? null : $current,
                     'confirm_token' => PendingChange::hashToken($tokens['confirm']),
                     'current_token' => $needsCurrent ? PendingChange::hashToken($tokens['current']) : null,
                     'revert_token' => PendingChange::hashToken($tokens['revert']),
@@ -145,11 +148,13 @@ class EmailChanges
                     ]));
             }
 
-            Notification::route('mail', $current)->notify($this->keyring->requiredNotification('email_change_notice', [
-                'email' => MailText::maskAddress($email),
-                'revertUrl' => $link('keyring.email.revert', $tokens['revert']),
-                'confirmUrl' => $needsCurrent ? $link('keyring.email.confirm', $tokens['current']) : null,
-            ]));
+            if ($current !== '') {
+                Notification::route('mail', $current)->notify($this->keyring->requiredNotification('email_change_notice', [
+                    'email' => MailText::maskAddress($email),
+                    'revertUrl' => $link('keyring.email.revert', $tokens['revert']),
+                    'confirmUrl' => $needsCurrent ? $link('keyring.email.confirm', $tokens['current']) : null,
+                ]));
+            }
         });
 
         EmailChangeRequested::dispatch($user, $change);
@@ -243,7 +248,7 @@ class EmailChanges
 
             // As the account now is: what's removed is announced to the
             // address that was just put back, not the one taken off.
-            $this->removeAuthenticatorsAddedSince($change->owner() ?? $user, $this->unestablishedSince($change));
+            $this->removeAuthenticatorsAddedSince($change->owner() ?? $user, $change);
 
             return true;
         });
@@ -259,7 +264,7 @@ class EmailChanges
             // it: a later change, or a sign-in method, that the first look
             // was too early to find.
             $this->closeLaterChanges($user, $change);
-            $this->removeAuthenticatorsAddedSince($user, $this->unestablishedSince($change));
+            $this->removeAuthenticatorsAddedSince($user, $change);
 
             EmailChangeReverted::dispatch($user, $change);
         }
@@ -336,34 +341,6 @@ class EmailChanges
             ->filter();
 
         return $times->isEmpty() ? null : Carbon::parse($times->max());
-    }
-
-    /**
-     * Skip the current-address confirmation only when this session proved a
-     * second factor the account has had for a while ("established_after"),
-     * and since before the session signed in. A newer one doesn't count, or
-     * whoever got in could add one, verify it and skip the check, in this
-     * session or by signing in again with it. Only this account's own
-     * factors count: a switched or impersonated session may hold someone
-     * else's verifications.
-     */
-    protected function sessionProvedEstablishedSecondFactor(Authenticatable&Model $user, ?CarbonInterface $signedInAt): bool
-    {
-        if ($signedInAt === null) {
-            return false;
-        }
-
-        $ids = collect($this->assurance->all())
-            ->filter(fn (Verification $verification) => $verification->authenticator !== null
-                && $verification->factor !== RecoveryCodes::KEY
-                && in_array(Category::Possession, $verification->categories, true))
-            ->map(fn (Verification $verification) => $verification->authenticator);
-
-        return $ids->isNotEmpty() && $this->keyring->authenticatorModel()::query()
-            ->ownedBy($user)
-            ->whereKey($ids->all())
-            ->where('created_at', '<', $signedInAt->min($this->establishedBefore(now())))
-            ->exists();
     }
 
     /**
@@ -487,11 +464,17 @@ class EmailChanges
 
     /**
      * The moment before which a sign-in method had been on the account long
-     * enough, at the given time, to count as its owner's.
+     * enough, at the given time, to count as its owner's. That's
+     * "authenticator_changes.established_after", as everywhere. A longer
+     * "email_changes.established_after" goes back further. A shorter one
+     * doesn't count: what an undo leaves mustn't be newer than what counts.
      */
     protected function establishedBefore(CarbonInterface $at): CarbonInterface
     {
-        return $at->copy()->subSeconds(Duration::seconds(config('keyring.email_changes.established_after')));
+        return $at->copy()->subSeconds(max(
+            Duration::seconds(config('keyring.authenticator_changes.established_after')),
+            Duration::seconds(config('keyring.email_changes.established_after') ?? 0),
+        ));
     }
 
     /**
@@ -507,16 +490,24 @@ class EmailChanges
     }
 
     /**
+     * Everything added since a sign-in method could be the work of whoever
+     * asked for the change (unestablishedSince()), whatever else is on the
+     * account: an older second factor may have been taken off by now. Except
+     * what a younger account began with (UserKeyring::beganWith()).
+     *
      * One by one, so each removal is logged and announced. Recovery codes
      * go too when what's removed was the last factor they recover, as they
      * do when the user removes it: left behind, a code would stand where
      * that factor stood.
      */
-    protected function removeAuthenticatorsAddedSince(Authenticatable&Model $user, CarbonInterface $since): void
+    protected function removeAuthenticatorsAddedSince(Authenticatable&Model $user, PendingChange $change): void
     {
+        $stays = $this->keyring->for($user)->beganWith($change->created_at ?? now());
+
         $removed = $this->keyring->authenticatorModel()::query()
             ->ownedBy($user)
-            ->where('created_at', '>=', $since)
+            ->where('created_at', '>=', $this->unestablishedSince($change))
+            ->whereKeyNot($stays->pluck('id')->all())
             ->get()
             ->each(function (Authenticator $authenticator) use ($user) {
                 $authenticator->delete();

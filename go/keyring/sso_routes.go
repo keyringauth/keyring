@@ -73,7 +73,7 @@ func (k *Keyring[U]) ssoCallbackRoutes(route *routing.Router) {
 // configured, and the error a provider that can't be built fails with.
 func (k *Keyring[U]) ssoProviderOf(r *web.Request) (string, *web.Response) {
 	provider := r.PathValue("provider")
-	if _, err := k.config.SSO.provider(provider); errors.Is(err, errUnknownProvider) {
+	if _, err := k.sso(r).provider(provider); errors.Is(err, errUnknownProvider) {
 		return "", web.Abort(http.StatusNotFound)
 	} else if err != nil {
 		return "", web.Fail(err)
@@ -97,7 +97,7 @@ func (k *Keyring[U]) ssoRedirect(r *web.Request) *web.Response {
 	if failed, ok := errors.AsType[*SSOFailed](err); ok {
 		reportSSO(r, failed)
 
-		return failedTo(r, k.loginURL(r), invalidOn(k.config.Username, k.ssoFailure(provider, ssoFailedMessage)))
+		return failedTo(r, k.loginURL(r), invalidOn(k.config.Username, k.ssoFailure(r, provider, ssoFailedMessage)))
 	}
 	if err != nil {
 		return web.Fail(err)
@@ -133,7 +133,7 @@ func (k *Keyring[U]) ssoReauthenticate(r *web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)
 	}
 
-	provider, _ := metaValue(link.Meta, "provider").(string)
+	provider := link.ssoProvider
 	start := SSOStart{Data: map[string]any{
 		"user":          strconv.FormatInt(idOf(user), 10),
 		"attempt":       current.ID,
@@ -151,7 +151,7 @@ func (k *Keyring[U]) ssoReauthenticate(r *web.Request) *web.Response {
 	if failed, ok := errors.AsType[*SSOFailed](err); ok {
 		reportSSO(r, failed)
 
-		return failedTo(r, back, invalidOn(k.config.Username, k.ssoFailure(provider, ssoFailedMessage)))
+		return failedTo(r, back, invalidOn(k.config.Username, k.ssoFailure(r, provider, ssoFailedMessage)))
 	}
 	if err != nil {
 		return web.Fail(err)
@@ -163,13 +163,13 @@ func (k *Keyring[U]) ssoReauthenticate(r *web.Request) *web.Response {
 // ssoOption is the link among what the confirm can still ask for: the one
 // with the ID given, else the one the page showed, else the only one.
 func (k *Keyring[U]) ssoOption(r *web.Request, user *U, current *attempt, id string) (*authenticator, error) {
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return nil, err
 	}
 
 	var links []authenticator
-	for _, option := range usefulFor(r, *current.Requirement, current.Verifications, answering(authenticators, purposeConfirm)) {
+	for _, option := range current.options(u) {
 		if option.Factor == "sso" {
 			links = append(links, option)
 		}
@@ -287,7 +287,7 @@ func (k *Keyring[U]) ssoUnknown(r *web.Request, provider, state string) *web.Res
 		}
 	}
 
-	return failedTo(r, k.ssoReturnTo(r, nil), invalidOn("provider", k.ssoFailure(provider, ssoFailedMessage)))
+	return failedTo(r, k.ssoReturnTo(r, nil), invalidOn("provider", k.ssoFailure(r, provider, ssoFailedMessage)))
 }
 
 // ssoLoginBack signs in whoever linked the account the provider vouched
@@ -306,7 +306,7 @@ func (k *Keyring[U]) ssoLoginBack(r *web.Request, provider string) *web.Response
 			return web.Fail(err)
 		}
 
-		return failedTo(r, login, invalidOn(k.config.Username, k.ssoFailure(provider, ssoFailedMessage)))
+		return failedTo(r, login, invalidOn(k.config.Username, k.ssoFailure(r, provider, ssoFailedMessage)))
 	}
 	if err != nil {
 		return web.Fail(err)
@@ -408,7 +408,7 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
+		u, err := loadKeyring(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}
@@ -418,7 +418,7 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(proved)}},
 			errorKey: k.config.Username, owner: owner,
 		}
-		required, err := k.runSteps(r, steps, authenticators, nil)
+		required, err := k.runSteps(r, steps, u, nil, confirmsNone)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 
@@ -543,7 +543,7 @@ func (k *Keyring[U]) ssoConfirmBack(r *web.Request, provider string, pending Aut
 			return web.Fail(err)
 		}
 
-		return failedTo(r, back, invalidOn(k.config.Username, k.ssoFailure(provider, ssoFailedMessage)))
+		return failedTo(r, back, invalidOn(k.config.Username, k.ssoFailure(r, provider, ssoFailedMessage)))
 	}
 	if err != nil {
 		return web.Fail(err)
@@ -586,7 +586,7 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 			return web.Fail(err)
 		}
 
-		return failedTo(r, back, invalidOn("provider", k.ssoFailure(provider, ssoLinkFailedMessage)))
+		return failedTo(r, back, invalidOn("provider", k.ssoFailure(r, provider, ssoLinkFailedMessage)))
 	}
 
 	// Someone else signed in on this browser since it was started.
@@ -655,7 +655,7 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 		return refuse()
 	}
 
-	adding, err := k.ssoAdding(identity, *kept)
+	adding, err := k.ssoAdding(r, identity, *kept)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -674,7 +674,7 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 
 	// The password, where linking takes it, was checked when the link
 	// began, as for any other sign-in method.
-	result, err := k.addAuthenticator(r, user, *adding, kept.flag(enrollmentProved), kept.flag(enrollmentPasswordConfirmed))
+	result, err := k.addAuthenticator(r, user, *adding, false, kept.flag(enrollmentPasswordConfirmed), kept.flag(enrollmentProved))
 	if err != nil {
 		if _, refused := errors.AsType[*web.InputError](err); refused {
 			// The account lost its established second factor since the

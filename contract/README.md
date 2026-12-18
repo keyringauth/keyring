@@ -1,6 +1,6 @@
 # Keyring's HTTP Contract
 
-A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package passes it, and so must any other implementation, such as the Rust one in `rust/`, which passes all of it.
+A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package, the Rust crate in `rust/`, and the Go module in `go/` all pass every file in it.
 
 - [Running It](#running-it)
 - [Environment Variables](#environment-variables)
@@ -12,6 +12,7 @@ A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, st
 - [The Fake Identity Provider](#the-fake-identity-provider)
 - [The Clock Header](#the-clock-header)
 - [The Signals Header](#the-signals-header)
+- [The Provider Header](#the-provider-header)
 - [Bearer Tokens](#bearer-tokens)
 - [What's Covered](#whats-covered)
 - [Details an Implementation Must Match](#details-an-implementation-must-match)
@@ -26,7 +27,7 @@ composer install
 contract/bin/run-php
 ```
 
-`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Then it does the same with a second app in [email sign-in mode](#email-sign-in-mode) for `tests/email-sign-in`, and a third in [passwordless mode](#passwordless-mode) for `tests/passwordless`. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file (against the app its directory says) and `contract/bin/run-php --randomize` shuffles the order. With no files named, each app's run goes again over [bearer tokens](#bearer-tokens): the session tests listed in `bin/bearer-files` on the usual app, and each mode's directory on that mode's app, as `run-rust` and `run-go` do too. When a test fails, it prints the server's log. `composer contract` runs it too.
+`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Then it does the same with a second app in [email sign-in mode](#email-sign-in-mode) for `tests/email-sign-in`, and a third in [passwordless mode](#passwordless-mode) for `tests/passwordless`. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file (against the app its directory says) and `contract/bin/run-php --randomize` shuffles the order. With no files named, each app's run goes again over [bearer tokens](#bearer-tokens): the session tests listed in `bin/bearer-files` on the usual app, and each mode's directory on that mode's app, as `run-rust` and `run-go` do too. When a test fails, it prints the server's log. `composer contract` runs it too. With no files named, it skips the [sequences](#who-can-change-an-account-sequencestestts) the package doesn't pass yet, which the script can list, each with why. None are listed now.
 
 Against the Rust crate in `rust/`, the same way:
 
@@ -70,6 +71,7 @@ The suite reads:
 | `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the test of the session cookie's attributes in `requests.test.ts` reads it. |
 | `KEYRING_CONTRACT_TRANSPORT` | `bearer` to have every browser a test makes hold its session in a [bearer token](#bearer-tokens) rather than cookies. Defaults to `cookie`. The run scripts set it for their second pass. |
 | `KEYRING_CONTRACT_IDP` | Where the suite serves its [fake identity provider](#the-fake-identity-provider), such as `http://127.0.0.1:43210`: the provider's issuer, on a free port of `127.0.0.1`. `bin/run-php`, `bin/run-rust` and `bin/run-go` pick one. Without it, the single sign-on tests fail and the rest run. |
+| `KEYRING_CONTRACT_PENDING` | The [sequences](#who-can-change-an-account-sequencestestts) to skip, a line each as `why\|name`. `bin/run-php` sets it to the ones the PHP package doesn't pass yet. |
 
 The PHP contract app reads three, which `bin/run-php` sets:
 
@@ -101,7 +103,7 @@ The Go contract app reads the same three, which `bin/run-go` sets with Laravel f
 
 ## What a Contract App Must Be
 
-A contract app serves the implementation over HTTP, bound to `127.0.0.1`, configured as follows, with the [test hooks](#test-hooks) and [clock header](#the-clock-header) added. The PHP one is `workbench/`: `workbench/bootstrap.php` creates it in testbench's Laravel skeleton, and `workbench/app/Providers/ContractServiceProvider.php` sets it up like `tests/TestCase.php` does.
+A contract app serves the implementation over HTTP, bound to `127.0.0.1`, configured as follows, with the [test hooks](#test-hooks), [clock header](#the-clock-header) and [provider header](#the-provider-header) added. The PHP one is `workbench/`: `workbench/bootstrap.php` creates it in testbench's Laravel skeleton, and `workbench/app/Providers/ContractServiceProvider.php` sets it up like `tests/TestCase.php` does.
 
 - Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props, and an Inertia visit its page object.
@@ -114,7 +116,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - `home` is `/dashboard`.
 - The [last login method](../docs/last-login-method.md) on, with its defaults (`last_login_method`, 30 days, readable by scripts), and the app's say in whose sign ins it remembers: nobody whose name starts with `Private` (`rememberLastLoginMethodWhen()`, the Rust provider's `remember_last_login_method_when()`, Go's `RememberLastLoginMethodWhen`). Its cookie is left unencrypted: the PHP package leaves it out of `EncryptCookies` itself, the Rust app lists `laravel_keyring::last_login_method::unencrypted_cookies()` in `EncryptCookies::except` and the Go app `Keyring.UnencryptedCookies()` in the `Except` of the `web` group's `EncryptCookies`.
 - Impersonation on, with its defaults (an hour, and two factors proved in the last 15 minutes to start), and the app's say in who may: someone whose name starts with `Admin` may impersonate anyone whose name doesn't. The Rust app names a user by their mail address's name, so its users carry theirs there.
-- Signing out other sessions needs a verification from the last 15 minutes (`keyring.fresh:15m`).
+- Signing out other sessions needs a verification from the last 15 minutes (`keyring.owner:15m`).
 - The default rate limits for an account: five sign-in attempts a minute, and six a minute on the form routes for a signed-in user (the `keyring` limiter). The Rust and Go apps also count beginning an enrollment (`POST /user/authenticators/{factor}`) there, which the PHP app doesn't, so a test keeps a user to six form requests a minute, moving its clock a minute on where it needs more. Every request comes from `127.0.0.1`, so the limits for one IP address are raised out of the way: sign-in attempts (the PHP app sets it to 10,000 a minute, as the Go app's `Limits.PerIP` does), and the form routes for a guest (registering, asking for a reset link, resetting, asking for an emailed sign-in code, and a device report's button), which the PHP app does with a `keyring` limiter of its own, the Rust app with `limits.guest_forms` and the Go app with `Limits.GuestForms` (10,000 a minute), and the `keyring-login-options` limiter on passkey options and every trip to the identity provider and back, which the PHP app raises to 10,000 a minute, as the Go app's `Limits.LoginOptions` does, and the Rust app turns off (`limits.login_options`): Laravel for Rust's limiter is a token bucket, which a request on a moved [clock](#the-clock-header) leaves empty for the requests after it.
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust and Go apps' own `capture` mailers write them. All run queued work, such as the security emails, at once on the `sync` queue connection.
@@ -243,6 +245,22 @@ The email sent to an address, oldest first. The address needn't have an account.
 
 `text` and `html` are the bodies, either of which may be `null`. Tests read links from them, such as `/reset-password/...` and `/email/verify/...`, as full URLs on the app, and emailed codes, from an email with the subject `Your verification code` whose text or HTML has the code as one run of digits after "code is", as `Your verification code is 12345678`. Some email goes out after the answer that caused it, so `mailTo()` in `src/hooks.ts` waits up to two seconds for it.
 
+### `POST /_keyring-test/support`
+
+What an app's own support tool does to someone's account, with the calls the version has for that. Both in the one request, in this order.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+| `removes` | Optional. `all` to take every sign-in method off the account, or a factor, such as `totp`, to take those off. The password isn't one of them. |
+| `setsPassword` | Optional, `true` or `false`. With `true`, it sets another password, without the one there was. Nobody has typed it, so it's new, and the one that it replaces is lost. |
+
+```json
+{ "password": "support-3f9c1b7a42 orchard" }
+```
+
+`password` is `null` when it sets none. Setting one ends every session. All three contract apps have this hook.
+
 ### `POST /_keyring-test/password-hold`
 
 Holds the user until they choose a new password, as `Keyring::requirePasswordChange()` does.
@@ -338,6 +356,20 @@ X-Keyring-Test-Signals: new_device,new_country
 ```
 
 The contract app runs a risk signal only for a request whose `X-Keyring-Test-Signals` header names it, so a test turns on just the signals it's about, and no other test sees one fire. The names, comma-separated: `new_device`, `new_country`, `impossible_travel`, `repeated_factor_failures`, `success_after_failures`, `credential_stuffing`, `inactive_account`, `recently_changed_recovery` and `session_fingerprint_changed`. The PHP app wraps each signal in `workbench/app/Risk/OnlyWhenAsked.php`, the Rust app in `rust/contract-app/src/risk.rs`, and the Go app in `go/contract-app/risk/risk.go`.
+
+## The Provider Header
+
+```
+X-Keyring-Test-Provider: never
+```
+
+The contract app's identity provider is another one for a request with this header:
+
+- `never`: one that never says when someone signed in there (its freshness is `never`), as Google doesn't.
+- `gone`: the app has a provider named `another`, with another issuer, in place of `contract`, as one that stopped using it would. `GET /login` then lists that one, which is how the suite tells that an app has this header.
+- `renamed`: it's the same provider, with the same issuer, and the app calls it `renamed`.
+
+A request without it, or with anything else in it, has the usual provider. The PHP app's is `Workbench\App\Http\Middleware\OtherProvider`, the Go app's is `app/provider.Other`, and the Rust app's is `provider::OtherProvider`.
 
 ## Bearer Tokens
 
@@ -625,13 +657,13 @@ A held user ([password hold hook](#post-_keyring-testpassword-hold)) with a pass
 Read through the [mail hook](#post-_keyring-testmail): the new address gets "Confirm your new email address", the current one "Your email address is being changed", and a taken one "Someone tried to use your email address", each with its links as full URLs on the app.
 
 - `POST /user/email` `{ "email" }`: `200` `{ "status": "email-change-requested", "message" }`, for a free address and a taken one alike. `GET /user/email` then answers `{ "pending": { "email", "confirmed": false, "needsCurrentConfirmation", "expiresAt" } }` (`expiresAt` RFC 3339), or `{ "pending": null }`. Something that isn't an address is a `422` on `email`; the sixth request in an hour from one account is a `429` on `email` with `reason` `throttled`. More than 15 minutes after the last verification it's the `423` naming the `confirm` page, and a guest gets a `401`.
-- The new address is mailed one link, `/email-changes/{id}/confirm/{token}` (`id` a 26-character lowercase ULID). The current address is mailed `/email-changes/{id}/revert/{token}`, and its own `/confirm/` link unless the session signed in with a second factor the account has had for a week (the [TOTP hook](#post-_keyring-testtotp)'s `addedDaysAgo: 30`), in which case `needsCurrentConfirmation` is `false`.
+- The new address is mailed one link, `/email-changes/{id}/confirm/{token}` (`id` a 26-character lowercase ULID). The current address is mailed `/email-changes/{id}/revert/{token}`, and its own `/confirm/` link. What can stand in for that one is in [`account-changes.test.ts`](#changes-a-session-alone-cant-make-account-changestestts).
 - Opening a link (`GET`) answers `{ "page": "email-change", "props": { "action": "confirm" | "revert", "url", "token" } }` and changes nothing. `POST` to `url` `{ "token" }` acts. A confirm answers `email-change-confirmed` while the other address still has to (`page` `login` for a browser that isn't signed in), then `email-changed`: the new address signs in, the old one doesn't, the signed-in browser carries on on a new session (a copy of its cookies is signed out), every other session gets the `401`, both addresses are mailed "Your email address was changed", and the log has `email_change_requested` and `email_changed`. A sign in that was waiting for its second factor is over (the challenge page is the `422` naming `login`).
 - The revert link: `email-change-reverted` naming the `forgot-password` page. The old address is back, every session is signed out, an authenticator app the account had for a month stays, the log has `email_change_reverted` (`warning`), both addresses are mailed "Your email address change was undone", and the link works once (then `email-change-invalid` naming `login`).
 - While the change can be undone, registering with the old address is answered as a taken one: "You already have an account", and no verification link.
 - A taken address: the same answer and pending change; the address is mailed "Someone tried to use your email address" with no link, and the current address its notice.
 - A wrong token: `200` `email-change-invalid` naming `login`, logged as `link_refused` (`meta` `{ "link": "email_change_confirm", "reason": "token" }`), and the right one still works. A change that doesn't exist: `404`, for the page and both posts.
-- `DELETE /user/email`: `200` `{ "status": "email-change-cancelled", "message" }`, `pending` is `null`, and the confirm link answers `email-change-invalid`. Changing the password cancels it too.
+- `DELETE /user/email`: `200` `{ "status": "email-change-cancelled", "message" }`, and a `423` without a verification from the last 15 minutes, as for ending a session (the sequences have that one); `pending` is `null`, and the confirm link answers `email-change-invalid`. Changing the password cancels it too.
 - Someone [impersonating](#impersonation-impersonationtestts) the user: `POST` and `DELETE /user/email` are the `403` `{ "status": "impersonating", "message" }`, and `GET /user/email` still answers.
 
 ### Single sign-on (`sso.test.ts`)
@@ -752,6 +784,34 @@ Every request sends `Keyring-Session: bearer`, and `Authorization: Bearer <token
 - `GET /user/sessions` lists the bearer session beside the cookie ones, current to its client.
 - `POST /logout` is a `204` with a new guest token, and the old token is a guest's. Signing out everywhere else from a cookie session, or revoking the bearer session from its list, makes the token's next request the `signed-out` `401`, which carries a new guest token. A rotation (`PUT /user/password`) and a step-up (`POST /confirm/password`) each give a new token and sign out a copy of the old one. `DELETE /user/sessions` from the bearer client gives it a new token, still signed in, and signs the cookie session out.
 - `POST /impersonate/{user}` over bearer is a `403` `{ "status": "impersonation-refused" }`, logged as `impersonation_refused` with `meta.reason` `bearer`. It's refused before any step-up: a session whose two factors are more than 15 minutes old, or that signed in with a password alone, gets the same `403` rather than the `423` or `enroll-first` a cookie session gets first.
+
+### Who can change an account (`sequences.test.ts`)
+
+`sequences.json` has accounts, and what their owner and somebody else do to each, step by step. A test is one of them, and checks whether each step works:
+
+- `account` is what it begins with. Its methods are thirty days old unless it says otherwise, and `a new account` is five minutes old. The owner has just signed in.
+- `intruder` is the one thing that somebody else has.
+- `steps` are what each means to do, with whether it works. Confirming it's them isn't a step: whoever is asked to does so with what they have.
+- `needs` is there when it takes something that not every app has: `another address` (`/user/email`), `no password` (`DELETE /user/password`), `signing in by mail` ([email sign-in mode](#email-sign-in-mode)), `a password from support` ([the hook](#post-_keyring-testsupport)) or `other providers` (the [provider header](#the-provider-header)). One that needs what the app doesn't have is skipped, and says so.
+
+The ones with a name are about one thing each, and the samples are random.
+
+Three need signing in by mail, so the usual app skips them, and an app in email sign-in mode runs only those: there, an account has one more way in, and some steps of the others go differently. `bin/run-php` does both.
+
+What each step comes to:
+
+- A change (adding, renaming or removing a sign-in method, the password, the address) takes what the account counts on, proved in the last 15 minutes. That's what it has had for a week, what was added with the password typed while that was all that guarded it, and for a younger account what it began with. Anything newer signs in, and confirms nothing by itself.
+- Ending other sessions and devices, and taking off something new, takes the same without anything new beside it, and a sign in through a provider that never says when will do.
+
+### Changes a session alone can't make (`account-changes.test.ts`)
+
+- `POST /user/email` leaves `needsCurrentConfirmation` `true`, also for a session that proved a password and an authenticator app. With `proof` `{ "factor": "passkey", "credential" }`, answering the options of `POST /user/authenticators/passkey/proof-options` `{ "action": "email", "target": "<the new address>" }` with a passkey the account has had for a while, it's `false`: the new address alone confirms, and the current one only gets the link to undo it. A proof for another address, or a code from an app, is a `422` on `proof`.
+- `DELETE /user/password` while something new settles in is a `422` with `frozen.skip` `["passkey"]` for a user with an old passkey, and `200` with its `proof` for `{ "action": "remove", "target": "password" }`. It takes no `current_password` for a password that was set without typing the one before it, and nor does `PUT /user/password`.
+- A reset link still works after the password changed, over the new one, and only once.
+- Taking the last second factor off with a password that's too short to stand alone: fine where the account didn't count on what goes, once it's typed right.
+- A new password of 10 characters: fine in a reset where a second factor stays, also when a newer passkey goes with it, and a `422` on `password` in a change where the only second factor is one the account doesn't count on yet.
+- `GET /confirm`, where what was proved is enough by then, as what the page still waited for is off the account: `200`, and it asks from the start again.
+- A user whose only sign-in method is at a provider that never says when: `POST /user/authenticators/totp` is a `403` `{ "status": "cannot-confirm", "message" }`, and `DELETE /user/sessions` is `200`.
 
 ## Details an Implementation Must Match
 

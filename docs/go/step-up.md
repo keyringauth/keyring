@@ -17,10 +17,11 @@
 
 ## Introduction
 
-Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has two middleware for it:
+Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has three middleware for it:
 
 - `RequireAssurance[U]` requires the session to have reached an [assurance level](policies.md#assurance-levels), as `keyring:{level}`.
-- `RequireFreshVerification[U]` requires a verification within a time window, as `keyring.fresh:{window}`.
+- `RequireFreshVerification[U]` requires a recent verification of what the account counts on, as `keyring.fresh:{window}`.
+- `RequireOwner[U]` requires a recent proof of what the account counts on, for ending sessions or removing new methods, as `keyring.owner:{window}`.
 
 Laravel for Go's middleware are typed values with fields, so they go on a route or group as values rather than strings:
 
@@ -72,9 +73,9 @@ if level.AtLeast(keyring.AAL2) {
 
 ## Fresh Verification
 
-`RequireFreshVerification[models.User]{}` lets the request through when the user verified, in the last 15 minutes, the strongest combination their account can give, and at least what signing in would ask. `Within` gives a route a window of its own, as `keyring.fresh:5m` is `Within: 5 * time.Minute`. What counts as the strongest combination is the PHP package's, as its [docs](../step-up.md#fresh-verification) describe.
+`RequireFreshVerification[models.User]{}` lets the request through when the user verified what their account counts on within the last 15 minutes. `Within` gives a route a window of its own, as `keyring.fresh:5m` is `Within: 5 * time.Minute`. What the account counts on matches the [PHP docs](../step-up.md#fresh-verification). Where nothing counted can confirm recently, it answers `403` `cannot-confirm` instead of `enroll-first`.
 
-Keyring asks for this on its own sensitive routes through `ChangesMiddleware`, as the PHP package's `changes_middleware`. It starts as `RequireFreshVerification` for your user type, with the 15-minute window. It covers managing authenticators, ending sessions, signing out devices, changing the password and asking for a new address. Set it to `nil` to ask for nothing more than a signed-in user, or list others in its place:
+Keyring asks for this on its own sensitive routes through `ChangesMiddleware`, as the PHP package's `changes_middleware`. It starts as `RequireFreshVerification` for your user type, with the 15-minute window. Routes that only end something — sessions, devices, a pending email change, or a new authenticator or password — swap direct `RequireFreshVerification` values (not wrapped ones) for `RequireOwner`. Any other middleware listed in `ChangesMiddleware` holds for those too. Set `ChangesMiddleware` to `nil` to ask for nothing more than a signed-in user, or list others in its place:
 
 ```go
 cfg.ChangesMiddleware = []web.Middleware{keyring.RequireFreshVerification[models.User]{Within: 5 * time.Minute}}

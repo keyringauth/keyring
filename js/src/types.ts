@@ -36,14 +36,16 @@ export interface FrozenChanges {
 }
 
 /**
- * A change an established sign-in method can make while the account's
- * sign-in methods are frozen: removing or renaming an authenticator, by
- * its ID, or replacing a factor's, by its key (`recovery` for new recovery
- * codes). A rename gives the `name` it renames to, and its proof only
- * works for that name.
+ * A change an established sign-in method can prove: removing an authenticator
+ * (by its ID) or the password (`'password'`), renaming an authenticator to a
+ * given `name`, replacing a factor's (by its key, `'recovery'` for new
+ * recovery codes), or changing the `'email'` to a new address without the
+ * current address's confirmation (with an established passkey or security key;
+ * never an authenticator app). A rename gives the `name` it renames to, and
+ * its proof only works for that name.
  */
 export type ProvableChange =
-  | { action: 'remove' | 'replace', target: string }
+  | { action: 'remove' | 'replace' | 'email', target: string }
   | { action: 'rename', target: string, name: string }
 
 /**

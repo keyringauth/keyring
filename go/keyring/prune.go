@@ -92,14 +92,19 @@ func pruneSecurityLog(ctx context.Context, cfg Config) (int64, error) {
 }
 
 // pruneSignInChanges deletes the sign-in changes that no longer hold
-// anything back: neither a sign-in method nor a first password changed
-// inside EstablishedAfter, as the PHP package's SignInChange::prunable().
+// anything back and no email change from before them can still be undone,
+// as the PHP package's SignInChange::prunable().
 func pruneSignInChanges(ctx context.Context, cfg Config) (int64, error) {
 	before := ago(ctx, cfg.EstablishedAfter)
+	undoable := ago(ctx, cfg.EmailChanges.ConfirmableFor+cfg.EmailChanges.RevertableFor)
+	changedBefore := before
+	if undoable.Before(changedBefore) {
+		changedBefore = undoable
+	}
 
 	return db.Table("keyring_sign_in_changes").
 		WhereGroup(func(q *db.Query) *db.Query {
-			return q.WhereNull("changed_at").OrWhere("changed_at", "<", before)
+			return q.WhereNull("changed_at").OrWhere("changed_at", "<", changedBefore)
 		}).
 		WhereGroup(func(q *db.Query) *db.Query {
 			return q.WhereNull("password_set_at").OrWhere("password_set_at", "<", before)

@@ -29,6 +29,7 @@ import (
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/queue"
 	"go.laravel.com/schema"
 	"go.laravel.com/str"
 	"go.laravel.com/webtest"
@@ -293,6 +294,7 @@ func newAppFrom(t testing.TB, k *keyring.Keyring[user], dumped bool, with ...lar
 // beside Keyring's.
 var appMigrations = []db.Migration{
 	{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
+	{Name: "0001_01_01_000002_create_jobs_table", Run: queue.CreateTables},
 	{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
 }
 

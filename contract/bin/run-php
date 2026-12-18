@@ -8,8 +8,9 @@
 # Starts the contract app in workbench/ with PHP's built-in server, on a
 # free port of 127.0.0.1 and a SQLite file of its own in a temporary
 # directory, waits for it, runs `bun test` against it, and stops it. Then
-# does the same with the app in email sign-in mode for tests/email-sign-in,
-# and in passwordless mode for tests/passwordless.
+# does the same with the app in email sign-in mode for tests/email-sign-in
+# and the sequences that need it, and in passwordless mode for
+# tests/passwordless.
 # Unless the arguments name files, each run then goes again over bearer
 # session tokens (KEYRING_CONTRACT_TRANSPORT): the session tests in
 # bin/bearer-files on the usual app, and each mode's directory on its own.
@@ -99,6 +100,14 @@ failed() {
     grep -v -E '\] 127\.0\.0\.1:[0-9]+ (Accepted|Closing)$' "$log" | tail -n 200
 }
 
+# Sequences in tests/sequences.test.ts the package doesn't pass yet, each as
+# "why|name": what it waits for, then its name in sequences.json. With no
+# files named they're skipped, with why. Naming the file runs every one of
+# them. None are listed now. Those that need signing in by mail run against
+# the app in email sign-in mode, after its own files.
+pending=(
+)
+
 # Files in tests/email-sign-in run against an app in email sign-in mode
 # (emailed codes that sign in beside the password), and those in
 # tests/passwordless against one in passwordless mode (no password factor,
@@ -123,8 +132,9 @@ named=1
 if [ ${#usual[@]} -eq 0 ] && [ ${#email_sign_in[@]} -eq 0 ] && [ ${#passwordless[@]} -eq 0 ]; then
     named=
     usual=(tests)
-    email_sign_in=(tests/email-sign-in)
+    email_sign_in=(tests/email-sign-in tests/sequences.test.ts)
     passwordless=(tests/passwordless)
+    export KEYRING_CONTRACT_PENDING=$(printf '%s\n' ${pending[@]+"${pending[@]}"})
 fi
 
 status=0

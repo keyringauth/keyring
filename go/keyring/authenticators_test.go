@@ -918,6 +918,7 @@ func TestTheOnlyWayToSignInIsKept(t *testing.T) {
 	}
 	key := newPasskey(t)
 	passkey := key.add(t, client, id, nil)
+	backdate(t, client, passkey, 8)
 	b := browser(client, "Browser 1")
 	signInWithPasskey(b, key.assert(t, loginOptions(t, b))).AssertOK()
 
@@ -1299,7 +1300,7 @@ func urlQuery(value string) string {
 	return url.QueryEscape(value)
 }
 
-func TestBeginningCountsAgainstTheFormsLimitAsTheRustCratesAuditHasIt(t *testing.T) {
+func TestConfirmingCountsAgainstTheFormsLimit(t *testing.T) {
 	parallel(t)
 
 	client := managing(t, func(cfg *keyring.Config) { cfg.Limits.Forms = 2 })
@@ -1307,8 +1308,9 @@ func TestBeginningCountsAgainstTheFormsLimitAsTheRustCratesAuditHasIt(t *testing
 	b := withPassword(t, client)
 
 	b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}).AssertOK()
-	b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}).AssertOK()
-	b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}).AssertStatus(429)
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": "000000"}).AssertUnprocessable()
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": "000000"}).AssertUnprocessable()
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": "000000"}).AssertStatus(429)
 	if limited := loggedOf(t, client, "rate_limited"); len(limited) != 1 {
 		t.Fatalf("%+v", limited)
 	}

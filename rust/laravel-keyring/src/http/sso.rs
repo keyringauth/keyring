@@ -153,9 +153,10 @@ where
         crate::passwords::has_password(&user),
     )
     .await?;
+    let changed_at = authenticators::changed_at(&config, attempt.user_id).await?;
 
     let options: Vec<&Authenticator> = attempt
-        .options(&authenticators, &config)
+        .options(&authenticators, changed_at, &config)
         .into_iter()
         .filter(|option| option.factor == Factor::Sso)
         .collect();
@@ -172,7 +173,7 @@ where
         return Err(laravel::abort(404));
     };
 
-    let name = chosen.link_provider().unwrap_or_default().to_owned();
+    let name = sso::provider_name_of(&config, chosen).unwrap_or_default();
     let reauthenticates =
         sso::freshness_of(&config, Some(&name)) == Some(SsoFreshness::Reauthenticate);
     let login_hint = chosen
@@ -727,9 +728,10 @@ where
                 crate::passwords::has_password(user),
             )
             .await?;
+            let changed_at = authenticators::changed_at(config, attempt.user_id).await?;
 
             let link = attempt
-                .options(&authenticators, config)
+                .options(&authenticators, changed_at, config)
                 .into_iter()
                 .find(|option| Some(option.id.as_str()) == pending.data_str("authenticator"))
                 .cloned();
@@ -906,7 +908,7 @@ where
         let mut data = Map::new();
         data.insert(
             "authenticator".to_owned(),
-            linked.authenticator.present_managed(None),
+            linked.authenticator.present_managed(None, config),
         );
 
         return super::answer_status(
@@ -939,6 +941,7 @@ where
         user,
         flow::adding(&identity, &label),
         Some(session),
+        false,
         enrollment.state_bool(super::authenticators::PROVED),
         enrollment.state_bool(super::authenticators::PASSWORD_CONFIRMED),
         config,
@@ -991,7 +994,7 @@ where
 
             return Err(error);
         }
-        Err(Refused::Frozen(_)) => return refuse().await,
+        Err(Refused::Frozen(_, _)) => return refuse().await,
     };
 
     let proved = flow::proved_by(config, &added, &identity);
@@ -1015,7 +1018,10 @@ where
     .await?;
 
     let mut data = Map::new();
-    data.insert("authenticator".to_owned(), added.present_managed(None));
+    data.insert(
+        "authenticator".to_owned(),
+        added.present_managed(None, config),
+    );
 
     // Where they were going when sent to enroll, once the link meets what
     // sent them: as the authenticator routes hand it back.

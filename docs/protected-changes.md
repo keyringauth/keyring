@@ -95,7 +95,7 @@ A `MustVerifyEmail` user with an unverified address gets the `verify_email_to_ch
 
 ### Confirming
 
-The new address must confirm. The current address must confirm too, unless this session proved a possession factor (not a recovery code) that the account has had for `email_changes.established_after` (7 days by default), and since before this session signed in. A factor added recently doesn't count, and neither does one from another account. So whoever got into the account can't add a factor and use it to skip the check.
+The new address must confirm. The current address must confirm too, whatever the session proved. The only way to skip the current address is to send a `proof` signed in the same request by an established passkey or security key, for `{ "action": "email", "target": "<new address>" }` (see [Making a Change With an Established Key](authenticators.md#making-a-change-with-an-established-key)). An authenticator app never skips the current address, even with `skip_with_totp` on. An account with no current address requires such a proof.
 
 The change applies once every confirmation is in. Keyring checks again that the address is unchanged and the new one is still free, and cancels the change if either has moved. Applying it sets `email_verified_at` when the model has that attribute loaded, and stops trusting the user's devices.
 
@@ -127,7 +127,7 @@ Keyring builds these links from `APP_URL`, never the `Host` header, and they wor
 The current address can revert while the change is pending, and for `email_changes.revertable_for` (7 days by default) after it applies. Reverting:
 
 - Puts the old address back, even when a later change moved it away, and cancels any later email changes.
-- Removes each authenticator added within `email_changes.established_after` before the change was requested, or since the session that asked for it signed in, dispatching `AuthenticatorRemoved` for each. Identity provider links from that window go too. Recovery codes go as well once nothing recoverable is left.
+- Removes each authenticator added within `authenticator_changes.established_after` before the change was requested (or `email_changes.established_after` where that's longer), or since the session that asked for it signed in, dispatching `AuthenticatorRemoved` for each. Identity provider links from that window go too, while what a younger account began with stays. Recovery codes go as well once nothing recoverable is left.
 - Signs out every session, and changes the "remember me" token.
 
 These removals aren't held back by [frozen sign-in methods](authenticators.md#frozen-sign-in-methods), and they don't start a new freeze. The user then goes to the forgot password page (or the login page, when resets are off), with `email-change-reverted`. Reverting doesn't change the password.
@@ -166,7 +166,7 @@ With `HasKeyring`, saving a reserved address any other way throws `Keyring\Excep
 }
 ```
 
-`confirmed` says whether the new address has confirmed. `DELETE /user/email` cancels the change and answers `email-change-cancelled`. A password reset, a password change or signing out everywhere else also cancels it. Whatever cancels it, the old address's "this wasn't me" link keeps working until the change would have expired.
+`confirmed` says whether the new address has confirmed. `DELETE /user/email` cancels the change and answers `email-change-cancelled`. It needs a recent verification through `keyring.owner` (answering `423` or `403` without one), so a stale copied session can't keep the owner from changing their address. A password reset, a password change or signing out everywhere else also cancels it. Whatever cancels it, the old address's "this wasn't me" link keeps working until the change would have expired.
 
 A change that can no longer apply, because an address has moved or the new one is taken, is cancelled when its confirmation tries to apply it. Its revert link stops working at once.
 
@@ -188,13 +188,13 @@ use Keyring\Rules\CurrentPassword;
 $request->validate(['current_password' => ['required', 'string', new CurrentPassword($request->user())]]);
 ```
 
-A user with no password, such as one who only uses passkeys, can set one with just a fresh verification, and so can whoever holds a copy of their session. A first password set through `PasswordChanges::change()` isn't [established](authenticators.md#established-authenticators) for 7 days. Until then it freezes sign-in methods, an `ifEnrolled()` policy doesn't ask for it, and it doesn't count when adding a second factor. A password reset makes it established at once. A first password your own code sets some other way is established from the start.
+A user with no password, such as one who only uses passkeys, can set one without typing a current password. A password set through `PasswordChanges::change()` without passing `current:` isn't [established](authenticators.md#established-authenticators) for 7 days, also where there was one before. Until then it freezes sign-in methods, an `ifEnrolled()` policy doesn't ask for it, changing or removing it doesn't ask for `current_password`, and it doesn't count when adding a second factor. If the account counted on the password it replaced, that loss also freezes the account for 7 days. Always pass `current:` from a password form of your own. A password reset makes it established at once. In an app without resets, a password set by support can start to count up to a day later than a passkey added just before it.
 
 Your action may change only the `password` attribute. It must save a new password or throw a `ValidationException`. If it returns without saving, Keyring throws a `LogicException`.
 
 The action runs while holding the user's row. The save goes ahead only if the session is still signed in and the stored password is still the one `current_password` was checked against. A change that a reset, or another session, overtook is refused.
 
-Afterwards, Keyring regenerates the session ID and moves the session to a new [registry record](devices-and-sessions.md#the-session-registry), so a copy of the old session is signed out. It cancels any pending email change, ends outstanding reset links, and stops trusting devices, this one included. It also clears the account's sign-in limits, so a password refused after too many wrong guesses works again. With `sign_out_others`, every other session is signed out and the "remember me" token changes. The response is the `password-updated` [status response](sign-in-flow.md#status-responses).
+Afterwards, Keyring regenerates the session ID and moves the session to a new [registry record](devices-and-sessions.md#the-session-registry), so a copy of the old session is signed out. It cancels any pending email change and stops trusting devices, this one included. Outstanding reset links keep working until used or expired, so someone who knows the password can't keep the owner from resetting it. It also clears the account's sign-in limits, so a password refused after too many wrong guesses works again. With `sign_out_others`, every other session is signed out and the "remember me" token changes. The response is the `password-updated` [status response](sign-in-flow.md#status-responses).
 
 > [!WARNING]
 > Your action's validation and hashing run inside that transaction, while the row is locked. If your code calls `PasswordChanges::change()`, don't wrap it in a transaction. Pass `then:` for work that must run after the change, and `new:` with the password the user chose, so a password a [hold](#requiring-a-password-change) was placed over is refused.
@@ -205,16 +205,17 @@ A user who signs in another way, with a passkey, an identity provider or an [ema
 
 | Field | |
 |---|---|
-| `current_password` | Required, and checked as for a change. A wrong one is a `422` on it with the [`reason`](headless.md#why-a-request-was-refused) `invalid_proof`. |
+| `current_password` | Required when the account counts on the password, and checked as for a change. A wrong one is a `422` on it with the [`reason`](headless.md#why-a-request-was-refused) `invalid_proof`. Not asked for a new password set without typing the one before it. |
+| `proof` | Optional. Proves an established method (`{ "action": "remove", "target": "password" }`) to remove a counted password while the account is frozen, unless what's left would rest on something new. |
 | `sign_out_others` | Optional boolean, `true` by default. |
 
 Keyring removes it under the same rules as [removing a sign-in method](authenticators.md#removing-authenticators):
 
 - What's left has to sign in and meet the policy. Otherwise it's a `422` with `keyring::keyring.last_factor` on `password`, and a `password_removal_refused` [log entry](security-log-and-emails.md#the-security-log).
-- While the account's sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods), an established password can't go. That's the frozen `422` on `password`, with `frozen`. A first password set from a session less than 7 days ago can, as a new sign-in method can.
-- A user with no password, or one your app [doesn't let have one](#who-may-have-a-password), gets a `404`.
+- While the account's sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods), a password the account counts on can't go without a `proof` of an established method (and never when what's left would rest on something new). That's the frozen `422` on `password`, with `frozen`. A new password set without typing the one before it can go without a proof.
+- A user with no password, or one your app [doesn't let have one](#who-may-have-a-password), gets a `404` before any confirmation check.
 
-Once it's gone, as after a change, Keyring cancels any pending email change, ends outstanding reset links, lifts a [hold](#requiring-a-password-change) and stops trusting devices. An established password starts the freeze over. With `sign_out_others`, every other session is signed out, with the reason `password_removed`. This session gets a new ID. Keyring dispatches `Keyring\Events\PasswordRemoved`, which writes `password_removed` to the security log and sends the `password_removed` [email](security-log-and-emails.md#email-types). The response is the `password-removed` [status response](sign-in-flow.md#status-responses).
+Once it's gone, as after a change, Keyring cancels any pending email change, lifts a [hold](#requiring-a-password-change) and stops trusting devices. Outstanding reset links keep working. A password the account counted on starts the freeze over. With `sign_out_others`, every other session is signed out, with the reason `password_removed`. This session gets a new ID. Keyring dispatches `Keyring\Events\PasswordRemoved`, which writes `password_removed` to the security log and sends the `password_removed` [email](security-log-and-emails.md#email-types). The response is the `password-removed` [status response](sign-in-flow.md#status-responses).
 
 The users table keeps the row with an empty password, so make the column nullable. A user can set a new one later with `PUT /user/password`, as a [first password](#changing-the-password).
 
@@ -305,7 +306,7 @@ The `Keyring\Http\Middleware\RequirePasswordChange` middleware does the check. I
 
 `Keyring\Support\PasswordRules::for($user)` returns the validation rules, which follow OWASP ASVS 5.0.0 (section 6.2). [Standards](security.md#standards) lists them one by one. In short:
 
-- A password must be at least `min_with_mfa` characters (8) with a second factor, and `min_without_mfa` (15) without one. A second factor here is an authenticator that could meet AAL2, not a recovery code or email code. Removing the last one takes the password again, so Keyring checks its length then (see [Removing Authenticators](authenticators.md#removing-authenticators)). Neither minimum can go below 8.
+- A password must be at least `min_with_mfa` characters (8) beside a second factor that the account counts on, and `min_without_mfa` (15) otherwise. A second factor here is an authenticator that could meet AAL2, not a recovery code or email code. A new second factor added beside a provider or a new password doesn't shorten the password until it's a week old. Removing the last one takes the password again, so Keyring checks its length then (see [Removing Authenticators](authenticators.md#removing-authenticators)). Neither minimum can go below 8.
 - `max` is 128 characters, but only a hasher that reads a whole password, such as argon2id, reaches it. Bcrypt ignores anything past 72 bytes, so with bcrypt Keyring refuses longer passwords. Set `HASH_DRIVER=argon2id` to accept every password up to `max`. See [Passwords](configuration.md#passwords).
 - There are no composition rules. Any characters are accepted, including spaces, punctuation and emoji.
 - Breached passwords are refused in production by default. Laravel lets a password through when Have I Been Pwned can't be reached, unless you set [`passwords.refuse_unchecked`](configuration.md#passwords).
@@ -368,7 +369,7 @@ The email is Laravel's `ResetPassword` notification, sent through your user mode
 
 - Revokes every session and changes the "remember me" token.
 - Cancels any pending email change, and lifts any [risk lock](risk.md#actions).
-- Unlinks every [identity provider](sso.md#password-resets-and-email-changes) on the account, dispatching `AuthenticatorRemoved` for each, since each stood in for the password. Second factors stay.
+- Unlinks every [identity provider](sso.md#password-resets-and-email-changes) on the account, and removes any sign-in method added in the last `authenticator_changes.established_after` (plus the reset link's lifetime) that signs in by itself, such as a new passkey. Where there's no older second factor, it also removes new second factors and their recovery codes. Established second factors and old passkeys stay, so someone who lost control of an old passkey may still need support after a reset. If removing new factors leaves no second factor, the reset password must meet `min_without_mfa`.
 - Clears the account's sign-in lockouts. A password or passkey refused [at the cap](security.md#at-the-cap) works again, but second factors keep theirs.
 - Dispatches `Keyring\Events\PasswordReset` and Laravel's `Illuminate\Auth\Events\PasswordReset`, then redirects to the login page with `password-reset`. It never signs the user in.
 
@@ -391,7 +392,7 @@ A reset uses Laravel's password broker, so two settings in `config/auth.php` mat
 
 `expire` is how many minutes a link works for. NIST SP 800-63B-4 (Sec. 4.2.1.2) asks for 24 hours at most, and Keyring doesn't cap it, so don't raise it past 1440.
 
-A reset link stops working once the password changes through Keyring, the email address changes, or the user is deleted. A reset works while an account is locked, and it lifts the lock, so a lock can't keep the owner out for good.
+A reset link stops working once it's used, the email address changes, or the user is deleted. It outlives a password change or removal, so whoever knows the password can't block the owner from using a link. A reset works while an account is locked, and it lifts the lock, so a lock can't keep the owner out for good.
 
 ## Email Verification
 
@@ -421,7 +422,7 @@ With [registration that doesn't reveal who has an account](sign-in-flow.md#witho
 |---|---|---|---|
 | `POST` | `/user/email` | `keyring.email.store` | `auth`, `changes_middleware`, limited |
 | `GET` | `/user/email` | `keyring.email.show` | `auth` |
-| `DELETE` | `/user/email` | `keyring.email.destroy` | `auth` |
+| `DELETE` | `/user/email` | `keyring.email.destroy` | `auth`, `changes_middleware` (`keyring.owner`) |
 | `GET` | `/email-changes/{change}/confirm/{token}` | `keyring.email.confirm` | limited by `keyring-pages` |
 | `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited, session lock |
 | `GET` | `/email-changes/{change}/revert/{token}` | `keyring.email.revert` | limited by `keyring-pages` |

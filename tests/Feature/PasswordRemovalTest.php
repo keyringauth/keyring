@@ -70,7 +70,7 @@ function otherSessionOf(User $user): string
 
 function removePassword(User $user, array $form = ['current_password' => 'password']): TestResponse
 {
-    return test()->actingAs($user)->withAssurance(Assurance::AAL2)->deleteJson(route('user-password.destroy'), $form);
+    return test()->actingAs($user)->verifiedWith(...$user->authenticators)->deleteJson(route('user-password.destroy'), $form);
 }
 
 describe('removing the password', function () {
@@ -182,6 +182,7 @@ describe('removing the password', function () {
     });
 
     it('is a 404 for an account with no password', function () {
+        establishedPasskey($this->user);
         $this->user->forceFill(['password' => null])->saveQuietly();
 
         removePassword($this->user->fresh())->assertNotFound();
@@ -287,11 +288,19 @@ describe('who may have a password', function () {
             ->and($this->user->keyring->of(Password::KEY))->toBeEmpty();
     });
 
+    it('answers a 404 at once, also to a session that proved only the password they had', function () {
+        establishedPasskey($this->user);
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+
+        $this->deleteJson(route('user-password.destroy'), ['current_password' => 'password'])->assertNotFound();
+        $this->putJson(route('user-password.update'), ['current_password' => 'password', 'password' => 'a much longer passphrase 1'])->assertNotFound();
+    });
+
     it('lets them neither set nor remove one', function () {
         establishedPasskey($this->user);
 
         removePassword($this->user)->assertNotFound();
-        $this->actingAs($this->user)->withAssurance(Assurance::AAL2)->putJson(route('user-password.update'), [
+        $this->putJson(route('user-password.update'), [
             'password' => 'a much longer passphrase 1',
             'password_confirmation' => 'a much longer passphrase 1',
         ])->assertNotFound();

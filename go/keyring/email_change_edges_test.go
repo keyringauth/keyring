@@ -108,12 +108,14 @@ func TestUndoingTheFirstOfTwoChangesPutsTheFirstAddressBackAndEndsTheSecond(t *t
 
 	// A to B.
 	askFor(t, here, "b@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, confirmFromNew(t, fake, "b@example.test")).AssertJSONPath("status", "email-changed")
 	fromA := revertFromOld(t, fake, "taylor@example.test")
 
 	// B to C.
 	client.Travel(time.Minute)
 	askFor(t, here, "c@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "b@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, confirmFromNew(t, fake, "c@example.test")).AssertJSONPath("status", "email-changed")
 	fromB := revertFromOld(t, fake, "b@example.test")
 	if addressOf(t, client, id) != "c@example.test" {
@@ -164,6 +166,7 @@ func TestAChangeCantBeUndonePastItsRevertableUntil(t *testing.T) {
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, confirmFromNew(t, fake, "new@example.test")).AssertJSONPath("status", "email-changed")
 	revert := revertFromOld(t, fake, "taylor@example.test")
 

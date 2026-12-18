@@ -81,8 +81,20 @@ func UpdateProfile(r *web.Request) *web.Response {
 // PUT /user/password.
 func Password(r *web.Request) *web.Response {
 	user := auth.User[models.User](r)
+	hasPassword := user.Password != nil
+	takesCurrent := false
+	if hasPassword {
+		var err error
+		takesCurrent, err = keyring.From[models.User](r).TakesCurrentPassword(r, user)
+		if err != nil {
+			return web.Fail(err)
+		}
+	}
 
-	return inertia.Render("settings/password", inertia.Props{"hasPassword": user.Password != nil})
+	return inertia.Render("settings/password", inertia.Props{
+		"hasPassword":          hasPassword,
+		"takesCurrentPassword": takesCurrent,
+	})
 }
 
 // Security is the user's sign-in methods, what they can add, which of

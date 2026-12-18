@@ -122,11 +122,11 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, ReasonTooManyCodes, tooManyCodesMessage)
 	}
 
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
-	options := usefulFor(r, *pending.Requirement, pending.Verifications, answering(authenticators, purposeLogin))
+	options := pending.options(u)
 
 	// Nothing the user has can finish it, such as a second factor taken off
 	// the account meanwhile, and coming back here would only loop.
@@ -136,7 +136,7 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, ReasonUnavailable, unavailableMessage)
 	}
 
-	return k.showOption(r, user, pending, options, authenticators, k.challengeURL(r))
+	return k.showOption(r, user, pending, options, u.all, k.challengeURL(r))
 }
 
 // showOption answers with the page for the option asked for, the user's
@@ -354,7 +354,7 @@ func (a authenticator) presented() map[string]any {
 	// A link says which provider and address it is, as the PHP package's
 	// SingleSignOn::present().
 	if a.Factor == "sso" {
-		presented["provider"], presented["email"] = metaValue(a.Meta, "provider"), metaValue(a.Meta, "email")
+		presented["provider"], presented["email"] = a.presentedProvider(), metaValue(a.Meta, "email")
 	}
 
 	return presented
@@ -426,7 +426,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	}
 
 	owner := accountOf(k.config, user)
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return answered{}, err
 	}
@@ -435,7 +435,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	var shown *authenticator
 	var options []authenticator
 	if !confirming.Exhausted {
-		options = usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, confirming.Purpose))
+		options = confirming.options(u)
 		if found, ok := pick(*confirming, options, factor, stringField(input, "authenticator"), true); ok {
 			shown = &found
 		}
@@ -519,7 +519,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 			return false, err
 		}
 		steps := &StepContext[U]{User: user, Factor: factor, Attempt: seen, errorKey: k.errorKeyOf(factor), owner: owner}
-		required, err := k.runSteps(r, steps, authenticators, confirming.Requirement)
+		required, err := k.runSteps(r, steps, u, confirming.Requirement, confirming.Confirms)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 
@@ -575,7 +575,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		return answered{refused: &signInRefusal{throttled: true, retryAfter: throttled.retryAfter}}, nil
 	}
 
-	return answered{complete: confirming.complete()}, nil
+	return answered{complete: confirming.complete(u)}, nil
 }
 
 // startsSignIn reports whether a factor can start a sign in on its own:

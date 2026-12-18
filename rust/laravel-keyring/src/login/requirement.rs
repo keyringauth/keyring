@@ -429,93 +429,23 @@ impl Requirement {
     }
 
     /// What a fresh verification asks of the user, as the PHP package's
-    /// `StepUp::freshRequirement()`: the strongest combination the account
-    /// can give, at least what signing in would ask, and something they have
-    /// whenever they have one. A recovery code only counts beside another
-    /// factor. Only what a confirm can prove recently counts: not a link at
-    /// an identity provider whose sign ins are never fresh.
-    ///
-    /// `policies` are what the policy answered: about this browser as a
-    /// sign in would find it, and about one nothing is known of. The
-    /// strictest stands, so a policy that asks more of a new device is heard
-    /// here, and one that asks less of a trusted device gets no discount.
+    /// `Confirming::requirement()` applies it: what the account counts on,
+    /// at least what signing in asks and AAL2 as far as it can give it, and
+    /// something the user has whenever they have one.
+    #[cfg(test)]
     pub(crate) fn fresh_with(
         authenticators: &[Authenticator],
         config: &KeyringConfig,
         policies: &[Self],
     ) -> Self {
-        Self::fresh_at_level(authenticators, config, policies, None)
-    }
-
-    /// [`fresh_with`](Self::fresh_with), and with a level, that level's
-    /// requirement as well, as the PHP package's
-    /// `StepUp::freshRequirement($request, $level)`: a recovery code is
-    /// then taken beside another factor as the level alone would take it.
-    pub(crate) fn fresh_at_level(
-        authenticators: &[Authenticator],
-        config: &KeyringConfig,
-        policies: &[Self],
-        level: Option<u8>,
-    ) -> Self {
-        let keyring =
-            keyring::freshly_provable(&keyring::without_fallbacks(authenticators), config);
         let policy = policies
             .iter()
             .map(|policy| Self::requirement_for(policy, authenticators, config, true))
             .reduce(|strictest, policy| strictest.at_least(&policy))
             .unwrap_or_else(|| Self::requirement_for(&config.policy, authenticators, config, true));
 
-        // Together they must still be something the account can prove, or
-        // it could never add anything again.
-        let mut requirement = keyring::reachable(
-            &keyring,
-            policy.at_least(&Self::strongest(&keyring, &policy, config)),
-            config,
-        );
-
-        if keyring.iter().any(|authenticator| {
-            keyring::would_prove(authenticator, config)
-                .categories()
-                .contains(&Category::Possession)
-        }) {
-            requirement = requirement.at_least(&Self::aal1().including_possession());
-        }
-
-        if let Some(level) = level {
-            requirement = requirement.at_least(&Self::for_level(level));
-        }
-
-        let requirement = requirement.freshly_proved();
-
-        if requirement.factors < 2 {
-            requirement.without_recovery_codes()
-        } else {
-            requirement
-        }
-    }
-
-    /// The most the account's established authenticators can prove
-    /// together, as the PHP package's `StepUp::strongest()`: an attested
-    /// key that can't leave its device, then any key that can't, with a
-    /// recovery code taken in a lost key's place unless the policy takes
-    /// none, and otherwise AAL2 as far as the account can give it. Only
-    /// established keys count, or one added from a stolen session would be
-    /// the one thing the owner had to prove to remove it.
-    fn strongest(keyring: &[Authenticator], policy: &Self, config: &KeyringConfig) -> Self {
-        let established = keyring::established(keyring, config);
-        let instead = if policy.no_downgrade {
-            policy.downgrade_exceptions.clone()
-        } else {
-            vec![Factor::Recovery.key().to_owned()]
-        };
-
-        [Self::aal3(), Self::aal2().device_bound()]
-            .into_iter()
-            .find(|candidate| keyring::can_meet(&established, candidate, config))
-            .map_or_else(
-                || keyring::reachable(keyring, Self::aal2(), config),
-                |strongest| strongest.accepting_instead(instead),
-            )
+        super::confirming::Confirming::new(authenticators, None, config)
+            .requirement(&policy, true, None)
     }
 
     /// What's left of it for a user who can't meet all of it, as the PHP
@@ -784,7 +714,6 @@ impl Requirement {
     fn counted(&self, proved: &[Proof]) -> Vec<Proof> {
         proved
             .iter()
-            .filter(|proof| self.accepts_recovery_codes || proof.factor != Factor::Recovery)
             .filter(|proof| !self.fresh || !proof.never_recent())
             .filter(|proof| {
                 !self.attested_key
@@ -829,11 +758,8 @@ impl Requirement {
         config: &KeyringConfig,
         purpose: Purpose,
     ) -> Vec<&'a Authenticator> {
-        let used = |authenticator: &Authenticator| {
-            proved.iter().any(|proof| {
-                proof.authenticator.as_deref().unwrap_or(proof.factor.key()) == authenticator.id
-            })
-        };
+        let used =
+            |authenticator: &Authenticator| proved.iter().any(|proof| proof.is_of(authenticator));
 
         authenticators
             .iter()
@@ -919,7 +845,7 @@ pub(crate) fn answers(
         || (purpose == Purpose::Confirm
             && authenticator.factor == Factor::Sso
             && crate::sso::enabled(config)
-            && crate::sso::freshness_of(config, authenticator.link_provider()).is_some())
+            && crate::sso::has_provider(config, authenticator))
 }
 
 /// How many of the kinds are authentication factors, which are the ones
@@ -1253,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recovery_code_never_counts_alone() {
+    fn a_recovery_code_is_never_offered_alone() {
         let config = KeyringConfig::default();
         let keyring = [password(), authenticator("codes", Factor::Recovery)];
         let requirement = Requirement::fresh(&keyring, &config);
@@ -1264,7 +1190,6 @@ mod tests {
                 .if_enrolled()
                 .freshly_proved()
         );
-        assert!(!requirement.is_met_by(&[Proof::by(Factor::Recovery, "codes")]));
         assert_eq!(
             ids(&requirement.options(&[], &keyring, &config, Purpose::Login)),
             ["password"]
@@ -1399,7 +1324,7 @@ mod tests {
     }
 
     #[laravel::test(app = clock)]
-    async fn an_established_key_that_cant_leave_its_device_is_asked_for(
+    async fn an_established_key_that_cant_leave_its_device_isnt_required_unless_policy_asks(
         _app: laravel::Application,
     ) {
         let config = KeyringConfig::default();
@@ -1411,24 +1336,16 @@ mod tests {
         ];
         let requirement = Requirement::fresh(&keyring, &config);
 
-        assert!(requirement.device_bound && requirement.phishing_resistant);
-        // The password and the app aren't enough, but a recovery code stands
-        // in for a lost key.
+        // Confirming doesn't ask for one method in particular unless the policy
+        // does: the password and authenticator app still confirm.
+        assert!(!requirement.device_bound && !requirement.phishing_resistant);
         let app = Proof::by(Factor::Totp, "app");
-        assert!(!requirement.is_met_by(&[Proof::new(Factor::Password), app.clone()]));
-        assert!(requirement.is_met_by(&[
-            Proof::new(Factor::Password),
-            Proof::by(Factor::Recovery, "codes")
-        ]));
-        assert_eq!(
-            ids(&requirement.options(
-                &[Proof::new(Factor::Password)],
-                &keyring,
-                &config,
-                Purpose::Login
-            )),
-            ["key", "codes"]
-        );
+        assert!(requirement.is_met_by(&[Proof::new(Factor::Password), app]));
+
+        // When the policy itself asks for a device-bound key, confirming asks too.
+        let strict =
+            Requirement::fresh_with(&keyring, &config, &[Requirement::aal2().device_bound()]);
+        assert!(strict.device_bound && strict.phishing_resistant);
     }
 
     #[laravel::test(app = clock)]
@@ -1463,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn an_attested_key_is_asked_for_as_aal3() {
+    fn an_attested_key_is_only_asked_for_as_aal3_when_policy_asks() {
         let mut config = KeyringConfig::default();
         config.webauthn.security_keys = Some(crate::config::KeyProfile {
             require_attestation: true,
@@ -1472,8 +1389,9 @@ mod tests {
         let mut key = bound_key("key", Factor::SecurityKey);
         key.attestation = Some("basic".into());
         let keyring = [key, password()];
-        let requirement = Requirement::fresh(&keyring, &config);
+        assert!(!Requirement::fresh(&keyring, &config).attested_key);
 
+        let requirement = Requirement::fresh_with(&keyring, &config, &[Requirement::aal3()]);
         assert!(requirement.attested_key);
 
         let attested = Proof {

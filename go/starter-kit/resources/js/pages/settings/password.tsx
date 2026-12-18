@@ -14,7 +14,8 @@ import { Spinner } from '@/components/ui/spinner'
  * where Keyring sends a user it holds until they choose a new password
  * (`PasswordChangeURL`), with the `change-password` status.
  */
-export default function Password({ hasPassword }: { hasPassword: boolean }) {
+export default function Password({ hasPassword, takesCurrentPassword }: { hasPassword: boolean, takesCurrentPassword?: boolean }) {
+  const needsCurrent = takesCurrentPassword ?? hasPassword
   const { status } = usePage().props
   const form = useForm({ current_password: '', password: '', password_confirmation: '', sign_out_others: true })
   const passwordInput = useRef<HTMLInputElement>(null)
@@ -53,7 +54,7 @@ export default function Password({ hasPassword }: { hasPassword: boolean }) {
         <StatusMessage />
 
         <form onSubmit={submit} className="space-y-6">
-          {hasPassword && (
+          {needsCurrent && (
             <div className="grid gap-2">
               <Label htmlFor="current_password">Current password</Label>
               <PasswordInput

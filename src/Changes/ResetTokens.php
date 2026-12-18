@@ -12,7 +12,9 @@ use Keyring\Features;
 /**
  * The password reset links still out there for a user, kept by Laravel's
  * broker under the address they were sent to. A link sitting in a mailbox
- * must not outlive the password, the address or the account it was for.
+ * must not outlive the address or the account it was for, or be used twice.
+ * It does outlive a password change: whoever knows the password could keep
+ * the owner from using one by changing it.
  */
 class ResetTokens
 {

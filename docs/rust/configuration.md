@@ -191,8 +191,8 @@ See [Single Sign-On](sso.md).
 
 | Setting | Default | Notes |
 |---|---|---|
-| `changes_fresh_for` | 15 minutes | How recent a verification must be to change how the user is signed in on Keyring's routes (sessions, devices, authenticators, the password and the email address), the PHP package's `changes_middleware`. `None` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
-| `authenticator_changes.established_after` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. Zero turns the freeze off. |
+| `changes_fresh_for` | 15 minutes | How recent a verification must be on Keyring's sensitive routes (sessions, devices, authenticators, the password, and starting or cancelling an email change). Routes that only end something use `RequireOwner` for this window. `None` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
+| `authenticator_changes.established_after` | 7 days | How long before a new authenticator counts on its own, and how long the freeze lasts. Zero turns all of this off. |
 | `authenticator_changes.skip_with_totp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `enrollments` | 15 minutes | How long an enrollment can be confirmed for. |
 | `enrollment_url` | `None` | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`. |
@@ -243,7 +243,7 @@ There's no `sessions.overlapping_requests`: see [Requests That Overlap a Sign In
 |---|---|---|
 | `impersonation.lifetime` | One hour | How long an impersonation lasts. It can't be zero. |
 | `impersonation.show_in_sessions`, `show_in_activity` | `true`, `true` | Whether the user's sessions list shows the impersonated session, and `security_log::activity()` its start and end. |
-| `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, in place of the PHP package's `impersonation.middleware`. |
+| `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, in place of the PHP package's `impersonation.middleware`. `requires_aal2` requires two factors the account counts on. |
 | `impersonation.redirect_url`, `return_url` | `None` | Where starting goes, and where going back goes. `None` is `home`. |
 | `impersonation.sign_out_routes` | Empty | Paths of your own routes that sign out, a trailing `*` matching the rest, where the PHP package names routes. They match a request one of your routes answers, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad path signs out every such request under it. One that doesn't start with `/` is warned about at boot. |
 
@@ -266,7 +266,7 @@ Whether a sign in is remembered is the provider's `remember_last_login_method_wh
 | `protected` | Empty | Attributes of your own besides the password and the address that only Keyring's flows may change, for `protection::guard()`. |
 | `email_changes.confirmable_for` | 24 hours | How long the new address has to confirm. |
 | `email_changes.revertable_for` | 7 days | How long the old address can undo a change, and stays reserved. |
-| `email_changes.established_after` | 7 days | How long a second factor has to be held before the session that proved it skips confirming from the current address. |
+| `email_changes.established_after` | 7 days | Deprecated: undoing a change uses `authenticator_changes.established_after`, and this only counts where longer. |
 | `email_changes.sign_out_others` | `true` | Whether applying a change signs out every other session. |
 | `email_changes.keep_ended_for` | 30 days | How long `keyring:prune` keeps a change that ended. |
 

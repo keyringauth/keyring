@@ -294,9 +294,10 @@ describe('after a sign-in method the account counted on is removed', function ()
     it('allows it again once that time is up', function () {
         $this->travel(7)->days();
         $this->flushSession();
+        $this->user->forceFill(['password' => 'a much longer password'])->saveQuietly();
         $this->actingAs($this->user)->withAssurance(Assurance::AAL2);
 
-        replaceRecoveryCodes()->assertOk();
+        $this->deleteJson(route('keyring.authenticators.destroy', $this->totp->id), ['password' => 'a much longer password'])->assertOk();
 
         // That was a change too, so the clock starts again.
         expect(app(AuthenticatorChanges::class)->frozen($this->user))
@@ -304,11 +305,16 @@ describe('after a sign-in method the account counted on is removed', function ()
             ->until->toIso8601String()->toBe(now()->addDays(7)->toIso8601String());
     });
 
-    it('is forgotten by keyring:prune once it holds nothing back', function () {
+    it('is forgotten by keyring:prune once it holds nothing back, and no email change from before it can be undone', function () {
         $this->artisan('keyring:prune')->assertSuccessful();
         expect(SignInChange::query()->count())->toBe(1);
 
         $this->travel(7)->days();
+        $this->artisan('keyring:prune')->assertSuccessful();
+        expect(SignInChange::query()->count())->toBe(1);
+
+        // A change is confirmed within a day, and undone within a week of that.
+        $this->travel(1)->day();
         $this->travel(1)->second();
 
         $this->artisan('keyring:prune')->assertSuccessful();
@@ -322,14 +328,14 @@ describe('after a sign-in method the account counted on is removed', function ()
     });
 });
 
-it('freezes on replacing recovery codes, as the first change to an account that was not frozen', function () {
+it('does not freeze on new recovery codes, so someone who lost a device can take it off after', function () {
+    $this->user->forceFill(['password' => 'a much longer password'])->saveQuietly();
     $this->actingAs($this->user)->withAssurance(Assurance::AAL2);
 
     replaceRecoveryCodes()->assertOk();
 
-    $this->deleteJson(route('keyring.authenticators.destroy', $this->totp->id))
-        ->assertUnprocessable()
-        ->assertJsonPath('frozen.reason', 'recent-change');
+    expect(app(AuthenticatorChanges::class)->frozen($this->user))->toBeNull();
+    $this->deleteJson(route('keyring.authenticators.destroy', $this->totp->id), ['password' => 'a much longer password'])->assertOk();
 });
 
 it('lets the app\'s own code past the freeze when it says so, and freezes the account all the same', function () {
@@ -366,17 +372,17 @@ describe('which keys raise the bar', function () {
         Keyring::fake()->pass('security-key');
     });
 
-    it('asks a fresh verification for an established key that can\'t leave its device, not a new one', function (bool $established, bool $mayRemoveWithApp) {
+    it('takes two factors to remove a key that can\'t leave its device, however long it\'s been there', function (bool $established) {
         $key = Authenticator::factory()->securityKey()->attested('2fc0579f-8113-47ea-b116-bb5a8db9202a')->for($this->user, 'authenticatable')
             ->when($established, fn ($factory) => $factory->established())
             ->create();
 
         $this->actingAs($this->user)->verifiedWith($this->totp);
 
-        $this->deleteJson(route('keyring.authenticators.destroy', $key->id))->assertStatus($mayRemoveWithApp ? 200 : 423);
+        $this->deleteJson(route('keyring.authenticators.destroy', $key->id))->assertOk();
     })->with([
-        'a new key, which the owner can remove with what they had' => [false, true],
-        'an established key' => [true, false],
+        'a new key' => false,
+        'an established key' => true,
     ]);
 
     it('still takes a new key for a route that asks for aal3 itself', function () {

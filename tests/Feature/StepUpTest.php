@@ -606,7 +606,7 @@ describe('ending a session with the level it signed in at', function () {
 
 it('reports an expired confirmation on the field the confirm page asks for next', function () {
     $this->user->forceFill(['password' => null])->saveQuietly();
-    Authenticator::factory()->totp()->default()->for($this->user, 'authenticatable')->create();
+    Authenticator::factory()->totp()->established()->default()->for($this->user, 'authenticatable')->create();
 
     $this->actingAs($this->user)
         ->post(route('keyring.confirm.verify', 'totp'), ['code' => '000000'])
@@ -623,16 +623,12 @@ it('answers 403 when the enrollment page itself asks for what the user has not s
     $this->get('/billing')->assertForbidden();
 });
 
-it('sends a user with nothing to confirm with to set something up, not round in a loop', function () {
+it('tells a user with nothing to confirm with, whom setting something up wouldn\'t help', function () {
+    config(['keyring.enrollment_url' => '/settings/security']);
     $this->user->forceFill(['password' => null])->saveQuietly();
 
     $this->actingAs($this->user)->get(route('keyring.confirm.challenge'))->assertForbidden();
-
-    config(['keyring.enrollment_url' => '/settings/security']);
-
-    $this->get(route('keyring.confirm.challenge'))
-        ->assertRedirect('/settings/security')
-        ->assertSessionHas('status', 'enroll-first');
+    $this->getJson(route('keyring.confirm.challenge'))->assertForbidden()->assertExactJson(['status' => 'cannot-confirm', 'message' => 'We can\'t confirm that it\'s you with the sign-in methods on your account.']);
 });
 
 describe('under a policy that asks more of a browser it hasn\'t seen', function () {
@@ -722,14 +718,14 @@ it('gives a trusted device no discount on a fresh verification', function () {
     $this->get('/account')->assertRedirect(route('keyring.confirm.challenge'));
 });
 
-// NIST SP 800-63B-4, Sec. 4.1.2.1: a new authenticator is bound at the
-// highest level the account can authenticate at, whatever signing in asks.
-describe('asking for the strongest combination the account can give', function () {
+// Not one method in particular: whoever added a key last might be the only
+// one who has it. A policy can ask for one.
+describe('asking for what the account counts on', function () {
     beforeEach(function () {
         Keyring::factors([Password::class, WebAuthn::passkeys(), WebAuthn::securityKeys()->requireAttestation(), Totp::class, RecoveryCodes::class]);
         Keyring::fake()->pass('security-key', 'passkey');
 
-        $this->totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        $this->totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
         $this->actingAs($this->user);
     });
 
@@ -741,29 +737,19 @@ describe('asking for the strongest combination the account can give', function (
         return test()->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->status() === 200;
     }
 
-    it('takes the key, not a password and a code, from a user who holds one that can\'t leave its device', function (Closure $key) {
-        $key = $key()->for($this->user, 'authenticatable')->create();
+    it('takes two factors from a user who also holds a key that can\'t leave its device', function (Closure $key) {
+        $key()->for($this->user, 'authenticatable')->create();
 
-        // What signing in asks under the default policy, proved just now.
         $this->verifiedWith($this->totp);
-        expect(mayAddSignInMethod())->toBeFalse();
 
-        $this->inertia()->get(route('keyring.confirm.challenge'))
-            ->assertJsonPath('props.factor', 'security-key')
-            ->assertJsonPath('props.alternatives', []);
-
-        $this->post(route('keyring.confirm.verify', 'totp'), ['code' => totpCode($this->totp->secret)])->assertSessionHasErrors();
-        $this->post(route('keyring.confirm.verify', 'security-key'))->assertRedirect(route('keyring.confirm.challenge'));
-        $this->post(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertSessionHasNoErrors();
-
-        $this->flushHeaders();
         expect(mayAddSignInMethod())->toBeTrue();
     })->with([
         'attested, so the account can reach aal3' => fn () => Authenticator::factory()->securityKey()->established()->attested('2fc0579f-8113-47ea-b116-bb5a8db9202a'),
         'not attested, so only its own word for it' => fn () => Authenticator::factory()->securityKey()->established(),
     ]);
 
-    it('takes a recovery code and the password in a lost key\'s place', function () {
+    it('takes the key where the policy asks for one, or a recovery code and the password in its place', function () {
+        Keyring::require(Requirement::aal2()->ifEnrolled()->noDowngrade());
         Authenticator::factory()->securityKey()->established()->attested('2fc0579f-8113-47ea-b116-bb5a8db9202a')->for($this->user, 'authenticatable')->create();
         Authenticator::factory()->recoveryCodes()->for($this->user, 'authenticatable')->create();
 
@@ -1520,7 +1506,7 @@ describe('asking from a controller', function () {
 
         it('takes a recovery code in the key\'s place for aal2 and a fresh proof', function () {
             $this->get('/authorize?acr=aal2&max_age=600')->assertRedirect(route('keyring.confirm.challenge'));
-            $this->inertia()->get(route('keyring.confirm.challenge'))->assertJsonPath('props.alternatives.0.factor', 'recovery');
+            expect($this->inertia()->get(route('keyring.confirm.challenge'))->json('props.alternatives.*.factor'))->toContain('recovery');
             $this->flushHeaders();
 
             $this->post(route('keyring.confirm.verify', 'recovery'), ['code' => 'aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aa'])
@@ -1661,4 +1647,30 @@ describe('asking from a controller', function () {
         'a moment beyond the leeway' => [null, '+6 seconds', 'A verification can\'t be asked for since a moment in the future.'],
         'a level and a moment in the future' => [Assurance::AAL2, '+1 day', 'A verification can\'t be asked for since a moment in the future.'],
     ]);
+
+    it('reports what a fresh verification asks of the signed-in user', function () {
+        Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(10)]);
+        $this->actingAs($this->user);
+
+        expect(app(StepUp::class)->freshRequirement(request())->factors)->toBe(2)
+            ->and(app(StepUp::class)->freshRequirement(request(), Assurance::AAL2)->factors)->toBe(2);
+    });
+
+    it('leaves a recovery code proof alone when another authenticator is added beside it', function () {
+        Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(10)]);
+        $generated = app(RecoveryCodes::class)->generate()['codes'];
+        Authenticator::factory()->recoveryCodes($generated)->for($this->user, 'authenticatable')->create(['created_at' => now()->subDays(10)]);
+
+        signIn();
+        $this->post(route('keyring.login.verify', 'recovery'), ['code' => $generated[0]])->assertRedirect();
+
+        $used = app(SessionAssurance::class)->recoveryCodesUsed();
+        expect($used)->toHaveCount(1);
+
+        // Another authenticator is added without replacing the recovery codes set.
+        app(SessionAssurance::class)->recoveryCodesReplaced($used);
+
+        expect(app(SessionAssurance::class)->all())
+            ->toContainEqual($used[0]);
+    });
 });

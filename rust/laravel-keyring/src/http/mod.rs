@@ -47,7 +47,8 @@ pub(crate) use self::bearer::carries as carries_bearer;
 pub use self::bearer::{BearerCsrf, BearerSession, BearerTokens};
 pub(crate) use self::detours::forget as forget_detours;
 pub use self::enrolled::RequireEnrollment;
-pub use self::fresh::RequireFreshVerification;
+use self::fresh::ConfirmChange;
+pub use self::fresh::{RequireFreshVerification, RequireOwner};
 pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
 pub(crate) use self::impersonation::IMPERSONATING;
@@ -321,19 +322,13 @@ where
             route.get("/user/devices", devices::index::<P::User>);
         }
 
-        // Changing how someone is signed in needs a recent verification,
+        // Changing how someone signs in needs a recent verification,
         // as long as `changes_fresh_for` asks for one, and is refused to a
         // browser impersonating them, whatever `changes_fresh_for` says.
         route
             .middleware(RefuseWhileImpersonating)
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
-                route.delete("/user/sessions", sessions::destroy_others::<P>);
-
-                if features.devices {
-                    route.delete("/user/devices", devices::destroy_others::<P>);
-                    route.delete("/user/devices/{device}", devices::destroy::<P>);
-                }
                 // Adding, renaming and removing authenticators, the PHP
                 // package's `keyring.authenticators.*` routes, with
                 // `Features::manageAuthenticators()`. Renaming and removing
@@ -353,15 +348,6 @@ where
                         authenticators::proof_options::<P>,
                     );
                     route.patch("/user/authenticators/{factor}", authenticators::update::<P>);
-                    route.delete(
-                        "/user/authenticators/{factor}",
-                        authenticators::destroy::<P>,
-                    );
-                }
-
-                if features.update_passwords && passwords {
-                    route.put("/user/password", passwords::change::<P>);
-                    route.delete("/user/password", passwords::destroy::<P>);
                 }
 
                 // Asking to change the address, the PHP package's
@@ -371,13 +357,49 @@ where
                 }
             });
 
+        // What only ends something takes the owner's verification
+        // (`ConfirmChange::ending`), so an owner can act whatever somebody
+        // else may have added.
+        route
+            .middleware(RefuseWhileImpersonating)
+            .middleware(ConfirmChange::<P>::ending())
+            .group(|route| {
+                route.delete("/user/sessions", sessions::destroy_others::<P>);
+
+                if features.devices {
+                    route.delete("/user/devices", devices::destroy_others::<P>);
+                    route.delete("/user/devices/{device}", devices::destroy::<P>);
+                }
+
+                if features.email_changes {
+                    route.delete("/user/email", email::destroy::<P::User>);
+                }
+            });
+
+        // Routes where the check depends on whether the target is something
+        // the account counts on or something new.
+        route.middleware(RefuseWhileImpersonating).group(|route| {
+            if features.manage_authenticators {
+                route
+                    .delete(
+                        "/user/authenticators/{factor}",
+                        authenticators::destroy::<P>,
+                    )
+                    .middleware(ConfirmChange::<P>::authenticator());
+            }
+
+            if features.update_passwords && passwords {
+                route
+                    .middleware(ConfirmChange::<P>::password())
+                    .group(|route| {
+                        route.put("/user/password", passwords::change::<P>);
+                        route.delete("/user/password", passwords::destroy::<P>);
+                    });
+            }
+        });
+
         if features.email_changes {
             route.get("/user/email", email::show::<P::User>);
-            // Cancelling the user's change is theirs to do, as asking for
-            // one is: refused while impersonating.
-            route
-                .delete("/user/email", email::destroy::<P::User>)
-                .middleware(RefuseWhileImpersonating);
 
             // The emailed links, for whoever opens them. The `GET` only
             // shows a page with a button; the button's `POST` acts.
@@ -405,7 +427,7 @@ where
         route
             .middleware(sessions::OnlyHandles)
             .middleware(RefuseWhileImpersonating)
-            .middleware(RequireFreshVerification::<P>::for_changes())
+            .middleware(ConfirmChange::<P>::ending())
             .group(|route| {
                 route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
             });
@@ -540,7 +562,7 @@ where
 }
 
 pub(crate) fn config() -> KeyringConfig {
-    laravel::config().section::<KeyringConfig>().clone()
+    crate::config::current()
 }
 
 /// One of Keyring's pages, as [`respond::render`] renders it.

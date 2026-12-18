@@ -180,20 +180,6 @@ final readonly class Requirement
     }
 
     /**
-     * Accept these factors in place of the key this asks for: recovery
-     * codes, for someone whose key is lost.
-     *
-     * @internal
-     *
-     * @param  list<string>  $factors
-     */
-    #[\NoDiscard]
-    public function acceptingInstead(array $factors): static
-    {
-        return clone ($this, ['phishingResistanceExceptions' => $factors]);
-    }
-
-    /**
      * Refuse recovery codes, for a confirm that doesn't know what the user
      * was doing: a code spent on it might not get them there.
      *

@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Closure;
 use Illuminate\Auth\EloquentUserProvider;
 use Illuminate\Auth\Events\Authenticated as LaravelAuthenticated;
 use Illuminate\Auth\Events\Login;
@@ -29,6 +28,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Testing\TestResponse;
 use Keyring\Activity\SecurityLog;
+use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Contracts\Responses\SignedOutResponse;
 use Keyring\Contracts\SessionRegistry;
@@ -47,11 +47,14 @@ use Keyring\Exceptions\ImpersonationRefused;
 use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
+use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
+use Keyring\Factors\WebAuthn;
 use Keyring\Features;
 use Keyring\Http\Middleware\AuthenticateSession;
 use Keyring\Http\Middleware\RefuseWhileImpersonating;
+use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
@@ -80,7 +83,7 @@ beforeEach(function () {
     Route::middleware(['web', 'auth', 'keyring.not-impersonating'])->delete('/account', fn () => 'deleted');
 
     $this->admin = taylor(['name' => 'Ada Admin', 'email' => 'admin@example.com']);
-    $this->totp = Authenticator::factory()->totp()->for($this->admin, 'authenticatable')->create();
+    $this->totp = Authenticator::factory()->totp()->established()->for($this->admin, 'authenticatable')->create();
     $this->user = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password', 'email_verified_at' => now()]);
 
     Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => $impersonator->is($this->admin));
@@ -94,6 +97,15 @@ function adminSignsIn(bool $remember = false): void
 {
     test()->post('/login', ['email' => 'admin@example.com', 'password' => 'password', 'remember' => $remember]);
     test()->post(route('keyring.login.verify', 'totp'), ['code' => totpCode(test()->totp->secret)])->assertRedirect('/dashboard');
+}
+
+/**
+ * A key that's both factors at once, as withAssurance(Assurance::AAL3) has it.
+ */
+function giveSecurityKey(User $user): void
+{
+    Keyring::factors([Password::class, Totp::class, WebAuthn::securityKeys()]);
+    Authenticator::factory()->securityKey()->established()->for($user, 'authenticatable')->create();
 }
 
 function impersonate(Model $user, bool $json = false): TestResponse
@@ -556,6 +568,90 @@ describe('starting', function () {
         impersonate($this->user, json: true)->assertForbidden()->assertJson(['status' => 'enroll-first']);
 
         expect(Keyring::impersonating())->toBeFalse();
+    });
+
+    it('needs two that the account counts on, whatever the app lists', function (array $middleware) {
+        config(['keyring.impersonation.middleware' => $middleware]);
+        $this->admin->forceFill(['password' => null])->saveQuietly();
+        $codes = Authenticator::factory()->recoveryCodes()->for($this->admin, 'authenticatable')->create();
+        $this->totp->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
+        $link = Authenticator::factory()->sso('fake')->established()->for($this->admin, 'authenticatable')->create();
+        Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        new FakeIdentityProvider()->register('fake');
+        $this->actingAs($this->admin->fresh());
+
+        // The level is there, with an app of yesterday, or a code that came with it.
+        foreach ([$this->totp, $codes] as $new) {
+            $this->flushSession();
+            $this->actingAs($this->admin->fresh())->verifiedWith($link, $new);
+            $this->get('/billing')->assertOk();
+
+            impersonate($this->user, json: true)->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
+        }
+
+        $this->totp->forceFill(['created_at' => now()->subWeek()])->save();
+        $this->flushSession();
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+
+        impersonate($this->user, json: true)->assertOk();
+    })->with([
+        'the default' => [['keyring:aal2', 'keyring.fresh:15m']],
+        'the level alone' => [['keyring:aal2']],
+        'by class' => [[RequireAssurance::class.':aal2']],
+        'the level without its name, as it is by default' => [['keyring']],
+        'explicit counted modifier' => [['keyring:aal2,counted', 'keyring.fresh:15m']],
+    ]);
+
+    it('lets an app\'s own route ask for counted AAL2 directly with keyring:aal2,counted', function () {
+        Route::middleware(['web', 'auth', 'keyring.not-impersonating', 'keyring:aal2,counted', 'keyring.fresh:15m'])
+            ->post('/admin/impersonate/{user}', function (Request $request, User $user) {
+                Keyring::impersonate($request, $user);
+
+                return response()->json(['status' => 'impersonation-started']);
+            });
+
+        $this->admin->forceFill(['password' => null])->saveQuietly();
+        $this->totp->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
+        $link = Authenticator::factory()->sso('fake')->established()->for($this->admin, 'authenticatable')->create();
+        Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        new FakeIdentityProvider()->register('fake');
+
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+        $this->postJson("/admin/impersonate/{$this->user->id}")
+            ->assertForbidden()
+            ->assertJsonPath('status', 'cannot-confirm');
+
+        $this->totp->forceFill(['created_at' => now()->subWeek()])->save();
+        $this->flushSession();
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+        $this->postJson("/admin/impersonate/{$this->user->id}")->assertOk();
+    });
+
+    it('asks for what counts on the confirm page, and not for what\'s new', function () {
+        config(['keyring.impersonation.middleware' => ['keyring:aal2']]);
+        $new = Authenticator::factory()->totp()->for($this->admin, 'authenticatable')->create(['meta' => [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]]);
+        $this->actingAs($this->admin)->verifiedWith($new);
+
+        impersonate($this->user, json: true)->assertStatus(423);
+        $this->getJson(route('keyring.confirm.challenge'))
+            ->assertJsonPath('props.authenticator.id', $this->totp->id)
+            ->assertJsonPath('props.alternatives', []);
+        $this->postJson(route('keyring.confirm.verify', 'totp'), ['code' => totpCode($new->secret), 'authenticator' => $new->id])->assertUnprocessable();
+        $this->postJson(route('keyring.confirm.verify', 'totp'), ['code' => totpCode($this->totp->secret)])->assertOk();
+
+        impersonate($this->user, json: true)->assertOk();
+    });
+
+    it('asks for one factor of an app that chose that', function () {
+        config(['keyring.impersonation.middleware' => ['keyring:aal1']]);
+        $this->admin->forceFill(['password' => null])->saveQuietly();
+        $this->totp->delete();
+        Keyring::factors([Password::class, Totp::class, WebAuthn::passkeys()]);
+        Authenticator::factory()->totp()->established()->for($this->admin, 'authenticatable')->create();
+        $new = Authenticator::factory()->passkey()->for($this->admin, 'authenticatable')->create();
+        $this->actingAs($this->admin->fresh())->verifiedWith($new);
+
+        impersonate($this->user, json: true)->assertOk();
     });
 
     it('is only a POST', function () {
@@ -1122,6 +1218,7 @@ describe('stopping', function () {
     // A passkey that verified the user is both factors at once: nothing
     // short of AAL2 is left to keep, so the passkey is asked for again.
     it('keeps nothing of a sign in that was both factors at once', function () {
+        giveSecurityKey($this->admin);
         $this->actingAs($this->admin)->withAssurance(Assurance::AAL3)->withSession([SessionAssurance::SIGNED_IN => Assurance::AAL3->value]);
         $this->get('/whoami')->assertOk();
         impersonate($this->user)->assertRedirect('/dashboard');
@@ -1154,6 +1251,7 @@ describe('stopping', function () {
     // Coming back is at AAL1 at most, and a session there doesn't outlive
     // the level it signed in at, as one "remember me" brings back doesn't.
     it('signs the admin out rather than coming back below the level they signed in at, where sessions end with their level', function (Assurance $level) {
+        giveSecurityKey($this->admin);
         config(['keyring.sessions.end_on_lapse' => true]);
         Event::fake([ImpersonationEnded::class]);
         $this->actingAs($this->admin)->withAssurance($level)->withSession([SessionAssurance::SIGNED_IN => $level->value]);
@@ -1354,6 +1452,8 @@ describe('stopping', function () {
     });
 
     it('signs the admin out on a stop, when they had no password when it started and have one now', function () {
+        // It isn't there any more to have been proved with.
+        config(['keyring.impersonation.middleware' => []]);
         adminSignsIn();
         $own = session(Sessions::KEY);
         User::query()->whereKey($this->admin->getKey())->update(['password' => null]);
@@ -1374,6 +1474,7 @@ describe('stopping', function () {
             withLaravelsAuthSession();
         }
 
+        config(['keyring.impersonation.middleware' => []]);
         adminSignsIn();
         User::query()->whereKey($this->admin->getKey())->update(['password' => null]);
         Auth::forgetGuards();

@@ -423,11 +423,10 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Post("/email/verification-notification", k.sendVerification).Middleware(RefuseWhileImpersonating{}, limitForms[U]{}).Name("verification.send")
 			}
 
-			// The change of address waiting for confirmation, and
-			// cancelling it.
+			// The change of address waiting for confirmation. Cancelling it
+			// is among the ending routes below.
 			if k.config.Features.EmailChanges {
 				route.Get("/user/email", k.showEmailChange).Name("keyring.email.show")
-				route.Delete("/user/email", k.cancelEmailChange).Middleware(RefuseWhileImpersonating{}).Name("keyring.email.destroy")
 			}
 
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
@@ -449,15 +448,11 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			k.ssoSignedInRoutes(route)
 
 			// Changing how someone signs in needs what Config.ChangesMiddleware
-			// asks, a recent verification unless the application says
-			// otherwise: ending sessions (DELETE /user/sessions and
-			// /user/sessions/{session}), signing devices out (DELETE
-			// /user/devices and /user/devices/{device}), changing the
-			// password, managing sign-in methods (/user/authenticators),
-			// and asking for a new address.
+			// asks, or RequireOwner in place of RequireFreshVerification for
+			// ending sessions/devices/email changes or removing something new.
 			// The refusal while impersonating comes first: the impersonated
 			// session proved nothing, and a confirm would be refused anyway.
-			route.Middleware(append([]web.Middleware{RefuseWhileImpersonating{}}, k.config.ChangesMiddleware...)...).Group(func(route *routing.Router) {
+			route.Middleware(RefuseWhileImpersonating{}).Group(func(route *routing.Router) {
 				k.changeRoutes(route)
 			})
 

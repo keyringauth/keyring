@@ -41,8 +41,8 @@ beforeEach(function () {
 
 it('never lets two removals at once take the last way in', function () {
     $user = taylor(['password' => null]);
-    $first = Authenticator::factory()->passkey()->for($user, 'authenticatable')->create();
-    $second = Authenticator::factory()->passkey()->for($user, 'authenticatable')->create();
+    $first = Authenticator::factory()->passkey()->established()->for($user, 'authenticatable')->create();
+    $second = Authenticator::factory()->passkey()->established()->for($user, 'authenticatable')->create();
 
     $results = contend($user, [
         ['remove-authenticator', $user->id, $first->id],

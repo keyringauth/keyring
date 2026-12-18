@@ -72,42 +72,57 @@ func iso8601(unix int64) string {
 // moved on, rather than ending the record the first moved it to. Signing
 // one device out has neither, as in the PHP package.
 func (k *Keyring[U]) changeRoutes(route *routing.Router) {
-	route.Delete("/user/sessions", k.endOtherSessions).
-		Middleware(limitSessionChanges[U]{}, BlockSession{}).
-		Name("keyring.sessions.destroy-others")
-	// Only something shaped like a handle gets as far as being looked for,
-	// or logged: anything else is the 404 of a route that doesn't match,
-	// before the fresh verification is asked for. A record's own ID never
-	// is one.
-	route.Delete("/user/sessions/{session}", k.endOneSession).
-		Where("session", routing.Matches(`[0-9a-f]{64}`)).
-		Name("keyring.sessions.destroy")
-
-	if k.config.Features.Devices {
-		route.Delete("/user/devices", k.endOtherSessions).
+	// What only ends something takes changesToTakeAway (RequireOwner in place
+	// of RequireFreshVerification): an owner has to be able to, whatever
+	// somebody else may have added.
+	route.Middleware(k.confirmChangeMiddleware("ending")).Group(func(route *routing.Router) {
+		route.Delete("/user/sessions", k.endOtherSessions).
 			Middleware(limitSessionChanges[U]{}, BlockSession{}).
-			Name("keyring.devices.destroy-others")
-		// Any ID is looked for, and one that isn't the user's logged, as the
-		// PHP package's route takes any.
-		route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
-	}
+			Name("keyring.sessions.destroy-others")
+		// Only something shaped like a handle gets as far as being looked for,
+		// or logged: anything else is the 404 of a route that doesn't match,
+		// before the fresh verification is asked for. A record's own ID never
+		// is one.
+		route.Delete("/user/sessions/{session}", k.endOneSession).
+			Where("session", routing.Matches(`[0-9a-f]{64}`)).
+			Name("keyring.sessions.destroy")
+
+		if k.config.Features.Devices {
+			route.Delete("/user/devices", k.endOtherSessions).
+				Middleware(limitSessionChanges[U]{}, BlockSession{}).
+				Name("keyring.devices.destroy-others")
+			// Any ID is looked for, and one that isn't the user's logged, as the
+			// PHP package's route takes any.
+			route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
+		}
+
+		if k.config.Features.EmailChanges {
+			route.Delete("/user/email", k.cancelEmailChange).Name("keyring.email.destroy")
+		}
+	})
 
 	// Changing or removing the password signs the others out and gives
 	// this session a new ID, so they share the limiter and take the
-	// session lock too. Neither is there without passwords.
+	// session lock too. Neither is there without passwords. ConfirmChange
+	// picks toTakeAway when the password is new, and returns 404 when
+	// AllowPasswordsWhen refuses the user.
 	if k.config.Features.UpdatePasswords && k.config.Factors.Password {
-		route.Put("/user/password", k.changePassword).
-			Middleware(limitSessionChanges[U]{}, BlockSession{}).
-			Name("user-password.update")
-		route.Delete("/user/password", k.removePassword).
-			Middleware(limitSessionChanges[U]{}, BlockSession{}).
-			Name("user-password.destroy")
+		route.Middleware(k.confirmChangeMiddleware("password")).Group(func(route *routing.Router) {
+			route.Put("/user/password", k.changePassword).
+				Middleware(limitSessionChanges[U]{}, BlockSession{}).
+				Name("user-password.update")
+			route.Delete("/user/password", k.removePassword).
+				Middleware(limitSessionChanges[U]{}, BlockSession{}).
+				Name("user-password.destroy")
+		})
 	}
 
 	// Asking for a new address, which mails both addresses, so it draws on
 	// the forms' limit as well as the notices'.
 	if k.config.Features.EmailChanges {
-		route.Post("/user/email", k.requestEmailChange).Middleware(limitForms[U]{}).Name("keyring.email.store")
+		route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
+			route.Post("/user/email", k.requestEmailChange).Middleware(limitForms[U]{}).Name("keyring.email.store")
+		})
 	}
 
 	// Adding, renaming and removing sign-in methods.

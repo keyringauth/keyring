@@ -1311,7 +1311,9 @@ impl KeyringConfig {
                     || self.webauthn.passkeys.iter().any(|keys| &keys.key == key)
             }
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
-            crate::login::Factor::Sso => crate::sso::enabled(self),
+            // Also without a provider left: a link is at one that's gone then,
+            // as it is in the PHP package, and keeps nobody out.
+            crate::login::Factor::Sso => self.features.sso,
             crate::login::Factor::Code(key) => self
                 .code_factors
                 .iter()
@@ -2081,5 +2083,52 @@ impl KeyringConfig {
 impl Default for KeyringConfig {
     fn default() -> Self {
         Self::from_env(&Env::default())
+    }
+}
+
+#[cfg(feature = "testing")]
+tokio::task_local! {
+    static CONFIG_OVERRIDE: std::sync::Arc<KeyringConfig>;
+}
+
+/// The active [`KeyringConfig`], respecting a task-local test override when
+/// one is in scope (used by the contract app's `X-Keyring-Test-Provider`
+/// middleware so concurrent requests never race).
+pub(crate) fn current() -> KeyringConfig {
+    #[cfg(feature = "testing")]
+    if let Ok(config) = CONFIG_OVERRIDE.try_with(|config| (**config).clone()) {
+        return config;
+    }
+
+    laravel::config().section::<KeyringConfig>().clone()
+}
+
+/// Run `future` with `config` as the active [`KeyringConfig`] for this task.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub async fn with_config_override<F: std::future::Future>(
+    config: KeyringConfig,
+    future: F,
+) -> F::Output {
+    CONFIG_OVERRIDE
+        .scope(std::sync::Arc::new(config), Box::pin(future))
+        .await
+}
+
+/// Carry an active task-local [`KeyringConfig`] override across a spawned
+/// task when the `testing` feature is enabled.
+pub(crate) async fn propagate<F: std::future::Future>(
+    _config: KeyringConfig,
+    future: F,
+) -> F::Output {
+    #[cfg(feature = "testing")]
+    {
+        CONFIG_OVERRIDE
+            .scope(std::sync::Arc::new(_config), Box::pin(future))
+            .await
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        future.await
     }
 }

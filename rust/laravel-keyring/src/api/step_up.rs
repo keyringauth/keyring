@@ -121,6 +121,7 @@ where
                     &user,
                     level,
                     crate::Requirement::for_level(level),
+                    false,
                 )
                 .await
             }
@@ -208,5 +209,5 @@ async fn signed_in<U: Authenticatable>(auth: &Auth<U>) -> laravel::Result<U> {
 }
 
 fn config() -> KeyringConfig {
-    laravel::config().section::<KeyringConfig>().clone()
+    crate::config::current()
 }

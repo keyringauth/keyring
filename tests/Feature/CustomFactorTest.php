@@ -132,9 +132,9 @@ it('counts wrong guesses across every authenticator of a code factor', function 
 
 it('keeps a single email code method, since every copy would go to the same address', function () {
     Notification::fake();
-    Authenticator::factory()->for($this->user, 'authenticatable')->create(['factor' => 'email-code', 'name' => 'Email']);
+    $email = Authenticator::factory()->for($this->user, 'authenticatable')->create(['factor' => 'email-code', 'name' => 'Email']);
 
-    $this->actingAs($this->user)->withAssurance(Assurance::AAL2)->postJson(route('keyring.authenticators.store', 'email-code'));
+    $this->actingAs($this->user)->verifiedWith($email)->postJson(route('keyring.authenticators.store', 'email-code'));
 
     Notification::assertSentTo($this->user, VerificationCode::class, function (VerificationCode $notification) {
         $this->postJson(route('keyring.authenticators.confirm', 'email-code'), ['code' => $notification->code])->assertOk();

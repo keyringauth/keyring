@@ -659,12 +659,14 @@ async fn a_driver_never_fresh_by_default_isnt_a_recent_verification(
     let mut browser = Browser::new(&app, "Browser 2");
     sign_in_through(&mut browser, "acme", "taylor").await;
     browser.last().assert_ok();
-    // Not fresh, and nothing the account has can be: it has to enroll first.
+    // Not fresh, and nothing the account has can be: changes can't confirm,
+    // while ending other sessions still goes through for the owner.
     browser
-        .delete("/user/sessions")
+        .get("/danger")
         .await
         .assert_status(403)
-        .assert_json_path("status", "enroll-first");
+        .assert_json_path("status", "cannot-confirm");
+    browser.delete("/user/sessions").await.assert_ok();
 
     Ok(())
 }
