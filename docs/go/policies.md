@@ -81,7 +81,7 @@ A JSON request gets the `403` `{ "status": "enroll-first", "message", "redirect"
 
 Guests go through, for the route's own check. So do Keyring's own routes, signing out (`logout`), email verification (`verification.*`), changing the password (`user-password.update`) and the `EnrollmentURL` page. Name anything else your enrollment page calls in `Config.EnrollmentExcept`, by route name, with `*` as a wildcard, as the PHP package's `enrollment_except`.
 
-A user held until they choose a new password is let through to `Config.PasswordChangeURL`'s page too: the hold comes first. In the PHP package such a user with no second factor goes round in a loop between the two pages.
+A user held until they choose a new password is let through to `Config.PasswordChangeURL`'s page too: the hold comes first.
 
 Give one route one `RequireEnrollment`: a route under two with different requirements sends a user who meets the first but not the second to enroll for the second, and the page saved for them only asks for that one.
 
