@@ -145,6 +145,8 @@ func Keyring(cfg *keyring.Config) {
 	// The keyring-login-options limiter on passkey options, which the PHP
 	// app raises to 10,000 a minute too.
 	cfg.Limits.LoginOptions = 10_000
+	// The keyring-pages limiter on the pages emailed links open, likewise.
+	cfg.Limits.Pages = 10_000
 	// The PHP contract app's user model and connection, so the two write
 	// the same rows.
 	cfg.AuthenticatableType = `Workbench\App\Models\User`
