@@ -35,7 +35,7 @@
     "conflict": {
         "guzzlehttp/guzzle": "<7.19.1|>=8.0,<8.8.1",
         "guzzlehttp/psr7": "<2.12.3",
-        "league/commonmark": "<2.10.9",
+        "league/commonmark": "<2.11.1",
         "league/flysystem": "<3.35.3",
         "nesbot/carbon": "<3.15.2",
         "paragonie/random_compat": "<2.0",
