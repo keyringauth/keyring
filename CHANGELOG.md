@@ -6,6 +6,10 @@
 
 - **`league/commonmark` 2.11.1 or newer (`PHP`):** Composer no longer installs a version affected by [GHSA-3jp3-hwvj-8g9p](https://github.com/thephpleague/commonmark/security/advisories/GHSA-3jp3-hwvj-8g9p) beside Keyring. Laravel requires the package, and Keyring's emails render with it.
 
+### Changed
+
+- **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
+
 ## v0.8.2 - 2026-12-18
 
 ### Security

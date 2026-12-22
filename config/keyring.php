@@ -179,7 +179,7 @@ return [
     | anyone at a browser still signed in there gets a fresh verification.
     | It's "reauthenticate" for "oidc" and "microsoft" (add the auth_time
     | optional claim to the app registration), and "never" for "google"
-    | and "github": see docs/sso.md.
+    | and "github": see keyringauth.com/docs/0.x/sso.
     |
     | Every endpoint has to be HTTPS, except on localhost, and the token
     | endpoint and key set can't be on a private address other than the
