@@ -115,7 +115,6 @@ A 404 for someone else's device or authenticator says `Not Found`, not the PHP p
 
 - **`RequireEnrollment` fails closed without the session**, a `500`, where the PHP package's finds no user and lets the request through.
 - **The page saved for `continue`** carries `RequireEnrollment`'s own requirement. Laravel for Go doesn't let a middleware see the values of the route's other middleware, so give `RequireEnrollment` the same options as the route's `RequireAssurance`, or a user who enrolls enough for one is sent back by the other.
-- **A held user is let through to `PasswordChangeURL`'s page** past `RequireEnrollment`. In the PHP package and the Rust crate, a held user with no second factor goes round in a loop between the two pages.
 - **The hold's exceptions are route names**, as in the PHP package, so a route of yours with one of those names is let through too.
 - **The page saved is the URL as it came.** Laravel's `fullUrl()` sorts the query string, and `r.FullURL()` keeps it as sent.
 
