@@ -4,6 +4,12 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Minimum `league/commonmark` Version (`PHP`)
+
+Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known vulnerability. If your app has an older one installed, update both with `composer update keyring/keyring -W`.
+
 ## From 0.8.1 to 0.8.2
 
 ### Account-Change Trust Hardening (All Ports)
