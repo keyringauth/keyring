@@ -289,6 +289,10 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		record = found
 	}
 
+	if state := requestAuthOf(r); state != nil {
+		k.noteRecaller(r, state, user)
+	}
+
 	// A browser that's impersonating someone is held to the impersonation,
 	// in place of what the user's own sessions are: it ends, back to the
 	// impersonator, rather than signing anyone out.

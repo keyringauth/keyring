@@ -10,6 +10,10 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known vulnerability. If your app has an older one installed, update both with `composer update keyring/keyring -W`.
 
+### Logged-In Listeners in Rust and Go
+
+A browser with "remember me" now keeps it when it signs out the others or another device, or when its email change is applied. In Rust and Go, Keyring signs the user in again to renew the cookie. Your own listeners on the framework's `LoggedIn` and `UserAuthenticated` then run too. If one emails the user or counts sign-ins, listen for Keyring's `Authenticated` instead, which isn't dispatched for this.
+
 ## From 0.8.1 to 0.8.2
 
 ### Account-Change Trust Hardening (All Ports)

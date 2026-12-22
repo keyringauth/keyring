@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { type Answer, Browser } from '../src/browser'
-import { sessionCookie, signedIn } from '../src/flows'
+import { codeFor, sessionCookie, signedIn } from '../src/flows'
 import { createUser, securityLog, type User } from '../src/hooks'
 
 // "Remember me". Laravel's remember cookie signs a browser back in once its
@@ -113,6 +113,11 @@ describe('remember me', () => {
     ['changing the password', user => changing(user, true)],
     ['changing the password with sign_out_others off', user => changing(user, false)],
     ['signing out everywhere else', () => browser => browser.delete('/user/sessions')],
+    ['signing out everywhere else while adding a sign-in method', user => async browser => {
+      const begun = await browser.post('/user/authenticators/totp', { password: user.password })
+
+      return await browser.post('/user/authenticators/totp/confirm', { code: await codeFor(browser, begun.body.enrollment.secret), sign_out_others: true })
+    }],
     ['signing out another device', () => async browser => {
       const { devices } = (await browser.get('/user/devices')).body
 
@@ -147,6 +152,21 @@ describe('remember me', () => {
       expect(await signedIn(loseTheSession(browser))).toBe(false)
     })
   }
+
+  test('a cookie another browser\'s sign out ended isn\'t given back', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await rememberMe(browser, user)
+    const other = new Browser(undefined, 'KeyringContract/1.0 (Other)')
+    await rememberMe(other, user)
+    expect((await other.post('/logout')).status).toBe(204)
+
+    const answer = await browser.delete('/user/sessions')
+
+    expect(answer.status).toBe(200)
+    expect(await signedIn(browser)).toBe(true)
+    expect(await signedIn(loseTheSession(browser))).toBe(false)
+  })
 
   test('signing out takes the cookie back', async () => {
     const user = await createUser()

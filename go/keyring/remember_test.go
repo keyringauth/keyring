@@ -1701,3 +1701,22 @@ func TestOnlyABrowserThatSentItsRememberCookieIsGivenAnother(t *testing.T) {
 	b.SetCookie("remember_web", cookie.Encrypt(encrypter, "remember_web", `{"id":"`+itoa(id)+`","token":"token"}`))
 	refused("a session that isn't remembered", b)
 }
+
+func TestRenewingTheRememberCookieIsALoginToTheApplicationButNotToKeyring(t *testing.T) {
+	var logins []auth.LoggedIn[user]
+	var signIns []keyring.Authenticated[user]
+	client := newApp(t, quick(), listening(&logins), listening(&signIns))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+	logins, signIns = nil, nil
+
+	b.DeleteJSON("/user/sessions").AssertOK()
+
+	if len(logins) != 1 || !logins[0].Remember {
+		t.Errorf("the application heard %+v, want one remembered login", logins)
+	}
+	if len(signIns) != 0 {
+		t.Errorf("Keyring announced %d sign ins", len(signIns))
+	}
+}

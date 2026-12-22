@@ -54,6 +54,12 @@ class Sessions
     public const string REMEMBERED = 'keyring.remembered';
 
     /**
+     * Set on a request that came with a working "remember me" cookie of
+     * Laravel's (noteRecaller()).
+     */
+    protected const string RECALLS = 'keyring.recalls';
+
+    /**
      * How many records of one session revokeDevice() follows, as a bound:
      * a session moves once for each "remember me" resume and each new ID
      * it's given, nowhere near this many before it expires.
@@ -771,36 +777,59 @@ class Sessions
     }
 
     /**
-     * Give this browser Laravel's "remember me" cookie again, after a change
-     * that outdated every one of the account's: a new password, a new
-     * remember token. Only a browser that sent one for this user, on a
-     * session it was ticked for, so a copy of the session's cookie alone
-     * never becomes one that's remembered. It still only brings back the
-     * session Keyring's own cookie names. When it can't be made, the browser
-     * signs in again once its session is gone.
+     * Note whether the browser came with a "remember me" cookie of Laravel's
+     * that still signs this user in, before anything the request does
+     * outdates it (renewRecaller()).
+     */
+    public function noteRecaller(Request $request, Authenticatable $user): void
+    {
+        $request->attributes->set(self::RECALLS, $this->recalls($request, $user));
+    }
+
+    /**
+     * Give this browser Laravel's "remember me" cookie again, when what the
+     * request did outdated the one it came with: a new password, a new
+     * remember token. Only on a session it was ticked for, and only for one
+     * that still worked (noteRecaller()), so neither a copy of the session's
+     * cookie alone nor a cookie a sign-out had ended becomes one that's
+     * remembered. It still only brings back the session Keyring's own cookie
+     * names. When it can't be made, the browser signs in again once its
+     * session is gone.
      */
     public function renewRecaller(Request $request): void
     {
         rescue(function () use ($request) {
             $guard = $this->keyring->guard();
 
-            if (! $guard instanceof SessionGuard || $request->session()->get(self::REMEMBERED) !== true) {
-                return;
-            }
-
-            $sent = $request->cookies->get($guard->getRecallerName());
-
-            if (! is_string($sent) || new Recaller($sent)->id() !== (string) $guard->id()) {
+            if (! $guard instanceof SessionGuard || $request->attributes->get(self::RECALLS) !== true || $request->session()->get(self::REMEMBERED) !== true) {
                 return;
             }
 
             // Read again: the change may have saved another copy of the user.
+            // Laravel takes no such cookie for one without a password.
             $user = $guard->getProvider()->retrieveById($guard->id());
 
-            if (filled($user?->getRememberToken())) {
+            if (filled($user?->getRememberToken()) && filled($user->getAuthPassword()) && ! $this->recalls($request, $user)) {
                 (fn () => $this->queueRecallerCookie($user))->call($guard);
             }
         });
+    }
+
+    /**
+     * Whether the "remember me" cookie of Laravel's in the request signs
+     * this user in, as the guard tells it.
+     */
+    protected function recalls(Request $request, Authenticatable $user): bool
+    {
+        $guard = $this->keyring->guard();
+        $sent = $guard instanceof SessionGuard ? $request->cookies->get($guard->getRecallerName()) : null;
+        $recaller = new Recaller(is_string($sent) ? $sent : '');
+
+        return $guard instanceof SessionGuard
+            && $recaller->valid()
+            && $recaller->id() === (string) $user->getAuthIdentifier()
+            && hash_equals((string) $user->getRememberToken(), $recaller->token())
+            && hash_equals($guard->hashPasswordForCookie($user->getAuthPassword()), $recaller->hash());
     }
 
     /**

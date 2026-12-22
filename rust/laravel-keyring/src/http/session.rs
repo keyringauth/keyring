@@ -183,7 +183,7 @@ where
             return Ok(next.run(request).await);
         };
         let (request, auth) = auth_of::<P::User>(request).await?;
-        crate::auth_events::note_auth(&auth, request.cookie(super::bearer::RECALLER_COOKIE)).await;
+        crate::auth_events::note_auth(&auth).await;
         let config = config();
 
         // Read first: a guard that lets the user go empties the session.
@@ -199,6 +199,10 @@ where
         // the recall it was, never recorded as a new sign in.
         if recalled {
             remember::bind(&session, true);
+        }
+        if let Some(user) = &user {
+            let sent = request.cookie(super::bearer::RECALLER_COOKIE);
+            crate::auth_events::note_recaller(user, sent).await;
         }
 
         let Some(user) = user else {

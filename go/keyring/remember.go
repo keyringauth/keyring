@@ -2,6 +2,7 @@ package keyring
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,24 +87,46 @@ func markedRemembered(r *web.Request) bool {
 	return ok && marked
 }
 
-// rememberedHere is the user as stored now, when the browser is one they
-// ticked "remember me" in: its session is marked remembered, and it sent
-// auth.Session's cookie for them. Otherwise nil, so a copy of the session's
-// cookie alone never becomes a browser that's remembered. A user who can't
-// be read is reported, and counts as nil: the browser signs in again once
-// its session is gone.
-func (k *Keyring[U]) rememberedHere(r *web.Request, user *U) *U {
-	if !markedRemembered(r) {
-		return nil
-	}
+// noteRecaller notes whether the browser came with a remember cookie of
+// auth.Session's that still signs this user in, before anything the request
+// does outdates it. A session signed in under another password is over, so
+// the token says enough.
+func (k *Keyring[U]) noteRecaller(r *web.Request, state *requestAuth, user *U) {
 	set, err := r.Cookie(rememberCookie)
 	if err != nil {
-		return nil
+		return
 	}
 	var sent struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Token string `json:"token"`
 	}
-	if json.Unmarshal([]byte(set.Value), &sent) != nil || sent.ID != (*user).AuthIdentifier() {
+	if json.Unmarshal([]byte(set.Value), &sent) != nil {
+		return
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.recalls = sent.Token != "" && sent.ID == (*user).AuthIdentifier() &&
+		subtle.ConstantTimeCompare([]byte(sent.Token), []byte((*user).AuthRememberToken())) == 1
+}
+
+// rememberedHere is the user as stored now, when the browser is one they
+// ticked "remember me" in: its session is marked remembered, and it came
+// with a remember cookie of auth.Session's that still worked
+// (noteRecaller). Otherwise nil, so neither a copy of the session's cookie
+// alone nor a cookie a sign-out had ended becomes one that's remembered. A
+// user who can't be read is reported, and counts as nil: the browser signs
+// in again once its session is gone. So does one whose password isn't
+// user's, as a replica that's behind would give.
+func (k *Keyring[U]) rememberedHere(r *web.Request, user *U) *U {
+	state := requestAuthOf(r)
+	if state == nil || !markedRemembered(r) {
+		return nil
+	}
+	state.mu.Lock()
+	recalls := state.recalls
+	state.mu.Unlock()
+	if !recalls {
 		return nil
 	}
 
@@ -111,6 +134,9 @@ func (k *Keyring[U]) rememberedHere(r *web.Request, user *U) *U {
 	if err != nil {
 		laravel.Report(r, err)
 
+		return nil
+	}
+	if fresh == nil || (*fresh).AuthPassword() != (*user).AuthPassword() {
 		return nil
 	}
 
@@ -121,11 +147,21 @@ func (k *Keyring[U]) rememberedHere(r *web.Request, user *U) *U {
 // after a change that gave the user a new remember token, when it had one
 // (rememberedHere), as the PHP package's Sessions::renewRecaller(). Only
 // auth.Login makes one, so it signs the user in again, on a new session ID
-// and the record the session is on, and auth.LoggedIn is dispatched. A
+// and the record the session is on, and auth.LoggedIn and
+// auth.UserAuthenticated are dispatched. A
 // failure is reported: the change it follows is done.
 func (k *Keyring[U]) renewRecaller(r *web.Request, user *U) {
 	fresh := k.rememberedHere(r, user)
 	if fresh == nil {
+		return
+	}
+	// Not on a record another request moved on from: the session's move
+	// lost to it (rotateSession), and this browser is signed out.
+	record, err := findSession(r, recordOf(r))
+	if err != nil {
+		laravel.Report(r, err)
+	}
+	if record == nil || record.RevokedAt != nil || record.ReplacedBy != nil {
 		return
 	}
 

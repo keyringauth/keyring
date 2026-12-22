@@ -457,7 +457,7 @@ Losing the session is the suite dropping the session cookie, as a browser whose 
 - `POST /login` with `"remember": true` gives the browser `remembered_session` (`HttpOnly`, `SameSite=Lax`), besides the framework's own remember cookie, and the session is listed `remembered: true`. Without it there's no such cookie, and a browser that loses its session is signed out.
 - A remembered browser that loses its session is signed back in to the same session: the same handle in the list, still `remembered`, with a new `remembered_session`. The log has `session_resumed`.
 - The cookies as they were, used again from another browser after the owner's came back: that browser gets the `signed-out` `401`, so does the owner's next request, and the log has `remember_me_reused`.
-- A new password (with `sign_out_others` on or off), `DELETE /user/sessions` and signing out another device, and an applied email change, each keep "remember me" on the browser that asked: once it loses its session it's signed back in, and another remembered browser isn't. One that wasn't remembered gets no cookie with `remember` in its name.
+- A new password (with `sign_out_others` on or off), `DELETE /user/sessions`, adding a sign-in method with `sign_out_others` on, signing out another device, and an applied email change, each keep "remember me" on the browser that asked: once it loses its session it's signed back in, and another remembered browser isn't. One whose framework cookie had stopped working, as another browser's `POST /logout` makes it, isn't brought back. One that wasn't remembered gets no cookie with `remember` in its name.
 - A remembered session ended from another browser isn't brought back. `POST /logout` takes `remembered_session` back.
 
 ### Risk (`risk.test.ts`)

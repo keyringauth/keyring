@@ -8,7 +8,7 @@
 
 ### Changed
 
-- **"Remember me" survives your own changes (`PHP`, `Rust`, `Go`):** Changing the password, signing out the other browsers or another device, and confirming an email change now keep "remember me" on the browser that asked for it. Before, that browser was silently forgotten and had to sign in again once its session ended. Every other browser is still signed out. A browser only gets the new cookie on a session "remember me" was ticked for, when it sent its old cookie too. In Rust and Go this signs the browser in again, so your listeners on the framework's `LoggedIn` hear it. `@keyringjs/keyring` needs no change.
+- **"Remember me" survives your own changes (`PHP`, `Rust`, `Go`):** Changing the password, signing out the other browsers or another device, and confirming an email change now keep "remember me" on the browser that asked for it. Before, that browser was silently forgotten and had to sign in again once its session ended. Every other browser is still signed out. A browser only gets the new cookie on a session "remember me" was ticked for, when it came with an old cookie that still worked. In Rust and Go this signs the browser in again, so your listeners on the framework's `LoggedIn` and `UserAuthenticated` hear it. See [UPGRADE.md](UPGRADE.md#logged-in-listeners-in-rust-and-go). `@keyringjs/keyring` needs no change.
 - **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
 
 ### Go

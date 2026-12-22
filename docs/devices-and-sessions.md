@@ -407,7 +407,7 @@ A remembered sign-in is refused while the account is [risk locked](risk.md#actio
 
 Your own `Auth::login($user, remember: true)` gets the Keyring cookie too, on the response that signs in, as long as that route has the middleware. See [Timeouts](#timeouts) for how long a remembered browser can stay away.
 
-A new password, or a new remember token from signing out the other browsers, outdates Laravel's cookie in every browser. The browser that asked for the change gets a new one, so it stays remembered. That takes a session "remember me" was ticked for and Laravel's cookie for the same user in the request. A copy of the session cookie alone never becomes a remembered browser.
+A new password, or a new remember token from signing out the other browsers, outdates Laravel's cookie in every browser. The browser that asked for the change gets a new one, so it stays remembered. That takes a session "remember me" was ticked for, and a cookie of Laravel's that still worked when the request came in. A copy of the session cookie alone never becomes a remembered browser, and neither does one another browser's sign-out made Keyring forget. Laravel takes no such cookie for a user without a password, so removing the password still ends "remember me".
 
 Over a [bearer token](headless.md#bearer-tokens), "remember me" is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but neither cookie is sent. Once Laravel's session is gone, nothing brings a bearer session back.
 

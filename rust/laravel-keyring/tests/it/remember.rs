@@ -386,6 +386,34 @@ async fn only_a_browser_that_sent_its_remember_cookie_is_given_another(
     browser.delete("/user/sessions").await.assert_ok();
     assert_eq!(browser.cookie(GUARDS_COOKIE), Some(sent.as_str()));
 
+    // One that isn't the guard's, and one that's somebody else's.
+    for held in ["nonsense", r#"{"id":999,"token":"token"}"#] {
+        let mut browser = Browser::new(&app, "Browser 1");
+        remember_me(&mut browser).await;
+        browser.hold(GUARDS_COOKIE, held);
+        browser.delete("/user/sessions").await.assert_ok();
+        assert!(browser.cookie(GUARDS_COOKIE).is_none_or(|now| now == held));
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn renewing_the_remember_cookie_is_a_login_to_the_application_but_not_to_keyring(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    remember_me(&mut browser).await;
+
+    let events = event::fake()
+        .only::<laravel::auth::events::LoggedIn<User>>()
+        .only::<laravel_keyring::events::Authenticated<User>>();
+    browser.delete("/user/sessions").await.assert_ok();
+
+    events.assert_dispatched::<laravel::auth::events::LoggedIn<User>>();
+    events.assert_not_dispatched::<laravel_keyring::events::Authenticated<User>>();
+
     Ok(())
 }
 

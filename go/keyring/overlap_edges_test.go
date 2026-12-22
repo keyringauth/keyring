@@ -503,3 +503,26 @@ func TestAPlainIDLeftFromAStoreIsntReportedOrRememberedOnceTheCookieDriverTakesO
 		t.Error("the plain ID the cookie driver never used was remembered as replaced")
 	}
 }
+
+func TestAContestedSessionIsntGivenAnotherRememberCookie(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	client := newApp(t, quick(), pausedAfterAuthenticateSession("/user/sessions", held, release))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	cookies := heldAfter(rememberMe(t, b))
+
+	// The sign out is let through on the record, and someone with the
+	// remember cookies carries the session on from it first.
+	answered := make(chan *webtest.Response, 1)
+	go func() { answered <- b.DeleteJSON("/user/sessions") }()
+	<-held
+	lostSession(t, client, cookies, "Somewhere else").GetJSON("/confirm")
+	if len(carriedOn(t, client)) != 1 {
+		t.Error("the session wasn't carried on")
+	}
+	close(release)
+
+	if set := (<-answered).Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
+		t.Errorf("the contested session was given %+v", set)
+	}
+}
