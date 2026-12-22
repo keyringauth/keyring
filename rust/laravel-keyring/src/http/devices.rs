@@ -103,6 +103,8 @@ where
         return status(&request, "device-revoked", Some(crate::urls::url("/login")));
     }
 
+    crate::auth_events::renew_recaller(&*users, &*user).await;
+
     status(&request, "device-revoked", None)
 }
 

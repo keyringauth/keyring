@@ -183,7 +183,7 @@ where
             return Ok(next.run(request).await);
         };
         let (request, auth) = auth_of::<P::User>(request).await?;
-        crate::auth_events::note_auth(&auth).await;
+        crate::auth_events::note_auth(&auth, request.cookie(super::bearer::RECALLER_COOKIE)).await;
         let config = config();
 
         // Read first: a guard that lets the user go empties the session.

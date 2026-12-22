@@ -566,6 +566,9 @@ where
     // The session moves to a new ID and record whatever became of the
     // sign-out, and counts the new method as proved.
     let rotated = rotate(user, &account, session, request, config, enrolled, now).await;
+    if signed_out.is_some() && rotated.is_ok() {
+        crate::auth_events::renew_recaller(users, user).await;
+    }
 
     let count = signed_out.transpose()?;
     rotated?;

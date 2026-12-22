@@ -1041,6 +1041,9 @@ func (k *Keyring[U]) afterChangeApplied(r *web.Request, user *U, owner account) 
 	}
 
 	rotated := k.rotateSession(r, user)
+	if rotated == nil {
+		k.renewRecaller(r, user)
+	}
 	if signedOut != nil {
 		if rotated != nil {
 			laravel.Report(r, rotated)

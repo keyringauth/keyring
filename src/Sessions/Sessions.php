@@ -9,6 +9,7 @@ use Illuminate\Auth\AuthenticationException;
 use Illuminate\Auth\Events\CurrentDeviceLogout;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
+use Illuminate\Auth\Recaller;
 use Illuminate\Auth\SessionGuard;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
@@ -749,7 +750,7 @@ class Sessions
             // alongside, and before the old session is destroyed
             // (ReplacedSessions).
             $this->replacing($request);
-            $this->reregister($request);
+            $moved = $this->reregister($request);
         } catch (Throwable $e) {
             $this->revokeCurrent($request);
 
@@ -763,6 +764,43 @@ class Sessions
                 throw $e;
             }
         }
+
+        if ($moved) {
+            $this->renewRecaller($request);
+        }
+    }
+
+    /**
+     * Give this browser Laravel's "remember me" cookie again, after a change
+     * that outdated every one of the account's: a new password, a new
+     * remember token. Only a browser that sent one for this user, on a
+     * session it was ticked for, so a copy of the session's cookie alone
+     * never becomes one that's remembered. It still only brings back the
+     * session Keyring's own cookie names. When it can't be made, the browser
+     * signs in again once its session is gone.
+     */
+    public function renewRecaller(Request $request): void
+    {
+        rescue(function () use ($request) {
+            $guard = $this->keyring->guard();
+
+            if (! $guard instanceof SessionGuard || $request->session()->get(self::REMEMBERED) !== true) {
+                return;
+            }
+
+            $sent = $request->cookies->get($guard->getRecallerName());
+
+            if (! is_string($sent) || new Recaller($sent)->id() !== (string) $guard->id()) {
+                return;
+            }
+
+            // Read again: the change may have saved another copy of the user.
+            $user = $guard->getProvider()->retrieveById($guard->id());
+
+            if (filled($user?->getRememberToken())) {
+                (fn () => $this->queueRecallerCookie($user))->call($guard);
+            }
+        });
     }
 
     /**

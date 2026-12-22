@@ -87,7 +87,7 @@ And these have no counterpart, because there are no Eloquent models:
 - **The guard's cookie differs.** Laravel for Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie is the same on both sides, but a browser can't move between a Go and a PHP application.
 - **Remember-cookie sign ins** are detected through `auth.ViaRemember(r)`, and `AuthenticateSession` configures `auth.Session.RememberFor` to `Sessions.Absolute` (in whole minutes).
 - **Your own `auth.Login(r, user, true)`** is recorded immediately as remembered by Keyring's `auth.LoggedIn[U]` listener, which queues Keyring's `remembered_session` cookie alongside the guard's.
-- **A browser that changes its password** isn't brought back by "remember me" afterwards, as with the PHP package. The Go port signs it in again without "remember me".
+- **A remembered browser that signs out the others** is signed in again, as only `auth.Login` makes the guard's cookie. So your listeners on `auth.LoggedIn` hear it, with `Remember` true, where the PHP package queues the cookie alone. The same goes for signing out another device and an applied email change. A new password signs every browser in again, remembered or not.
 
 ### Ending Another Session
 

@@ -456,7 +456,7 @@ where
     // password it was sent: the password the session holds is gone either
     // way, so it carries on under the new hash before it's refused.
     if !checked.is_empty() && matches(change.current, Some(&after_hash)).await {
-        failures.note(crate::auth_events::in_own_login(auth.login(&saved)).await);
+        carry_on_as(auth, users, &saved, &mut failures).await;
         failures.note(sessions::rotate(&account, session, unix_now()).await);
         failures.into_result()?;
 
@@ -526,7 +526,7 @@ async fn changed_over<P>(
     // Laravel for Rust's guard keeps a fingerprint of the password hash in the
     // session, and signs out every session whose fingerprint is of another:
     // this one carries on under the new one.
-    failures.note(crate::auth_events::in_own_login(auth.login(saved)).await);
+    carry_on_as(auth, users, saved, failures).await;
 
     // The session moves on from the record the sign-out kept, so a copy of
     // its cookie doesn't stay signed in there.
@@ -546,6 +546,23 @@ async fn changed_over<P>(
     ) {
         record.note(&new);
     }
+}
+
+/// Sign the user in again under the password they have now. A browser that's
+/// remembered gets a new remember cookie with it, as the one it has holds
+/// the old password's fingerprint, and may hold the old remember token.
+async fn carry_on_as<P: UserProvider>(
+    auth: &laravel::auth::Auth<P::User>,
+    users: &P,
+    saved: &P::User,
+    failures: &mut Failures,
+) {
+    let fresh = crate::auth_events::remembered_here(users, saved).await;
+    let login = auth
+        .login(fresh.as_ref().unwrap_or(saved))
+        .remember(fresh.is_some());
+
+    failures.note(crate::auth_events::in_own_login(login).await);
 }
 
 /// Whoever knew the old password doesn't keep what they started with it:

@@ -629,16 +629,20 @@ func (k *Keyring[U]) ForceSetPassword(ctx context.Context, user *U, password str
 // to a new record (rotateSession), so a copy of its cookie doesn't stay
 // signed in on the record the sign-out kept.
 //
-// Without "remember me": the guard's cookie a remembered browser had is
-// taken back, and once this session is lost, "remember me" doesn't bring
-// it back, as with the PHP package, whose guard cookie still holds the old
-// password's hash (and, the others signed out, the old remember token).
+// The guard's cookie of a browser that's remembered holds the old
+// password's fingerprint (and, the others signed out, the old remember
+// token), so it's given a new one (rememberedHere), as the PHP package's
+// Sessions::renewRecaller() does.
 func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
 	if err := checkIdentifier(saved); err != nil {
 		return err
 	}
+	fresh := k.rememberedHere(r, saved)
+	if fresh != nil {
+		saved = fresh
+	}
 	replaceSession(r)
-	if err := inOwnLogin(r, func() error { return auth.Login(r, saved, false) }); err != nil {
+	if err := inOwnLogin(r, func() error { return auth.Login(r, saved, fresh != nil) }); err != nil {
 		return err
 	}
 

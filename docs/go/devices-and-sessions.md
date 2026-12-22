@@ -228,6 +228,8 @@ Keyring asks `auth.ViaRemember` whether the guard signed the browser in from its
 
 Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout`, and a `DELETE /user/devices/{device}` that ends the browser's own session with the device, use `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
 
+As in the PHP package, a browser that's remembered stays so when it changes the password or signs out the other browsers. It's signed in again to get its new cookie, so [`auth.LoggedIn` is dispatched](differences.md#remember-me) then.
+
 Over a [bearer token](headless.md#bearer-tokens), `"remember": true` still marks the record remembered, which gives it the longer idle limit, but sets no cookie, so nothing brings the session back once it ends.
 
 A browser can't carry "remember me" between a PHP and a Go application sharing a database: Laravel for Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie reads the same on both.

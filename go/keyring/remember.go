@@ -2,10 +2,12 @@ package keyring
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
@@ -82,6 +84,55 @@ func markedRemembered(r *web.Request) bool {
 	marked, ok := r.Session().Value[bool](rememberedKey)
 
 	return ok && marked
+}
+
+// rememberedHere is the user as stored now, when the browser is one they
+// ticked "remember me" in: its session is marked remembered, and it sent
+// auth.Session's cookie for them. Otherwise nil, so a copy of the session's
+// cookie alone never becomes a browser that's remembered. A user who can't
+// be read is reported, and counts as nil: the browser signs in again once
+// its session is gone.
+func (k *Keyring[U]) rememberedHere(r *web.Request, user *U) *U {
+	if !markedRemembered(r) {
+		return nil
+	}
+	set, err := r.Cookie(rememberCookie)
+	if err != nil {
+		return nil
+	}
+	var sent struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal([]byte(set.Value), &sent) != nil || sent.ID != (*user).AuthIdentifier() {
+		return nil
+	}
+
+	fresh, err := k.findUser(r, idOf(user))
+	if err != nil {
+		laravel.Report(r, err)
+
+		return nil
+	}
+
+	return fresh
+}
+
+// renewRecaller gives this browser auth.Session's remember cookie again,
+// after a change that gave the user a new remember token, when it had one
+// (rememberedHere), as the PHP package's Sessions::renewRecaller(). Only
+// auth.Login makes one, so it signs the user in again, on a new session ID
+// and the record the session is on, and auth.LoggedIn is dispatched. A
+// failure is reported: the change it follows is done.
+func (k *Keyring[U]) renewRecaller(r *web.Request, user *U) {
+	fresh := k.rememberedHere(r, user)
+	if fresh == nil {
+		return
+	}
+
+	replaceSession(r)
+	if err := inOwnLogin(r, func() error { return auth.Login(r, fresh, true) }); err != nil {
+		laravel.Report(r, err)
+	}
 }
 
 // bindRecord points the request's session at its record, as the PHP

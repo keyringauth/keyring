@@ -28,6 +28,12 @@ fn app() -> Application {
     app
 }
 
+fn changing_passwords() -> Application {
+    let app = support::configure(|keyring| keyring.features.update_passwords = true).create();
+    app.freeze_second();
+    app
+}
+
 /// The security log's entry types, oldest first.
 async fn logged() -> laravel::Result<Vec<String>> {
     db::query!("SELECT type FROM keyring_events ORDER BY id")
@@ -257,21 +263,128 @@ async fn a_remembered_session_outlasts_the_idle_timeout(app: Application) -> lar
     Ok(())
 }
 
+/// What outdates every remember cookie of the account keeps "remember me"
+/// on the browser it was asked from, and on no other.
+async fn stays_remembered(
+    app: &Application,
+    change: impl AsyncFnOnce(&mut Browser<'_>) -> laravel::Result<()>,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut other = Browser::new(app, "Browser 2");
+    remember_me(&mut other).await;
+    let mut browser = Browser::new(app, "Browser 1");
+    remember_me(&mut browser).await;
+    let before = browser.cookie(GUARDS_COOKIE).map(str::to_owned);
+
+    change(&mut browser).await?;
+    browser.last().assert_ok();
+    assert_ne!(browser.cookie(GUARDS_COOKIE).map(str::to_owned), before);
+
+    lose_the_session(&mut other);
+    assert!(!other.signed_in().await);
+
+    // The guard's cookie from before brings nothing back.
+    let mut copy = Browser::new(app, "Browser 1");
+    copy.hold(GUARDS_COOKIE, &before.expect("a remember cookie"));
+    copy.hold(
+        KEYRINGS_COOKIE,
+        browser.cookie(KEYRINGS_COOKIE).expect("Keyring's cookie"),
+    );
+    assert!(!copy.signed_in().await);
+
+    lose_the_session(&mut browser);
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+fn changing_the_password(sign_out_others: bool) -> serde_json::Value {
+    json!({
+        "current_password": PASSWORD,
+        "password": "a brand new password",
+        "password_confirmation": "a brand new password",
+        "sign_out_others": sign_out_others,
+    })
+}
+
 #[laravel::test(app = app)]
-async fn signing_out_everywhere_else_ends_remember_me_here_too(
+async fn signing_out_everywhere_else_keeps_remember_me_here(
+    app: Application,
+) -> laravel::Result<()> {
+    stays_remembered(&app, async |browser| {
+        browser.delete("/user/sessions").await;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = changing_passwords)]
+async fn changing_the_password_keeps_remember_me_here(app: Application) -> laravel::Result<()> {
+    stays_remembered(&app, async |browser| {
+        browser
+            .put("/user/password", changing_the_password(true))
+            .await;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = changing_passwords)]
+async fn changing_the_password_with_sign_out_others_off_keeps_remember_me_here(
+    app: Application,
+) -> laravel::Result<()> {
+    stays_remembered(&app, async |browser| {
+        browser
+            .put("/user/password", changing_the_password(false))
+            .await;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = app)]
+async fn signing_out_another_device_keeps_remember_me_here(
+    app: Application,
+) -> laravel::Result<()> {
+    stays_remembered(&app, async |browser| {
+        let devices = browser.get("/user/devices").await.json();
+        let other = devices["devices"]
+            .as_array()
+            .and_then(|devices| devices.iter().find(|device| device["current"] == false))
+            .and_then(|device| device["id"].as_str())
+            .expect("another device")
+            .to_owned();
+        browser.delete(&format!("/user/devices/{other}")).await;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = app)]
+async fn only_a_browser_that_sent_its_remember_cookie_is_given_another(
     app: Application,
 ) -> laravel::Result<()> {
     user(EMAIL).await?;
+
+    // A copy of a remembered session's cookie alone.
     let mut browser = Browser::new(&app, "Browser 1");
     remember_me(&mut browser).await;
-
-    // The user's remember token changes, as in the PHP package, so this
-    // browser's remember cookie goes with the others'.
+    browser.drop_cookie(GUARDS_COOKIE);
     browser.delete("/user/sessions").await.assert_ok();
-    assert!(browser.signed_in().await);
-    lose_the_session(&mut browser);
+    assert!(browser.cookie(GUARDS_COOKIE).is_none());
 
-    assert!(!browser.signed_in().await);
+    // A session that isn't remembered, sending somebody's cookie along.
+    let mut remembered = Browser::new(&app, "Browser 1");
+    remember_me(&mut remembered).await;
+    let sent = remembered
+        .cookie(GUARDS_COOKIE)
+        .expect("a remember cookie")
+        .to_owned();
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser.hold(GUARDS_COOKIE, &sent);
+    browser.delete("/user/sessions").await.assert_ok();
+    assert_eq!(browser.cookie(GUARDS_COOKIE), Some(sent.as_str()));
 
     Ok(())
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { type Answer, Browser } from '../src/browser'
 import { sessionCookie, signedIn } from '../src/flows'
 import { createUser, securityLog, type User } from '../src/hooks'
 
@@ -100,6 +100,53 @@ describe('remember me', () => {
 
     expect(await signedIn(loseTheSession(remembered))).toBe(false)
   })
+
+  // What gives the account a new remember token or password outdates every
+  // framework remember cookie it has.
+  const changing = (user: User, others: boolean) => (browser: Browser) => browser.put('/user/password', {
+    current_password: user.password,
+    password: 'a brand new contract password',
+    password_confirmation: 'a brand new contract password',
+    sign_out_others: others,
+  })
+  const outdating: [string, (user: User) => (browser: Browser) => Promise<Answer>][] = [
+    ['changing the password', user => changing(user, true)],
+    ['changing the password with sign_out_others off', user => changing(user, false)],
+    ['signing out everywhere else', () => browser => browser.delete('/user/sessions')],
+    ['signing out another device', () => async browser => {
+      const { devices } = (await browser.get('/user/devices')).body
+
+      return browser.delete(`/user/devices/${devices.find((device: any) => !device.current).id}`)
+    }],
+  ]
+
+  for (const [what, change] of outdating) {
+    test(`${what} keeps this browser remembered, and no other`, async () => {
+      const user = await createUser()
+      const other = new Browser(undefined, 'KeyringContract/1.0 (Other)')
+      await rememberMe(other, user)
+      const browser = new Browser()
+      await rememberMe(browser, user)
+
+      expect((await change(user)(browser)).status).toBe(200)
+
+      expect(await signedIn(loseTheSession(other))).toBe(false)
+      expect(await signedIn(loseTheSession(browser))).toBe(true)
+    })
+
+    test(`${what} remembers no browser that wasn't`, async () => {
+      const user = await createUser()
+      await rememberMe(new Browser(undefined, 'KeyringContract/1.0 (Other)'), user)
+      const browser = new Browser()
+      expect((await browser.post('/login', { email: user.email, password: user.password })).status).toBe(200)
+
+      const answer = await change(user)(browser)
+
+      expect(answer.status).toBe(200)
+      expect(Object.keys(answer.set).filter(name => name.includes('remember'))).toEqual([])
+      expect(await signedIn(loseTheSession(browser))).toBe(false)
+    })
+  }
 
   test('signing out takes the cookie back', async () => {
     const user = await createUser()
