@@ -207,7 +207,7 @@ start() {
 if [ ${#usual[@]} -gt 0 ]; then
     start usual "${usual[@]}"
     if [ -z "$named" ]; then
-        mapfile -t bearer < contract/bin/bearer-files
+        bearer=($(< contract/bin/bearer-files))
         KEYRING_CONTRACT_TRANSPORT=bearer start usual-bearer "${bearer[@]}"
     fi
 fi
