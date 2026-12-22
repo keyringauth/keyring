@@ -6,6 +6,10 @@
 
 - **`league/commonmark` 2.11.1 or newer (`PHP`):** Composer no longer installs a version affected by [GHSA-3jp3-hwvj-8g9p](https://github.com/thephpleague/commonmark/security/advisories/GHSA-3jp3-hwvj-8g9p) beside Keyring. Laravel requires the package, and Keyring's emails render with it.
 
+### Go
+
+- **MariaDB (`Go`):** `go/keyring`'s tests, its migrations and row locks included, now run on MariaDB 11.8 as well.
+
 ## v0.8.2 - 2026-12-18
 
 ### Security

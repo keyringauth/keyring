@@ -96,6 +96,10 @@ func sharedApp(t *testing.T, k *keyring.Keyring[user]) (*laraveltest.Client, *ph
 	php := &phpSide{t: t, conn: conn, watch: admin.Pool(), mysql: useMySQL, dbName: dbName, userType: "pgsql:users"}
 	if useMySQL {
 		php.userType = "mysql:users"
+		php.mariaDB = db.From(client.Context()).Dialect() == db.MariaDB
+		if php.mariaDB {
+			php.userType = "mariadb:users"
+		}
 		if err := conn.QueryRowContext(context.Background(), "select connection_id()").Scan(&php.pid); err != nil {
 			t.Fatal(err)
 		}
@@ -116,6 +120,7 @@ type phpSide struct {
 	conn     *sql.Conn
 	pid      int64
 	mysql    bool
+	mariaDB  bool
 	dbName   string
 	userType string
 	// watch is a connection of the test's own, to see who waits on a lock.
@@ -211,15 +216,22 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 	var query string
 	var args []any
 	if p.mysql {
+		// Who waits, by connection: MySQL keeps it in performance_schema,
+		// and MariaDB, which has no data_lock_waits there, where MySQL 5.7
+		// did.
+		waits := `performance_schema.data_lock_waits w
+			join performance_schema.threads t on t.THREAD_ID = w.REQUESTING_THREAD_ID
+			join information_schema.processlist c on c.ID = t.PROCESSLIST_ID`
+		if p.mariaDB {
+			waits = `information_schema.innodb_lock_waits w
+				join information_schema.innodb_trx t on t.trx_id = w.requesting_trx_id
+				join information_schema.processlist c on c.ID = t.trx_mysql_thread_id`
+		}
 		if php {
-			query = `select count(*) from performance_schema.data_lock_waits w
-				join performance_schema.threads t on t.THREAD_ID = w.REQUESTING_THREAD_ID
-				where t.PROCESSLIST_ID = ?`
+			query = "select count(*) from " + waits + " where c.ID = ?"
 			args = []any{p.pid}
 		} else {
-			query = `select count(*) from performance_schema.data_lock_waits w
-				join performance_schema.threads t on t.THREAD_ID = w.REQUESTING_THREAD_ID
-				where t.PROCESSLIST_DB = ? and t.PROCESSLIST_ID <> ?`
+			query = "select count(*) from " + waits + " where c.DB = ? and c.ID <> ?"
 			args = []any{p.dbName, p.pid}
 		}
 	} else {
@@ -228,6 +240,12 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 			query = "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and pid = $1"
 		}
 		args = []any{p.pid}
+	}
+	pause := 20 * time.Millisecond
+	if p.mariaDB {
+		// It answers from a cache it only renews when nobody has read it
+		// for a tenth of a second.
+		pause = 150 * time.Millisecond
 	}
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
 		select {
@@ -245,7 +263,7 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 		if waiting > 0 {
 			return true
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(pause)
 	}
 
 	return false
