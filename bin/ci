@@ -71,7 +71,7 @@ pgsql() {
         DB_USERNAME=${PGUSER:-postgres} DB_PASSWORD=${PGPASSWORD-password} database
 }
 
-mysql_name=keyring-ci-mysql
+mysql_name=keyring-ci-mysql-$$
 mysql_port=${MYSQL_PORT:-3307}
 
 # MySQL in Docker, or MariaDB by its image, with an empty database by this
@@ -89,8 +89,9 @@ start_mysql() {
     done
 }
 
+# Removed by its name before it returns, so the next job can use it.
 stop_mysql() {
-    docker stop "$mysql_name" >/dev/null
+    docker rm -fv "$mysql_name" >/dev/null
 }
 
 mysql() {

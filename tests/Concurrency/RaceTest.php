@@ -238,6 +238,26 @@ it('applies an email change when the user is saved while it is being confirmed',
         ->and($user->fresh()->only('name', 'email'))->toBe(['name' => 'Renamed', 'email' => 'new@example.com']);
 });
 
+it('undoes an email change when the user is saved while it is being undone', function () {
+    $user = taylor(['email' => 'new@example.com']);
+    $change = tap(new PendingChange([
+        'attribute' => 'email',
+        'value' => 'new@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'confirmed_at' => now(),
+        'applied_at' => now(),
+        'expires_at' => now()->addDay(),
+        'revertable_until' => now()->addDay(),
+    ]), fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+
+    [$reverted] = contend($user, [['revert-email-change', $change->id, 'revert']], fn () => $user->forceFill(['name' => 'Renamed'])->save());
+
+    expect($reverted)->toBeTrue()
+        ->and($user->fresh()->only('name', 'email'))->toBe(['name' => 'Renamed', 'email' => 'taylor@example.com']);
+});
+
 // Signing in by email verifies an unverified address, and cancels any email
 // change waiting for confirmation, which whoever registered the address may
 // have asked for. Confirming one locks the change's row, then the user's.
