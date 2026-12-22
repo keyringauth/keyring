@@ -28,6 +28,14 @@ jobs:
       # today would get.
       - run: composer install --no-interaction --prefer-dist
       - run: composer audit --abandoned=report
+      # And the oldest versions composer.json allows, as the "lowest" job in
+      # tests.yml does on every pull request, where a new advisory would
+      # otherwise turn up first.
+      - run: |
+          composer remove --dev calebdw/phpstan-laravel --no-update --no-interaction
+          composer config audit.block-insecure false
+          composer update --prefer-lowest --prefer-stable --no-install --no-interaction
+          composer audit --locked --no-dev --abandoned=report
 
   js:
     runs-on: ubuntu-latest
@@ -56,6 +64,11 @@ jobs:
         working-directory: rust/starter-kit
       - run: bun audit
         working-directory: rust/starter-kit
+      # The test suites' own tools. Only their lock files are read.
+      - run: bun audit
+        working-directory: contract
+      - run: bun audit
+        working-directory: e2e
 
   rust:
     runs-on: ubuntu-latest
