@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mailtest"
 	"go.laravel.com/str"
 
 	keyring "keyringauth.com/go"
@@ -244,10 +245,12 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 	pause := 20 * time.Millisecond
 	if p.mariaDB {
 		// It answers from a cache it only renews when nobody has read it
-		// for a tenth of a second.
+		// for a tenth of a second, so the pause comes before each look: the
+		// first could otherwise see a wait from an earlier one.
 		pause = 150 * time.Millisecond
 	}
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(pause)
 		select {
 		case <-done:
 			return false
@@ -263,7 +266,6 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 		if waiting > 0 {
 			return true
 		}
-		time.Sleep(pause)
 	}
 
 	return false
@@ -397,6 +399,51 @@ func TestAResetWaitsForThePHPSidesEmailChangeAndIsRefused(t *testing.T) {
 	}
 	if passwordHash(t, client, "elsewhere@example.test") != before {
 		t.Error("the password changed")
+	}
+}
+
+// The PHP side, or the application, saves the user while an emailed link is
+// being pressed here. A transaction that read the user before waiting for
+// their row fails on MariaDB, which refuses to lock a row that changed since
+// the transaction's first plain read (innodb_snapshot_isolation, on from
+// 11.6.2), so the row is locked before anything reads it.
+func TestPressingAnEmailChangeLinkWhileTheUserIsSavedGoesThrough(t *testing.T) {
+	const notice = "Your email address is being changed"
+	client, php := sharedApp(t, emailChanges())
+	fake := mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	askFor(t, signedInBrowser(t, client, "Browser 1"), "new@example.test")
+
+	pressWhileSaved := func(link, name string) {
+		t.Helper()
+
+		php.holdUser(id)
+		php.exec("update users set name = $1 where id = $2", name, id)
+		var status int
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			status = pressLink(t, browser(client, "Mail"), link).Status
+		}()
+		if !php.waitingOnALock(false, done) {
+			t.Error("the link didn't wait for the user's row")
+		}
+		php.exec("commit")
+		<-done
+		if status != 200 {
+			t.Errorf("pressing the link answered %d, want 200", status)
+		}
+	}
+
+	pressLink(t, browser(client, "Mail"), changeLinkIn(t, fake, "taylor@example.test", notice, "/confirm/")).AssertOK()
+	pressWhileSaved(changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/confirm/"), "Saved once")
+	if email := addressOf(t, client, id); email != "new@example.test" {
+		t.Errorf("the address is %s after confirming", email)
+	}
+
+	pressWhileSaved(changeLinkIn(t, fake, "taylor@example.test", notice, "/revert/"), "Saved twice")
+	if email := addressOf(t, client, id); email != "taylor@example.test" {
+		t.Errorf("the address is %s after undoing", email)
 	}
 }
 

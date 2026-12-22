@@ -10,6 +10,11 @@
 
 - **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
 
+### Fixed
+
+- **Email changes on MariaDB 11.6.2 and newer (`PHP`, `Go`):** Confirming an email change, or pressing "this wasn't me", could answer with a `500` when the account or another of its email changes was saved at the same moment. Nothing was changed, and the link worked when pressed again. Keyring now locks those rows before it reads the account.
+- **Tested on MariaDB (`PHP`):** The tests, race tests included, now run on MariaDB 11.8 as well. From 11.6.2 on, MariaDB can refuse a statement in a transaction of your own that read something before it signs a user out everywhere, and ask for the transaction to be run again. Give `DB::transaction()` some `attempts` for that.
+
 ### Go
 
 - **MariaDB (`Go`):** `go/keyring`'s tests, its migrations and row locks included, now run on MariaDB 11.8 as well.

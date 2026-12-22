@@ -170,6 +170,8 @@ jobs:
             port: 5432
           - connection: mysql
             port: 3306
+          - connection: mariadb
+            port: 3307
     services:
       pgsql:
         image: postgres:18
@@ -185,6 +187,13 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
         ports: ['3306:3306']
         options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_DATABASE: keyring
+          MARIADB_ROOT_PASSWORD: password
+        ports: ['3307:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=10
     env:
       DB_CONNECTION: ${{ matrix.connection }}
       DB_HOST: 127.0.0.1
