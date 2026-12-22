@@ -268,6 +268,7 @@ it('answers a username that is not text with a validation error', function () {
 });
 
 it('takes a totp code from one step either side of now, and none from further off', function (int $step, bool $accepted) {
+    $this->freezeTime();
     $totp = totpFor(taylor());
 
     $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
@@ -283,6 +284,7 @@ it('takes a totp code from one step either side of now, and none from further of
 ]);
 
 it('takes only this step\'s totp code with a window of zero, as asvs 6.5.5 asks', function (int $step, bool $accepted) {
+    $this->freezeTime();
     Keyring::factors([Password::class, fn ($app) => $app->make(Totp::class, ['window' => 0])]);
     $totp = totpFor(taylor());
 
