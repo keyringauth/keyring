@@ -195,7 +195,7 @@ if [ ${#usual[@]} -gt 0 ]; then
         : >"$log"
         start "$tmp/usual-bearer"
         run_failed=
-        mapfile -t bearer < contract/bin/bearer-files
+        bearer=($(< contract/bin/bearer-files))
         (cd contract && KEYRING_CONTRACT_TRANSPORT=bearer bun test --timeout=30000 ${flags[@]+"${flags[@]}"} "${bearer[@]}") || run_failed=1
         [ -n "$run_failed" ] && { status=1; failed; }
         stop

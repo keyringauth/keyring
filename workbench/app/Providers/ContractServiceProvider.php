@@ -334,6 +334,11 @@ class ContractServiceProvider extends ServiceProvider
             $limiter->for('keyring-login-options', fn (Request $request) => Limit::perMinute(10000)
                 ->by((string) $request->ip())
                 ->response(new TooManyAttempts('keyring-login-options')));
+
+            // And the pages emailed links open, sixty a minute too.
+            $limiter->for('keyring-pages', fn (Request $request) => Limit::perMinute(10000)
+                ->by((string) $request->ip())
+                ->response(new TooManyAttempts('keyring-pages')));
         });
     }
 
