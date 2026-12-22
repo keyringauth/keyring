@@ -55,7 +55,6 @@ These have nothing in the way, and aren't done yet:
 - **The PHP package's `fixIncorrectEdDSAKey`** for registrations.
 - **The email for a sign in on an unrecorded device** your own `auth.Login` made, and marking a session recalled on routes `AuthenticateSession` doesn't cover.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
-- **MariaDB.** SQLite, PostgreSQL and MySQL 8.4 are checked. MariaDB's `uuid` column type isn't checked yet.
 
 And these have no counterpart, because there are no Eloquent models:
 

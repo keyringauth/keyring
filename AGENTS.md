@@ -78,7 +78,6 @@ These are the known gaps not blocked by upstream frameworks. Keep this list and 
 ### Go Port (`go/keyring`, see `docs/go/differences.md#not-available-yet`)
 - [ ] **Extensibility & factor parity:** code factor own rate limits / categories / `credential_id`, reusable OAuth 2.0 / OIDC driver bases, custom non-code second factors, and `fixIncorrectEdDSAKey`.
 - [ ] **Unrecorded-device sign-in email & recalled sessions:** email for app-initiated `auth.Login` on an unrecorded device, and marking recalled sessions on routes outside `AuthenticateSession`.
-- [ ] **MariaDB CI coverage:** SQLite, PostgreSQL, and MySQL 8.4 are covered; MariaDB `uuid` column compatibility is unchecked.
 
 ### Rust Port (`rust/laravel-keyring`, see `docs/rust/differences.md#not-available-yet`)
 - [ ] **Dangerously replacing/removing core pipeline steps:** `EnsureNotThrottled`, `VerifyFactor`, and `CompleteAttempt` remain fixed places rather than replaceable steps.

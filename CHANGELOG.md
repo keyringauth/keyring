@@ -10,6 +10,10 @@
 
 - **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
 
+### Go
+
+- **MariaDB (`Go`):** `go/keyring`'s tests, its migrations and row locks included, now run on MariaDB 11.8 as well.
+
 ## v0.8.2 - 2026-12-18
 
 ### Security

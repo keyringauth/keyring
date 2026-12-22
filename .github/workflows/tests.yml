@@ -652,7 +652,7 @@ jobs:
       - run: contract/bin/run-go --randomize
 
   # The Go port's tests again on PostgreSQL and MySQL, as rust-pgsql and rust-mysql
-  # runs the crate's.
+  # runs the crate's, and on MariaDB.
   go-databases:
     needs: changes
     if: needs.changes.outputs.go == 'true'
@@ -665,6 +665,8 @@ jobs:
             url: postgres://postgres:password@127.0.0.1:5432/keyring_go_test?sslmode=disable
           - connection: mysql
             url: mysql://root:password@127.0.0.1:3306/keyring_go_test
+          - connection: mariadb
+            url: mariadb://root:password@127.0.0.1:3307/keyring_go_test
     services:
       pgsql:
         image: postgres:18
@@ -680,7 +682,14 @@ jobs:
           MYSQL_ROOT_PASSWORD: password
         ports: ['3306:3306']
         options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
-    # The tests make schemas (PostgreSQL) or databases (MySQL) of their own,
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_DATABASE: keyring_go_test
+          MARIADB_ROOT_PASSWORD: password
+        ports: ['3307:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=10
+    # The tests make schemas (PostgreSQL) or databases (MySQL, MariaDB) of their own,
     # and RefreshDatabase borrows a numbered copy of this database, which has
     # to exist.
     env:

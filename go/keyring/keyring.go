@@ -1,10 +1,10 @@
 // Package keyring adds sign in, second factors, passkeys and the session
 // registry to a Laravel application, as the PHP package Keyring does, with
 // the same tables, stored data and JSON, so one database or one frontend
-// works with either. The tables are checked on SQLite, PostgreSQL and
-// MySQL 8.4 (Laravel for Go's Timestamp creates datetime columns on MySQL
-// where PHP creates timestamp, and Go reads and writes either). MariaDB's
-// uuid type isn't checked yet.
+// works with either. The tables are checked on SQLite, PostgreSQL, MySQL
+// 8.4 and MariaDB 11.8 (Laravel for Go's Timestamp creates datetime columns
+// on the last two where PHP creates timestamp, and Go reads and writes
+// either).
 //
 // Install it in bootstrap/app.go, with the application's user type:
 //

@@ -20,7 +20,7 @@ The package is early, and its API may change before 1.0. Releases are tagged `go
 
 - Go 1.27 or later.
 - `go.laravel.com` v0.4.0. Laravel for Go is a beta, and makes no promises between 0.x releases.
-- A database driver for Laravel for Go, listed in `laravel.Options.Drivers`. Keyring's tables are checked on SQLite, PostgreSQL and MySQL 8.4. On MySQL, Laravel for Go creates `datetime` columns where PHP creates `timestamp`, and Keyring reads and writes either (see [Differences From PHP](differences.md#what-laravel-for-go-would-need)).
+- A database driver for Laravel for Go, listed in `laravel.Options.Drivers`. Keyring's tables are checked on SQLite, PostgreSQL, MySQL 8.4 and MariaDB 11.8. On MySQL and MariaDB, Laravel for Go creates `datetime` columns where PHP creates `timestamp`, and Keyring reads and writes either (see [Differences From PHP](differences.md#what-laravel-for-go-would-need)).
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia. Keyring's pages are Inertia components, unless you answer one yourself with `Config.RenderPage`, so add Laravel for Go's `inertia.Middleware` to the `web` group. A frontend Laravel for Go doesn't serve can use JSON instead. See [Pages](sign-in-flow.md#pages) and [Headless Frontends](headless.md).
 
