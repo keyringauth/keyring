@@ -8,6 +8,7 @@
 
 ### Security
 
+- **PHP dependencies** now exclude `laravel/serializable-closure` below 2.0.16 ([GHSA-m597-c24f-qfh7](https://github.com/laravel/serializable-closure/security/advisories/GHSA-m597-c24f-qfh7)) and require `spomky-labs/pki-framework` 1.6.5 or newer in the 1.x series ([GHSA-p4fv-3wh4-fgcj](https://github.com/Spomky-Labs/pki-framework/security/advisories/GHSA-p4fv-3wh4-fgcj)).
 - **`league/commonmark` 2.11.1 or newer (`PHP`):** Composer no longer installs a version affected by [GHSA-3jp3-hwvj-8g9p](https://github.com/thephpleague/commonmark/security/advisories/GHSA-3jp3-hwvj-8g9p) beside Keyring. Laravel requires the package, and Keyring's emails render with it.
 
 ### Changed

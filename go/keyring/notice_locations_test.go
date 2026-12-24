@@ -188,11 +188,12 @@ func TestItLeavesOutAPartOfALocationThatDoesntLookLikeAPlace(t *testing.T) {
 		name    string
 		located keyring.Location
 		kept    keyring.Location
+		place   string
 	}{
-		{"a city past 64 characters", keyring.Location{{Key: "city", Value: strings.Repeat("a", 600)}, {Key: "country", Value: "GB"}}, keyring.Location{{Key: "country", Value: "GB"}}},
-		{"a city shaped like a domain", keyring.Location{{Key: "city", Value: "evil.example"}, {Key: "region", Value: "Leeds"}}, keyring.Location{{Key: "region", Value: "Leeds"}}},
+		{"a city past 64 characters", keyring.Location{{Key: "city", Value: strings.Repeat("a", 600)}, {Key: "country", Value: "GB"}}, keyring.Location{{Key: "country", Value: "GB"}}, "United Kingdom"},
+		{"a city shaped like a domain", keyring.Location{{Key: "city", Value: "evil.example"}, {Key: "region", Value: "Leeds"}}, keyring.Location{{Key: "region", Value: "Leeds"}}, "near Leeds"},
 		{"control and formatting characters, but the zero-width joiners", keyring.Location{{Key: "city", Value: "Lee\u202Eds\u0007\u200B"}, {Key: "region", Value: "Ab\u200Cc\u200Dd"}, {Key: "country", Value: "GB"}},
-			keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "region", Value: "Ab\u200Cc\u200Dd"}, {Key: "country", Value: "GB"}}},
+			keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "region", Value: "Ab\u200Cc\u200Dd"}, {Key: "country", Value: "GB"}}, "near Leeds, United Kingdom"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			notice, email, _ := noticeOfNewSignIn(t, locatedAt(gives(c.located)))
@@ -200,8 +201,14 @@ func TestItLeavesOutAPartOfALocationThatDoesntLookLikeAPlace(t *testing.T) {
 			if !reflect.DeepEqual(notice.Location, c.kept) {
 				t.Errorf("the location is %+v, want %+v", notice.Location, c.kept)
 			}
-			if strings.Contains(email.Text, "\u202E") || strings.Contains(email.Text, "evil.example") || strings.Contains(email.Text, "aaaa") {
-				t.Errorf("the text is %q", email.Text)
+			// The random device ID or signature in the report URL can contain "aaaa".
+			_, after, _ := strings.Cut(email.Text, "\n\nLocation: ")
+			place, _, _ := strings.Cut(after, "\n\nIP address: ")
+			if place != c.place {
+				t.Errorf("the place in the email is %q, want %q", place, c.place)
+			}
+			if strings.Contains(email.Text, "\u202E") || strings.Contains(email.Text, "evil.example") {
+				t.Error("the email contains a bidi override or a domain from the locator")
 			}
 		})
 	}
