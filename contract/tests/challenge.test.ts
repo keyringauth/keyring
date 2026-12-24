@@ -137,7 +137,7 @@ describe('a password, then a second factor', () => {
   })
 
   test('a recovery code imported as a bcrypt hash works once, beside the new ones', async () => {
-    const imported = ['aBcDeFgHi1-JkLmNoPqR2', 'sTuVwXyZa3-bCdEfGhIj4', 'kLmNoPqRs5-tUvWxYzAb6'] as const
+    const imported = ['aBcDeFgHi1-JkLmNoPqR2', 'sTuVwXyZa3-bCdEfGhIj4', 'kLmNoPqRs5 tUvWxYzAb6'] as const
     const user = await createUser()
     await addTotp(user)
     const codes = await addRecoveryCodes(user, {
@@ -148,7 +148,7 @@ describe('a password, then a second factor', () => {
 
     const first = new Browser()
     await passwordStep(first, user)
-    for (const wrong of ['aBcDeFgHi1-JkLmNoPqR3', imported[0].toLowerCase(), imported[0].replace('-', '')]) {
+    for (const wrong of ['aBcDeFgHi1-JkLmNoPqR3', imported[0].toLowerCase(), imported[0].replace('-', ''), imported[2].replace(' ', '')]) {
       const answer = await first.post('/login/challenge/recovery', { code: wrong })
 
       expect(answer.status).toBe(422)

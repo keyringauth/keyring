@@ -706,8 +706,16 @@ func TestOnlyBcryptHashesCanBeImportedAsRecoveryCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One that's there twice would make its code work twice.
-	if secret, err := keyring.RecoverySecretForHashes([]string{hashed, hashed}); err != nil || strings.Count(secret, "$2") != 1 {
-		t.Errorf("a hash given twice was imported as %s, %v", secret, err)
+	secret, err := keyring.RecoverySecretForHashes([]string{hashed, hashed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var imported []string
+	if err := json.Unmarshal([]byte(secret), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(imported, []string{hashed}) {
+		t.Error("expected the original hash exactly once")
 	}
 	for _, refused := range []string{
 		"", importedCodes[0], strings.Repeat("a", 64), hashed[:59], hashed + "\n", "$2y$99$" + hashed[7:],

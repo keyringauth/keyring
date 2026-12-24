@@ -83,9 +83,9 @@ function Code({ challenge }: { challenge: Challenge }) {
 
   function submit(event: FormEvent) {
     event.preventDefault()
-    // A pasted code keeps its spaces ("0369 2387"), so they're dropped
-    // here rather than cut off by a length limit.
-    challenge.submit({ code: code.replace(/\s+/g, '') })
+    // Spaces can be part of an imported recovery code. The server handles
+    // the grouping of Keyring's own recovery codes.
+    challenge.submit({ code: recovery ? code : code.replace(/\s+/g, '') })
   }
 
   if (sends && !props.challenge.sent) {
