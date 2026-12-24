@@ -186,6 +186,11 @@ try {
 
             return 'added';
         })(),
+        'sign-out-with-database-cache' => (function () use ($id) {
+            config(['cache.default' => 'database']);
+
+            return app(Sessions::class)->signOutEverywhere(User::findOrFail($id));
+        })(),
         'sign-out' => app(Sessions::class)->signOutEverywhere(User::findOrFail($id)),
         'stop-impersonating' => (function () use ($id, $value) {
             // A stop, which moves the impersonator's record as it goes
@@ -209,7 +214,11 @@ try {
 
             return $id;
         })(),
-        'revoke-device' => app(Sessions::class)->revokeDevice(User::findOrFail($id), $value, signedInThere: true),
+        'revoke-device' => (function () use ($id, $value) {
+            config(['cache.default' => 'database']);
+
+            return app(Sessions::class)->revokeDevice(User::findOrFail($id), $value, signedInThere: true);
+        })(),
         'end-latest' => (function () use ($id) {
             // Read while the row is held, as a request that found the cookie used.
             $session = app(SessionRegistry::class)->find($id);

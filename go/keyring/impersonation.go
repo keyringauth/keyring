@@ -1241,7 +1241,8 @@ func (k *Keyring[U]) endParked(r *web.Request, id string, impersonator *U) error
 	err := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			carriedOn = nil
-			record, err := findSession(ctx, id)
+			forUpdate := holdsUserRow(ctx)
+			record, err := sessionByID(ctx, id, forUpdate)
 			if err != nil || record == nil {
 				return err
 			}
@@ -1265,7 +1266,7 @@ func (k *Keyring[U]) endParked(r *web.Request, id string, impersonator *U) error
 					return nil
 				}
 				// It moved or ended since it was found: looked at again.
-				if record, err = findSession(ctx, id); err != nil || record == nil {
+				if record, err = sessionByID(ctx, id, forUpdate); err != nil || record == nil {
 					return err
 				}
 			}

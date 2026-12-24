@@ -225,6 +225,11 @@ func HoldOwnerForTest[U auth.Authenticatable](ctx context.Context, user *U) (fun
 	return func() { _, _ = lock.Release(ctx) }, nil
 }
 
+// StillSignedInForTest runs the session check used when changing a sign-in method.
+func (k *Keyring[U]) StillSignedInForTest(ctx context.Context, r *web.Request, user *U) error {
+	return k.stillSignedIn(ctx, r, accountOf(k.config, user))
+}
+
 // RevokeSessionForTest ends record id for user, as ending one session from
 // the sessions list does once it has found the record, and reports
 // whether it ended one.

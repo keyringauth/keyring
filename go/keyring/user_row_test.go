@@ -520,6 +520,28 @@ func (p *phpSide) notingActivity(record string, change func() error) bool {
 	return waited
 }
 
+func TestCheckingASessionUnderTheUserRowDoesNotWaitForActivity(t *testing.T) {
+	k := quick()
+	client, php := sharedApp(t, k)
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	b := signedInBrowser(t, client, "Browser 1")
+	res := b.GetJSON("/user/sessions")
+	res.AssertOK()
+	id, _ := res.Request.Session().Value[string]("keyring.session")
+	if id != recordOn(t, client, "Browser 1") {
+		t.Fatal("the request didn't carry the browser's session")
+	}
+
+	waited := php.notingActivity(id, func() error {
+		return keyring.HoldingUserRowForTest(client.Context(), owner, func(ctx context.Context) error {
+			return k.StillSignedInForTest(ctx, res.Request, owner)
+		})
+	})
+	if waited {
+		t.Error("checking the current session waited for an activity update")
+	}
+}
+
 func TestEndingOneSessionWaitsForActivity(t *testing.T) {
 	client, php := sharedApp(t, quick())
 	owner := &user{ID: createUser(t, client, "taylor@example.test")}
@@ -532,6 +554,24 @@ func TestEndingOneSessionWaitsForActivity(t *testing.T) {
 	})
 	if reason := endReasonOf(t, client, record); !waited || !ended || reason != "revoked" {
 		t.Fatalf("the session waited=%t, ended=%t, reason=%q, want true, true, revoked", waited, ended, reason)
+	}
+}
+
+func TestRevokingAnEarlierRecordWaitsForActivityOnItsSuccessor(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	record := php.signIn(owner.ID, client.Now().Unix())
+	if err := moveRecord(client.Context(), record, "successor"); err != nil {
+		t.Fatal(err)
+	}
+	var ended bool
+	waited := php.notingActivity("successor", func() error {
+		var err error
+		ended, err = keyring.RevokeSessionForTest(client.Context(), owner, record)
+		return err
+	})
+	if reason := endReasonOf(t, client, "successor"); !waited || !ended || reason != "revoked" {
+		t.Fatalf("the successor waited=%t, ended=%t, reason=%q, want true, true, revoked", waited, ended, reason)
 	}
 }
 

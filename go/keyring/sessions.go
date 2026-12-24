@@ -859,11 +859,17 @@ func endWhileFound(ctx context.Context, find func(ctx context.Context) ([]string
 // It's read from the writer, never a read replica, as the PHP package's
 // registry reads with useWritePdo(): a replica a moment behind would have
 // a session that just ended carry on, or a record that just moved not
-// found. Under the user's row lock a change may end the record next, so
-// it locks the record to see any last-activity update before deciding.
+// found. A check that a session is still signed in can be after another
+// read in the user's transaction, so it mustn't lock a row that an
+// activity update might have changed since that read.
 func findSession(ctx context.Context, id string) (*sessionRecord, error) {
+	return sessionByID(ctx, id, false)
+}
+
+// sessionByID locks the record when a change may end it next.
+func sessionByID(ctx context.Context, id string, forUpdate bool) (*sessionRecord, error) {
 	query := db.Table("keyring_sessions").SelectRaw(recordColumns).Where("id", "=", id)
-	if holdsUserRow(ctx) {
+	if forUpdate {
 		query = query.LockForUpdate()
 	}
 	record, err := query.First[sessionRecord](db.Writer(ctx))
@@ -1312,14 +1318,22 @@ var errMovesLoop = errors.New("keyring: a session record's moves lead back onto 
 // reuse it's there to catch. Only a chain that leads back onto itself, a
 // table someone wrote a loop into, is an error: errMovesLoop.
 func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
-	record, err := findSession(ctx, id)
+	forUpdate := holdsUserRow(ctx)
+	record, err := sessionByID(ctx, id, forUpdate)
 	if err != nil || record == nil || record.ReplacedBy == nil {
 		return record, err
 	}
 
-	ends, err := db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
-		where user_type = ? and user_id = ? and coalesce(origin, id) = ? and replaced_by is null`,
-		record.UserType, record.UserID, record.origin())
+	// A change must lock the successor as well as the original. Otherwise
+	// a touch can leave the transaction with a stale snapshot before it
+	// gets to end the session.
+	query := db.Table("keyring_sessions").SelectRaw(recordColumns).
+		Where("user_type", "=", record.UserType).Where("user_id", "=", record.UserID).
+		WhereRaw("coalesce(origin, id) = ?", record.origin()).WhereNull("replaced_by")
+	if forUpdate {
+		query = query.OrderBy("id").LockForUpdate()
+	}
+	ends, err := query.Get[sessionRecord](db.Writer(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -1335,7 +1349,7 @@ func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
 		}
 		seen[next] = true
 
-		record, err = findSession(ctx, next)
+		record, err = sessionByID(ctx, next, forUpdate)
 		if err != nil || record == nil {
 			return record, err
 		}

@@ -1296,6 +1296,12 @@ class Sessions
     public function revokeDevice(Authenticatable $user, string $deviceId, bool $signedInThere = false): int
     {
         return $this->holdingThenThrow($user, function () use ($user, $deviceId, $signedInThere) {
+            // Lock moved sessions too, before revoking the device's own
+            // records can open a snapshot through the database cache.
+            if ($signedInThere) {
+                $this->databaseRegistry()?->lockForUser($user);
+            }
+
             $revoked = $this->registry->revokeDevice($user, $deviceId);
 
             if (! $signedInThere) {
@@ -1308,7 +1314,7 @@ class Sessions
             // revoked moves the record off it next, so its device says
             // nothing of where the session started.
             return $revoked->concat(
-                $this->lockForUser($user)
+                $this->registry->forUser($user)
                     ->filter(fn (RegisteredSession $session) => $session->deviceId === $deviceId || $this->wasOnDevice($user, $session, $deviceId))
                     ->flatMap(fn (RegisteredSession $session) => $this->revokeMoved($session->id)),
             );

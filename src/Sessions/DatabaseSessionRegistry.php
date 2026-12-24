@@ -214,21 +214,21 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
      */
     protected function revokeFound(Builder $query): Collection
     {
-        return $this->noting(function () use ($query) {
+        return $this->noting(fn () => $this->withoutBindings(fn () => $this->connection->transaction(function () use ($query) {
+            $now = now()->getTimestamp();
+
+            $found = (clone $query)->orderBy('id')->lockForUpdate()->get()->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
+
+            // The sweep's schema cache can be on this connection. Reading
+            // it before the lock would open a snapshot on MariaDB.
             $reason = $this->reason();
 
-            return $this->withoutBindings(fn () => $this->connection->transaction(function () use ($query, $reason) {
-                $now = now()->getTimestamp();
+            $found->pluck('id')->chunk(self::CHUNK)->each(
+                fn (Collection $ids) => $this->query()->whereIn('id', $ids->values())->whereNull('revoked_at')->whereNull('replaced_by')->update(['revoked_at' => $now, ...$reason]),
+            );
 
-                $found = (clone $query)->orderBy('id')->lockForUpdate()->get()->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
-
-                $found->pluck('id')->chunk(self::CHUNK)->each(
-                    fn (Collection $ids) => $this->query()->whereIn('id', $ids->values())->whereNull('revoked_at')->whereNull('replaced_by')->update(['revoked_at' => $now, ...$reason]),
-                );
-
-                return $found->map(fn (RegisteredSession $session) => $session->with(['revokedAt' => $now]));
-            }));
-        });
+            return $found->map(fn (RegisteredSession $session) => $session->with(['revokedAt' => $now]));
+        })));
     }
 
     /**
@@ -720,8 +720,10 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
         return $this->query()
             ->where('user_type', RegisteredSession::typeOf($user))
             ->where('user_id', (string) $user->getAuthIdentifier())
-            ->whereNull('revoked_at')
-            ->whereNull('replaced_by');
+            // Keep the sweep indexes out of this lookup. On MySQL, taking
+            // the idle index before the record can deadlock with a touch,
+            // which takes the record first and updates that index next.
+            ->whereRaw('case when revoked_at is null and replaced_by is null then 1 else 0 end = 1');
     }
 
     /**
