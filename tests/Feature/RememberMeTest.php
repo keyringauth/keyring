@@ -43,6 +43,7 @@ use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\KeyedHash;
 use Keyring\Tests\Fixtures\User;
+use Keyring\Tests\TestCase;
 
 beforeEach(function () {
     Route::middleware(['web', 'auth'])->get('/home', fn () => 'home');
@@ -577,6 +578,83 @@ it('moves "remember me" to the new record when a session is given one', function
     expect(app(SessionRegistry::class)->find($new)->replacedBy)->toBe(session(Sessions::KEY))
         ->and(SecurityEvent::query()->where('type', 'remember_me_reused')->exists())->toBeFalse();
 })->with('session registries');
+
+dataset('changes that outdate "remember me" cookies', [
+    'changing the password' => [fn (TestCase $browser): TestResponse => $browser->putJson('/user/password', ['current_password' => 'password', 'password' => 'correct horse battery', 'password_confirmation' => 'correct horse battery'])->assertOk()],
+    'changing the password and leaving the others signed in' => [fn (TestCase $browser): TestResponse => $browser->putJson('/user/password', ['current_password' => 'password', 'password' => 'correct horse battery', 'password_confirmation' => 'correct horse battery', 'sign_out_others' => false])->assertOk()],
+    'signing out the others' => [fn (TestCase $browser): TestResponse => $browser->deleteJson('/user/sessions')->assertOk()],
+    'signing out the other devices' => [fn (TestCase $browser): TestResponse => $browser->deleteJson('/user/devices')->assertOk()],
+    'signing out one other device' => [fn (TestCase $browser): TestResponse => $browser->deleteJson('/user/devices/'.Device::query()->oldest('id')->value('id'))->assertOk()],
+]);
+
+it('keeps the browser it was asked from remembered, and no other', function (Closure $change) {
+    $other = rememberedSignIn(CHROME);
+    $before = rememberedSignIn();
+    $after = [...$before, ...keptCookies($change(browser($before)))];
+
+    // The cookies from before, as in a copy, bring nothing back.
+    expect($after[Auth::guard()->getRecallerName()])->not->toBe($before[Auth::guard()->getRecallerName()]);
+    comeBack([...$after, Auth::guard()->getRecallerName() => $before[Auth::guard()->getRecallerName()]])->assertRedirect('/login');
+    comeBack($other, CHROME)->assertRedirect('/login');
+
+    comeBack($after)->assertOk();
+    $this->assertAuthenticatedAs($this->user->fresh());
+})->with('changes that outdate "remember me" cookies');
+
+it('keeps a browser remembered with a legacy guard cookie that Laravel still accepts', function () {
+    $cookies = rememberedSignIn();
+    $name = Auth::guard()->getRecallerName();
+    $user = $this->user->fresh();
+    $cookies[$name] = $user->getAuthIdentifier().'|'.$user->getRememberToken().'|'.$user->getAuthPassword();
+
+    $response = browser($cookies)->deleteJson('/user/sessions')->assertOk()->assertCookie($name);
+
+    comeBack([...$cookies, ...keptCookies($response)])->assertOk();
+});
+
+it('does not renew a remember cookie when the session ends as the user is read back', function () {
+    Route::middleware(['web', 'auth'])->post('/end-while-renewing', function (Request $request, Sessions $sessions) {
+        $user = $request->user();
+        $sessions->noteRecaller($request, $user);
+        $user->setRememberToken(Str::random(60));
+        $user->save();
+
+        User::retrieved(function () use ($request) {
+            app(SessionRegistry::class)->revoke($request->session()->get(Sessions::KEY));
+        });
+        $sessions->renewRecaller($request);
+
+        return response()->noContent();
+    });
+
+    browser(rememberedSignIn())->postJson('/end-while-renewing')
+        ->assertNoContent()
+        ->assertCookieMissing(Auth::guard()->getRecallerName());
+    expect(app(SessionRegistry::class)->forUser($this->user))->toHaveCount(0);
+});
+
+it('gives no "remember me" cookie to a session that isn\'t remembered', function (Closure $change) {
+    rememberedSignIn(CHROME);
+    $this->flushSession();
+    browser()->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect();
+
+    // Not even one that sends somebody's cookie along.
+    $change(browser([Auth::guard()->getRecallerName() => $this->user->id.'|token|hash']))
+        ->assertCookieMissing(Auth::guard()->getRecallerName())
+        ->assertCookieMissing('remembered_session');
+})->with('changes that outdate "remember me" cookies');
+
+it('gives no "remember me" cookie to a copy of a remembered session that comes without one', function (Closure $change, ?string $cookie) {
+    rememberedSignIn(CHROME);
+    rememberedSignIn();
+
+    $change(browser(array_filter([Auth::guard()->getRecallerName() => $cookie])))
+        ->assertCookieMissing(Auth::guard()->getRecallerName());
+})->with('changes that outdate "remember me" cookies')->with([
+    'none' => null,
+    'one that names nobody' => 'nonsense',
+    'someone else\'s' => '999|token|hash',
+]);
 
 describe('a session\'s handle', function () {
     it('stays the same when "remember me" carries the session on, and when a step-up gives it another record', function (string $driver) {

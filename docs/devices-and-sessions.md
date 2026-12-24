@@ -261,6 +261,8 @@ app(Sessions::class)->rotate($request);
 
 `rotate` gives the session a new ID on every session driver and moves it to a new registry record. Only the request that rotated knows the new record, which is what signs out a copy of the old cookie. Keyring rotates after every step-up and when a sign-in method is added. A [password change](protected-changes.md#changing-the-password) signs out the other sessions too, unless you tell it not to. A user can also choose to do the same when adding or removing a sign-in method. See [Signing Out Other Sessions](authenticators.md#signing-out-other-sessions).
 
+On MariaDB 11.6.2 and newer, give a `DB::transaction()` of your own that reads something and then calls these some `attempts`. MariaDB refuses to lock a row that changed after the transaction's first read, and Laravel then runs the transaction again.
+
 > [!NOTE]
 > The `DELETE` routes for devices and sessions are refused during an impersonation. They also need a verification in the last 15 minutes by default (`changes_middleware`). See [Routes](#routes).
 
@@ -406,6 +408,8 @@ When a user ticks "remember me", Laravel sets a token cookie that signs the brow
 A remembered sign-in is refused while the account is [risk locked](risk.md#actions). A session that carries on dispatches `Keyring\Events\SessionResumed`, logged as `session_resumed`, so the [security log](security-log-and-emails.md#entry-types) shows every time a browser came back.
 
 Your own `Auth::login($user, remember: true)` gets the Keyring cookie too, on the response that signs in, as long as that route has the middleware. See [Timeouts](#timeouts) for how long a remembered browser can stay away.
+
+A new password, or a new remember token from signing out the other browsers, outdates Laravel's cookie in every browser. The browser that asked for the change gets a new one, so it stays remembered. That takes a session "remember me" was ticked for, and a cookie of Laravel's that still worked when the request came in. A copy of the session cookie alone never becomes a remembered browser, and neither does one another browser's sign-out made Keyring forget. Laravel takes no such cookie for a user without a password, so removing the password still ends "remember me".
 
 Over a [bearer token](headless.md#bearer-tokens), "remember me" is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but neither cookie is sent. Once Laravel's session is gone, nothing brings a bearer session back.
 
@@ -659,6 +663,8 @@ $this->app->afterResolving(SessionRegistryManager::class, function (SessionRegis
 Then set `sessions.driver` to `custom`. Keyring wraps every driver in `Keyring\Sessions\AnnouncingSessionRegistry`, which dispatches a [`RegisteredSessionEnded`](#hearing-about-ended-sessions) for each record that `revoke`, `revokeAll` and `revokeDevice` return. A record your driver revokes and leaves out is never announced, and one it returns twice is announced twice. A custom driver is announced as soon as it's revoked, unless it extends `DatabaseSessionRegistry`. Only a driver that extends `DatabaseSessionRegistry` can be swept, so `keyring:sweep` does nothing for any other.
 
 If your driver revokes a user's records one by one and can fail part way, finish what it can, then throw `Keyring\Exceptions\PartialRevocation` holding the records it revoked and the failure. Keyring announces those and rethrows.
+
+On MariaDB with snapshot isolation, lock a row before reading it if the same transaction may end the session. Even a concurrent last-activity update can make a later lock fail. Keyring uses locking reads for the built-in database driver. A custom driver, including one that extends `DatabaseSessionRegistry`, controls its own reads.
 
 Mark parameters that hold a registry ID, or a `RegisteredSession`, with `#[\SensitiveParameter]`, as the contract does. `app(SessionRegistry::class)` gives the wrapper, and its `inner()` method gives your driver. A `SessionRegistry` you bind in the container yourself isn't wrapped, so nothing it ends is announced. The [conformance suite](testing.md#the-conformance-suite) checks for this.
 

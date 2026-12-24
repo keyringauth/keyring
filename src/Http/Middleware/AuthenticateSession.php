@@ -83,6 +83,7 @@ class AuthenticateSession
 
         $user = $this->keyring->user();
         $session = $this->sessions->current($request);
+        $this->sessions->noteRecaller($request, $user);
 
         // A browser that's impersonating someone is held to the
         // impersonation, in place of what the user's own sessions are: it

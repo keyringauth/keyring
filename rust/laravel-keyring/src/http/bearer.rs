@@ -55,7 +55,7 @@ const PURPOSE: &str = "bearer-tokens";
 /// The cookies Laravel for Rust names itself: the CSRF token's and "remember
 /// me"'s.
 const XSRF_COOKIE: &str = "XSRF-TOKEN";
-const RECALLER_COOKIE: &str = "remember_web";
+pub(super) const RECALLER_COOKIE: &str = "remember_web";
 
 /// On a request's extensions when it came with one of the app's tokens or
 /// asked for one, as the PHP package's `keyring.bearer` request attribute:

@@ -138,7 +138,8 @@ pub(crate) fn check_posted(
     check(path, Some(&query), now)
 }
 
-fn signature(key: &[u8], value: &str) -> String {
+/// HMAC-SHA256 in hex, as Laravel uses for links and guard fingerprints.
+pub(crate) fn signature(key: &[u8], value: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(value.as_bytes());
 

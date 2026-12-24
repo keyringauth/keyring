@@ -2,13 +2,20 @@ package keyring
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
+	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/web"
@@ -82,6 +89,112 @@ func markedRemembered(r *web.Request) bool {
 	marked, ok := r.Session().Value[bool](rememberedKey)
 
 	return ok && marked
+}
+
+// noteRecaller notes whether the browser came with a remember cookie of
+// auth.Session's that still signs this user in, before anything the request
+// does outdates it. A live session and the guard cookie can have been
+// issued under different passwords.
+func (k *Keyring[U]) noteRecaller(r *web.Request, state *requestAuth, user *U) {
+	set, err := r.Cookie(rememberCookie)
+	if err != nil {
+		return
+	}
+	var sent struct {
+		ID          string `json:"id"`
+		Token       string `json:"token"`
+		Fingerprint string `json:"fingerprint"`
+		Expires     int64  `json:"expires"`
+	}
+	if json.Unmarshal([]byte(set.Value), &sent) != nil || sent.Expires <= unixNow(r) ||
+		sent.ID != (*user).AuthIdentifier() || sent.Token == "" ||
+		subtle.ConstantTimeCompare([]byte(sent.Token), []byte((*user).AuthRememberToken())) != 1 {
+		return
+	}
+
+	// auth.Session checks the HMAC of the password hash with the current
+	// or a previous app key, but doesn't expose its fingerprint check.
+	encrypter, err := crypt.From(r)
+	if err != nil {
+		laravel.Report(r, err)
+
+		return
+	}
+	for _, key := range encrypter.Keys() {
+		mac := hmac.New(sha256.New, key)
+		mac.Write([]byte((*user).AuthPassword()))
+		if hmac.Equal([]byte(hex.EncodeToString(mac.Sum(nil))), []byte(sent.Fingerprint)) {
+			state.mu.Lock()
+			state.recalls = true
+			state.mu.Unlock()
+
+			return
+		}
+	}
+}
+
+// rememberedHere is the user as stored now, when the browser is one they
+// ticked "remember me" in: its session is marked remembered, and it came
+// with a remember cookie of auth.Session's that still worked
+// (noteRecaller). Otherwise nil, so neither a copy of the session's cookie
+// alone nor a cookie a sign-out had ended becomes one that's remembered. A
+// user who can't be read is reported, and counts as nil: the browser signs
+// in again once its session is gone. So does one whose password isn't
+// user's, as a replica that's behind would give.
+func (k *Keyring[U]) rememberedHere(r *web.Request, user *U) *U {
+	state := requestAuthOf(r)
+	if state == nil || !markedRemembered(r) {
+		return nil
+	}
+	state.mu.Lock()
+	recalls := state.recalls
+	state.mu.Unlock()
+	if !recalls {
+		return nil
+	}
+
+	fresh, err := k.findUser(r, idOf(user))
+	if err != nil {
+		laravel.Report(r, err)
+
+		return nil
+	}
+	if fresh == nil || idOf(fresh) != idOf(user) || (*fresh).AuthPassword() != (*user).AuthPassword() {
+		return nil
+	}
+
+	// Read after the user: a concurrent sign-out may have ended this
+	// record while the provider was reading the new remember token.
+	record, err := findSession(r, recordOf(r))
+	if err != nil {
+		laravel.Report(r, err)
+
+		return nil
+	}
+	if record == nil || !record.Remembered || !record.belongsTo(accountOf(k.config, fresh)) ||
+		record.RevokedAt != nil || record.ReplacedBy != nil || record.ExpiresAt <= unixNow(r) {
+		return nil
+	}
+
+	return fresh
+}
+
+// renewRecaller gives this browser auth.Session's remember cookie again,
+// after a change that gave the user a new remember token, when it had one
+// (rememberedHere), as the PHP package's Sessions::renewRecaller(). Only
+// auth.Login makes one, so it signs the user in again, on a new session ID
+// and the record the session is on, and auth.LoggedIn and
+// auth.UserAuthenticated are dispatched. A
+// failure is reported: the change it follows is done.
+func (k *Keyring[U]) renewRecaller(r *web.Request, user *U) {
+	fresh := k.rememberedHere(r, user)
+	if fresh == nil {
+		return
+	}
+	replaceSession(r)
+	if err := inOwnLogin(r, func() error { return auth.Login(r, fresh, true) }); err != nil {
+		laravel.Report(r, err)
+	}
 }
 
 // bindRecord points the request's session at its record, as the PHP

@@ -80,11 +80,42 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
         return $row === null ? null : RegisteredSession::fromArray((array) $row);
     }
 
+    /**
+     * Read a record that may be ended in the same transaction.
+     *
+     * @internal
+     */
+    public function findForUpdate(#[\SensitiveParameter] string $id): ?RegisteredSession
+    {
+        $row = $this->withoutBindings(fn () => $this->query()->lockForUpdate()->find($id));
+
+        return $row === null ? null : RegisteredSession::fromArray((array) $row);
+    }
+
     public function forUser(Authenticatable $user): Collection
     {
         return $this->activeFor($user)
             ->where('expires_at', '>', now()->getTimestamp())
             ->latest('last_activity_at')
+            ->get()
+            ->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
+    }
+
+    /**
+     * Lock the records before deciding which to end. Even a last-activity
+     * update can otherwise leave us trying to end a stale row, which
+     * MariaDB refuses under snapshot isolation. Use revokeAll()'s order.
+     *
+     * @internal
+     *
+     * @return Collection<int, RegisteredSession>
+     */
+    public function lockForUser(Authenticatable $user): Collection
+    {
+        return $this->activeFor($user)
+            ->where('expires_at', '>', now()->getTimestamp())
+            ->orderBy('id')
+            ->lockForUpdate()
             ->get()
             ->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
     }
@@ -183,21 +214,21 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
      */
     protected function revokeFound(Builder $query): Collection
     {
-        return $this->noting(function () use ($query) {
+        return $this->noting(fn () => $this->withoutBindings(fn () => $this->connection->transaction(function () use ($query) {
+            $now = now()->getTimestamp();
+
+            $found = (clone $query)->orderBy('id')->lockForUpdate()->get()->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
+
+            // The sweep's schema cache can be on this connection. Reading
+            // it before the lock would open a snapshot on MariaDB.
             $reason = $this->reason();
 
-            return $this->withoutBindings(fn () => $this->connection->transaction(function () use ($query, $reason) {
-                $now = now()->getTimestamp();
+            $found->pluck('id')->chunk(self::CHUNK)->each(
+                fn (Collection $ids) => $this->query()->whereIn('id', $ids->values())->whereNull('revoked_at')->whereNull('replaced_by')->update(['revoked_at' => $now, ...$reason]),
+            );
 
-                $found = (clone $query)->orderBy('id')->lockForUpdate()->get()->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
-
-                $found->pluck('id')->chunk(self::CHUNK)->each(
-                    fn (Collection $ids) => $this->query()->whereIn('id', $ids->values())->whereNull('revoked_at')->whereNull('replaced_by')->update(['revoked_at' => $now, ...$reason]),
-                );
-
-                return $found->map(fn (RegisteredSession $session) => $session->with(['revokedAt' => $now]));
-            }));
-        });
+            return $found->map(fn (RegisteredSession $session) => $session->with(['revokedAt' => $now]));
+        })));
     }
 
     /**
@@ -499,8 +530,8 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
      * PostgreSQL that's the order revokeAll() locks a user's rows in too.
      * On MySQL revokeAll() locks them in the order it reads its index,
      * which is by user, then ID, under the same collation, so for the rows
-     * of one user the two agree. A sign in past sessions.max sorts in PHP,
-     * which can differ: see Sessions::register.
+     * of one user the two agree. A sign in enforcing sessions.max takes
+     * its locks in the same order in lockForUser().
      * Locking by ID takes the rows alone, not a range of an index a sign-out
      * is writing into. Whether each has timed out is decided again from the
      * locked row, against one $now: one revoked or moved meanwhile is left,
@@ -689,8 +720,10 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
         return $this->query()
             ->where('user_type', RegisteredSession::typeOf($user))
             ->where('user_id', (string) $user->getAuthIdentifier())
-            ->whereNull('revoked_at')
-            ->whereNull('replaced_by');
+            // Keep the sweep indexes out of this lookup. On MySQL, taking
+            // the idle index before the record can deadlock with a touch,
+            // which takes the record first and updates that index next.
+            ->whereRaw('case when revoked_at is null and replaced_by is null then 1 else 0 end = 1');
     }
 
     /**

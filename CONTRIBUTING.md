@@ -23,9 +23,9 @@ The ML-DSA (post-quantum passkey) tests need PHP built with OpenSSL 3.5 or newer
 
 CI also requires every line of `src/` and `js/src/` to be covered by a test. That needs a coverage driver, pcov or Xdebug, and PHP runs with assertions on so the `assert()` calls count too. `bin/ci tests js` checks coverage the same way CI does. If a line really can't be reached by a test, such as one that only runs when two requests race each other, give it a `@codeCoverageIgnore` comment that says why.
 
-The `bin/ci` script runs every CI job on your own machine. That covers the checks above, the oldest dependencies Keyring allows, PostgreSQL, MySQL (in Docker), the browser package, and the HTTP contract suite. To run only some of the jobs, name them, as in `bin/ci tests js`. Only run one `bin/ci` at a time. The installer's tests publish into a test application that every run shares, so two runs at once fail each other.
+The `bin/ci` script runs every CI job on your own machine. That covers the checks above, the oldest dependencies Keyring allows, PostgreSQL, MySQL and MariaDB (both in Docker), the browser package, and the HTTP contract suite. To run only some of the jobs, name them, as in `bin/ci tests js`. Only run one `bin/ci` at a time. The installer's tests publish into a test application that every run shares, so two runs at once fail each other.
 
-The race tests run operations in separate processes against a real database. That means they need PostgreSQL or MySQL, and they run as their own suite. CI runs them on both databases:
+The race tests run operations in separate processes against a real database. That means they need PostgreSQL, MySQL or MariaDB, and they run as their own suite. CI runs them on all three:
 
 ```bash
 DB_CONNECTION=pgsql DB_DATABASE=keyring_test vendor/bin/pest --testsuite=Concurrency
@@ -37,7 +37,11 @@ The security emails name a country from a table of English names that the PHP pa
 
 The HTTP contract suite in `contract/` checks Keyring from outside, as a frontend sees it: routes, JSON, status codes, cookies and sessions. `composer contract` (or `contract/bin/run-php`) serves the package with the contract app in `workbench/` on a free port of 127.0.0.1 and runs the suite against it. It needs Bun 1.4 or newer, whose WebCrypto makes the ML-DSA keys its virtual passkey signs with, and PHP's OpenSSL 3.5 or newer to keep ML-DSA in the PHP app. Run `bun install` in `contract/` first. `contract/bin/run-rust` does the same for the Rust crate in `rust/`, built with cargo, and `contract/bin/run-go` for the Go port in `go/`. It's the spec a second implementation of Keyring is held to, so a change to what Keyring's routes answer needs the suite, and its README, changed with it. See [contract/README.md](contract/README.md).
 
-The Rust crate's tests (`cargo test` in `rust/`) run on SQLite in memory. Its integration tests are one binary, `rust/laravel-keyring/tests/it`, with a module for each area, so `cargo test -p laravel-keyring --test it sessions::` runs one of them. Set `KEYRING_TEST_DATABASE_URL` to run them on PostgreSQL or MySQL instead, which is where the race tests mean something: there, requests race on connections of their own, and SQLite runs one writer at a time, so the locks Keyring takes for those races never show on it. The database in the URL has to exist. Each test borrows a numbered copy of it (`keyring_rust_test_unit_1` and so on), which the tests create and migrate themselves, and the race tests run on the database itself, one run at a time (they take a lock on the server), deleting the rows they add. That database only gets `migrate --force`, so drop and recreate `keyring_rust_test` after editing a migration. CI runs the tests on both servers, and `bin/ci rust-databases` does the same here.
+The Rust crate's tests (`cargo test` in `rust/`) run on SQLite in memory. Its integration tests share one binary in `rust/laravel-keyring/tests/it`. To run a single area, use `cargo test -p laravel-keyring --test it sessions::`.
+
+Set `KEYRING_TEST_DATABASE_URL` to exercise row locks on PostgreSQL, MySQL or MariaDB. SQLite runs one writer at a time. Use a `mariadb://` URL for MariaDB so the driver uses its SQL dialect. CI runs the tests on all three servers. `bin/ci rust-databases` runs them locally on PostgreSQL and MySQL.
+
+Create a dedicated test database first. Each test borrows a numbered copy such as `keyring_rust_test_unit_1`, which the tests create and migrate. Race tests lock the server to run one suite at a time on the original database and delete the rows they add. That database only gets `migrate --force`, so recreate `keyring_rust_test` after editing an existing migration.
 
 ```bash
 createdb keyring_rust_test

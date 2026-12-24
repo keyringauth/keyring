@@ -509,7 +509,6 @@ describe('real-browser WebAuthn & extension E2E', () => {
       // - On mediation === 'conditional', ignores AbortSignal and hangs until released later
       // - On modal calls, delegates to real Chromium CDP navigator.credentials.get()
       const outcome = await page.evaluate(async () => {
-        const k = (window as any).__keyring
         const realGet = navigator.credentials.get.bind(navigator.credentials)
         const recorded: Array<{ mediation: unknown, hasTimeout: boolean }> = []
         let releaseConditional!: () => void
@@ -532,15 +531,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
           return realGet(options)
         }) as any
 
-        const destinations: any[] = []
-        const login = k.headless.passkeyLogin(
-          {
-            autofill: true,
-            navigate: (to: any) => destinations.push(to),
-          },
-          () => {},
-        )
-
+        const { login, destinations, waitForFinish } = window.__observePasskeyLogin(true)
         await login.start()
         // Wait for conditional call to open.
         for (let i = 0; i < 40 && recorded.length === 0; i++) {
@@ -549,11 +540,9 @@ describe('real-browser WebAuthn & extension E2E', () => {
 
         const startedAt = performance.now()
         await login.signIn()
-        // Wait for signIn POST to navigate.
-        for (let i = 0; i < 40 && destinations.length === 0; i++) {
-          await new Promise(r => setTimeout(r, 25))
-        }
+        // Time the hand-off from autofill to the button independently of the POST.
         const elapsedMs = performance.now() - startedAt
+        const lastState = await waitForFinish()
         const modalCountBeforeRelease = recorded.filter(r => r.mediation !== 'conditional').length
 
         // Now release the hanging 1Password conditional promise (simulating its 30s timeout)
@@ -568,6 +557,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
         return {
           recorded,
           elapsedMs,
+          lastState,
           modalCountBeforeRelease,
           modalCountAfterRelease,
           destinationStatus: destinations[0]?.status,
@@ -581,6 +571,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
       expect(outcome.recorded[1]).toEqual({ mediation: undefined, hasTimeout: true })
       // Explicit click proceeded promptly (~150ms grace window) instead of stalling!
       expect(outcome.elapsedMs).toBeLessThan(1500)
+      expect(outcome.lastState).toEqual({ processing: false, error: null })
       expect(outcome.destinationStatus).toBe('authenticated')
       expect(outcome.authenticated).toBe(true)
       // Releasing the hanging conditional promise fired ZERO ghost modal prompts!
@@ -954,7 +945,6 @@ describe('real-browser WebAuthn & extension E2E', () => {
       // Disable automatic presence on the first explicit attempt by rejecting once with NotAllowedError
       // (simulating user pressing Escape on the OS passkey sheet), then delegate to real CDP on retry.
       const outcome = await page.evaluate(async () => {
-        const k = (window as any).__keyring
         const realGet = navigator.credentials.get.bind(navigator.credentials)
         let modalAttempts = 0
         let conditionalAttempts = 0
@@ -976,16 +966,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
           return realGet(opts)
         }) as any
 
-        const states: Array<{ processing: boolean, error: string | null }> = []
-        const destinations: any[] = []
-        const login = k.headless.passkeyLogin(
-          {
-            autofill: true,
-            navigate: (to: any) => destinations.push(to),
-          },
-          (s: any) => states.push({ processing: s.processing, error: s.error }),
-        )
-
+        const { login, states, destinations, waitForFinish } = window.__observePasskeyLogin(true)
         await login.start()
         for (let i = 0; i < 40 && conditionalAttempts < 1; i++) {
           await new Promise(r => setTimeout(r, 20))
@@ -1006,15 +987,14 @@ describe('real-browser WebAuthn & extension E2E', () => {
 
         // Second click: user completes the real CDP passkey prompt.
         await login.signIn()
-        for (let i = 0; i < 40 && destinations.length === 0; i++) {
-          await new Promise(r => setTimeout(r, 20))
-        }
+        const lastState = await waitForFinish()
         login.stop()
 
         const sessions = await fetch('/user/sessions', { headers: { Accept: 'application/json' } })
 
         return {
           afterCancel,
+          lastState,
           modalAttempts,
           conditionalAttempts,
           destinationStatus: destinations[0]?.status,
@@ -1030,6 +1010,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
       // another during the wait after the cancelled click.
       expect(outcome.conditionalAttempts).toBe(1)
       expect(requests.options).toBe(3)
+      expect(outcome.lastState).toEqual({ processing: false, error: null })
       expect(outcome.destinationStatus).toBe('authenticated')
       expect(outcome.authenticated).toBe(true)
       // Touch cdp/authenticatorId to confirm it stayed healthy.
@@ -1469,37 +1450,26 @@ describe('real-browser WebAuthn & extension E2E', () => {
           return realFetch(input, init)
         }) as any
 
-        const destinations: any[] = []
-        const errors: any[] = []
-        const login = k.headless.passkeyLogin(
-          {
-            autofill: false,
-            navigate: (to: any) => destinations.push(to),
-          },
-          (s: any) => {
-            if (s.error) {
-              errors.push(s.error)
-            }
-          },
-        )
+        const { login, states, destinations, waitForFinish } = window.__observePasskeyLogin(false)
         await login.start()
 
         // Fire 3 rapid clicks without awaiting between them.
         await Promise.all([login.signIn(), login.signIn(), login.signIn()])
-        for (let i = 0; i < 40 && destinations.length === 0; i++) {
-          await new Promise(r => setTimeout(r, 25))
-        }
+        const lastState = await waitForFinish()
         login.stop()
         window.fetch = realFetch
 
         const sessions = await fetch('/user/sessions', { headers: { Accept: 'application/json' } })
-        await k.json('POST', '/logout')
+        if (sessions.ok) {
+          await k.json('POST', '/logout')
+        }
 
         return {
           passkeyPosts,
           destinationsCount: destinations.length,
           status: destinations[0]?.status,
-          errors,
+          lastState,
+          errors: states.filter(s => s.error !== null).map(s => s.error),
           authenticated: sessions.status === 200,
         }
       })
@@ -1508,6 +1478,7 @@ describe('real-browser WebAuthn & extension E2E', () => {
         passkeyPosts: 1,
         destinationsCount: 1,
         status: 'authenticated',
+        lastState: { processing: false, error: null },
         errors: [],
         authenticated: true,
       })

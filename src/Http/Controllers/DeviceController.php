@@ -59,6 +59,9 @@ class DeviceController
             return $this->status('device-revoked', redirect: route('login'));
         }
 
+        // Revoking a device changes the user's remember token.
+        $this->sessions->renewRecaller($request);
+
         return $this->status('device-revoked');
     }
 

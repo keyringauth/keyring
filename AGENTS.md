@@ -97,7 +97,7 @@ Run the checks for every port you touch before pushing:
 composer check                              # Rector (dry-run), Pint, PHPStan (main + stubs), Pest
 bin/ci tests                                # Same as CI, including 100% coverage & zend.assertions=1
 composer contract                           # PHP HTTP contract suite (cookie + bearer)
-bin/ci pgsql mysql                          # Real DB + Concurrency suites
+bin/ci pgsql mysql mariadb                  # Real DB + Concurrency suites
 ```
 
 ### JavaScript (`js/`)

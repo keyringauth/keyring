@@ -226,7 +226,7 @@ An action still running at the deadline sees `ctx` end, and so does one whose cl
 On PostgreSQL and MySQL, a change whose action fails rolls back with the user's row lock. On SQLite the action's write stands, and what follows it is done before the failure is returned.
 
 > [!WARNING]
-> A new password signs out every other session, whatever `sign_out_others` says. Laravel for Go's `auth.Session` keeps a fingerprint of the password hash in each session and signs out every session made before it changed, so Keyring ends their records as `password_changed` straight away. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed it carries on, but isn't brought back by "remember me" afterwards. See [Differences From PHP](differences.md#passwords).
+> A new password signs out every other session, whatever `sign_out_others` says. Laravel for Go's `auth.Session` keeps a fingerprint of the password hash in each session and signs out every session made before it changed, so Keyring ends their records as `password_changed` straight away. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed it carries on, and stays remembered if it was. See [Differences From PHP](differences.md#passwords).
 
 A password set without typing the one before it (such as a first password, or via `ForceSetPassword`) isn't established for `EstablishedAfter`, as in the PHP package.
 

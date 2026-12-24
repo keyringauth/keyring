@@ -225,6 +225,11 @@ func HoldOwnerForTest[U auth.Authenticatable](ctx context.Context, user *U) (fun
 	return func() { _, _ = lock.Release(ctx) }, nil
 }
 
+// StillSignedInForTest runs the session check used when changing a sign-in method.
+func (k *Keyring[U]) StillSignedInForTest(ctx context.Context, r *web.Request, user *U) error {
+	return k.stillSignedIn(ctx, r, accountOf(k.config, user))
+}
+
 // RevokeSessionForTest ends record id for user, as ending one session from
 // the sessions list does once it has found the record, and reports
 // whether it ended one.
@@ -270,10 +275,14 @@ func HoldingUserRowForTest[U auth.Authenticatable](ctx context.Context, user *U,
 	return holdingUserRow(ctx, accountOf(From[U](ctx).config, user), &ended, change)
 }
 
-// EndOnDevicesForTest ends user's open sessions on devices, as signing a
-// device out does.
-func EndOnDevicesForTest[U auth.Authenticatable](ctx context.Context, user *U, devices []string) error {
-	_, err := endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reasonDeviceLimit, unixNow(ctx), false)
+// EndOnDevicesForTest ends the user's sessions for the device limit, or
+// for a revocation that follows sessions since moved off the device.
+func EndOnDevicesForTest[U auth.Authenticatable](ctx context.Context, user *U, devices []string, signedInThere bool) error {
+	reason := reasonDeviceLimit
+	if signedInThere {
+		reason = reasonDeviceRevoked
+	}
+	_, err := endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reason, unixNow(ctx), signedInThere)
 
 	return err
 }

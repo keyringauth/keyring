@@ -52,6 +52,9 @@ type requestAuth struct {
 	ownLogin      int
 	ownLogout     int
 	failedLogin   error
+	// recalls is whether the browser came with a remember cookie of
+	// auth.Session's that still signed its user in (noteRecaller).
+	recalls bool
 	// undoneLogin is whether the auth.UserAuthenticated of a login that
 	// couldn't be recorded, which Laravel for Go dispatches straight after
 	// its auth.LoggedIn, is still to come: Keyring's listener stops it

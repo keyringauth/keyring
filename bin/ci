@@ -4,15 +4,15 @@
 # GitHub can't run it, or before pushing.
 #
 #   bin/ci              every job
-#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust,
+#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, mariadb, js, contract, rust,
 #                       rust-lint, rust-checks, rust-contract, rust-databases, go-checks, go, go-contract,
 #                       go-databases, e2e, e2e-rust
 #
 # PostgreSQL is whichever server these point at (the workflow's own values
 # unless set): PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. The database
 # has to exist, and so do keyring_rust_test on the same server for
-# rust-databases and keyring_go_test for go-databases. MySQL is started in Docker for the run, on MYSQL_PORT
-# (3307), bound to this machine only.
+# rust-databases and keyring_go_test for go-databases. MySQL and MariaDB are
+# started in Docker for the run, on MYSQL_PORT (3307), bound to this machine only.
 #
 # One run at a time: the installer's tests publish into the test app every
 # run shares, so two at once fail each other.
@@ -21,7 +21,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-lint rust-checks rust-contract rust-databases go-checks go go-contract go-databases e2e e2e-rust)
+[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql mariadb js contract rust rust-lint rust-checks rust-contract rust-databases go-checks go go-contract go-databases e2e e2e-rust)
 
 failed=()
 
@@ -71,31 +71,44 @@ pgsql() {
         DB_USERNAME=${PGUSER:-postgres} DB_PASSWORD=${PGPASSWORD-password} database
 }
 
-mysql_name=keyring-ci-mysql
+mysql_name=keyring-ci-mysql-$$
 mysql_port=${MYSQL_PORT:-3307}
 
-# MySQL in Docker, with an empty database by this name.
+# MySQL in Docker, or MariaDB by its image, with an empty database by this
+# name.
 start_mysql() {
     docker run -d --rm --name "$mysql_name" -e MYSQL_DATABASE="$1" -e MYSQL_ROOT_PASSWORD=password \
-        -p "127.0.0.1:$mysql_port:3306" mysql:8.4 >/dev/null || return 1
+        -p "127.0.0.1:$mysql_port:3306" "${2:-mysql:8.4}" >/dev/null || return 1
 
     # It answers a ping before it takes connections, so ask it a question,
     # and over TCP: while it sets itself up it runs a first server that only
     # listens on its socket, then stops it and starts the real one.
     for _ in $(seq 60); do
-        docker exec "$mysql_name" mysql --protocol=tcp -h127.0.0.1 -ppassword -e 'select 1' "$1" >/dev/null 2>&1 && break
+        docker exec "$mysql_name" sh -c 'exec "$(command -v mysql || command -v mariadb)" --protocol=tcp -h127.0.0.1 -ppassword -e "select 1" "$0"' "$1" >/dev/null 2>&1 && break
         sleep 2
     done
 }
 
+# Removed by its name before it returns, so the next job can use it.
 stop_mysql() {
-    docker stop "$mysql_name" >/dev/null
+    docker rm -fv "$mysql_name" >/dev/null
 }
 
 mysql() {
     start_mysql keyring || return 1
 
     DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_PORT=$mysql_port DB_DATABASE=keyring DB_USERNAME=root DB_PASSWORD=password database
+    local status=$?
+
+    stop_mysql
+
+    return $status
+}
+
+mariadb() {
+    start_mysql keyring mariadb:11.8 || return 1
+
+    DB_CONNECTION=mariadb DB_HOST=127.0.0.1 DB_PORT=$mysql_port DB_DATABASE=keyring DB_USERNAME=root DB_PASSWORD=password database
     local status=$?
 
     stop_mysql
@@ -284,12 +297,12 @@ e2e-rust() {
 
 for job in "${jobs[@]}"; do
     case $job in
-        tests | lowest | pgsql | mysql | js | contract | rust | rust-lint | rust-checks | rust-contract | rust-databases | go-checks | go | go-contract | go-databases | e2e | e2e-rust)
+        tests | lowest | pgsql | mysql | mariadb | js | contract | rust | rust-lint | rust-checks | rust-contract | rust-databases | go-checks | go | go-contract | go-databases | e2e | e2e-rust)
             printf '\n\033[1;34m━━ %s ━━\033[0m\n' "$job"
             $job || failed+=("$job")
             ;;
         *)
-            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-lint, rust-checks, rust-contract, rust-databases, go-checks, go, go-contract, go-databases, e2e, e2e-rust." >&2
+            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, mariadb, js, contract, rust, rust-lint, rust-checks, rust-contract, rust-databases, go-checks, go, go-contract, go-databases, e2e, e2e-rust." >&2
             exit 2
             ;;
     esac

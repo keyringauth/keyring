@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -1598,5 +1599,176 @@ func TestTheApplicationsOwnSignOutTakesKeyringsRememberCookieBack(t *testing.T) 
 	res := b.PostJSON("/own-logout", map[string]any{}).AssertNoContent()
 	if set := res.Cookie(rememberedSession); set == nil || set.MaxAge >= 0 {
 		t.Errorf("Keyring's remember cookie is %+v, want it taken back", set)
+	}
+}
+
+// What outdates every remember cookie of the account keeps "remember me" on
+// the browser it was asked from, as the PHP package's does, and on no other.
+func TestABrowserThatChangesThePasswordOrSignsOthersOutStaysRemembered(t *testing.T) {
+	parallel(t)
+
+	changingIt := func(others bool) func(testing.TB, *laraveltest.Client) *webtest.Response {
+		return func(_ testing.TB, b *laraveltest.Client) *webtest.Response {
+			input := changing(password, fresh)
+			input["sign_out_others"] = others
+
+			return b.PutJSON("/user/password", input)
+		}
+	}
+	for name, change := range map[string]func(t testing.TB, b *laraveltest.Client) *webtest.Response{
+		"changing the password":                          changingIt(true),
+		"changing the password with sign_out_others off": changingIt(false),
+		"signing out the others": func(_ testing.TB, b *laraveltest.Client) *webtest.Response {
+			return b.DeleteJSON("/user/sessions")
+		},
+		"signing out another device": func(t testing.TB, b *laraveltest.Client) *webtest.Response {
+			for _, device := range b.GetJSON("/user/devices").AssertOK().JSON[struct {
+				Devices []struct {
+					ID      string `json:"id"`
+					Current bool   `json:"current"`
+				} `json:"devices"`
+			}]().Devices {
+				if !device.Current {
+					return b.DeleteJSON("/user/devices/" + device.ID)
+				}
+			}
+			t.Fatal("there's no other device")
+
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parallel(t)
+
+			client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) { cfg.Features.Devices = true }))
+			createUser(t, client, "taylor@example.test")
+			others := heldAfter(rememberMe(t, browser(client, "Browser 2")))
+			b := browser(client, "Browser 1")
+			answer := rememberMe(t, b)
+			held, before := heldAfter(answer), heldAfter(answer)
+
+			res := change(t, b).AssertOK()
+			held.update(res)
+			before.cookies[rememberedSession] = held.cookies[rememberedSession]
+
+			for _, kept := range []struct {
+				what  string
+				held  remembering
+				agent string
+				want  bool
+			}{
+				{"the other browser", others, "Browser 2", false},
+				{"the guard's cookie from before", before, "Browser 1", false},
+				{"this browser", held, "Browser 1", true},
+			} {
+				if got := signedIn(t, lostSession(t, client, kept.held, kept.agent)); got != kept.want {
+					t.Errorf("%s came back: %v, want %v", kept.what, got, kept.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAPasswordChangeDoesNotRenewASessionEndedDuringTheSave(t *testing.T) {
+	parallel(t)
+
+	var record string
+	client := newApp(t, passwords(passwordAction{after: func(ctx context.Context) {
+		if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(ctx, db.Values{"revoked_at": 1, "end_reason": "password_reset"}); err != nil {
+			t.Error(err)
+		}
+	}}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+	record = recordOn(t, client, "Browser 1")
+
+	res := b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+	if set := res.Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
+		t.Error("renewed the cookie of a session that ended during the save")
+	}
+	if signedIn(t, b) {
+		t.Error("the ended session is still signed in")
+	}
+}
+
+func TestAnExpiredOrOutdatedGuardCookieCannotBeRenewed(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	for _, field := range []string{"expires", "fingerprint"} {
+		b := browser(client, "Browser 1")
+		login := rememberMe(t, b)
+		var sent map[string]any
+		if err := json.Unmarshal([]byte(login.Cookie("remember_web").Value), &sent); err != nil {
+			t.Fatal(err)
+		}
+		if field == "expires" {
+			sent[field] = nowOf(client)
+		} else {
+			sent[field] = "old"
+		}
+		data, err := json.Marshal(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.SetCookie("remember_web", cookie.Encrypt(encrypterOf(t, client), "remember_web", string(data)))
+		if set := b.DeleteJSON("/user/sessions").AssertOK().Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
+			t.Errorf("renewed a cookie with an invalid %s", field)
+		}
+	}
+}
+
+func TestOnlyABrowserThatSentItsRememberCookieIsGivenAnother(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, passwords(passwordAction{}))
+	id := createUser(t, client, "taylor@example.test")
+	encrypter := encrypterOf(t, client)
+
+	refused := func(what string, b *laraveltest.Client) {
+		t.Helper()
+
+		if set := b.DeleteJSON("/user/sessions").AssertOK().Cookie("remember_web"); set != nil {
+			t.Errorf("%s was given %+v", what, set)
+		}
+	}
+
+	session := func() *laraveltest.Client {
+		return copyOf(t, client, rememberMe(t, browser(client, "Browser 1")).Cookie(sessionCookie(client)), "Browser 1")
+	}
+	refused("a copy of a remembered session alone", session())
+	for what, value := range map[string]string{
+		"one with a cookie that isn't the guard's": "nonsense",
+		"one with someone else's cookie":           `{"id":"999","token":"token"}`,
+	} {
+		b := session()
+		b.SetCookie("remember_web", cookie.Encrypt(encrypter, "remember_web", value))
+		refused(what, b)
+	}
+
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.SetCookie("remember_web", cookie.Encrypt(encrypter, "remember_web", `{"id":"`+itoa(id)+`","token":"token"}`))
+	refused("a session that isn't remembered", b)
+}
+
+func TestRenewingTheRememberCookieIsALoginToTheApplicationButNotToKeyring(t *testing.T) {
+	var logins []auth.LoggedIn[user]
+	var signIns []keyring.Authenticated[user]
+	client := newApp(t, quick(), listening(&logins), listening(&signIns))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+	logins, signIns = nil, nil
+
+	b.DeleteJSON("/user/sessions").AssertOK()
+
+	if len(logins) != 1 || !logins[0].Remember {
+		t.Errorf("the application heard %+v, want one remembered login", logins)
+	}
+	if len(signIns) != 0 {
+		t.Errorf("Keyring announced %d sign ins", len(signIns))
 	}
 }
