@@ -2,6 +2,7 @@ import { expect } from 'bun:test'
 import type { Answer, Browser } from './browser'
 import { latestCodeTo, type User } from './hooks'
 import { type Account, signIn } from './idp'
+import type { VirtualPasskey } from './passkey'
 import { totp } from './totp'
 
 /**
@@ -43,6 +44,14 @@ export async function signedIn(browser: Browser): Promise<boolean> {
 /** A TOTP code for the time on this browser's clock. */
 export function codeFor(browser: Browser, secret: string): Promise<string> {
   return totp(secret, Date.now() / 1000 + browser.clock)
+}
+
+/** The "proof" of a change, signed by the passkey. */
+export async function passkeyProof(here: Browser, key: VirtualPasskey, action: string, target: string) {
+  const answer = await here.post('/user/authenticators/passkey/proof-options', { action, target })
+  expect(answer.status).toBe(200)
+
+  return { factor: 'passkey', credential: await key.assert(answer.body.options) }
 }
 
 /** Sign in with a password alone, for a user who needs nothing more. */

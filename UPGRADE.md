@@ -2,13 +2,45 @@
 
 This guide lists anything you need to change when updating from one release to the next.
 
-What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
+See [What's Stable](README.md#whats-stable) for the compatibility policy. The [PHP snapshot](tests/Feature/PublicApiTest.php) covers config defaults, routes, middleware aliases, facade methods, contracts, events and email types. The [JavaScript](js/tests/public-api.test.ts) and [Go](go/keyring/public_api_test.go) snapshots cover exports and signatures.
 
 ## Unreleased
 
-### Minimum `league/commonmark` Version (`PHP`)
+### Public API changes for the next minor release
 
-Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known vulnerability. If your app has an older one installed, update both with `composer update keyring/keyring -W`.
+#### Rust
+
+Extensible types now use `#[non_exhaustive]`. When matching the following enums outside the crate, handle unknown variants with a wildcard arm.
+
+- `sso::Driver`, `sso::SsoFailure`, `sso::SsoFreshness`, `notifications::NoticeKind`, `events::ImpersonationEndReason`
+- `sign_in::SignInWith`, `impersonation::ImpersonationStart`, `risk::Checkpoint`, `testing::SigningAlgorithm`, `testing::AttestationFormat`
+
+For an unknown `ImpersonationStart`, refuse the request. Treat an unknown `SsoFreshness` as `Never`.
+
+Include `..` when destructuring non-exhaustive structs. Keyring creates the event payloads, including `events::Attempt` and `events::Authenticator`, and the `ConfirmEmailChange`, `EmailChangeNotice` and `AlreadyRegistered` notifications. Use the values sent to your listeners and callbacks.
+
+Change individual fields on `KeyringConfig` and its nested settings, including the `LevelTimeouts` for each assurance level. For types with a constructor or `Default`, create a value first, then assign fields. For example, create a provider with `let mut provider = SsoProvider::oidc(...);` and set `provider.label` afterwards. The same applies to `Identity::new`, `Action` and `EmailCodes::as_extra_step`.
+
+To test a code sender, build its arguments with `codes::Attempt::new` and `codes::Recipient::new`. Pass `None` for the recipient's authenticator ID during enrollment.
+
+Tests and custom drivers can now call `new` on `Verification`, `VerificationCode`, `SecurityNotice`, `AuthorizationRequest`, `events::Device` and `events::NewDeviceSignedIn`.
+
+#### Go
+
+- Remove imports of `keyringauth.com/go/geo`. The location risk signals now use an internal package.
+- Rename `Config.SkipFreezeWithTotp` to `Config.SkipFreezeWithTOTP`. On `Factors`, use `TOTPWindow`, `TOTPIssuer` and `TOTPAlgorithm` in place of the `Totp` names.
+- Replace `Reauthenticate`, `RoundTrip` and `Never` with `SSOReauthenticate`, `SSORoundTrip` and `SSONever`.
+- `Keyring.ImpersonationRefusal()` and `ImpersonationRefusedError.Reason` now use `ImpersonationRefusal`. The `Refusal*` constants have that type. `ImpersonationEnded[U].Reason` uses `ImpersonationEndReason` and the `ImpersonationEnded*` constants. Untyped string literals still work. For a string held in `any`, compare against `string(keyring.RefusalBearer)`.
+
+#### JavaScript
+
+- Remove imports of the internal helper `isTrustedPath` from `@keyringjs/keyring`.
+- Handle unknown values in switches on `FrozenChanges.reason` and `SignInAnswer.status`. Both accept new strings from newer servers.
+- `Authenticator` has optional `isDefault` and `frozen` fields. You can now import `PasskeyLoginOptions` from `@keyringjs/keyring/headless`.
+
+### Minimum dependency versions (PHP)
+
+Keyring requires `spomky-labs/pki-framework` 1.6.5 or later in the 1.x series. It also excludes `laravel/serializable-closure` below 2.0.16 and `league/commonmark` below 2.11.1. If your lock file pins an older version, run `composer update keyring/keyring -W`.
 
 ## From 0.8.1 to 0.8.2
 

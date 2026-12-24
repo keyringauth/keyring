@@ -76,6 +76,7 @@ impl From<crate::login::Purpose> for Purpose {
 
 /// One factor an attempt proved, as the PHP package's `Verification`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Verification {
     /// The factor's key, such as `password` or `totp`.
     pub factor: String,
@@ -119,6 +120,24 @@ impl Verification {
     /// heard when the user proved it and didn't, as the PHP package's
     /// `Verification::UNKNOWN`.
     pub const UNKNOWN: i64 = Proof::UNKNOWN;
+
+    /// A verification for `factor` with every other field at its default.
+    pub fn new(factor: impl Into<String>) -> Self {
+        Self {
+            factor: factor.into(),
+            authenticator: None,
+            user_verified: false,
+            at: 0,
+            categories: Vec::new(),
+            authenticated_at: None,
+            provider_amr: Vec::new(),
+            provider_acr: None,
+            phishing_resistant: false,
+            device_bound: false,
+            attested: false,
+            signs_in: false,
+        }
+    }
 
     /// When the user last proved it, as the PHP package's
     /// `Verification::provedAt()`: `authenticated_at`, unless that's later
@@ -185,6 +204,7 @@ impl From<&Proof> for Verification {
 /// A sign in or step-up in progress or done, as the PHP package's `Attempt`
 /// is seen by its events: what it's for and what it has proved so far.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Attempt {
     pub purpose: Purpose,
     /// What it has proved, in order: the password first, for a sign in that
@@ -211,6 +231,7 @@ impl Attempt {
 
 /// An authenticator, as an event names it. Never its secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Authenticator {
     /// The row's ID in `keyring_authenticators`, or `None` for a factor
     /// with no row of its own, like the password.
@@ -233,6 +254,7 @@ impl From<&crate::login::authenticators::Authenticator> for Authenticator {
 
 /// A device in `keyring_devices`, as an event names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Device {
     /// Its ULID.
     pub id: String,
@@ -246,6 +268,15 @@ pub struct Device {
 }
 
 impl Device {
+    /// A device event payload with `id` and no name or location.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: None,
+            location: None,
+        }
+    }
+
     /// How the security log and the emails describe it, as the PHP
     /// package's `Device::description()`: its name, or "Unknown device", and
     /// "near" its city, region or country, whichever the location has first.
@@ -270,6 +301,7 @@ impl Device {
 
 /// A factor is about to be checked.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Attempting {
     /// The factor's key.
     pub factor: String,
@@ -278,6 +310,7 @@ pub struct Attempting {
 
 /// The challenge page showed an authenticator.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct FactorChallenged<U> {
     pub user: U,
     pub attempt: Attempt,
@@ -288,6 +321,7 @@ pub struct FactorChallenged<U> {
 /// for more than one, each fires this: [`Authenticated`] or [`Confirmed`]
 /// says the whole attempt is done.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct FactorVerified<U> {
     pub user: U,
     /// The attempt, with this verification recorded.
@@ -298,6 +332,7 @@ pub struct FactorVerified<U> {
 
 /// A factor's proof was wrong, or nobody has the account it named.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct FactorFailed<U> {
     /// The attempt it failed in, or `None` when the user wasn't identified:
     /// a name nobody has, or a passkey nobody added.
@@ -348,6 +383,7 @@ impl<U> FactorFailed<U> {
 /// Too many attempts were made for a factor, and a limit refused one. It
 /// fires for every refused request.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Lockout {
     /// The factor's key.
     pub factor: String,
@@ -361,6 +397,7 @@ pub struct Lockout {
 /// account, until [`clear_account`](crate::clear_account) clears it: it used
 /// up its failures in a row, or `limits.lock_after` held it.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AccountLocked<U> {
     pub user: U,
     /// The factor's key.
@@ -369,6 +406,7 @@ pub struct AccountLocked<U> {
 
 /// A sign in completed and the user was signed in.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Authenticated<U> {
     pub user: U,
     pub attempt: Attempt,
@@ -378,6 +416,7 @@ pub struct Authenticated<U> {
 
 /// A step-up confirmation completed.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Confirmed<U> {
     pub user: U,
     pub attempt: Attempt,
@@ -386,6 +425,7 @@ pub struct Confirmed<U> {
 /// The user signed out on purpose. A session Keyring ends on its own is
 /// [`SessionEnded`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct LoggedOut<U> {
     pub user: U,
 }
@@ -394,12 +434,18 @@ pub struct LoggedOut<U> {
 /// "remember me" brought a session back on one. Keyring emails the user
 /// about it when the `new_device` security email is on.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct NewDeviceSignedIn<U> {
     pub user: U,
     pub device: Device,
 }
 
 impl<U> NewDeviceSignedIn<U> {
+    /// A new-device event for `user` on `device`.
+    pub fn new(user: U, device: Device) -> Self {
+        Self { user, device }
+    }
+
     /// A signed "this wasn't me" link that signs the device out, as the PHP
     /// package's `revokeUrl()`: from `APP_URL`, for `devices.report_link_for`
     /// (7 days), or `days`.
@@ -420,6 +466,7 @@ impl<U> NewDeviceSignedIn<U> {
 /// `devices.limit`, so no device was recorded, and there's no "this wasn't
 /// me" link to give.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct UnrecordedDeviceSignedIn<U> {
     pub user: U,
     /// The session's handle, as the sessions list shows it.
@@ -431,6 +478,7 @@ pub struct UnrecordedDeviceSignedIn<U> {
 /// A device was signed out. `reported` when the user said it wasn't them,
 /// which is a good moment to ask them to change their password.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct DeviceRevoked<U> {
     pub user: U,
     pub device: Device,
@@ -440,6 +488,7 @@ pub struct DeviceRevoked<U> {
 /// Sessions were signed out: "sign out everywhere else", or one ended from
 /// the sessions list.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct SessionsRevoked<U> {
     pub user: U,
     pub count: u64,
@@ -448,6 +497,7 @@ pub struct SessionsRevoked<U> {
 /// Keyring signed a session out on its own. Signing out on purpose is
 /// [`LoggedOut`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct SessionEnded<U> {
     pub user: U,
     /// `revoked`, `expired`, `idle`, `other_user`, `reused` (a "remember me"
@@ -461,6 +511,7 @@ pub struct SessionEnded<U> {
 /// [`SessionResumed`] carry it: the record without its registry IDs, which
 /// stay on the server, and the handle the sessions list shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RegisteredSession {
     /// The handle, as `GET /user/sessions` names the session.
     pub handle: String,
@@ -476,6 +527,7 @@ pub struct RegisteredSession {
 /// Two requests holding one session both moved its record, so the session
 /// ended for both. `session` is where it had got to by then.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct SessionContested<U> {
     pub user: U,
     pub session: RegisteredSession,
@@ -485,6 +537,7 @@ pub struct SessionContested<U> {
 /// A "remember me" cookie was used twice, so the session ended for both
 /// browsers holding it. `session` is where it had got to.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RememberMeReused<U> {
     pub user: U,
     pub session: RegisteredSession,
@@ -494,6 +547,7 @@ pub struct RememberMeReused<U> {
 /// "Remember me" signed a browser back in after its session went unused.
 /// `session` is the record it carried on to.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct SessionResumed<U> {
     pub user: U,
     pub session: RegisteredSession,
@@ -508,6 +562,7 @@ pub struct SessionResumed<U> {
 /// and `keyring:sweep` announces the record again later, so a listener may
 /// see one more than once.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RegisteredSessionEnded {
     pub handle: String,
     /// The handle under the current key and each previous one.
@@ -526,6 +581,7 @@ pub struct RegisteredSessionEnded {
 /// of a [`RegisteredSessionEnded`] for each. Like those, one whose listener
 /// fails goes again from `keyring:sweep`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EveryoneSignedOut {
     /// A Unix timestamp: every session that signed in up to it ended.
     pub at: i64,
@@ -544,6 +600,7 @@ pub struct EveryoneSignedOut {
 /// PKCE verifier of a request that's spent; a listener that keeps it can
 /// call [`Identity::without_secrets`](crate::sso::Identity::without_secrets).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ProviderIdentityAccepted<U> {
     pub user: U,
     pub authenticator: Authenticator,
@@ -555,6 +612,7 @@ pub struct ProviderIdentityAccepted<U> {
 /// The user added a sign-in method: confirmed an enrollment of anything but
 /// recovery codes.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AuthenticatorAdded<U> {
     pub user: U,
     pub authenticator: Authenticator,
@@ -563,6 +621,7 @@ pub struct AuthenticatorAdded<U> {
 /// The user removed a sign-in method. A password reset dispatches it too,
 /// for each identity provider link it removes.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AuthenticatorRemoved<U> {
     pub user: U,
     pub authenticator: Authenticator,
@@ -571,6 +630,7 @@ pub struct AuthenticatorRemoved<U> {
 /// A sign-in method was kept: removing it would have broken the user's
 /// sign-in policy (`last_factor`), or the methods are frozen (`frozen`).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AuthenticatorRemovalRefused<U> {
     pub user: U,
     pub authenticator: Authenticator,
@@ -580,6 +640,7 @@ pub struct AuthenticatorRemovalRefused<U> {
 /// New recovery codes were made, and the old ones stopped working: a set
 /// confirmed, or one made with the first extra factor.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RecoveryCodesGenerated<U> {
     pub user: U,
     pub authenticator: Authenticator,
@@ -587,6 +648,7 @@ pub struct RecoveryCodesGenerated<U> {
 
 /// A recovery code was used.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RecoveryCodeUsed<U> {
     /// Whose codes they are: the PHP package's `authenticator->user()`.
     pub user: U,
@@ -598,6 +660,7 @@ pub struct RecoveryCodeUsed<U> {
 /// A passkey's counter didn't go up, which happens when a key has been
 /// copied. The answer was refused.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct CloneSuspected<U> {
     /// Whose passkey it is: the PHP package's `authenticator->user()`.
     pub user: U,
@@ -609,6 +672,7 @@ pub struct CloneSuspected<U> {
 /// arranged so a request got past it (see [`crate::pipeline`]). A check
 /// whose step was dangerously replaced or removed is never asked for.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct VerificationRefused<U> {
     pub user: U,
     /// The attempt, with this verification recorded.
@@ -622,6 +686,7 @@ pub struct VerificationRefused<U> {
 /// A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or
 /// `password`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EnrollmentRefused<U> {
     pub user: U,
     /// The factor's key.
@@ -631,6 +696,7 @@ pub struct EnrollmentRefused<U> {
 
 /// The user changed their password, with `PUT /user/password`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PasswordChanged<U> {
     pub user: U,
 }
@@ -639,6 +705,7 @@ pub struct PasswordChanged<U> {
 /// application took it away with
 /// [`force_remove_password`](crate::force_remove_password).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PasswordRemoved<U> {
     pub user: U,
 }
@@ -647,6 +714,7 @@ pub struct PasswordRemoved<U> {
 /// sign in as their policy requires (`last_factor`), or their sign-in
 /// methods are frozen (`frozen`).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PasswordRemovalRefused<U> {
     pub user: U,
     pub reason: String,
@@ -656,6 +724,7 @@ pub struct PasswordRemovalRefused<U> {
 /// `PasswordReset` of Laravel's own to dispatch beside it. Made with
 /// [`new`](Self::new).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PasswordReset<U> {
     pub user: U,
     /// Whether the account still has the address the link went to, so the
@@ -691,6 +760,7 @@ impl<U> PasswordReset<U> {
 /// Keyring next loads the user and sees it. The PHP package has no deadline,
 /// and no such event.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PasswordOutcomeUnknown<U> {
     pub user: U,
     pub via: String,
@@ -700,6 +770,7 @@ pub struct PasswordOutcomeUnknown<U> {
 /// [`require_password_change`](crate::require_password_change), or a lifted
 /// hold was put back in force by a reset to the password it was placed over.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct PasswordChangeRequired<U> {
     pub user: U,
     pub reason: Option<String>,
@@ -709,6 +780,7 @@ pub struct PasswordChangeRequired<U> {
 /// something. `checkpoint` says whether it was at sign in or on a signed-in
 /// request.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RiskAssessed<U> {
     pub user: U,
     pub risk: crate::risk::Risk,
@@ -721,6 +793,7 @@ pub struct RiskAssessed<U> {
 /// the escape hatch around the email and password flows. It carries who
 /// made the change, which the PHP package's listener reads from the guard.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProtectionBypassed<U> {
     /// Whoever is signed in and made the change, if anyone is: not the user
     /// being changed.
@@ -732,6 +805,7 @@ pub struct ProtectionBypassed<U> {
 /// its tokens, which never leave the server. It holds both addresses, so
 /// keep it out of logs.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EmailChange {
     /// Its ID, a lowercase ULID, as the emailed links name it.
     pub id: String,
@@ -774,6 +848,7 @@ impl std::fmt::Debug for EmailChange {
 
 /// A change of email address was asked for, and its emails sent.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EmailChangeRequested<U> {
     pub user: U,
     pub change: EmailChange,
@@ -781,6 +856,7 @@ pub struct EmailChangeRequested<U> {
 
 /// An email change applied: both addresses that had to confirm did.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EmailChanged<U> {
     /// The user, with the new address.
     pub user: U,
@@ -789,6 +865,7 @@ pub struct EmailChanged<U> {
 
 /// The old address undid an email change ("this wasn't me").
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct EmailChangeReverted<U> {
     /// The user, with the address put back.
     pub user: U,
@@ -798,6 +875,7 @@ pub struct EmailChangeReverted<U> {
 /// A signed-in user asked for something that isn't theirs, or that doesn't
 /// exist: both get the same `404`.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AccessRefused<U> {
     pub user: U,
     /// What was asked for: `session`, `device`, `authenticator`, or
@@ -814,6 +892,7 @@ pub struct AccessRefused<U> {
 /// else and changing the password, `keyring` on the form routes, and
 /// `keyring-pages` on the email verification link's page.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct RateLimited<U> {
     /// Whoever is signed in, if anyone is.
     pub user: Option<U>,
@@ -832,6 +911,7 @@ pub struct RateLimited<U> {
 /// `unknown` for a change that doesn't exist), or an emailed code's sign-in
 /// link (`sign_in_link`, `token` for one Keyring didn't make).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct LinkRefused<U> {
     pub link: String,
     pub reason: String,
@@ -841,6 +921,7 @@ pub struct LinkRefused<U> {
 /// Why an impersonation ended, as the PHP package's
 /// `ImpersonationEndReason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImpersonationEndReason {
     Stopped,
     Expired,
@@ -869,6 +950,7 @@ impl ImpersonationEndReason {
 /// Someone signed in as another user, once its start is logged on both
 /// accounts.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ImpersonationStarted<U> {
     pub impersonator: U,
     pub user: U,
@@ -882,6 +964,7 @@ pub struct ImpersonationStarted<U> {
 /// it was. A start that failed (`Failed`, only ever in the security log)
 /// fires none.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ImpersonationEnded<U> {
     pub impersonator: Option<U>,
     pub user: Option<U>,

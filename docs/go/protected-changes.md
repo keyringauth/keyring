@@ -151,7 +151,7 @@ Changes are kept in the PHP package's `keyring_pending_changes` rows, so a chang
 
 ### Confirming
 
-As in the PHP package, both addresses must confirm, whatever the session proved. To skip the current address, send a `proof` signed in the same request by an established passkey or security key for `{ "action": "email", "target": "<new address>" }`. An authenticator app never skips it, even with `SkipFreezeWithTotp` on. An account with no current address needs such a proof. A change applies only while the address is still the one it was asked from and the new one is free. Applying it saves the address as verified, stops trusting the user's devices, signs out every other session (`email_changed`) unless `EmailChanges.SignOutOthers` is off, and moves a browser signed in as the account to a new ID and record.
+As in the PHP package, both addresses must confirm, whatever the session proved. To skip the current address, send a `proof` signed in the same request by an established passkey or security key for `{ "action": "email", "target": "<new address>" }`. An authenticator app never skips it, even with `SkipFreezeWithTOTP` on. An account with no current address needs such a proof. A change applies only while the address is still the one it was asked from and the new one is free. Applying it saves the address as verified, stops trusting the user's devices, signs out every other session (`email_changed`) unless `EmailChanges.SignOutOthers` is off, and moves a browser signed in as the account to a new ID and record.
 
 Set the `EmailChanges` fields one at a time: assigning the whole struct leaves `SignOutOthers` off.
 

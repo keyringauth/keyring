@@ -164,6 +164,7 @@ pub trait SendsCodes<U>: Send + Sync + 'static {
 /// The sign in or step-up a code is sent for, as the PHP package's
 /// `Attempt` is given to `deliverFor()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Attempt {
     /// 40 random characters, which every copy of the session that holds it
     /// shares.
@@ -174,19 +175,27 @@ pub struct Attempt {
     pub expires_at: i64,
 }
 
+impl Attempt {
+    /// Build the context for a code sent during sign-in or confirmation.
+    pub fn new(id: impl Into<String>, purpose: crate::events::Purpose, expires_at: i64) -> Self {
+        Self {
+            id: id.into(),
+            purpose,
+            expires_at,
+        }
+    }
+}
+
 impl From<&crate::login::attempts::Attempt> for Attempt {
     fn from(attempt: &crate::login::attempts::Attempt) -> Self {
-        Self {
-            id: attempt.id.clone(),
-            purpose: attempt.purpose.into(),
-            expires_at: attempt.expires_at,
-        }
+        Self::new(&attempt.id, attempt.purpose.into(), attempt.expires_at)
     }
 }
 
 /// Where a code is going: the authenticator it's for, as its factor's
 /// [`SendsCodes::deliver`] gets it.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Recipient {
     /// The authenticator's ID, or `None` while it's being added.
     pub id: Option<String>,
@@ -199,6 +208,26 @@ pub struct Recipient {
     pub enrolling: bool,
     /// How long the code is good for.
     pub expires_in: Duration,
+}
+
+impl Recipient {
+    /// Build a code recipient. An enrollment has no authenticator ID yet.
+    pub fn new(
+        id: Option<String>,
+        name: impl Into<String>,
+        secret: Option<String>,
+        meta: Map<String, Value>,
+        expires_in: Duration,
+    ) -> Self {
+        Self {
+            enrolling: id.is_none(),
+            id,
+            name: name.into(),
+            secret,
+            meta,
+            expires_in,
+        }
+    }
 }
 
 // By hand, so the secret and meta, which may hold a phone number, never
@@ -1252,14 +1281,13 @@ pub(crate) struct Target<'a> {
 impl Target<'_> {
     /// The authenticator as its factor's sender sees it.
     fn recipient(&self, settings: &Settings) -> Recipient {
-        Recipient {
-            id: self.id.map(str::to_owned),
-            name: self.name.to_owned(),
-            secret: self.secret.map(str::to_owned),
-            meta: self.meta.clone(),
-            enrolling: self.id.is_none(),
-            expires_in: settings.ttl,
-        }
+        Recipient::new(
+            self.id.map(str::to_owned),
+            self.name,
+            self.secret.map(str::to_owned),
+            self.meta.clone(),
+            settings.ttl,
+        )
     }
 }
 

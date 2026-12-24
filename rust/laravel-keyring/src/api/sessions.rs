@@ -25,6 +25,7 @@ use crate::user::IntegerId;
 ///
 /// Times are in seconds since the epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RegisteredSession {
     /// What the session goes by outside the server, the same across every
     /// record it moves to.

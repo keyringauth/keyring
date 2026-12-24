@@ -784,7 +784,7 @@ func TestGoogle(t *testing.T) {
 		assertConfirmRequired(t, b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}))
 	})
 	t.Run("always takes the claims parameter", func(t *testing.T) {
-		client, _ := setUp(t, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.Reauthenticate })
+		client, _ := setUp(t, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.SSOReauthenticate })
 
 		query := mustParse(t, startSSOAt(t, browser(client, "Browser"), "google")).Query()
 		if query.Get("claims") != `{"id_token":{"auth_time":{"essential":true}}}` {
@@ -1142,7 +1142,7 @@ func TestGitHub(t *testing.T) {
 		})
 	}
 	t.Run("can't be made to reauthenticate", func(t *testing.T) {
-		client, _, _ := setUp(t, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.Reauthenticate })
+		client, _, _ := setUp(t, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.SSOReauthenticate })
 
 		res := client.WithHeader("Accept", "application/json").Get("/login").AssertOK()
 		if providers := res.JSON[map[string]any]()["props"].(map[string]any)["providers"].([]any); len(providers) != 1 {
@@ -1221,7 +1221,7 @@ func corpLinked(t testing.TB, client *laraveltest.Client, as string) *laraveltes
 
 func TestWhatAnApplicationsDriverSaysIsHeldToWhatKeyringKnows(t *testing.T) {
 	var accepted []keyring.ProviderIdentityAccepted[user]
-	forging := corp{name: "corp", freshness: keyring.RoundTrip, identify: func(_ keyring.AuthorizationRequest, query keyring.CallbackQuery) *keyring.Identity {
+	forging := corp{name: "corp", freshness: keyring.SSORoundTrip, identify: func(_ keyring.AuthorizationRequest, query keyring.CallbackQuery) *keyring.Identity {
 		subject, _ := query.String("user")
 
 		return &keyring.Identity{
@@ -1252,7 +1252,7 @@ func TestAnApplicationsDriverHasToNameTheAccount(t *testing.T) {
 		"no subject": {Provider: "corp", Issuer: "https://corp.test"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			client := newApp(t, quick(corpOn(corp{name: "corp", freshness: keyring.Never, identify: func(request keyring.AuthorizationRequest, _ keyring.CallbackQuery) *keyring.Identity {
+			client := newApp(t, quick(corpOn(corp{name: "corp", freshness: keyring.SSONever, identify: func(request keyring.AuthorizationRequest, _ keyring.CallbackQuery) *keyring.Identity {
 				identity.Request = request
 
 				return &identity
@@ -1275,9 +1275,9 @@ func TestAnApplicationsDriverThatCantBeBuiltIsLeftOff(t *testing.T) {
 		configure func(provider *keyring.SSOProvider)
 		why       string
 	}{
-		"under another name":            {corp{name: "elsewhere", freshness: keyring.Never}, func(*keyring.SSOProvider) {}, "reports the name [elsewhere]"},
-		"reauthenticate it can't do":    {corp{name: "corp"}, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.Reauthenticate }, `so its "freshness" can't be reauthenticate`},
-		"its own reauthenticate either": {corp{name: "corp", freshness: keyring.Reauthenticate}, func(*keyring.SSOProvider) {}, `so its "freshness" can't be reauthenticate`},
+		"under another name":            {corp{name: "elsewhere", freshness: keyring.SSONever}, func(*keyring.SSOProvider) {}, "reports the name [elsewhere]"},
+		"reauthenticate it can't do":    {corp{name: "corp"}, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.SSOReauthenticate }, `so its "freshness" can't be reauthenticate`},
+		"its own reauthenticate either": {corp{name: "corp", freshness: keyring.SSOReauthenticate}, func(*keyring.SSOProvider) {}, `so its "freshness" can't be reauthenticate`},
 		"its own freshness there isn't": {corp{name: "corp", freshness: "roundtrip"}, func(*keyring.SSOProvider) {}, `has a "freshness" that isn't reauthenticate, round_trip or never`},
 		"none of its own":               {corp{name: "corp"}, func(*keyring.SSOProvider) {}, `has a "freshness" that isn't reauthenticate, round_trip or never`},
 	} {
@@ -1305,10 +1305,10 @@ func TestAnApplicationsDriversFreshnessCountsUnlessTheProviderSaysOtherwise(t *t
 		configure func(provider *keyring.SSOProvider)
 		fresh     bool
 	}{
-		{"the driver's round trip", keyring.RoundTrip, func(*keyring.SSOProvider) {}, true},
-		{"the driver's never", keyring.Never, func(*keyring.SSOProvider) {}, false},
-		{"the provider's never over the driver's round trip", keyring.RoundTrip, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.Never }, false},
-		{"the provider's round trip over the driver's never", keyring.Never, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.RoundTrip }, true},
+		{"the driver's round trip", keyring.SSORoundTrip, func(*keyring.SSOProvider) {}, true},
+		{"the driver's never", keyring.SSONever, func(*keyring.SSOProvider) {}, false},
+		{"the provider's never over the driver's round trip", keyring.SSORoundTrip, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.SSONever }, false},
+		{"the provider's round trip over the driver's never", keyring.SSONever, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.SSORoundTrip }, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			client := newApp(t, quick(corpOn(corp{name: "corp", freshness: c.driver}, c.configure)))
@@ -1344,8 +1344,8 @@ func TestASignInsFreshnessIsTheProvidersSay(t *testing.T) {
 		{"reauthenticate, an hour ago", "", hourAgo, false},
 		{"reauthenticate, now", "", justNow, true},
 		{"reauthenticate, without auth_time", "", func(*laraveltest.Client) *int64 { return unix(-1) }, false},
-		{"a round trip, an hour ago", keyring.RoundTrip, hourAgo, true},
-		{"never, now", keyring.Never, justNow, false},
+		{"a round trip, an hour ago", keyring.SSORoundTrip, hourAgo, true},
+		{"never, now", keyring.SSONever, justNow, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = c.freshness }))
@@ -1368,7 +1368,7 @@ func TestASignInsFreshnessIsTheProvidersSay(t *testing.T) {
 func TestALinkThatsNeverFreshIsOnlyOfferedTowardALevel(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.Never }), webRoutes(func(route *routing.Router) {
+	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.SSONever }), webRoutes(func(route *routing.Router) {
 		route.Middleware(keyring.RequireAssurance[user]{Level: keyring.AAL1}).Get("/aal1", noContent)
 		route.Post("/own-sign-in", ownSignIn)
 	}))
@@ -1475,7 +1475,7 @@ func TestConfirmingSignsInAgainAtTheProvider(t *testing.T) {
 func TestARoundTripConfirmAsksForNoNewSignIn(t *testing.T) {
 	parallel(t)
 
-	client, p, b, _ := confirming(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.RoundTrip })
+	client, p, b, _ := confirming(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.SSORoundTrip })
 
 	authorize := confirmAt(t, b, "")
 	if query := mustParse(t, authorize).Query(); query.Has("max_age") || query.Has("prompt") || query.Get("login_hint") != "taylor@idp.test" {

@@ -129,6 +129,7 @@ impl fmt::Debug for SsoConfig {
 /// Which driver a provider signs in with: one of the PHP package's, or one
 /// the application registered with [`SsoConfig::extend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Driver {
     /// Any OpenID Connect provider, found from its `issuer` through
     /// discovery: `oidc`.
@@ -164,6 +165,7 @@ impl Driver {
 /// constructor does: a provider that can't work fails its routes with a
 /// server error, and is left off the login page.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct SsoProvider {
     /// Its name in the routes and the session: letters, digits, `-` and
     /// `_`.

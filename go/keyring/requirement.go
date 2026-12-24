@@ -623,7 +623,7 @@ func (a authenticator) wouldProve(now int64) verification {
 			unknown := unknownProvedAt
 			v.Categories = []string{}
 			v.AuthenticatedAt = &unknown
-		case a.freshness == Never:
+		case a.freshness == SSONever:
 			unknown := unknownProvedAt
 			v.AuthenticatedAt = &unknown
 		}

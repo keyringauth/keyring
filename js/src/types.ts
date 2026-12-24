@@ -20,6 +20,8 @@ export interface AuthenticatorSummary {
 export interface Authenticator extends AuthenticatorSummary {
   createdAt: string | null
   lastUsedAt: string | null
+  isDefault?: boolean
+  frozen?: boolean
 }
 
 /**
@@ -30,7 +32,7 @@ export interface Authenticator extends AuthenticatorSummary {
  * make the change now (see `proveWithKey()`), and is empty when none can.
  */
 export interface FrozenChanges {
-  reason: 'new-authenticator' | 'recent-change'
+  reason: 'new-authenticator' | 'recent-change' | (string & {})
   until: string
   skip: string[]
 }

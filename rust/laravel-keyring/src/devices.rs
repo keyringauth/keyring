@@ -532,6 +532,7 @@ pub(crate) async fn distrust(account: &Account, except: Option<&str>) -> laravel
 /// it, and as a policy closure sees the browser's
 /// ([`policy::Attempt::device`](crate::policy::Attempt::device)).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Device {
     pub id: String,
     pub authenticatable_type: String,

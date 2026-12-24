@@ -80,20 +80,10 @@ async fn factors() -> Json<Value> {
 }
 
 fn password() -> Verification {
-    Verification {
-        factor: "password".to_owned(),
-        authenticator: None,
-        user_verified: false,
-        at: 1,
-        categories: vec!["knowledge"],
-        authenticated_at: None,
-        provider_amr: Vec::new(),
-        provider_acr: None,
-        phishing_resistant: false,
-        device_bound: false,
-        attested: false,
-        signs_in: false,
-    }
+    let mut verification = Verification::new("password");
+    verification.at = 1;
+    verification.categories = vec!["knowledge"];
+    verification
 }
 
 /// Whether the password alone meets what Taylor must prove.

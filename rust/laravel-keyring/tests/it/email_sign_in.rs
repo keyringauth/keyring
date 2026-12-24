@@ -371,10 +371,9 @@ async fn starting_a_password_sign_in_forgets_the_email_one(
 /// Codes that run out before their sign in does.
 fn short_codes() -> Application {
     let app = support::configure(|keyring| {
-        keyring.email_codes = Some(EmailCodes {
-            expire_after: std::time::Duration::from_secs(5 * 60),
-            ..EmailCodes::as_sign_in()
-        });
+        let mut codes = EmailCodes::as_sign_in();
+        codes.expire_after = std::time::Duration::from_secs(5 * 60);
+        keyring.email_codes = Some(codes);
     })
     .create();
     app.freeze_second();

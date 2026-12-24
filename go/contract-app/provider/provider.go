@@ -31,7 +31,7 @@ func (Other) Handle(r *web.Request, next web.Next) *web.Response {
 
 // For returns a ProvidersFor callback that adapts defaults according to the
 // request's X-Keyring-Test-Provider header: "never" sets contract's
-// freshness to Never, "gone" replaces it with a provider on another issuer,
+// freshness to SSONever, "gone" replaces it with a provider on another issuer,
 // and "renamed" renames it to "renamed".
 func For(defaults []keyring.SSOProvider) func(context.Context) []keyring.SSOProvider {
 	base := slices.Clone(defaults)
@@ -45,7 +45,7 @@ func For(defaults []keyring.SSOProvider) func(context.Context) []keyring.SSOProv
 		contract := base[0]
 		switch mode {
 		case "never":
-			contract.Freshness = keyring.Never
+			contract.Freshness = keyring.SSONever
 
 			return []keyring.SSOProvider{contract}
 		case "gone":

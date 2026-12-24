@@ -1,6 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRaw, unref, type Component } from 'vue'
-import type { PasskeyLoginOptions } from './challenge.js'
-import { challengeFields, challengeFlow, passkeyLogin, submitForm, type Answer, type ChallengeOptions, type Navigate, type SubmitOptions } from './headless.js'
+import { challengeFields, challengeFlow, passkeyLogin, submitForm, type Answer, type ChallengeOptions, type HeadlessPasskeyLoginOptions, type Navigate, type SubmitOptions } from './headless.js'
 import type { Purpose } from './routes.js'
 import type { AuthenticatorSummary, ChallengeProps } from './types.js'
 import { supportsWebAuthn } from './webauthn.js'
@@ -213,7 +212,7 @@ export function useChallenge(purpose: Purpose, factors: Record<string, Component
  * with `navigate`. With `autofill`, passkeys are offered in the email
  * field's autofill (give it autocomplete="username webauthn").
  */
-export function usePasskeyLogin(options: PasskeyLoginOptions & { navigate?: Navigate } = {}) {
+export function usePasskeyLogin(options: HeadlessPasskeyLoginOptions = {}) {
   const supported = ref(false)
   const processing = ref(false)
   const error = ref<string | null>(null)

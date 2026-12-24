@@ -174,6 +174,7 @@ impl Severity {
 /// One row of `keyring_events`, as the PHP package's `SecurityEvent` model
 /// reads it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SecurityEvent {
     /// A lowercase ULID, so a later entry has a greater one.
     pub id: String,

@@ -49,22 +49,22 @@ laravel::Application::configure()
         keyring.features.sso = true;
         // Linking, with the other sign-in methods.
         keyring.features.manage_authenticators = true;
+        let mut okta = SsoProvider::oidc(
+            "okta",
+            "https://example.okta.com",
+            env.get::<String>("OKTA_CLIENT_ID").unwrap_or_default(),
+            env.get::<String>("OKTA_CLIENT_SECRET"),
+        );
+        okta.label = Some("Okta".into());
+        okta.freshness = Some(SsoFreshness::RoundTrip);
+
         keyring.sso.providers = vec![
             SsoProvider::google(
                 "google",
                 env.get::<String>("GOOGLE_CLIENT_ID").unwrap_or_default(),
                 env.get::<String>("GOOGLE_CLIENT_SECRET"),
             ),
-            SsoProvider {
-                label: Some("Okta".into()),
-                freshness: Some(SsoFreshness::RoundTrip),
-                ..SsoProvider::oidc(
-                    "okta",
-                    "https://example.okta.com",
-                    env.get::<String>("OKTA_CLIENT_ID").unwrap_or_default(),
-                    env.get::<String>("OKTA_CLIENT_SECRET"),
-                )
-            },
+            okta,
         ];
     });
 ```

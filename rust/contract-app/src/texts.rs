@@ -21,17 +21,9 @@ impl SendsCodes<User> for Texts {
             return Ok(());
         };
 
-        let message = VerificationCode {
-            code: code.to_owned(),
-            minutes: to.expires_in.as_secs() / 60,
-            enrolling: to.enrolling,
-            signing_in: false,
-            without_password: false,
-            contact: None,
-            url: None,
-            greeting: None,
-        }
-        .message();
+        let mut message = VerificationCode::new(code, to.expires_in.as_secs() / 60);
+        message.enrolling = to.enrolling;
+        let message = message.message();
 
         laravel::mail::to(Address::new(number))
             .send(message)

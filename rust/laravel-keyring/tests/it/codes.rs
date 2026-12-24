@@ -16,15 +16,48 @@ use laravel::mail::Message;
 use laravel::testing::prelude::*;
 use laravel_keyring::KeyringServiceProvider;
 use laravel_keyring::codes::{
-    Category, CodeFactor, FactorLimits, Input, Limit, NewAuthenticator, Recipient, SendsCodes,
+    Attempt, Category, CodeFactor, FactorLimits, Input, Limit, NewAuthenticator, Recipient,
+    SendsCodes,
 };
 use laravel_keyring::config::EmailCodes;
+use laravel_keyring::events::Purpose;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 use self::support::{Browser, MORPH_CLASS, PASSWORD, User, Users, user};
 
 const EMAIL: &str = "taylor@example.test";
+
+#[test]
+fn code_senders_can_build_attempts_and_recipients() {
+    for purpose in [Purpose::Login, Purpose::Confirm] {
+        let Attempt {
+            id,
+            purpose: got,
+            expires_at,
+            ..
+        } = Attempt::new("a".repeat(40), purpose, 1800);
+        assert_eq!((id, got, expires_at), ("a".repeat(40), purpose, 1800));
+    }
+
+    let ttl = Duration::from_secs(60);
+    let meta = serde_json::Map::from_iter([("channel".to_owned(), json!("sms"))]);
+    for (id, enrolling) in [(None, true), (Some("id".to_owned()), false)] {
+        let recipient = Recipient::new(
+            id.clone(),
+            "Phone",
+            Some("private".into()),
+            meta.clone(),
+            ttl,
+        );
+        assert_eq!(recipient.enrolling, enrolling);
+        assert_eq!(recipient.id, id);
+        assert_eq!(recipient.name, "Phone");
+        assert_eq!(recipient.secret.as_deref(), Some("private"));
+        assert_eq!(recipient.meta, meta);
+        assert_eq!(recipient.expires_in, ttl);
+    }
+}
 
 /// Emailed codes on, with the clock stopped at the start of a second.
 fn emailed() -> Application {
@@ -561,16 +594,12 @@ async fn sending_without_naming_one_of_two_is_a_404(app: Application) -> laravel
 
 #[tokio::test]
 async fn emailed_codes_too_short_or_too_long_lived_stop_the_application_booting() {
-    for email in [
-        EmailCodes {
-            length: 5,
-            ..EmailCodes::as_extra_step()
-        },
-        EmailCodes {
-            expire_after: Duration::from_secs(601),
-            ..EmailCodes::as_extra_step()
-        },
-    ] {
+    let mut too_short = EmailCodes::as_extra_step();
+    too_short.length = 5;
+    let mut too_long = EmailCodes::as_extra_step();
+    too_long.expire_after = Duration::from_secs(601);
+
+    for email in [too_short, too_long] {
         let app = support::configure(move |keyring| keyring.email_codes = Some(email)).create();
 
         let error = app.boot().await.expect_err("these can't boot");

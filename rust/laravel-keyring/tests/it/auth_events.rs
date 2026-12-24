@@ -204,6 +204,7 @@ async fn impersonate_then_logout(
     match impersonation::impersonate(&auth, &session, &request, &target).await? {
         ImpersonationStart::Started => {}
         ImpersonationStart::StepUp(_) => return Err(laravel::abort(423)),
+        _ => panic!("unexpected impersonation result"),
     }
 
     auth.logout().await?;

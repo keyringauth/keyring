@@ -1,5 +1,17 @@
 export * from './webauthn.js'
-export * from './http.js'
+export {
+  BEARER_TOKEN_HEADER,
+  CSRF_ERROR_HEADER,
+  KeyringRequestError,
+  configureRequests,
+  isCsrfMismatch,
+  json,
+  type BearerTokenStore,
+  type Fetcher,
+  type RefusalReason,
+  type RequestOptions,
+  type ResponseHeaders,
+} from './http.js'
 export * from './routes.js'
 export * from './types.js'
 export * from './enroll.js'

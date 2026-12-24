@@ -85,10 +85,10 @@ impl IdentityProvider for Octo {
             return Err(SsoFailed::because(SsoFailure::Unavailable, "No account.").into());
         };
 
-        Ok(Identity {
-            name: user.get("login").and_then(Value::as_str).map(str::to_owned),
-            ..Identity::new(request, self.name(), "https://github.com", id.to_string())
-        })
+        let mut identity =
+            Identity::new(request, self.name(), "https://github.com", id.to_string());
+        identity.name = user.get("login").and_then(Value::as_str).map(str::to_owned);
+        Ok(identity)
     }
 }
 
@@ -210,10 +210,9 @@ fn app() -> Application {
             .push(("hd".to_owned(), "acme.com".to_owned()));
         keyring.sso.providers.push(workspace);
 
-        keyring.sso.providers.push(SsoProvider {
-            issuer: Some("https://idp.test".to_owned()),
-            ..SsoProvider::custom("profiled", "profiled", CLIENT_ID, secret())
-        });
+        let mut profiled = SsoProvider::custom("profiled", "profiled", CLIENT_ID, secret());
+        profiled.issuer = Some("https://idp.test".to_owned());
+        keyring.sso.providers.push(profiled);
     })
     .with_routing(|routing, _| {
         routing.web(|route| {
@@ -484,10 +483,8 @@ fn the_bases_check_the_config_as_the_php_constructors_do() {
         )
     );
 
-    let unknown_method = SsoProvider {
-        token_endpoint_auth_method: Some("private_key_jwt".to_owned()),
-        ..SsoProvider::custom("octo", "octo", "client", None)
-    };
+    let mut unknown_method = SsoProvider::custom("octo", "octo", "client", None);
+    unknown_method.token_endpoint_auth_method = Some("private_key_jwt".to_owned());
     assert!(OAuth2::new(&unknown_method).is_err());
     assert!(OAuth2::with_auth_methods(&unknown_method, &["private_key_jwt"]).is_ok());
 
@@ -498,10 +495,8 @@ fn the_bases_check_the_config_as_the_php_constructors_do() {
     );
 
     // An empty scope is one left out, and openid is always asked for.
-    let scopes = SsoProvider {
-        scopes: Some(vec!["email".to_owned(), String::new()]),
-        ..SsoProvider::oidc("okta", "https://okta.test", "client", None)
-    };
+    let mut scopes = SsoProvider::oidc("okta", "https://okta.test", "client", None);
+    scopes.scopes = Some(vec!["email".to_owned(), String::new()]);
     let okta = Oidc::new(&scopes).expect("a provider");
     assert_eq!(okta.oauth2().scopes(), ["email"]);
     assert_eq!(okta.scopes(), ["openid", "email"]);

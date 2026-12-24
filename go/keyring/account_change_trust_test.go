@@ -62,7 +62,7 @@ func TestRequireOwnerMiddlewareAllowsCountedAndExpires(t *testing.T) {
 	t.Run("provider with Never freshness satisfies RequireOwner but fresh refuses with cannot-confirm", func(t *testing.T) {
 		neverClient := newApp(t, quick(ssoOn, unlimited, func(cfg *keyring.Config) {
 			cfg.Features.ManageAuthenticators = true
-			cfg.SSO.Providers[0].Freshness = keyring.Never
+			cfg.SSO.Providers[0].Freshness = keyring.SSONever
 		}), webRoutes(func(route *routing.Router) {
 			route.Get("/danger", ok).Middleware(auth.Authenticate{}, keyring.RequireOwner[user]{Within: 15 * time.Minute})
 		}))

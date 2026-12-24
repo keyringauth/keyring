@@ -128,7 +128,7 @@ An authenticator is established once the account has had it for `EstablishedAfte
 
 ### Making a Change With an Established Key
 
-The owner can make one change anyway with an established passkey added before the session signed in, or an authenticator app, with `SkipFreezeWithTotp`. `POST /user/authenticators/{factor}/proof-options` `{ "action": "remove" | "rename" | "replace", "target", "name" }` answers options for that change alone, and the change's own request sends the answer as `proof` `{ "factor", "credential" }` (or `code`, and `authenticator` for one of two apps). A challenge is answered once, in any copy of the session, and the change still freezes the account.
+The owner can make one change anyway with an established passkey added before the session signed in, or an authenticator app, with `SkipFreezeWithTOTP`. `POST /user/authenticators/{factor}/proof-options` `{ "action": "remove" | "rename" | "replace", "target", "name" }` answers options for that change alone, and the change's own request sends the answer as `proof` `{ "factor", "credential" }` (or `code`, and `authenticator` for one of two apps). A challenge is answered once, in any copy of the session, and the change still freezes the account.
 
 ### Getting Past the Freeze
 

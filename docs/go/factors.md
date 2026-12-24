@@ -36,8 +36,8 @@ Keyring's own factors are settings in `keyring.Config`, not a list of classes:
 
 ```go
 k := keyring.New[models.User](func(cfg *keyring.Config) {
-    cfg.Factors.TotpWindow = 0
-    cfg.Factors.TotpIssuer = "Acme Staff"
+    cfg.Factors.TOTPWindow = 0
+    cfg.Factors.TOTPIssuer = "Acme Staff"
     cfg.Factors.Passkeys = true
     cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
 })
@@ -46,7 +46,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 | Setting | Factor | Default |
 |---|---|---|
 | `Factors.Password` | `password` | On |
-| `Factors.TotpWindow`, `TotpIssuer`, `TotpAlgorithm` | `totp` | Always on |
+| `Factors.TOTPWindow`, `TOTPIssuer`, `TOTPAlgorithm` | `totp` | Always on |
 | `Factors.RecoveryCodes` | `recovery`, the size of a set | Always on, eight codes |
 | `Factors.Passkeys` | `passkey` | On |
 | `Factors.EmailCodes` | `email-code` | Off (nil) |
@@ -83,10 +83,10 @@ Laravel for Go's `hash` writes and checks bcrypt (`$2y$`, `$2a$` and `$2b$`), bo
 
 Keyring uses time-based one-time passwords (RFC 6238), as the PHP package does, through its own `totp` package. Enrolling returns a base32 secret, an `otpauth://` URL and an SVG QR code. Each authenticator records the last time step it accepted, under a row lock, so a code can't be used twice.
 
-By default a code is valid for its own 30-second step and one step either side (`Factors.TotpWindow` of 1), so it works for about 90 seconds. OWASP ASVS 5.0.0 requirement 6.5.5 caps a code's life at 30 seconds, so the default doesn't meet it. To meet 6.5.5 exactly, use a window of zero:
+By default a code is valid for its own 30-second step and one step either side (`Factors.TOTPWindow` of 1), so it works for about 90 seconds. OWASP ASVS 5.0.0 requirement 6.5.5 caps a code's life at 30 seconds, so the default doesn't meet it. To meet 6.5.5 exactly, use a window of zero:
 
 ```go
-cfg.Factors.TotpWindow = 0
+cfg.Factors.TOTPWindow = 0
 ```
 
 The widest window is 1. A wider one stops `Register`.
@@ -96,12 +96,12 @@ Keyring uses HMAC-SHA1 by default, as RFC 6238 does. If you control which apps u
 ```go
 import "keyringauth.com/go/totp"
 
-cfg.Factors.TotpAlgorithm = totp.SHA256
+cfg.Factors.TOTPAlgorithm = totp.SHA256
 ```
 
 The QR code and URL then say `algorithm=SHA256`, and enrolling returns the `algorithm`. Existing authenticators keep their digest, so the setting only affects apps added afterwards. Signing in checks each authenticator with the digest it was set up with, as its `meta.algorithm` says.
 
-The issuer is `APP_NAME` unless `Factors.TotpIssuer` says otherwise. The account name is the user's `Config.Username` field. The QR code is drawn with `rsc.io/qr`, as an SVG 192 pixels across with no margin.
+The issuer is `APP_NAME` unless `Factors.TOTPIssuer` says otherwise. The account name is the user's `Config.Username` field. The QR code is drawn with `rsc.io/qr`, as an SVG 192 pixels across with no margin.
 
 Secrets are read more loosely than Google2FA reads them (any case, spaces and padding, at least 10 bytes), so a hand-imported secret of 20 or 52 characters works here and is an error on the PHP side.
 

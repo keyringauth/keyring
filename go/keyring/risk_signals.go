@@ -8,7 +8,7 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 
-	"keyringauth.com/go/geo"
+	"keyringauth.com/go/internal/geo"
 )
 
 // The built-in signals, as the PHP package's Keyring\Risk\Signals, with

@@ -77,11 +77,10 @@ impl IdentityProvider for Acme {
         };
         let subject = query.get("sub").and_then(Value::as_str).unwrap_or_default();
 
-        Ok(Identity {
-            email: Some(EMAIL.to_owned()),
-            email_verified: true,
-            ..Identity::new(request, provider, ISSUER, subject)
-        })
+        let mut identity = Identity::new(request, provider, ISSUER, subject);
+        identity.email = Some(EMAIL.to_owned());
+        identity.email_verified = true;
+        Ok(identity)
     }
 }
 
@@ -122,10 +121,9 @@ fn acme_with(
                 .sso
                 .providers
                 .push(SsoProvider::custom("acme", "acme", "client", None));
-            keyring.sso.providers.push(SsoProvider {
-                freshness: Some(SsoFreshness::RoundTrip),
-                ..SsoProvider::custom("acme-fresh", "acme", "client", None)
-            });
+            let mut acme_fresh = SsoProvider::custom("acme-fresh", "acme", "client", None);
+            acme_fresh.freshness = Some(SsoFreshness::RoundTrip);
+            keyring.sso.providers.push(acme_fresh);
 
             let mut misnamed = SsoProvider::custom("misnamed", "acme", "client", None);
             misnamed
@@ -133,10 +131,9 @@ fn acme_with(
                 .insert("reports".to_owned(), json!("someone-else"));
             keyring.sso.providers.push(misnamed);
 
-            keyring.sso.providers.push(SsoProvider {
-                freshness: Some(SsoFreshness::Reauthenticate),
-                ..SsoProvider::custom("stale", "acme", "client", None)
-            });
+            let mut stale = SsoProvider::custom("stale", "acme", "client", None);
+            stale.freshness = Some(SsoFreshness::Reauthenticate);
+            keyring.sso.providers.push(stale);
             keyring
                 .sso
                 .providers
@@ -548,19 +545,7 @@ async fn an_account_with_a_sign_in_method_isnt_linked_without_one(
 ) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     let user = Users.find(&id).await?.expect("the user");
-    let request = AuthorizationRequest {
-        provider: "acme".into(),
-        purpose: "sign-up".into(),
-        redirect_uri: String::new(),
-        state: String::new(),
-        nonce: String::new(),
-        code_verifier: String::new(),
-        expires_at: 0,
-        data: Map::new(),
-        max_age: None,
-        created_at: 0,
-        login_hint: None,
-    };
+    let request = AuthorizationRequest::new("acme", "sign-up", "");
 
     // A password is a sign-in method.
     let refused = sso::link_new_account(&user, &Identity::new(&request, "acme", ISSUER, "x")).await;

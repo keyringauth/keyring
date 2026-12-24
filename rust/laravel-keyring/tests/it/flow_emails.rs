@@ -211,10 +211,9 @@ async fn a_taken_addresss_own_email_goes_in_place_of_the_link(
 
 fn own_code() -> Application {
     let app = support::configure(|keyring| {
-        keyring.email_codes = Some(EmailCodes {
-            mail_using: Some(|_| Message::new().subject("mail_using's")),
-            ..EmailCodes::as_extra_step()
-        });
+        let mut email_codes = EmailCodes::as_extra_step();
+        email_codes.mail_using = Some(|_| Message::new().subject("mail_using's"));
+        keyring.email_codes = Some(email_codes);
         keyring.notifications.verification_code(|code| {
             Message::new()
                 .subject("Your Acme code")

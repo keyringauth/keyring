@@ -631,7 +631,7 @@ func TestSSOProvidersReturnsBuildableProvidersInOrder(t *testing.T) {
 	if len(providers) != 2 {
 		t.Fatalf("got %d providers (%+v), want 2", len(providers), providers)
 	}
-	if providers[0].Name != "google" || providers[0].Label != "Google" || providers[0].Freshness != keyring.Never {
+	if providers[0].Name != "google" || providers[0].Label != "Google" || providers[0].Freshness != keyring.SSONever {
 		t.Errorf("first provider: %+v", providers[0])
 	}
 	if providers[1].Name != "github" || providers[1].Label != "GitHub" || providers[1].SupportsReauthentication {

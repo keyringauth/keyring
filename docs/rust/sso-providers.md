@@ -55,16 +55,14 @@ Add an application in GitLab's settings, with the callback URL as its redirect U
 ```rust
 use laravel_keyring::sso::{SsoFreshness, SsoProvider};
 
-SsoProvider {
-    label: Some("GitLab".into()),
-    freshness: Some(SsoFreshness::Never),
-    ..SsoProvider::oidc(
-        "gitlab",
-        "https://gitlab.com",
-        env.get::<String>("GITLAB_CLIENT_ID").unwrap_or_default(),
-        env.get::<String>("GITLAB_CLIENT_SECRET"),
-    )
-}
+let mut gitlab = SsoProvider::oidc(
+    "gitlab",
+    "https://gitlab.com",
+    env.get::<String>("GITLAB_CLIENT_ID").unwrap_or_default(),
+    env.get::<String>("GITLAB_CLIENT_SECRET"),
+);
+gitlab.label = Some("GitLab".into());
+gitlab.freshness = Some(SsoFreshness::Never);
 ```
 
 For a self-managed instance, the issuer is the instance's URL. Keep `Never`: GitLab's `auth_time` is when the user last signed in on any device. See the [PHP docs](../sso-providers.md#gitlab).
@@ -194,12 +192,11 @@ impl IdentityProvider for Discord {
         };
         let email = user.get("email").and_then(Value::as_str).map(str::to_owned);
 
-        Ok(Identity {
-            // "verified", whether Discord has verified it, and only the boolean.
-            email_verified: email.is_some() && user.get("verified") == Some(&Value::Bool(true)),
-            email,
-            ..Identity::new(request, self.name(), "https://discord.com", id)
-        })
+        let mut identity = Identity::new(request, self.name(), "https://discord.com", id);
+        // "verified", whether Discord has verified it, and only the boolean.
+        identity.email_verified = email.is_some() && user.get("verified") == Some(&Value::Bool(true));
+        identity.email = email;
+        Ok(identity)
     }
 }
 ```

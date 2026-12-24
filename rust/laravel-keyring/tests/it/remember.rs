@@ -661,14 +661,10 @@ async fn the_device_a_session_was_taken_from_goes(
     }
 
     if reported {
-        let url = laravel_keyring::events::NewDeviceSignedIn {
-            user: (),
-            device: laravel_keyring::events::Device {
-                id: original.clone(),
-                name: None,
-                location: None,
-            },
-        }
+        let url = laravel_keyring::events::NewDeviceSignedIn::new(
+            (),
+            laravel_keyring::events::Device::new(original.clone()),
+        )
         .revoke_url(None)?;
         let link = url
             .split_once("://")

@@ -184,7 +184,7 @@ Gives the user an authenticator app, confirmed, as if they'd set it up. The user
 { "secret": "JBSWY3DPEHPK3PXP...", "algorithm": "SHA1", "digits": 6, "period": 30 }
 ```
 
-The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator. Each call adds another authenticator, so a test calls it once per user. With `addedDaysAgo` (a whole number, 0 to 3650) it's added that many days ago, so the account has had it long enough to be established; this and the next three hooks take it.
+The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator. Each call adds another authenticator, so a test calls it once per user. With `addedDaysAgo` (a whole number, 0 to 3650) it's added that many days ago, so the account has had it long enough to be established; the authenticator hooks below accept it too.
 
 ### `POST /_keyring-test/email-code`
 
@@ -200,6 +200,10 @@ Gives the user an emailed code as a sign-in method (`email-code`), confirmed, as
 ```
 
 `id` is the authenticator's ID, for a test that removes it. The codes it's sent arrive through the [mail hook](#post-_keyring-testmail). `addedDaysAgo` dates it, as for an authenticator app.
+
+### `POST /_keyring-test/unregistered-factor`
+
+Adds a `legacy` authenticator that the app doesn't register, as another app sharing its database might. It takes the [email code hook's fields](#post-_keyring-testemail-code) and returns the new authenticator's `id` with status `201`.
 
 ### `POST /_keyring-test/recovery-codes`
 
@@ -499,6 +503,12 @@ Every route needs a verification from the last 15 minutes: more than that after 
 - The freeze: a user with an app and codes they've had for a while adds a passkey, and then removing the app is a `422` on `authenticator` with `frozen` `{ "reason": "new-authenticator", "until", "skip": [] }`, and so is renaming it. The new passkey can be removed.
 - A user with an app and a passkey they've had for a while signs in with the passkey and adds a second app. Removing the first app is refused with `frozen.skip` `["passkey"]`. `POST /user/authenticators/passkey/proof-options` `{ "action": "remove", "target" }` answers `options` whose `allowCredentials` is that passkey. Its answer to options for another change is a `422` on `proof`; its answer to these, as `proof` `{ "factor": "passkey", "credential" }`, removes the app.
 - Proof options from a factor with nothing established are a `422` on `proof`, and a `rename` without `name` a `422` on `name`.
+
+### Accounts with several sign-in methods (`cross-feature.test.ts`)
+
+Run these cases with cookies and bearer tokens. They combine password, SSO, authenticator app, recovery codes, passkey and email code on one account. They check which methods are offered, session rotation on step-up, what a passkey proof covers, and what survives undoing an email change or removing a factor.
+
+A confirmed [unregistered factor](#post-_keyring-testunregistered-factor) prevents sign-in and confirmation for changes to sign-in methods. Even a valid TOTP gets `422` with reason `unavailable`. An unconfirmed row does not block sign-in.
 
 ### Email codes (`email-codes.test.ts`)
 

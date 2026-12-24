@@ -4,11 +4,20 @@
 
 ### Security
 
+- **PHP dependencies** now exclude `laravel/serializable-closure` below 2.0.16 ([GHSA-m597-c24f-qfh7](https://github.com/laravel/serializable-closure/security/advisories/GHSA-m597-c24f-qfh7)) and require `spomky-labs/pki-framework` 1.6.5 or newer in the 1.x series ([GHSA-p4fv-3wh4-fgcj](https://github.com/Spomky-Labs/pki-framework/security/advisories/GHSA-p4fv-3wh4-fgcj)).
 - **`league/commonmark` 2.11.1 or newer (`PHP`):** Composer no longer installs a version affected by [GHSA-3jp3-hwvj-8g9p](https://github.com/thephpleague/commonmark/security/advisories/GHSA-3jp3-hwvj-8g9p) beside Keyring. Laravel requires the package, and Keyring's emails render with it.
 
 ### Changed
 
 - **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
+
+### Public API changes for the next minor release
+
+- **Rust** marks extensible types `#[non_exhaustive]` and adds constructors for code sender arguments, verification records, notifications, authorization requests and device events.
+- **Go** gives the impersonation reasons their own types, changes `Totp` to `TOTP` in configuration fields, prefixes the freshness constants with `SSO` and makes the `geo` package internal.
+- **JavaScript** drops `isTrustedPath` from the root exports. It accepts new sign-in statuses and freeze reasons, includes optional `isDefault` and `frozen` fields on `Authenticator`, and exports `PasskeyLoginOptions` from `headless`.
+
+See the [upgrade guide](UPGRADE.md#unreleased) for the names to update.
 
 ### Go
 

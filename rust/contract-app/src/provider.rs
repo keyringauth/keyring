@@ -6,7 +6,7 @@
 
 use laravel::http::{Middleware, Next, Request, Response};
 use laravel_keyring::KeyringConfig;
-use laravel_keyring::sso::{SsoFreshness, SsoProvider};
+use laravel_keyring::sso::SsoFreshness;
 
 const HEADER: &str = "x-keyring-test-provider";
 
@@ -32,30 +32,19 @@ fn override_for(mode: &str) -> Option<KeyringConfig> {
     let contract = config
         .sso
         .providers
-        .iter()
-        .find(|provider| provider.name == "contract")?
-        .clone();
+        .iter_mut()
+        .find(|provider| provider.name == "contract")?;
 
     match mode {
-        "never" => {
-            for provider in &mut config.sso.providers {
-                if provider.name == "contract" {
-                    provider.freshness = Some(SsoFreshness::Never);
-                }
+        "never" => contract.freshness = Some(SsoFreshness::Never),
+        "gone" | "renamed" => {
+            if mode == "gone" {
+                contract.name = "another".to_owned();
+                contract.issuer = Some("https://another.example".to_owned());
+            } else {
+                contract.name = "renamed".to_owned();
             }
-        }
-        "gone" => {
-            config.sso.providers = vec![SsoProvider {
-                name: "another".to_owned(),
-                issuer: Some("https://another.example".to_owned()),
-                ..contract
-            }];
-        }
-        "renamed" => {
-            config.sso.providers = vec![SsoProvider {
-                name: "renamed".to_owned(),
-                ..contract
-            }];
+            config.sso.providers = vec![contract.clone()];
         }
         _ => return None,
     }

@@ -40,8 +40,8 @@ func confirmingTestConfig() Config {
 		EstablishedAfter: 7 * 24 * time.Hour,
 		SSO: SSO{
 			Providers: []SSOProvider{
-				{Name: "fresh", Driver: "oidc", Issuer: "https://idp.test", ClientID: "id", ClientSecret: "secret", Freshness: Reauthenticate},
-				{Name: "never", Driver: "oidc", Issuer: "https://idp.test", ClientID: "id", ClientSecret: "secret", Freshness: Never},
+				{Name: "fresh", Driver: "oidc", Issuer: "https://idp.test", ClientID: "id", ClientSecret: "secret", Freshness: SSOReauthenticate},
+				{Name: "never", Driver: "oidc", Issuer: "https://idp.test", ClientID: "id", ClientSecret: "secret", Freshness: SSONever},
 				// One whose secret is missing, say.
 				{Name: "broken", Driver: "oidc", Issuer: "https://broken.example"},
 				// And one of Microsoft's tenants by its domain, which could be any.

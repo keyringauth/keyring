@@ -290,7 +290,7 @@ func TestCodesFromOneStepEitherSideOfNowWorkAndNoneFromFurtherOff(t *testing.T) 
 func TestAWindowOfZeroTakesOnlyThisStepsCode(t *testing.T) {
 	parallel(t)
 
-	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.TotpWindow = 0 }))
+	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.TOTPWindow = 0 }))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")

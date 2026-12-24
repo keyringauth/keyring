@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
-import { codeFor, signInWithPassword, signUpWithProvider } from '../src/flows'
+import { codeFor, passkeyProof, signInWithPassword, signUpWithProvider } from '../src/flows'
 import { addTotp, createUser, latestLinkTo, support, type User } from '../src/hooks'
 import { PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
@@ -40,14 +40,6 @@ async function addPasskey(here: Browser, user: User): Promise<VirtualPasskey> {
   return key
 }
 
-/** The "proof" of a change, signed by the passkey. */
-async function signed(here: Browser, key: VirtualPasskey, action: string, target: string) {
-  const answer = await here.post('/user/authenticators/passkey/proof-options', { action, target })
-  expect(answer.status).toBe(200)
-
-  return { factor: 'passkey', credential: await key.assert(answer.body.options) }
-}
-
 describe('another address', () => {
   test('takes the current one to agree, whatever the session proved', async () => {
     const user = await createUser()
@@ -66,12 +58,12 @@ describe('another address', () => {
     const { user, key, here } = await signedInWithPasskey()
     const email = newAddress()
 
-    const another = await here.post('/user/email', { email, proof: await signed(here, key, 'email', newAddress()) })
+    const another = await here.post('/user/email', { email, proof: await passkeyProof(here, key, 'email', newAddress()) })
     expect(another.status).toBe(422)
     expect(Object.keys(another.body.errors)).toEqual(['proof'])
     expect((await here.get('/user/email')).body.pending).toBeNull()
 
-    expect((await here.post('/user/email', { email, proof: await signed(here, key, 'email', email) })).status).toBe(200)
+    expect((await here.post('/user/email', { email, proof: await passkeyProof(here, key, 'email', email) })).status).toBe(200)
     expect((await here.get('/user/email')).body.pending).toMatchObject({ email, needsCurrentConfirmation: false })
 
     // The new address alone confirms it. The current one can undo it.
@@ -193,7 +185,7 @@ describe('removing the password', () => {
     expect(frozen.status).toBe(422)
     expect(frozen.body.frozen).toMatchObject({ reason: 'new-authenticator', skip: ['passkey'] })
 
-    const answer = await here.delete('/user/password', { current_password: user.password, proof: await signed(here, key, 'remove', 'password') })
+    const answer = await here.delete('/user/password', { current_password: user.password, proof: await passkeyProof(here, key, 'remove', 'password') })
     expect(answer.status).toBe(200)
     expect(answer.body.status).toBe('password-removed')
   })

@@ -67,6 +67,15 @@ export async function addEmailCode(user: User, added: Added & { unconfirmed?: bo
   return (await hook<{ id: string }>('/email-code', { email: user.email, ...added })).id
 }
 
+/**
+ * Give the user an authenticator of a factor the contract app doesn't
+ * register ("legacy"), as another app sharing the database might store.
+ * Answers its authenticator's ID.
+ */
+export async function addUnregisteredFactor(user: User, added: Added & { unconfirmed?: boolean } = {}): Promise<string> {
+  return (await hook<{ id: string }>('/unregistered-factor', { email: user.email, ...added })).id
+}
+
 /** Give the user a set of recovery codes. */
 export async function addRecoveryCodes(user: User, added: Added = {}): Promise<string[]> {
   return (await hook<{ codes: string[] }>('/recovery-codes', { email: user.email, ...added })).codes

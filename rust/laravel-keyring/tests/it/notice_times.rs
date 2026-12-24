@@ -139,21 +139,7 @@ fn the_time_is_written_as_carbons_llll_in_english() {
 }
 
 fn notice_at(at: Timestamp, timezone: TimeZone) -> SecurityNotice {
-    SecurityNotice {
-        kind: NoticeKind::PasswordChanged,
-        when: "Thu, Dec 3, 2026 7:41 PM".into(),
-        at,
-        timezone,
-        device: None,
-        ip: None,
-        name: None,
-        remaining: None,
-        reasons: None,
-        url: None,
-        contact: None,
-        location: None,
-        greeting: None,
-    }
+    SecurityNotice::new(NoticeKind::PasswordChanged, at, timezone)
 }
 
 #[laravel::test(app = in_utc)]

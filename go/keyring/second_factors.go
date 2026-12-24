@@ -103,7 +103,7 @@ func validAnswer(cfg Config, factor string, input map[string]any) error {
 
 // verifyTotp checks an authenticator app's code, as the PHP package's
 // Totp::verify(): a code for the app's secret, with its digest, from within
-// Factors.TotpWindow steps of now and from a later step than the last one
+// Factors.TOTPWindow steps of now and from a later step than the last one
 // it took a code from. That step is spent on the row, so the same code, or
 // an older one, never works again, from this browser or another.
 func verifyTotp[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
@@ -122,7 +122,7 @@ func verifyTotp[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, _ *
 			return 0, false
 		}
 
-		return totp.Match(key, algorithm, code, now, k.config.Factors.TotpWindow, lastStepOf(stored.meta))
+		return totp.Match(key, algorithm, code, now, k.config.Factors.TOTPWindow, lastStepOf(stored.meta))
 	}
 
 	// Checked first against the row as it is, so a wrong code costs no

@@ -22,3 +22,4 @@ tests/sso.test.ts
 tests/risk.test.ts
 tests/password-hold-enrollment.test.ts
 tests/primary-factors.test.ts
+tests/cross-feature.test.ts

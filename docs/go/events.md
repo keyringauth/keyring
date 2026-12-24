@@ -77,7 +77,7 @@ When each fires is the PHP package's, as its [table](../events.md#signing-in-and
 
 When each fires is the PHP package's, as its [table](../events.md#sessions-and-devices) describes. `Handles` has one handle per application key, the current key's first.
 
-`ImpersonationEnded`'s `Reason` is `stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost` or `signed_out`, and either user is `nil` once their account can't be loaded. Its `Handle`, like `ImpersonationStarted`'s, is the impersonated session's. Keyring logs a start itself before the browser changes hands, so a listener of yours that fails can't leave it unlogged. See [Impersonation](impersonation.md#security-log-and-events).
+`ImpersonationEnded`'s `Reason` is an `ImpersonationEndReason` (`ImpersonationEndedStopped`, `ImpersonationEndedExpired`, `ImpersonationEndedRevoked`, `ImpersonationEndedImpersonatorSessionEnded`, `ImpersonationEndedLost` or `ImpersonationEndedSignedOut`), and either user is `nil` once their account can't be loaded. Its `Handle`, like `ImpersonationStarted`'s, is the impersonated session's. Keyring logs a start itself before the browser changes hands, so a listener of yours that fails can't leave it unlogged. See [Impersonation](impersonation.md#security-log-and-events).
 
 `EveryoneSignedOut` is dispatched once when `keyring:sign-out --all` signs every user out, in place of a `RegisteredSessionEnded` for each session. `At` is a Unix timestamp: every session that signed in up to then has ended. It's a cut-off on when sessions signed in, not the moment it was sent: when the first dispatch is lost, `keyring:sweep` sends it again, up to a day later.
 

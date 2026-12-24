@@ -7,7 +7,7 @@ import type { SignInLinkProps } from './types.js'
  * you?" alerts, or a 202 challenge when the policy wants a second factor.
  */
 export interface SignInAnswer {
-  status: 'authenticated' | 'challenge'
+  status: 'authenticated' | 'challenge' | (string & {})
   redirect: string
   page?: string
   alerts?: Record<string, any>[]
