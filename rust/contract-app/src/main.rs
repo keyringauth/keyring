@@ -181,6 +181,7 @@ fn main() -> ExitCode {
             let keyring = config.section_mut::<KeyringConfig>();
             keyring.limits.per_ip = None;
             keyring.limits.pages = None;
+            keyring.limits.provider_notifications = None;
             // The PHP contract app's user model, so the two write the same
             // rows.
             keyring.authenticatable_type = "Workbench\\App\\Models\\User".to_owned();

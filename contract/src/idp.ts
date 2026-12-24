@@ -415,7 +415,9 @@ export interface AppleNotification {
   subject: string
   /** Its "aud": the Services ID by default. */
   audience?: string
-  /** When it happened, in milliseconds, as Apple sends it: now by default. */
+  /** Seconds ahead of now when Apple issued the notification. */
+  clock?: number
+  /** When it happened, in milliseconds, as Apple sends it: the issue time by default. */
   eventTime?: number
   /** The key ID it names: the published key's by default. */
   kid?: string
@@ -426,10 +428,10 @@ export interface AppleNotification {
 /**
  * A server-to-server notification from the stand-in for Apple, as the body
  * Apple posts: {"payload": "<JWT>"}, signed as its ID tokens are, issued
- * now, with the event in "events", a JSON string.
+ * on the chosen clock, with the event in "events", a JSON string.
  */
 export async function appleNotification(type: string, notification: AppleNotification): Promise<{ payload: string }> {
-  const now = Math.floor(Date.now() / 1000)
+  const now = Date.now() + (notification.clock ?? 0) * 1000
   const forger = notification.forged
     ? (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])).privateKey
     : undefined
@@ -437,9 +439,9 @@ export async function appleNotification(type: string, notification: AppleNotific
   const payload = await sign({
     iss: appleIssuer(),
     aud: notification.audience ?? APPLE_CLIENT_ID,
-    iat: now,
+    iat: Math.floor(now / 1000),
     jti: crypto.randomUUID(),
-    events: JSON.stringify({ type, sub: notification.subject, event_time: notification.eventTime ?? Date.now() }),
+    events: JSON.stringify({ type, sub: notification.subject, event_time: notification.eventTime ?? now }),
   }, notification.kid, forger)
 
   return { payload }

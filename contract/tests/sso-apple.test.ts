@@ -67,10 +67,10 @@ async function linkedUser(at: AppleAccount = account()) {
 
 /** Sign in with Apple in a new browser: the browser, and the callback's answer. */
 async function tryApple(at: AppleAccount) {
-  const browser = new Browser()
+  const browser = new Browser().travel(at.clock ?? 0)
   const started = await browser.get(`/auth/${APPLE_PROVIDER}/redirect`)
   const { path, fields } = signInWithApple(started.body.url, at)
-  const back = await browser.get(resumePath(await postBack(path, fields, binding(started))))
+  const back = await browser.get(resumePath(await postBack(path, fields, binding(started), browser.clock)))
 
   return { browser, back }
 }
@@ -86,8 +86,8 @@ async function signInAtApple(at: AppleAccount): Promise<Browser> {
 }
 
 /** Apple posting a notification to the app, server to server. */
-function notify(body: unknown) {
-  return new Browser().send('POST', NOTIFICATIONS, body)
+function notify(body: unknown, clock = 0) {
+  return new Browser().travel(clock).send('POST', NOTIFICATIONS, body)
 }
 
 describe('signing in with apple', () => {
@@ -180,11 +180,32 @@ describe('apple\'s notifications', () => {
   test('one about a link made since leaves it alone', async () => {
     const { at, browser } = await linkedUser()
 
-    const answer = await notify(await appleNotification('consent-revoked', { subject: at.subject, eventTime: Date.now() - 3_600_000 }))
+    for (const eventTime of [0, Date.now() - 3_600_000]) {
+      const answer = await notify(await appleNotification('consent-revoked', { subject: at.subject, eventTime }))
 
-    expect(answer.status).toBe(200)
-    expect(await signedIn(browser)).toBe(true)
+      expect(answer.status).toBe(200)
+      expect(await signedIn(browser)).toBe(true)
+    }
   })
+
+  for (const type of ['consent-revoked', 'account-delete']) {
+    test(`a late ${type} ends older sessions and keeps the newer Apple sign-in and link`, async () => {
+      const { at, browser: before } = await linkedUser()
+      const notification = await appleNotification(type, { subject: at.subject, clock: 120 })
+      const later = { ...at, clock: 240 }
+      const since = await signInAtApple(later)
+
+      expect(await signedIn(before.travel(240))).toBe(true)
+      const answer = await notify(notification, 240)
+
+      expect(answer.status).toBe(200)
+      expect(answer.body).toEqual({})
+      expect(answer.set).toEqual({})
+      expect(await signedIn(before)).toBe(false)
+      expect(await signedIn(since)).toBe(true)
+      expect(await signedIn(await signInAtApple(later))).toBe(true)
+    })
+  }
 
   test('one for the primary app id is taken, and one for another app refused', async () => {
     const { at, browser } = await linkedUser()

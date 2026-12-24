@@ -179,6 +179,7 @@ where
         FROM keyring_authenticators
         WHERE factor = 'sso' AND credential_id = {credential} AND authenticatable_type = {kind}"
     )
+    .use_write_connection()
     .select()
     .await?;
 
@@ -277,7 +278,7 @@ async fn sign_out_earlier<U: Authenticatable>(
     notification: &ProviderNotification,
 ) -> laravel::Result<()> {
     // `predates` only says yes to a notification that says when.
-    let before = notification.time.unwrap_or(0) - super::LEEWAY;
+    let before = notification.time.unwrap_or(0).saturating_sub(super::LEEWAY);
     let count = crate::sessions::end_started_before(
         account,
         before,

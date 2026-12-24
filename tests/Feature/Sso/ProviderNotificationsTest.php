@@ -108,6 +108,7 @@ it('leaves a link made after the event alone, however late Apple sends it, and e
     $before = sessionOf($this->user, 'before-the-event');
     $since = sessionOf($this->user, 'since-the-event', now()->subMinutes(5)->getTimestamp());
 
+    notifyFromApple($this->apple->notification($type, ['event_time' => 0]))->assertOk();
     notifyFromApple($this->apple->notification($type, ['event_time' => $sent->getTimestampMs()]))->assertOk();
     notifyFromApple($this->apple->notification($type, ['event_time' => $sent->getTimestamp()]))->assertOk();
     notifyFromApple($this->apple->notification($type, ['event_time' => null], ['iat' => $sent->getTimestamp()]))->assertOk();
@@ -118,6 +119,20 @@ it('leaves a link made after the event alone, however late Apple sends it, and e
         ->and(app(SessionRegistry::class)->find($since)->revokedAt)->toBeNull();
     Event::assertNotDispatched(ProviderNotified::class);
 })->with([ProviderNotification::CONSENT_REVOKED, ProviderNotification::ACCOUNT_DELETED]);
+
+it('leaves a session that has already expired for the expiry sweep on a late sign-out', function () {
+    Event::fake([ProviderNotified::class, SessionsRevoked::class, RegisteredSessionEnded::class]);
+    $expired = sessionOf($this->user);
+    $registry = app(SessionRegistry::class);
+    $registry->update($expired, ['expiresAt' => now()->getTimestamp()]);
+
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED, ['event_time' => now()->subMinutes(10)->getTimestampMs()]))->assertOk();
+
+    expect($registry->find($expired)->revokedAt)->toBeNull();
+    Event::assertNotDispatched(RegisteredSessionEnded::class);
+    Event::assertNotDispatched(SessionsRevoked::class);
+    Event::assertNotDispatched(ProviderNotified::class);
+});
 
 it('ends the sessions from before a late revocation, and keeps the one the user signed in with Apple to since and its token', function () {
     Event::fake([ProviderNotified::class, SessionsRevoked::class, RegisteredSessionEnded::class]);
@@ -347,6 +362,7 @@ it('refuses one that isn\'t Apple\'s, for this app and recent', function (Closur
     'signed with another key' => [fn (FakeIdentityProvider $apple) => $apple->signedWithUnpublishedKey()->notification(ProviderNotification::CONSENT_REVOKED)],
     'another issuer' => [fn (FakeIdentityProvider $apple) => $apple->notification(ProviderNotification::CONSENT_REVOKED, claims: ['iss' => 'https://idp.test'])],
     'another app' => [fn (FakeIdentityProvider $apple) => $apple->notification(ProviderNotification::CONSENT_REVOKED, claims: ['aud' => 'com.example.other'])],
+    'earliest integer timestamp' => [fn (FakeIdentityProvider $apple) => $apple->notification(ProviderNotification::CONSENT_REVOKED, claims: ['iat' => PHP_INT_MIN])],
     'too old' => [fn (FakeIdentityProvider $apple) => $apple->notification(ProviderNotification::CONSENT_REVOKED, claims: ['iat' => now()->subDays(2)->getTimestamp()])],
     'from the future' => [fn (FakeIdentityProvider $apple) => $apple->notification(ProviderNotification::CONSENT_REVOKED, claims: ['iat' => now()->addHour()->getTimestamp()])],
     'no event' => [fn (FakeIdentityProvider $apple) => $apple->notification(ProviderNotification::CONSENT_REVOKED, claims: ['events' => null])],

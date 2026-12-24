@@ -38,7 +38,7 @@ class TokenRevocations
      */
     public function revoke(Authenticator $authenticator): void
     {
-        $token = $authenticator->factor === SingleSignOn::KEY ? $authenticator->secret : null;
+        $token = $authenticator->factor === SingleSignOn::KEY ? rescue(fn () => $authenticator->secret) : null;
         $provider = $authenticator->meta('provider');
 
         if (! is_string($token) || $token === '' || ! is_string($provider) || $this->revoker($provider) === null) {

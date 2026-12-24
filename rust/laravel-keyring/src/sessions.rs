@@ -1424,11 +1424,7 @@ pub(crate) async fn end_started_before(
 
                 Ok(records
                     .into_iter()
-                    .filter(|record| {
-                        record.revoked_at.is_none()
-                            && record.replaced_by.is_none()
-                            && record.authenticated_at < before
-                    })
+                    .filter(|record| record.is_active(now) && record.authenticated_at < before)
                     .map(|record| record.id)
                     .collect())
             },
@@ -2348,6 +2344,32 @@ mod tests {
         db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
             .scalar::<String>()
             .await
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_late_provider_sign_out_leaves_expired_sessions_for_the_sweep(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let mut former = owner();
+        former.session_kind = "previous:users".to_owned();
+        let expired = started_for(&former, now - 3_600).await?;
+        let active = started_for(&former, now - 3_599).await?;
+
+        let count =
+            end_started_before(&owner(), now - 600, EndReason::ProviderSignedOut, now).await?;
+
+        assert_eq!(count, 1);
+        assert_eq!(
+            find(&expired).await?.expect("expired record").revoked_at,
+            None
+        );
+        assert_eq!(
+            end_reason(&active).await?.as_deref(),
+            Some("provider_signed_out")
+        );
+
+        Ok(())
     }
 
     // The request moving it is using it, and the use it notes goes on the

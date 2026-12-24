@@ -552,13 +552,10 @@ pub struct ProviderIdentityAccepted<U> {
     pub purpose: String,
 }
 
-/// An identity provider told the application about a user's link, server
-/// to server, and Keyring acted on it, as the PHP package's
-/// `ProviderNotified`: for `consent-revoked` and `account-delete` the link
-/// is already gone (logged as `provider_unlinked`), and for
-/// `email-disabled` and `email-enabled` the link's `meta` says whether the
-/// relay address forwards mail (`email_forwarding`). Listen for the email
-/// ones to ask the user for an address that reaches them.
+/// Keyring handled a provider notification for this link. A revocation
+/// of consent signs the user out and clears the refresh token, keeping the
+/// link. Account deletion signs the user out and removes the link after
+/// listeners succeed. Relay changes update `email_forwarding` on the link.
 #[derive(Clone)]
 pub struct ProviderNotified<U> {
     pub user: U,

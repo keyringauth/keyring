@@ -68,8 +68,8 @@ type ProviderNotification struct {
 	// Event is everything the provider said, as it said it.
 	Event map[string]any
 	// Time is when it happened, in seconds since the epoch, or failing
-	// that when the provider sent it, or 0 when it doesn't say.
-	Time int64
+	// that when the provider sent it, or nil when it doesn't say.
+	Time *int64
 }
 
 // SignsOut reports whether the user is gone from the provider for the
@@ -89,7 +89,7 @@ func (n ProviderNotification) Unlinks() bool {
 // seconds since the epoch: about a link made since, it's stale. One that
 // doesn't say when it happened isn't.
 func (n ProviderNotification) HappenedBefore(unix int64) bool {
-	return n.Time != 0 && n.Time < unix
+	return n.Time != nil && *n.Time < unix
 }
 
 // ProviderNotified is dispatched when an identity provider told the
@@ -213,11 +213,11 @@ func (k *Keyring[U]) actOnNotification(ctx context.Context, notification Provide
 		return nil
 	}
 
-	link, err := k.ssoLinked(ctx, &Identity{Issuer: notification.Issuer, Subject: notification.Subject})
+	link, err := k.ssoLinked(db.Writer(ctx), &Identity{Issuer: notification.Issuer, Subject: notification.Subject})
 	if err != nil || link == nil || link.Type != k.config.AuthenticatableType {
 		return err
 	}
-	user, err := k.users.Find(ctx, strconv.FormatInt(link.AuthenticatableID, 10))
+	user, err := k.users.Find(db.Writer(ctx), strconv.FormatInt(link.AuthenticatableID, 10))
 	if err != nil || user == nil {
 		return err
 	}
@@ -266,7 +266,11 @@ func (k *Keyring[U]) actOnNotification(ctx context.Context, notification Provide
 // the provider's sign-out was about. The ones the user has signed in to
 // since, the link and its new refresh token stay.
 func (k *Keyring[U]) signOutEarlier(ctx context.Context, user *U, notification ProviderNotification) error {
-	count, err := revokeStartedBefore(ctx, accountOf(k.config, user), notification.Time-ssoLeeway, reasonProviderSignedOut, unixNow(ctx))
+	// predates only matches a known time. No login predates the Unix epoch.
+	if *notification.Time <= ssoLeeway {
+		return nil
+	}
+	count, err := revokeStartedBefore(ctx, accountOf(k.config, user), *notification.Time-ssoLeeway, reasonProviderSignedOut, unixNow(ctx))
 	if err != nil {
 		return err
 	}

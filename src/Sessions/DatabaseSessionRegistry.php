@@ -83,6 +83,7 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
     public function forUser(Authenticatable $user): Collection
     {
         return $this->activeFor($user)
+            ->useWritePdo()
             ->where('expires_at', '>', now()->getTimestamp())
             ->latest('last_activity_at')
             ->get()

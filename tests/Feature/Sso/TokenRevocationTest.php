@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -172,6 +173,43 @@ it('revokes only once the transaction the link went in commits, and not at all w
 
     expect($this->apple->revoked)->toBe([$this->apple->refreshTokens[0]])
         ->and(Authenticator::find($again->id))->not->toBeNull();
+});
+
+it('checks for a new link on the writer even when the replica still has the old link', function () {
+    config(['database.connections.apple_worker' => ['driver' => 'sqlite', 'database' => ':memory:']]);
+
+    DB::usingConnection('apple_worker', function () {
+        $connection = DB::connection();
+        $replica = new PDO('sqlite::memory:');
+        $schema = 'CREATE TABLE keyring_authenticators (factor TEXT, credential_id TEXT)';
+        $connection->statement($schema);
+        $replica->exec($schema);
+        $replica->exec("INSERT INTO keyring_authenticators VALUES ('sso', 'same-account')");
+        $connection->setReadPdo($replica);
+
+        new RevokeProviderToken('apple', 'fake-refresh-old', 'same-account')->handle();
+        expect($this->apple->revoked)->toBe(['fake-refresh-old']);
+
+        $replica->exec('DELETE FROM keyring_authenticators');
+        $connection->table('keyring_authenticators')->insert(['factor' => 'sso', 'credential_id' => 'same-account']);
+        new RevokeProviderToken('apple', 'fake-refresh-again', 'same-account')->handle();
+
+        expect($this->apple->revoked)->toBe(['fake-refresh-old']);
+    });
+});
+
+it('reports an unreadable refresh token and still deletes the account data', function () {
+    signInWithApple($this->apple);
+    expect($this->user->devices()->count())->toBe(1);
+    Exceptions::fake();
+    $this->link->getConnection()->table($this->link->getTable())->where('id', $this->link->id)->update(['secret' => 'unreadable']);
+
+    $this->user->delete();
+
+    Exceptions::assertReported(DecryptException::class);
+    expect($this->apple->revoked)->toBe([])
+        ->and($this->user->authenticators()->count())->toBe(0)
+        ->and($this->user->devices()->count())->toBe(0);
 });
 
 it('leaves the token alone once the user has linked the same Apple account again', function () {

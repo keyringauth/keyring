@@ -511,6 +511,7 @@ async fn a_link_made_after_the_event_is_left_alone_however_late_apple_sends_it(
         let secret = stored_secret(&subject).await?.0;
 
         for (event, claims) in [
+            (json!({ "event_time": 0 }), json!({})),
             (json!({ "event_time": sent * 1000 }), json!({})),
             (json!({ "event_time": sent }), json!({})),
             (json!({ "event_time": null }), json!({ "iat": sent })),
@@ -1032,6 +1033,7 @@ async fn one_that_isnt_apples_for_this_app_and_recent_is_refused(
         json!({ "payload": "nope" }),
         apple.notification(kind, json!({}), json!({ "iss": "https://idp.test" })),
         apple.notification(kind, json!({}), json!({ "aud": "com.example.other" })),
+        apple.notification(kind, json!({}), json!({ "iat": i64::MIN })),
         apple.notification(kind, json!({}), json!({ "iat": now - 2 * 86400 })),
         apple.notification(kind, json!({}), json!({ "iat": now + 3600 })),
         apple.notification(kind, json!({}), json!({ "events": null })),

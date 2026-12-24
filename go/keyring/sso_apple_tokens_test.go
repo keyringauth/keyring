@@ -3,6 +3,7 @@ package keyring_test
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -240,6 +241,14 @@ func TestAppleRefreshTokensAreKeptAndRevoked(t *testing.T) {
 			t.Errorf("err %v, revoked %v", err, apple.Revoked())
 		}
 	})
+	t.Run("the worker checks for a new link on the writer", func(t *testing.T) {
+		app, writer := withReplica(t, 3600)
+		appleLink(t, writer, 1)
+		job := keyring.RevokeProviderTokenForTest{
+			Provider: "apple", Token: "unused", CredentialID: ssoCredential("https://appleid.apple.com", appleSubject),
+		}
+		app.Attempt(job).AssertSucceeded()
+	})
 	t.Run("leaving the token alone once the user has linked the same Apple account again", func(t *testing.T) {
 		client, apple, _ := appleApp(t)
 		id := createUser(t, client, "taylor@example.test")
@@ -362,6 +371,7 @@ func TestAppleNotifications(t *testing.T) {
 				b := signedInBrowser(t, client, "Firefox")
 				sent := nowOf(client) - 600
 
+				notify(client, apple.Notification(kind, map[string]any{"event_time": 0}, nil)).AssertOK()
 				notify(client, apple.Notification(kind, map[string]any{"event_time": sent * 1000}, nil)).AssertOK()
 				notify(client, apple.Notification(kind, map[string]any{"event_time": sent}, nil)).AssertOK()
 				notify(client, apple.Notification(kind, map[string]any{"event_time": nil}, map[string]any{"iat": sent})).AssertOK()
@@ -390,6 +400,25 @@ func TestAppleNotifications(t *testing.T) {
 		tokens := apple.RefreshTokens()
 		if _, kept := secretOf(t, client, link); kept != token || token != tokens[len(tokens)-1] || !signedIn(t, b) || len(*notified) != 0 {
 			t.Errorf("kept %q, token %q, notified %v", kept, token, *notified)
+		}
+	})
+	t.Run("a late sign-out leaves expired sessions for the expiry sweep", func(t *testing.T) {
+		client, apple, _, notified := setUp(t)
+		signedInBrowser(t, client, "Expired")
+		now := nowOf(client)
+		row := sessionRows(t, client)[0]
+		_, err := db.Table("keyring_sessions").Where("id", "=", row.ID).Update(client.Context(), db.Values{
+			"authenticated_at": now - 3600, "expires_at": now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, map[string]any{"event_time": (now - 600) * 1000}, nil)).AssertOK()
+
+		rows := sessionRows(t, client)
+		if len(rows) != 1 || rows[0].RevokedAt != nil || rows[0].EndReason != nil || len(*notified) != 0 || len(loggedOf(t, client, "sessions_revoked")) != 0 {
+			t.Error("an expired session was counted as signed out by Apple")
 		}
 	})
 	t.Run("a late sign-out ends the earlier session and keeps the newer Apple sign-in", func(t *testing.T) {
@@ -647,6 +676,9 @@ func TestAppleNotifications(t *testing.T) {
 			},
 			"another app": func(apple *keyringtest.FakeIdentityProvider, _ *laraveltest.Client) map[string]any {
 				return apple.Notification(keyring.NotificationConsentRevoked, nil, map[string]any{"aud": "com.example.other"})
+			},
+			"earliest integer timestamp": func(apple *keyringtest.FakeIdentityProvider, _ *laraveltest.Client) map[string]any {
+				return apple.Notification(keyring.NotificationConsentRevoked, nil, map[string]any{"iat": int64(math.MinInt64)})
 			},
 			"too old": func(apple *keyringtest.FakeIdentityProvider, client *laraveltest.Client) map[string]any {
 				return apple.Notification(keyring.NotificationConsentRevoked, nil, map[string]any{"iat": nowOf(client) - 2*86400})

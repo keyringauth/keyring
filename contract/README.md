@@ -713,7 +713,8 @@ Against the [stand-in for Apple](#the-stand-in-for-apple) as `contract-apple`, w
   - `consent-revoked` for a linked account: `200` `{}`, setting no cookie. The user is signed out everywhere, and the link stays: signing in with Apple again works.
   - `account-delete`: `200` `{}`, the user signed out everywhere, and the link gone: signing in with Apple again is a `422`.
   - The same notification again, after the user signed back in: `200` `{}`, and they stay signed in.
-  - One whose event happened an hour before the link was made: `200`, and the user stays signed in.
+  - One whose event time is zero or an hour before the link was made: `200`, and the user stays signed in.
+  - A `consent-revoked` or `account-delete` that happened more than a minute before the latest Apple grant returns `200` and `{}` without cookies. It ends only sessions that began more than a minute before the event. The newer session and link still work.
   - For another audience: `400`. For `com.keyring.contract`, the notification audience: `200`, acted on.
   - Signed with a key the stand-in didn't publish, a `payload` that isn't a JWT, or no `payload`: `400`, setting no cookie.
   - Naming a key ID the stand-in doesn't publish while its keys answer `503`: `503`, and nothing acted on. The same again within the minute, when the keys aren't read again for it: `503` too, so a second run of the suite within a minute passes.

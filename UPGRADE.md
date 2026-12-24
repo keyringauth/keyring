@@ -6,10 +6,6 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
-### Minimum dependency versions (PHP)
-
-Keyring requires `spomky-labs/pki-framework` 1.6.5 or later in the 1.x series. It also excludes `laravel/serializable-closure` below 2.0.16 and `league/commonmark` below 2.11.1. If your lock file pins an older version, run `composer update keyring/keyring -W`.
-
 ### Drivers Built on `OAuth2Provider`
 
 `OAuth2Provider` has three new methods a driver can override: `postsBack(): bool` (public), and `usesPkce(): bool` and `clientSecret(): ?string` (protected). A driver of your own that already has a method by one of those names, such as an Apple driver that signs its own `clientSecret()`, has to match the new signature and visibility, or PHP refuses to load it. Keyring now ships an [Apple driver](docs/sso-providers.md#sign-in-with-apple), so a driver of your own for Apple can go. Its links stay valid, as long as its issuer was `https://appleid.apple.com`.
@@ -27,6 +23,10 @@ With a provider configured, Keyring now registers `POST /auth/{provider}/callbac
 ### Links Keep a Refresh Token
 
 There's no migration. A link at a provider that revokes, Apple's, keeps the provider's refresh token in the `secret` column `keyring_authenticators` already has, encrypted with `APP_KEY` as an authenticator app's secret is. Links made before you upgrade have none until their next sign-in, and nothing is revoked for them. If you delete links in bulk with a query, fetch them first and revoke each with `app(Keyring\Sso\TokenRevocations::class)->revoke($link)` once they're deleted, since a bulk delete skips the model's events. A revocation that runs while its link is still there is skipped, since the account counts as linked again.
+
+### Minimum dependency versions (PHP)
+
+Keyring requires `spomky-labs/pki-framework` 1.6.5 or later in the 1.x series. It also excludes `laravel/serializable-closure` below 2.0.16 and `league/commonmark` below 2.11.1. If your lock file pins an older version, run `composer update keyring/keyring -W`.
 
 ## From 0.8.1 to 0.8.2
 

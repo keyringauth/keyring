@@ -26,19 +26,14 @@ use Throwable;
  * first is still being acted on is answered 503, so the provider sends it
  * again, and one whose work fails is forgotten, so that try acts on it.
  *
- * A user who stopped using the provider with the app is signed out of
- * every session, as the provider asks, and the link's refresh token,
- * which no longer works, is forgotten without revoking it. The link stays,
- * so they can sign in with the provider again. A user who deleted their
- * account there is signed out and unlinked, even when the link was their
- * only way in, and logged as provider_unlinked: the account is gone, so
- * they come back through a password reset. Neither touches a link made,
- * or signed in with, after the event happened, which a late copy could
- * otherwise end: then only the sessions that started before the event
- * end. A user
- * whose relay address stopped or started forwarding mail has that kept on
- * the link. Each dispatches ProviderNotified. A notification for an
- * account nobody linked does nothing.
+ * Revoking consent ends the user's sessions and forgets the refresh
+ * token. Deleting the provider account also removes the link. A relay
+ * change updates the link's forwarding status. Each of these dispatches
+ * ProviderNotified for a linked user.
+ *
+ * An event about an earlier grant leaves the link alone and skips
+ * ProviderNotified. Only sessions started more than a minute before that
+ * event end.
  */
 class ProviderNotifications
 {
@@ -114,6 +109,7 @@ class ProviderNotifications
         }
 
         $link = Keyring::authenticatorModel()::query()
+            ->useWritePdo()
             ->where('factor', SingleSignOn::KEY)
             ->where('credential_id', SingleSignOn::credentialId($notification->issuer, $notification->subject))
             ->first();

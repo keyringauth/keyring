@@ -68,6 +68,7 @@ class RevokeProviderToken implements ShouldBeEncrypted, ShouldQueue
     protected function linkedAgain(): bool
     {
         return $this->credentialId !== null && Keyring::authenticatorModel()::query()
+            ->useWritePdo()
             ->where('factor', SingleSignOn::KEY)
             ->where('credential_id', $this->credentialId)
             ->exists();

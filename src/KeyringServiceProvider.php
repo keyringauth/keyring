@@ -360,11 +360,11 @@ class KeyringServiceProvider extends ServiceProvider
     /**
      * The limit on Keyring's form routes (registration, resets, enrollment),
      * on a password change and signing out everywhere else, on the pages
-     * emailed links open, and on usernameless login options. Define your own
-     * "keyring", "keyring-session-changes", "keyring-pages" or
-     * "keyring-login-options" or "keyring-provider-notifications" limiter
-     * to change them. Each answers a refused
-     * request with TooManyAttempts, which is Laravel's 429 and what gets the
+     * emailed links open, on usernameless login options and on provider
+     * notifications. Define your own "keyring", "keyring-session-changes",
+     * "keyring-pages", "keyring-login-options" or "keyring-provider-notifications"
+     * limiter to change them. Each answers a refused request with
+     * TooManyAttempts, which is Laravel's 429 and what gets the
      * refusal into the security log.
      *
      * The two keyed on the user are applied with keyring.throttle

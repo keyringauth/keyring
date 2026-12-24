@@ -265,6 +265,7 @@ impl DatabaseSessionRegistry {
                     AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}"
                 ))
                 .order_by(col("last_activity_at").desc())
+                .use_write_connection()
                 .get::<SessionRecord>()
                 .await
         })

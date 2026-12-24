@@ -308,7 +308,7 @@ class AppleProvider extends OidcProvider implements ReceivesNotifications, Revok
             $this->refuse('The notification is for another app.');
         }
 
-        if ($issued === null || $issued - static::LEEWAY > $now || $issued < $now - static::NOTIFICATION_FOR) {
+        if ($issued === null || $issued > $now + static::LEEWAY || $issued < $now - static::NOTIFICATION_FOR) {
             $this->refuse('The notification is too old, or from the future.');
         }
 

@@ -278,7 +278,8 @@ impl IdentityProvider for Apple {
         let issued = oidc::time(claims.get("iat"));
 
         if issued.is_none_or(|issued| {
-            issued - super::LEEWAY > now || issued < now - Self::NOTIFICATION_FOR
+            issued > now.saturating_add(super::LEEWAY)
+                || issued < now.saturating_sub(Self::NOTIFICATION_FOR)
         }) {
             return Err(refuse("The notification is too old, or from the future."));
         }

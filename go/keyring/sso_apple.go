@@ -367,7 +367,7 @@ func (p *apple) Notification(ctx context.Context, body map[string]any) (*Provide
 	}
 	now := unixNow(ctx)
 	issued, ok := jose.NumericDate(claims["iat"])
-	if !ok || issued-ssoLeeway > now || issued < now-appleNotificationFor {
+	if !ok || issued > now+ssoLeeway || issued < now-appleNotificationFor {
 		return refuse("The notification is too old, or from the future.")
 	}
 
@@ -393,10 +393,11 @@ func (p *apple) Notification(ctx context.Context, body map[string]any) (*Provide
 	if kind == "account-deleted" {
 		kind = NotificationAccountDeleted
 	}
-	notification := &ProviderNotification{Provider: p.name, Issuer: p.issuer, Subject: subject, Type: kind, ID: id, Event: event, Time: issued}
+	when := issued
 	if happened, ok := jose.NumericDate(event["event_time"]); ok {
-		notification.Time = appleEventTime(happened)
+		when = appleEventTime(happened)
 	}
+	notification := &ProviderNotification{Provider: p.name, Issuer: p.issuer, Subject: subject, Type: kind, ID: id, Event: event, Time: &when}
 	if email, ok := event["email"].(string); ok {
 		notification.Email = &email
 	}

@@ -7,16 +7,16 @@
 - **PHP dependencies** now exclude `laravel/serializable-closure` below 2.0.16 ([GHSA-m597-c24f-qfh7](https://github.com/laravel/serializable-closure/security/advisories/GHSA-m597-c24f-qfh7)) and require `spomky-labs/pki-framework` 1.6.5 or newer in the 1.x series ([GHSA-p4fv-3wh4-fgcj](https://github.com/Spomky-Labs/pki-framework/security/advisories/GHSA-p4fv-3wh4-fgcj)).
 - **`league/commonmark` 2.11.1 or newer (`PHP`):** Composer no longer installs a version affected by [GHSA-3jp3-hwvj-8g9p](https://github.com/thephpleague/commonmark/security/advisories/GHSA-3jp3-hwvj-8g9p) beside Keyring. Laravel requires the package, and Keyring's emails render with it.
 
-### Changed
-
-- **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
-
 ### Sign in with Apple
 
 - **Apple (`PHP`, `Rust`, `Go`)** supports sign-in, linking, encrypted refresh tokens and revocation. Configure a Services ID, team ID, key ID and `.p8` key. See [Sign in with Apple](docs/sso-providers.md#sign-in-with-apple).
 - Providers that post a callback use a separate binding cookie and a sessionless `POST /auth/{provider}/callback`. The browser returns to the usual callback with a `303`.
 - `POST /auth/{provider}/notifications` accepts signed account events. A late sign-out for an older Apple grant ends only sessions that predate it by more than a minute. It leaves the new grant intact.
 - Keyring remembers failed discovery and signing-key requests for 30 seconds to limit requests to an unavailable provider.
+
+### Changed
+
+- **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
 
 ### Go
 

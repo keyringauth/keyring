@@ -68,6 +68,7 @@ impl RevokeProviderToken {
         Ok(!laravel::db::query!(
             "SELECT id FROM keyring_authenticators WHERE factor = 'sso' AND credential_id = {credential}"
         )
+        .use_write_connection()
         .select()
         .await?
         .is_empty())
@@ -99,6 +100,7 @@ pub(crate) async fn kept_by_account(kind: &str, id: i64) -> Vec<Authenticator> {
         WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor = 'sso'
             AND secret IS NOT NULL"
     )
+    .use_write_connection()
     .select()
     .await;
 
@@ -171,5 +173,47 @@ pub(crate) async fn revoke(links: &[&Authenticator]) {
         if let Err(error) = queued {
             laravel::report(error);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::{Application, db};
+
+    use super::RevokeProviderToken;
+
+    fn with_replica() -> Application {
+        Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_envs([
+                ("DB_CONNECTION", "sqlite"),
+                ("DATABASE_URL", "sqlite://:memory:"),
+                ("DB_READ_HOSTS", "sqlite://:memory:"),
+                ("DB_STICKY", "false"),
+            ])
+            .create()
+    }
+
+    #[laravel::test(app = with_replica)]
+    async fn the_job_checks_for_a_new_link_on_the_writer(_app: Application) -> laravel::Result<()> {
+        // The read pool is a separate in-memory database with no tables.
+        db::query!(
+            "CREATE TABLE keyring_authenticators (id TEXT, factor TEXT, credential_id TEXT)"
+        )
+        .statement()
+        .await?;
+        let job = RevokeProviderToken {
+            provider: "apple".to_owned(),
+            token: "unused".to_owned(),
+            credential_id: Some("same-account".to_owned()),
+        };
+        assert!(!job.linked_again().await?);
+
+        db::query!("INSERT INTO keyring_authenticators VALUES ('new', 'sso', 'same-account')")
+            .insert()
+            .await?;
+        assert!(job.linked_again().await?);
+
+        Ok(())
     }
 }

@@ -1458,7 +1458,7 @@ func revokeSessions(ctx context.Context, owner account, except string, cutoff *i
 
 		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-				ids, err := openSessionIDs(ctx, owner, except, cutoff)
+				ids, err := openSessionIDs(ctx, owner, except, cutoff, now)
 				revokingFound(ctx)
 
 				return ids, err
@@ -1473,7 +1473,7 @@ func revokeSessions(ctx context.Context, owner account, except string, cutoff *i
 // ID, those under another user type for the same table included. They're
 // read from the writer, as findSession reads: a replica a moment behind
 // would miss a session that just opened, and leave it signed in.
-func openSessionIDs(ctx context.Context, owner account, except string, cutoff *int64) ([]string, error) {
+func openSessionIDs(ctx context.Context, owner account, except string, cutoff *int64, now int64) ([]string, error) {
 	type found struct {
 		ID       string `db:"id"`
 		UserType string `db:"user_type"`
@@ -1487,8 +1487,8 @@ func openSessionIDs(ctx context.Context, owner account, except string, cutoff *i
 	args := []any{owner.sessionKind, owner.sessionUserID(), owner.sessionKind, owner.sessionUserID(),
 		owner.sessionKind, owner.sessionUserID(), except}
 	if cutoff != nil {
-		query += " and authenticated_at < ?"
-		args = append(args, *cutoff)
+		query += " and authenticated_at < ? and expires_at > ?"
+		args = append(args, *cutoff, now)
 	}
 	rows, err := db.Select[found](db.Writer(ctx), query+" order by id", args...)
 	if err != nil {
