@@ -67,8 +67,11 @@ export async function addEmailCode(user: User, added: Added & { unconfirmed?: bo
   return (await hook<{ id: string }>('/email-code', { email: user.email, ...added })).id
 }
 
-/** Give the user a set of recovery codes. */
-export async function addRecoveryCodes(user: User, added: Added = {}): Promise<string[]> {
+/**
+ * Give the user a set of recovery codes, with `hashes` beside codes imported
+ * as those bcrypt hashes. Answers with the new ones.
+ */
+export async function addRecoveryCodes(user: User, added: Added & { hashes?: string[] } = {}): Promise<string[]> {
   return (await hook<{ codes: string[] }>('/recovery-codes', { email: user.email, ...added })).codes
 }
 

@@ -112,13 +112,20 @@ func AddEmailCode(r *web.Request) *web.Response {
 	return web.JSON(map[string]any{"id": id}).WithStatus(http.StatusCreated)
 }
 
+// OwnedCodes is the body of the recovery codes hook: whose they are, and
+// the bcrypt hashes of codes to import beside the new ones.
+type OwnedCodes struct {
+	Owned
+	Hashes []string `json:"hashes"`
+}
+
 // AddRecoveryCodes answers POST /_keyring-test/recovery-codes: a new set
 // of recovery codes, as the PHP app's hook adds one, made by Keyring as the
 // PHP package's RecoveryCodes::generate() makes them, its secret encrypted
-// with the APP_KEY as the PHP package's encrypted cast keeps it. The
-// answer is the codes.
+// with the APP_KEY as the PHP package's encrypted cast keeps it. Codes
+// imported as the hashes given go beside them. The answer is the new codes.
 func AddRecoveryCodes(r *web.Request) *web.Response {
-	input, err := r.Validate[Owned]()
+	input, err := r.Validate[OwnedCodes]()
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -132,7 +139,16 @@ func AddRecoveryCodes(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	encrypted, err := crypt.EncryptString(r, set.Secret)
+	secret := set.Secret
+	if len(input.Hashes) > 0 {
+		imported, err := keyring.RecoverySecretForHashes(input.Hashes)
+		if err != nil {
+			return web.Fail(err)
+		}
+		// Both are JSON lists.
+		secret = strings.TrimSuffix(secret, "]") + "," + strings.TrimPrefix(imported, "[")
+	}
+	encrypted, err := crypt.EncryptString(r, secret)
 	if err != nil {
 		return web.Fail(err)
 	}

@@ -10,6 +10,10 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known vulnerability. If your app has an older one installed, update both with `composer update keyring/keyring -W`.
 
+### Recovery Codes Kept as Password Hashes (All Ports)
+
+There's nothing to change for the codes your users have in Keyring. If you left recovery codes behind because another package kept them as bcrypt hashes, you can now [import them](docs/factors.md#importing-codes-kept-as-password-hashes). Do it before those users make new codes in Keyring, and update every app that shares the `keyring_authenticators` table first. An older release refuses these codes.
+
 ## From 0.8.1 to 0.8.2
 
 ### Account-Change Trust Hardening (All Ports)

@@ -103,6 +103,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 
 ### Managing Authenticators
 
+- **Imported recovery codes** can only be bcrypt hashes, the one kind Laravel for Rust checks. The PHP package also takes Argon2. In a set PHP imported with Argon2 hashes, those codes are refused here.
 - The routes are there once `features.manage_authenticators` turns them on, off by default as in the PHP package's config. A browser that doesn't ask for JSON goes back with the status, and anything that came with it for `http::result()`.
 - Laravel for Rust's router takes one parameter name at a place in a path, so all five authenticator routes use `{factor}`, also where they name an authenticator. The URLs are the PHP package's.
 - An authenticator app is set up with six digits and `factors.totp`'s digest and issuer (SHA-1 and `app.name` by default), and the user's mail address as the account name (a passkey's `user.name` too), or the user's ID for one with no address, since Laravel for Rust's user doesn't say its username. The QR code is the `qrcode` crate's SVG, 192 pixels across with no margin, not BaconQrCode's markup.

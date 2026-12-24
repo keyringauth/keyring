@@ -7,8 +7,16 @@
 //! long to guess, and a code is only accepted in one of two forms that are:
 //! Keyring's own, 26 base32 characters (128 bits) in either case, or
 //! Fortify's, 20 letters and digits whose case counts.
+//!
+//! Codes another package kept only as bcrypt hashes are the exception.
+//! Those are slow and salted, so they hold for a code of any length, and
+//! they're imported as they are ([`RecoveryCodes::secret_for_hashes`]). One
+//! set can hold both.
+
+use std::sync::LazyLock;
 
 use laravel::crypt::Encrypter;
+use regex::Regex;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
@@ -21,6 +29,13 @@ pub(crate) const USED_AT: &str = "code_used_at";
 
 /// The purpose the codes' keyed hashes are made for.
 const PURPOSE: &str = "recovery-codes";
+
+/// A whole bcrypt hash, as PHP (`$2y$`) or another language (`$2a$`,
+/// `$2b$`) writes it.
+static BCRYPT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}\z")
+        .expect("the pattern is valid")
+});
 
 /// How many codes a set has, unless the application says otherwise.
 const COUNT: usize = 8;
@@ -94,6 +109,25 @@ impl RecoveryCodes {
             codes,
         })
     }
+
+    /// The secret for a set of codes another package kept as bcrypt hashes,
+    /// where nobody has the plain codes anymore, as the PHP package's
+    /// `RecoveryCodes::secretForHashes()`. Encrypt it as you store it, like
+    /// [`secret`](Self::secret). Each code has to be typed as it was shown,
+    /// dashes and case included, and works once, as any other. New codes the
+    /// user makes replace the set. It fails when one isn't a bcrypt hash,
+    /// the only kind Laravel for Rust checks.
+    pub fn secret_for_hashes<S: AsRef<str>>(hashes: &[S]) -> laravel::Result<String> {
+        let hashes: Vec<&str> = hashes.iter().map(AsRef::as_ref).collect();
+
+        if !hashes.iter().all(|hash| BCRYPT.is_match(hash)) {
+            return Err(laravel::Error::msg(
+                "only recovery codes hashed with bcrypt can be imported",
+            ));
+        }
+
+        Ok(serde_json::to_string(&hashes)?)
+    }
 }
 
 /// The secret for a set of codes made elsewhere, such as Fortify's, as the
@@ -143,40 +177,58 @@ fn canonical(code: &str) -> Option<String> {
     }
 }
 
+/// The stored hash the code matches, as the PHP package's
+/// `RecoveryCodes::find()`. The quick, keyed hashes are compared first, so
+/// a code of Keyring's own never waits for the bcrypt ones beside it. Those
+/// take the code as it was shown, dashes and case included. The keyed one
+/// is made with every application key, the current one first, so codes made
+/// before the key was rotated still work.
+async fn find(hashes: Vec<String>, code: &str, encrypter: &Encrypter) -> Option<String> {
+    if let Some(canonical) = canonical(code) {
+        let candidates: Vec<String> = encrypter
+            .keys()
+            .map(|key| keyed_hash(key, PURPOSE, &canonical))
+            .collect();
+
+        if let Some(stored) = hashes.iter().find(|stored| {
+            candidates
+                .iter()
+                .any(|candidate| bool::from(stored.as_bytes().ct_eq(candidate.as_bytes())))
+        }) {
+            return Some(stored.clone());
+        }
+    }
+
+    for stored in hashes {
+        if BCRYPT.is_match(&stored) && laravel::hash::check(code.trim(), &stored).await {
+            return Some(stored);
+        }
+    }
+
+    None
+}
+
 /// Check a code against the set, and spend it if it's there, so it can't
-/// be used again. Its hash is made with every application key, the current
-/// one first, so codes made before the key was rotated still work. Returns
-/// how many codes are left once it's spent, or `None` when it isn't one.
+/// be used again. Returns how many codes are left once it's spent, or
+/// `None` when it isn't one.
 pub(crate) async fn verify(
     authenticator: &Authenticator,
     code: &str,
     encrypter: &Encrypter,
 ) -> laravel::Result<Option<usize>> {
-    let Some(code) = canonical(code) else {
+    // Found on what was loaded, before the row is locked: a wrong code
+    // costs no write, and bcrypt is slow. Only the request that still finds
+    // it on the locked row, which another may have spent it from since,
+    // uses it up.
+    let Some(spent) = find(authenticator.hashes(), code, encrypter).await else {
         return Ok(None);
     };
-    let candidates: Vec<String> = encrypter
-        .keys()
-        .map(|key| keyed_hash(key, PURPOSE, &code))
-        .collect();
-    let matches = |stored: &String| {
-        candidates
-            .iter()
-            .any(|candidate| bool::from(stored.as_bytes().ct_eq(candidate.as_bytes())))
-    };
-
-    // Checked first against what was loaded, so a wrong code costs no
-    // write, then again on the locked row, which another request may have
-    // spent it from since.
-    if !authenticator.hashes().iter().any(matches) {
-        return Ok(None);
-    }
 
     let mut remaining = 0;
 
     let used = authenticators::consume(authenticator, |mut stored| {
         let mut hashes: Vec<String> = serde_json::from_str(stored.secret.as_deref()?).ok()?;
-        let index = hashes.iter().position(matches)?;
+        let index = hashes.iter().position(|stored| *stored == spent)?;
         hashes.remove(index);
         remaining = hashes.len();
 
@@ -260,6 +312,35 @@ mod tests {
             ),
             "9dd5fde81e29e233d7c2a68998854cc1757142604c2854cd8acfdf62cd03de6b"
         );
+    }
+
+    #[test]
+    fn only_bcrypt_hashes_are_imported() {
+        let hash = "$2y$04$TJHyRFqh7Czz4L3Bcv8Zb.k0wYTnqG8W0nT0m4bJr2G0m6vPzVvS6";
+        let (other, longer, cost) = (
+            hash.replacen("$2y$", "$2b$", 1),
+            format!("{hash}\n"),
+            hash.replacen("$04$", "$99$", 1),
+        );
+
+        assert_eq!(
+            RecoveryCodes::secret_for_hashes(&[hash, &other]).unwrap(),
+            format!(r#"["{hash}","{other}"]"#)
+        );
+        for refused in [
+            "",
+            "aBcDeFgHi1-JkLmNoPqR2",
+            &"a".repeat(64),
+            &hash[..59],
+            &longer,
+            &cost,
+            "$argon2id$v=19$m=1024,t=1,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b7dWRWJTmaaJObG",
+        ] {
+            assert!(
+                RecoveryCodes::secret_for_hashes(&[hash, refused]).is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

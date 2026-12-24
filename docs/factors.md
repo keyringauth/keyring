@@ -205,6 +205,29 @@ A user has at most one set, and generating a new one replaces it. Users get a se
 
 When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing codes keep working.
 
+#### Importing Codes Kept as Password Hashes
+
+Some packages, such as Filament, only keep a bcrypt hash of each recovery code. Nobody has the plain codes anymore, so import the hashes:
+
+```php
+use Keyring\Factors\RecoveryCodes;
+use Keyring\Models\Authenticator;
+
+new Authenticator([
+    'factor' => RecoveryCodes::KEY,
+    'name' => 'Recovery codes',
+    'secret' => app(RecoveryCodes::class)->secretForHashes($hashes),
+    'confirmed_at' => $since,
+    'created_at' => $since,
+])->authenticatable()->associate($user)->save();
+```
+
+`$hashes` is a list of the user's unused codes, each hashed with bcrypt or another algorithm of `password_hash()`. Anything else throws an `InvalidArgumentException`. Leave out users with an empty list. `$since` is when the user got the codes. Without it, the set isn't [established](authenticators.md#established-authenticators) for its first 7 days.
+
+Your users type an imported code as it was shown, with its capitals and dashes. It can be up to 64 characters long. Each code works once, under the same limits, events and emails as Keyring's own. Making new codes replaces the whole set.
+
+Give a user one set, and run your import once. Running it again would bring back codes they've used.
+
 ### Passkeys and Security Keys
 
 Both use one WebAuthn driver with two profiles. Passkeys are discoverable and always verify the user, so they can sign in without a username. Security keys are a second factor, and `requireAttestation()` limits them to keys whose maker vouches for them. See [Passkeys & Security Keys](passkeys.md).

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Recovery codes kept as password hashes (`PHP`, `Rust`, `Go`):** `RecoveryCodes::secretForHashes()` (`RecoveryCodes::secret_for_hashes()` in Rust, `RecoverySecretForHashes()` in Go) imports recovery codes another package only kept as bcrypt hashes, as Filament does. Your users keep the codes they saved. Each works once, under the same limits, events and emails as Keyring's own, and new codes are made as before. PHP also takes Argon2 hashes, which Laravel for Rust and Laravel for Go can't check. See [Importing Codes Kept as Password Hashes](docs/factors.md#importing-codes-kept-as-password-hashes).
+
 ### Security
 
 - **`league/commonmark` 2.11.1 or newer (`PHP`):** Composer no longer installs a version affected by [GHSA-3jp3-hwvj-8g9p](https://github.com/thephpleague/commonmark/security/advisories/GHSA-3jp3-hwvj-8g9p) beside Keyring. Laravel requires the package, and Keyring's emails render with it.

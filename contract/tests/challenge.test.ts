@@ -136,6 +136,55 @@ describe('a password, then a second factor', () => {
     expect(page.body.props.authenticator.remaining).toBe(7)
   })
 
+  test('a recovery code imported as a bcrypt hash works once, beside the new ones', async () => {
+    const imported = ['aBcDeFgHi1-JkLmNoPqR2', 'sTuVwXyZa3-bCdEfGhIj4', 'kLmNoPqRs5-tUvWxYzAb6'] as const
+    const user = await createUser()
+    await addTotp(user)
+    const codes = await addRecoveryCodes(user, {
+      // As PHP writes bcrypt, and as other languages do.
+      hashes: await Promise.all(imported.map(async (code, index) =>
+        ['$2y$', '$2a$', '$2b$'][index] + (await Bun.password.hash(code, { algorithm: 'bcrypt', cost: 4 })).slice(4))),
+    })
+
+    const first = new Browser()
+    await passwordStep(first, user)
+    for (const wrong of ['aBcDeFgHi1-JkLmNoPqR3', imported[0].toLowerCase(), imported[0].replace('-', '')]) {
+      const answer = await first.post('/login/challenge/recovery', { code: wrong })
+
+      expect(answer.status).toBe(422)
+      expect(answer.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] }, reason: 'invalid_proof' })
+    }
+    expect((await first.post('/login/challenge/recovery', { code: imported[0] })).body.status).toBe('authenticated')
+
+    const second = new Browser()
+    await passwordStep(second, user)
+    expect((await second.post('/login/challenge/recovery', { code: imported[0] })).status).toBe(422)
+    expect((await second.get('/login/challenge/recovery')).body.props.authenticator.remaining).toBe(10)
+
+    for (const code of [codes[0], imported[1], imported[2]]) {
+      const browser = new Browser()
+      await passwordStep(browser, user)
+
+      expect((await browser.post('/login/challenge/recovery', { code })).status).toBe(200)
+      expect(await signedIn(browser)).toBe(true)
+    }
+  })
+
+  test('two requests with one imported recovery code at once sign in one browser', async () => {
+    const code = 'aBcDeFgHi1-JkLmNoPqR2'
+    const user = await createUser()
+    await addTotp(user)
+    await addRecoveryCodes(user, { hashes: [await Bun.password.hash(code, { algorithm: 'bcrypt', cost: 4 })] })
+    const browsers = [new Browser(), new Browser()]
+    for (const browser of browsers) {
+      await passwordStep(browser, user)
+    }
+
+    const answers = await Promise.all(browsers.map(browser => browser.post('/login/challenge/recovery', { code })))
+
+    expect(answers.map(answer => answer.status).sort()).toEqual([200, 422])
+  })
+
   test('the challenge without a password first is a 422 that names the login page', async () => {
     const browser = new Browser()
 

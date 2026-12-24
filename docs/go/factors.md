@@ -205,9 +205,11 @@ A code lets in an account whose address isn't verified only when the account has
 
 A set is eight single-use codes, shown once, in the PHP package's form, stored as keyed hashes (HMAC-SHA256 with a key derived from `APP_KEY`). Typing is case-insensitive, and spaces and dashes are ignored. Fortify's sets, imported with [`keyring:import`](upgrading-from-fortify.md#importing-two-factor-data), are 20 letters and digits, and their case matters.
 
-A user has at most one set, and generating a new one replaces it. Users get a set with their first extra factor. Codes are a fallback, so they're never the default (see [Recovery Codes](authenticators.md#recovery-codes)). Once every code is used, the set stops counting as a factor. `Factors.RecoveryCodes` changes the size of a set, and fewer than one stops `Register`. `k.GenerateRecoveryCodes(ctx)` makes a set in your own code: the `Codes` to show once, and the `Secret` to store, already encrypted.
+A user has at most one set, and generating a new one replaces it. Users get a set with their first extra factor. Codes are a fallback, so they're never the default (see [Recovery Codes](authenticators.md#recovery-codes)). Once every code is used, the set stops counting as a factor. `Factors.RecoveryCodes` changes the size of a set, and fewer than one stops `Register`. `k.GenerateRecoveryCodes(ctx)` makes a set in your own code: the `Codes` to show once, and the `Secret` to store, encrypted with `crypt.EncryptString`.
 
 When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing codes keep working. A set is encrypted again under the current key when one of its codes is used.
+
+If your users have recovery codes another package kept as bcrypt hashes, import the hashes. `keyring.RecoverySecretForHashes(hashes)` makes the secret for a set, and fails on anything that isn't a bcrypt hash. Encrypt it with `crypt.EncryptString`, and store it as the `secret` of a `recovery` authenticator. Your users type an imported code as it was shown, with its capitals and dashes. Each works once. See [the PHP docs](../factors.md#importing-codes-kept-as-password-hashes) for the dates to give a set.
 
 ### Passkeys and Security Keys
 

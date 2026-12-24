@@ -16,6 +16,7 @@ use Keyring\Enums\Assurance;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Impersonation\Impersonation;
 use Keyring\Models\Authenticator;
@@ -81,6 +82,26 @@ it('spends a recovery code once, however many requests bring it', function () {
 
     expect(outcomes($results, true))->toBe(1)
         ->and(outcomes($results, false))->toBe(1);
+});
+
+it('spends a recovery code imported as a password hash once, however many requests bring it', function () {
+    $user = taylor();
+    $codes = Authenticator::factory()->for($user, 'authenticatable')->create([
+        'factor' => 'recovery',
+        'secret' => app(RecoveryCodes::class)->secretForHashes([
+            password_hash('aBcDeFgHi1-JkLmNoPqR2', PASSWORD_BCRYPT, ['cost' => 4]),
+            password_hash('sTuVwXyZa3-bCdEfGhIj4', PASSWORD_BCRYPT, ['cost' => 4]),
+        ]),
+    ]);
+
+    $results = contend($codes, [
+        ['use-recovery-code', $codes->id, 'aBcDeFgHi1-JkLmNoPqR2'],
+        ['use-recovery-code', $codes->id, 'aBcDeFgHi1-JkLmNoPqR2'],
+    ]);
+
+    expect(outcomes($results, true))->toBe(1)
+        ->and(outcomes($results, false))->toBe(1)
+        ->and(json_decode((string) $codes->fresh()?->secret))->toBeArray()->toHaveCount(1);
 });
 
 it('lets one of two assertions with the same count through, and keeps that count', function () {

@@ -37,6 +37,10 @@ use ParagonIE\ConstantTime\Base32;
  *
  * Anything else is refused when a set is stored and never matches when one
  * is typed.
+ *
+ * Codes another package kept only as password hashes are the exception.
+ * Those are slow and salted, so they hold for a code of any length, and
+ * they're imported as they are (secretForHashes()). One set can hold both.
  */
 class RecoveryCodes extends Factor implements Enrollable
 {
@@ -73,14 +77,20 @@ class RecoveryCodes extends Factor implements Enrollable
 
     public function verify(Attempt $attempt, Authenticator $authenticator, Request $request): ?Verification
     {
-        $code = $this->canonical((string) Input::get($request, 'code'));
-        $candidates = $code === null ? [] : KeyedHash::candidates(KeyedHash::RECOVERY_CODES, $code);
+        // Found before the row is locked: a password hash is slow to check,
+        // and a wrong code has nothing to lock it for. Only the request that
+        // still finds it on the locked row uses it up.
+        $spent = $this->find($this->hashes($authenticator), (string) Input::get($request, 'code'));
 
-        $used = $this->consume($authenticator, function (Authenticator $locked) use ($candidates) {
+        if ($spent === null) {
+            return null;
+        }
+
+        $used = $this->consume($authenticator, function (Authenticator $locked) use ($spent) {
             $hashes = $this->hashes($locked);
-            $match = array_find_key($hashes, fn (string $stored) => array_any($candidates, fn (string $hash) => hash_equals($stored, $hash)));
+            $match = array_search($spent, $hashes, true);
 
-            if ($match === null) {
+            if ($match === false) {
                 return false;
             }
 
@@ -201,11 +211,57 @@ class RecoveryCodes extends Factor implements Enrollable
     }
 
     /**
+     * The value to store for codes another package kept as password hashes,
+     * where nobody has the plain codes anymore: bcrypt, or another that
+     * password_hash() makes. Each is checked with password_verify(), so it
+     * has to be typed as it was shown, dashes and case included, and works
+     * once, as any other. New codes the user makes replace the set.
+     *
+     * @param  list<string>  $hashes
+     *
+     * @throws InvalidArgumentException when one isn't a password hash
+     */
+    public function secretForHashes(#[\SensitiveParameter] array $hashes): string
+    {
+        if (! array_all($hashes, $this->isPasswordHash(...))) {
+            throw new InvalidArgumentException('Keyring only imports recovery codes hashed with password_hash(), such as bcrypt. Codes you have in plain text go through secretFor().');
+        }
+
+        return json_encode($hashes, JSON_THROW_ON_ERROR);
+    }
+
+    /**
      * Whether a code is in a form Keyring stores and accepts.
      */
     public function accepts(#[\SensitiveParameter] string $code): bool
     {
         return $this->canonical($code) !== null;
+    }
+
+    /**
+     * The stored hash the code matches, or null. The quick, keyed ones are
+     * compared first, so a code of Keyring's own never waits for the slow
+     * ones beside it.
+     *
+     * @param  list<string>  $hashes
+     */
+    protected function find(array $hashes, #[\SensitiveParameter] string $code): ?string
+    {
+        $canonical = $this->canonical($code);
+        $candidates = $canonical === null ? [] : KeyedHash::candidates(KeyedHash::RECOVERY_CODES, $canonical);
+
+        return array_find($hashes, fn (string $stored) => array_any($candidates, fn (string $hash) => hash_equals($stored, $hash)))
+            ?? array_find($hashes, fn (string $stored) => $this->isPasswordHash($stored) && password_verify(trim($code), $stored));
+    }
+
+    /**
+     * password_get_info() only knows bcrypt as PHP writes it, $2y$. Other
+     * languages write $2a$ or $2b$, which password_verify() checks as well.
+     */
+    protected function isPasswordHash(#[\SensitiveParameter] string $hash): bool
+    {
+        return preg_match('/^\$2[aby]\$(0[4-9]|[12]\d|3[01])\$[.\/A-Za-z0-9]{53}$/D', $hash) === 1
+            || str_starts_with((string) password_get_info($hash)['algo'], 'argon2');
     }
 
     /**
