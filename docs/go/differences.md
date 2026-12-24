@@ -127,6 +127,7 @@ A 404 for someone else's device or authenticator says `Not Found`, not the PHP p
 - **A posted credential whose `id` isn't the attested one** is refused, where webauthn-lib stores the attested ID whatever was posted.
 - **Renaming or choosing as default one removed meanwhile** is a `404`, where the PHP package saves its stale copy and says it did.
 - **A removal whose devices can't be distrusted** isn't made, and nothing is announced.
+- **Imported recovery codes** can only be bcrypt hashes, the one kind Laravel for Go checks. The PHP package also takes Argon2. In a set PHP imported with Argon2 hashes, those codes are refused here.
 - **The first factor's recovery codes** are made under the lock, so a set made meanwhile in another request is kept.
 - **Factors the Go port can't check** (passkeys with `Factors.Passkeys` off, security keys without `WebAuthn.SecurityKeys`, or a factor Keyring for Go doesn't have) aren't listed, renamed or removed. An account with one is refused at sign in with the `unavailable` `422`. They still freeze the account once added, and keep the recovery codes.
 - **Registration with managing sign-in methods and no email verification** stops `Register`, unless `AllowEnrollmentWhen` decides, where the PHP package throws at the first enrollment.

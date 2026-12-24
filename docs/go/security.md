@@ -133,7 +133,7 @@ As in the PHP package: Keyring reads its fields from the body, as a form or as J
 
 ### Storage
 
-As in the PHP package: secrets are encrypted with the application key, recovery codes, sent codes and session handles are keyed hashes, device tokens are kept as their SHA-256, and reset tokens as their bcrypt hash. Laravel for Go's `crypt` reads and writes Laravel's encrypted payloads, so a secret either side encrypted decrypts on the other.
+As in the PHP package: secrets are encrypted with the application key, recovery codes, sent codes and session handles are keyed hashes, device tokens are kept as their SHA-256, and reset tokens as their bcrypt hash. [Imported recovery codes](factors.md#recovery-codes) keep the bcrypt hash they came with. Laravel for Go's `crypt` reads and writes Laravel's encrypted payloads, so a secret either side encrypted decrypts on the other.
 
 ### Logging
 

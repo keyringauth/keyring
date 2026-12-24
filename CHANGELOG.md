@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Recovery codes kept as password hashes (`PHP`, `Rust`, `Go`):** `RecoveryCodes::secretForHashes()` (`RecoveryCodes::secret_for_hashes()` in Rust, `RecoverySecretForHashes()` in Go) imports recovery codes another package only kept as bcrypt hashes, as Filament does. Your users keep the codes they saved. Each works once, under the same limits, events and emails as Keyring's own, and new codes are made as before. PHP also takes Argon2 hashes, which Laravel for Rust and Laravel for Go can't check. See [Importing Codes Kept as Password Hashes](docs/factors.md#importing-codes-kept-as-password-hashes).
+
 ### Security
 
 - **PHP dependencies** now exclude `laravel/serializable-closure` below 2.0.16 ([GHSA-m597-c24f-qfh7](https://github.com/laravel/serializable-closure/security/advisories/GHSA-m597-c24f-qfh7)) and require `spomky-labs/pki-framework` 1.6.5 or newer in the 1.x series ([GHSA-p4fv-3wh4-fgcj](https://github.com/Spomky-Labs/pki-framework/security/advisories/GHSA-p4fv-3wh4-fgcj)).

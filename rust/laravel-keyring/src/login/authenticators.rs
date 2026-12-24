@@ -119,7 +119,7 @@ impl Authenticator {
         self.id == self.factor.key()
     }
 
-    /// The recovery codes' keyed hashes, for a set of them. Empty once
+    /// The recovery codes' hashes, for a set of them. Empty once
     /// they're used up.
     pub fn hashes(&self) -> Vec<String> {
         self.secret
@@ -731,6 +731,48 @@ mod tests {
         Ok(())
     }
 
+    // A set another package kept as bcrypt hashes, beside Keyring's own.
+    #[laravel::test(app = app)]
+    async fn an_imported_recovery_code_is_spent_once_beside_keyrings_own(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+        let set = RecoveryCodes::generate(&encrypter)?;
+        let codes = ["aBcDeFgHi1-JkLmNoPqR2", "sTuVwXyZa3-bCdEfGhIj4"];
+        let hashes = [
+            laravel::hash::make(codes[0]).await?.into_string(),
+            laravel::hash::make(codes[1])
+                .await?
+                .into_string()
+                .replacen("$2y$", "$2b$", 1),
+        ];
+        let mut mixed: Vec<String> =
+            serde_json::from_str(&RecoveryCodes::secret_for_hashes(&hashes)?)?;
+        mixed.extend(serde_json::from_str::<Vec<String>>(&set.secret)?);
+        insert("recovery", &serde_json::to_string(&mixed)?, json!({})).await?;
+        let (first, stale) = (loaded().await?, loaded().await?);
+        let left = async |authenticator, code: &str| {
+            recovery::verify(authenticator, code, &encrypter).await
+        };
+
+        for wrong in [
+            "aBcDeFgHi1-JkLmNoPqR3",
+            "abcdefghi1-jklmnopqr2",
+            "aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aa",
+        ] {
+            assert_eq!(left(&first, wrong).await?, None, "{wrong}");
+        }
+        assert_eq!(left(&first, " aBcDeFgHi1-JkLmNoPqR2\n").await?, Some(9));
+        assert_eq!(left(&stale, codes[0]).await?, None);
+        let reloaded = loaded().await?;
+        assert_eq!(left(&reloaded, codes[0]).await?, None);
+        // The rest of the set is still good, of either kind.
+        assert_eq!(left(&stale, codes[1]).await?, Some(8));
+        assert_eq!(left(&stale, &set.codes[0]).await?, Some(7));
+
+        Ok(())
+    }
+
     #[laravel::test(app = app)]
     async fn an_authenticator_confirmed_no_more_cant_be_spent(
         _app: Application,
@@ -808,6 +850,32 @@ mod tests {
                 .await?
                 .is_some()
         );
+
+        Ok(())
+    }
+
+    #[laravel::test(app = shared)]
+    async fn two_requests_spending_one_imported_recovery_code_at_once_get_it_once(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+        let code = "aBcDeFgHi1-JkLmNoPqR2";
+        let secret =
+            RecoveryCodes::secret_for_hashes(&[laravel::hash::make(code).await?.as_str()])?;
+        let user = test_support::fresh_id();
+        let row = insert_for(user, "recovery", &secret, json!({})).await?;
+        let (one, two) = (loaded_for(user).await?, loaded_for(user).await?);
+
+        let spent = test_support::race(
+            Table::Authenticators,
+            &row,
+            async { Ok(recovery::verify(&one, code, &encrypter).await?.is_some()) },
+            async { Ok(recovery::verify(&two, code, &encrypter).await?.is_some()) },
+        )
+        .await?;
+
+        assert_eq!(spent, 1);
 
         Ok(())
     }

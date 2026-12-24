@@ -635,8 +635,12 @@ describe('Starter Kit React 19 + Inertia real-browser UI E2E', () => {
 
       await pageA.getByRole('button', { name: 'try another way' }).click()
       await pageA.getByRole('button', { name: /Recovery codes/ }).click()
-      await pageA.getByLabel('Recovery code').fill(recoveryCodes[0]!)
+      // Only the server knows whether spaces matter for this recovery code.
+      const spaced = recoveryCodes[0]!.replace('-', ' ')
+      await pageA.getByLabel('Recovery code').fill(spaced)
+      const recoveryPost = pageA.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/login/challenge/recovery')
       await pageA.getByRole('button', { name: 'Continue' }).click()
+      expect((await recoveryPost).postDataJSON().code).toBe(spaced)
       await pageA.waitForURL('**/dashboard', { timeout: 15000 })
 
       // 4. Visit /settings/security -> warning shown -> regenerate recovery codes in locked dialog!

@@ -341,15 +341,26 @@ async fn add_email_code(request: Request) -> laravel::Result<Response> {
 
 /// `POST /_keyring-test/recovery-codes`: a set of recovery codes, stored as
 /// the PHP package stores them: their keyed hashes, as a JSON list
-/// encrypted with the application key.
+/// encrypted with the application key. Codes imported as the bcrypt
+/// `hashes` given go beside them.
 async fn add_recovery_codes(request: Request) -> laravel::Result<Response> {
+    let input: Map<String, Value> = request.parse()?;
+    let imported: Vec<String> = input
+        .get("hashes")
+        .map(|hashes| serde_json::from_value(hashes.clone()))
+        .transpose()?
+        .unwrap_or_default();
     let id = match owner(&request).await? {
         Ok(id) => id,
         Err(response) => return Ok(response),
     };
 
     let set = RecoveryCodes::generate(request.encrypter()?)?;
-    let encrypted = laravel::crypt::encrypt_string(&set.secret)?;
+    let mut hashes: Vec<String> = serde_json::from_str(&set.secret)?;
+    hashes.extend(serde_json::from_str::<Vec<String>>(
+        &RecoveryCodes::secret_for_hashes(&imported)?,
+    )?);
+    let encrypted = laravel::crypt::encrypt_string(&serde_json::to_string(&hashes)?)?;
     let row = laravel::str::ulid().to_string().to_lowercase();
     let kind = laravel::config()
         .section::<KeyringConfig>()

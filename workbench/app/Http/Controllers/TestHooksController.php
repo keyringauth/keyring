@@ -103,12 +103,19 @@ class TestHooksController
     }
 
     /**
-     * A fresh set of recovery codes.
+     * A fresh set of recovery codes, with "hashes" beside codes imported
+     * as the password hashes given.
      */
     public function recoveryCodes(Request $request): JsonResponse
     {
+        $request->validate(['hashes' => ['sometimes', 'list'], 'hashes.*' => ['string']]);
         $user = $this->owner($request);
         ['codes' => $codes, 'secret' => $secret] = app(RecoveryCodes::class)->generate();
+
+        if ($request->has('hashes')) {
+            $imported = app(RecoveryCodes::class)->secretForHashes(array_values($request->array('hashes')));
+            $secret = json_encode([...json_decode($secret, true), ...json_decode($imported, true)], JSON_THROW_ON_ERROR);
+        }
 
         $this->add($user, ['factor' => 'recovery', 'name' => 'Recovery codes', 'secret' => $secret]);
 

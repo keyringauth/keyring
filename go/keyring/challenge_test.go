@@ -615,6 +615,118 @@ func TestAFortifyRecoveryCodeWorksOnceAndItsCaseCounts(t *testing.T) {
 	answer(b, "recovery", "AbCdEfGhIj-01234 56789").AssertOK()
 }
 
+// importedCodes are codes as another package showed them, which only kept
+// their bcrypt hashes.
+var importedCodes = []string{"aBcDeFgHi1-JkLmNoPqR2", "sTuVwXyZa3-bCdEfGhIj4"}
+
+// addImportedCodes gives the user a set of importedCodes, by their bcrypt
+// hashes, beside codes of Keyring's own.
+func addImportedCodes(t testing.TB, client *laraveltest.Client, id int64) (own []string, set string) {
+	t.Helper()
+
+	var hashes []string
+	for i, c := range importedCodes {
+		hashed, err := hash.Hasher{Rounds: hash.MinRounds}.Make(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// As PHP writes bcrypt, and as other languages do.
+		hashes = append(hashes, []string{"$2y$", "$2b$"}[i]+hashed[4:])
+	}
+	imported, err := keyring.RecoverySecretForHashes(hashes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := keyring.From[user](client.Context()).GenerateRecoveryCodes(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return made.Codes, addRecoverySet(t, client, id, strings.TrimSuffix(imported, "]")+","+strings.TrimPrefix(made.Secret, "["))
+}
+
+func TestARecoveryCodeImportedAsABcryptHashWorksOnceBesideKeyringsOwn(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	id, _ := userWithApp(t, client, "taylor@example.test")
+	own, _ := addImportedCodes(t, client, id)
+
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+	for _, wrong := range []string{"aBcDeFgHi1-JkLmNoPqR3", strings.ToLower(importedCodes[0]), "aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aa"} {
+		answer(b, "recovery", wrong).AssertUnprocessable()
+	}
+	answer(b, "recovery", " "+importedCodes[0]+"\n").AssertOK()
+
+	for i, c := range []string{importedCodes[1], own[0]} {
+		again := browser(client, "Browser "+strconv.Itoa(i+2))
+		passwordStep(t, again, "taylor@example.test")
+		answer(again, "recovery", importedCodes[0]).AssertUnprocessable()
+		answer(again, "recovery", c).AssertOK()
+	}
+
+	used := loggedOf(t, client, "recovery_code_used")
+	if len(used) != 3 || *used[0].Meta != `{"remaining":9}` || *used[2].Meta != `{"remaining":7}` {
+		t.Errorf("recovery_code_used was logged as %+v", used)
+	}
+}
+
+func TestTwoBrowsersWithTheSameImportedRecoveryCodeAtOnceCantBothSignIn(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	id, _ := userWithApp(t, client, "taylor@example.test")
+	addImportedCodes(t, client, id)
+	first, second := browser(client, "Browser 1"), browser(client, "Browser 2")
+	passwordStep(t, first, "taylor@example.test")
+	passwordStep(t, second, "taylor@example.test")
+
+	var raced atomic.Bool
+	var meanwhile *webtest.Response
+	keyring.OnConsumingForTest(t.Cleanup, func(context.Context) {
+		if raced.CompareAndSwap(false, true) {
+			meanwhile = answer(second, "recovery", importedCodes[0])
+		}
+	})
+
+	answer(first, "recovery", importedCodes[0]).AssertUnprocessable()
+
+	meanwhile.AssertOK()
+	if used := loggedOf(t, client, "recovery_code_used"); len(used) != 1 {
+		t.Errorf("one code was used %d times", len(used))
+	}
+}
+
+func TestOnlyBcryptHashesCanBeImportedAsRecoveryCodes(t *testing.T) {
+	parallel(t)
+
+	hashed, err := hash.Hasher{Rounds: hash.MinRounds}.Make(importedCodes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One that's there twice would make its code work twice.
+	secret, err := keyring.RecoverySecretForHashes([]string{hashed, hashed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var imported []string
+	if err := json.Unmarshal([]byte(secret), &imported); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(imported, []string{hashed}) {
+		t.Error("expected the original hash exactly once")
+	}
+	for _, refused := range []string{
+		"", importedCodes[0], strings.Repeat("a", 64), hashed[:59], hashed + "\n", "$2y$99$" + hashed[7:],
+		"$argon2id$v=19$m=1024,t=1,p=1$c29tZXNhbHQ$RdescudvJCsgt3ub+b7dWRWJTmaaJObG",
+	} {
+		if secret, err := keyring.RecoverySecretForHashes([]string{hashed, refused}); err == nil {
+			t.Errorf("%q was imported as %s", refused, secret)
+		}
+	}
+}
+
 func TestSHA256AndSHA512AppsSignIn(t *testing.T) {
 	parallel(t)
 
