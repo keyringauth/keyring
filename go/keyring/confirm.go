@@ -41,11 +41,23 @@ func (k *Keyring[U]) showConfirm(r *web.Request) *web.Response {
 		return k.startOver(r, user)
 	}
 
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
-	options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, purposeConfirm))
+	options := confirming.options(u)
+
+	// Nothing is missing, as what it still waited for is off the account by
+	// now. It starts again, to be finished with an answer.
+	if len(options) == 0 && confirming.complete(u) {
+		started := newAttempt(r, k.config, purposeConfirm, user, nil, *confirming.Requirement)
+		started.Confirms = confirming.Confirms
+		if err := saveAttempt(r, started); err != nil {
+			return web.Fail(err)
+		}
+		confirming = &started
+		options = confirming.options(u)
+	}
 
 	// With nothing to confirm with, coming back here would only loop.
 	// Once enrolled, they carry on to the page the confirm was for, if
@@ -54,6 +66,11 @@ func (k *Keyring[U]) showConfirm(r *web.Request) *web.Response {
 	// account can meet what the confirm asks.
 	if len(options) == 0 {
 		forgetAttempt(r, purposeConfirm)
+		// Nothing the account counts on can, and nothing they add could.
+		if confirming.Confirms != confirmsNone {
+			return k.cannotConfirm(r)
+		}
+
 		continueTo := ""
 		if current != nil {
 			continueTo = confirmingFor(r)
@@ -62,7 +79,7 @@ func (k *Keyring[U]) showConfirm(r *web.Request) *web.Response {
 		return k.enrollFirst(r, user, continueTo, confirming.Requirement)
 	}
 
-	return k.showOption(r, user, confirming, options, authenticators, k.confirmURL(r))
+	return k.showOption(r, user, confirming, options, u.all, k.confirmURL(r))
 }
 
 // confirmingFor is the page a confirm is for, as the PHP package's
@@ -84,7 +101,7 @@ func confirmingFor(r *web.Request) string {
 // factor that can be proved recently, but not a recovery code alone, as
 // Laravel's password.confirm asks for a recent proof.
 func (k *Keyring[U]) confirming(r *web.Request, user *U) (attempt, error) {
-	return k.beginConfirm(r, user, aal1().withoutRecoveryCodes().freshlyProved(), nil)
+	return k.beginConfirm(r, user, aal1().withoutRecoveryCodes().freshlyProved(), nil, confirmsVisit)
 }
 
 // verifyConfirm answers POST /confirm/{factor}: an answer for the confirm
@@ -132,15 +149,15 @@ func (k *Keyring[U]) expired(r *web.Request, user *U, reason RefusalReason, mess
 	if err != nil {
 		return web.Fail(err)
 	}
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
 
 	field := k.config.Username
-	if options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, purposeConfirm)); len(options) > 0 {
+	if options := confirming.options(u); len(options) > 0 {
 		next, _ := choose(confirming, options, "", "")
-		field = errorKeyOf(next.Factor)
+		field = k.errorKeyOf(next.Factor)
 	}
 
 	return k.startAgain(r, "confirm", k.confirmURL(r), field, reason, message)
@@ -164,7 +181,15 @@ func (k *Keyring[U]) confirmed(r *web.Request, user *U, done attempt) error {
 	if err := k.rotateSession(r, user); err != nil {
 		return err
 	}
-	confirmAssurance(r, done.Verifications, done.added())
+	u, err := k.keyringOf(r, user)
+	if err != nil {
+		return err
+	}
+	var added []verification
+	if len(u.unregistered()) == 0 {
+		added = u.counted().withoutNewRecoveryCodes().verificationsOf(done.added())
+	}
+	confirmAssurance(r, done.Verifications, added)
 
 	if id := recordOf(r); id != "" {
 		counted, err := k.provedBy(r, user)

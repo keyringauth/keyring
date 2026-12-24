@@ -461,23 +461,16 @@ impl VirtualAuthenticator {
     ///
     /// # Errors
     ///
-    /// When the row can't be written, or the key isn't ES256: Keyring's
-    /// record of a passkey added this way only holds a P-256 key.
+    /// When the row can't be written.
     pub async fn add_to(&mut self, user: i64) -> laravel::Result<TestAuthenticator> {
-        let Key::Es256(signing) = &self.key else {
-            return Err(laravel::Error::msg(
-                "only an ES256 virtual authenticator can be added directly: register the others",
-            ));
-        };
         let config = laravel::config().section::<KeyringConfig>().clone();
         let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
         let handle = crate::PasskeyRecord::user_handle(&config, &encrypter, user).await?;
-        let (x, y) = point(signing);
         let synced = self.synced;
         let backed_up = synced && self.backed_up.unwrap_or(true);
         let record = crate::PasskeyRecord {
             credential_id: self.credential_id.clone(),
-            public_key: crate::PasskeyRecord::es256_key(&x, &y),
+            public_key: self.key.cose(),
             user_handle: handle.clone(),
             transports: vec!["usb".to_owned()],
             counter: self.counter,

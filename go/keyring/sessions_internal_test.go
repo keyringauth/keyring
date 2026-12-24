@@ -80,7 +80,7 @@ func TestAChangeNestedInOneThatRanPastItsHoldTakesTheLockAgain(t *testing.T) {
 
 	err := holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
 		client.Travel(holdOwnerFor + time.Second)
-		other := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
+		other := cache.Lock(ownerLockName(owner), holdOwnerFor)
 		if taken, err := other.Acquire(ctx); err != nil || !taken {
 			t.Fatalf("the outer change's lock didn't lapse: %v", err)
 		}
@@ -146,6 +146,8 @@ func TestAChangeThatPanicsLetsGoOfTheLockItMarkedAsHeld(t *testing.T) {
 // What a nested change ended rolls back with the transaction of the change
 // holding the lock, and isn't announced.
 func TestWhatANestedChangeEndedRollsBackWithTheHoldersTransaction(t *testing.T) {
+	t.Parallel()
+
 	held := &heldLock{own: &[]endedRecord{}}
 	held.add([]endedRecord{{id: "a"}})
 	mark := held.mark()

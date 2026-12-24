@@ -12,9 +12,10 @@ on:
 permissions:
   contents: read
 
-# The PHP, js and contract jobs run on every pull request. The Rust and Go
-# jobs only run on one that changes their port, the contract both are held
-# to, or the CI files (see the changes job), and on every push to main. A
+# The PHP, js, contract and e2e jobs run on every pull request. The Rust and
+# Go jobs only run on one that changes their port, the contract both are held
+# to, or the CI files (see the changes job), and on every push to main.
+# e2e-rust also runs when the browser package or the e2e suite changes. A
 # pull request labelled "ci: full" runs them all: add the label, then push
 # or re-run all jobs. Re-running only the failed jobs keeps the changes
 # job's answer from before, so it doesn't see the label.
@@ -26,10 +27,11 @@ concurrency:
 
 jobs:
   # Which ports the pull request changes: rust and go are "true" when the
-  # Rust or Go jobs have to run. Read from GitHub when the job runs, not from
-  # the event, so re-running all jobs sees a "ci: full" label added since. Pushes to
-  # main run everything. A pull request of 3,000 files or more runs
-  # everything too: GitHub lists no more than that.
+  # Rust or Go jobs have to run, and rust-e2e when e2e-rust does. Read from
+  # GitHub when the job runs, not from the event, so re-running all jobs sees
+  # a "ci: full" label added since. Pushes to main run everything. A pull
+  # request of 3,000 files or more runs everything too: GitHub lists no more
+  # than that.
   #
   # Adding or removing a label doesn't start a run. A run for a label
   # nothing reads would skip every job, and a skipped job passes a check
@@ -42,6 +44,7 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
+      rust-e2e: ${{ steps.changes.outputs.rust-e2e }}
       go: ${{ steps.changes.outputs.go }}
     steps:
       - id: changes
@@ -51,7 +54,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          rust=true go=true
+          rust=true rust_e2e=true go=true
 
           if [ "$EVENT" = pull_request ]; then
             full=$(gh api "repos/$REPOSITORY/pulls/$NUMBER" --jq 'any(.labels[]; .name == "ci: full") or .changed_files >= 3000')
@@ -61,11 +64,13 @@ jobs:
               files=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files?per_page=100" --jq '.[] | .filename, .previous_filename // empty')
 
               grep -qE '^(rust/|contract/|\.github/actions/|\.github/workflows/tests\.yml$)' <<< "$files" || rust=false
+              grep -qE '^(rust/|contract/|js/|e2e/|\.github/actions/|\.github/workflows/tests\.yml$)' <<< "$files" || rust_e2e=false
               grep -qE '^(go/|contract/|\.github/workflows/tests\.yml$)' <<< "$files" || go=false
             fi
           fi
 
           echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+          echo "rust-e2e=$rust_e2e" | tee -a "$GITHUB_OUTPUT"
           echo "go=$go" | tee -a "$GITHUB_OUTPUT"
 
   tests:
@@ -274,6 +279,85 @@ jobs:
       # Starts the contract app on a free port, runs the suite, stops it.
       - run: contract/bin/run-php --randomize
 
+  # Real-browser WebAuthn & extension-hardening E2E tests (Chromium CDP virtual
+  # authenticator) exercising both the @keyringjs/keyring bundle against the
+  # live PHP and Go contract apps and the Vite-built React 19 + Inertia Go
+  # starter kit UI. The Go builds are quick, so this runs on every pull
+  # request; e2e-rust does the same for the Rust port.
+  e2e:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl
+          coverage: none
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/*/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: composer install --no-interaction --prefer-dist
+      - run: bun install --frozen-lockfile
+        working-directory: js
+      - run: bun run build
+        working-directory: js
+      - run: bun install --frozen-lockfile
+        working-directory: go/starter-kit
+      - run: bun install --frozen-lockfile
+        working-directory: e2e
+      - run: bun audit
+        working-directory: e2e
+      - run: bunx playwright-core install --with-deps chromium
+        working-directory: e2e
+      - run: e2e/bin/run-e2e php
+      - run: e2e/bin/run-e2e go
+      - run: e2e/bin/run-e2e-ui go
+
+  # The same suites against the Rust contract app and the Rust starter kit,
+  # which take a while to build, so this runs when the changes job says the
+  # Rust port, the browser package or the suite changed. rust-ok sums it up
+  # with the other Rust jobs. Its cache holds the dependencies of the two apps'
+  # debug builds.
+  e2e-rust:
+    needs: changes
+    if: needs.changes.outputs.rust-e2e == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        id: rust
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: bun install --frozen-lockfile
+        working-directory: js
+      - run: bun run build
+        working-directory: js
+      - run: bun install --frozen-lockfile
+        working-directory: rust/starter-kit
+      - run: bun install --frozen-lockfile
+        working-directory: e2e
+      - run: bunx playwright-core install --with-deps chromium
+        working-directory: e2e
+      - run: e2e/bin/run-e2e rust
+      - run: e2e/bin/run-e2e-ui rust
+      - uses: ./.github/actions/save-rust-cache
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.rust.outputs.cache-key }}
+
   # The Rust implementation in rust/, in four jobs that run side by side:
   # tested here, formatted and lint-free in rust-lint, built as applications
   # and crates.io get it in rust-checks, and held to the files of the HTTP
@@ -283,8 +367,8 @@ jobs:
   # job says the pull request needs it, and rust-ok sums them up.
   #
   # Each job keeps a cache of its own, of what its builds share, except
-  # where two jobs build the same thing: this job and rust-databases both
-  # run `cargo test` on the workspace, so they share one cache, which this
+  # where two jobs build the same thing: this job, rust-pgsql and rust-mysql
+  # all run `cargo test` on the workspace, so they share one cache, which this
   # job saves.
   rust:
     needs: changes
@@ -357,8 +441,8 @@ jobs:
         with:
           key: ${{ steps.rust.outputs.cache-key }}
 
-  # The contract files the crate passes, against its contract app. The only
-  # Rust job that needs bun.
+  # The contract files the crate passes, against its contract app. With
+  # e2e-rust, one of the two Rust jobs that need bun.
   rust-contract:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -387,19 +471,14 @@ jobs:
   # The crate's tests again on PostgreSQL and MySQL, as the databases job
   # runs the package's. Requests race there on connections of their own,
   # where SQLite runs one writer at a time, so the locks Keyring takes for
-  # those races only show here.
-  rust-databases:
+  # those races only show here. Split into two jobs so each only boots its
+  # own database container, and scoped to `-p laravel-keyring` (the only
+  # workspace crate that reads KEYRING_TEST_DATABASE_URL).
+  rust-pgsql:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - connection: pgsql
-            url: postgres://postgres:password@127.0.0.1:5432/keyring_rust_test
-          - connection: mysql
-            url: mysql://root:password@127.0.0.1:3306/keyring_rust_test
+    name: rust (pgsql)
     services:
       pgsql:
         image: postgres:18
@@ -408,18 +487,10 @@ jobs:
           POSTGRES_PASSWORD: password
         ports: ['5432:5432']
         options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
-      mysql:
-        image: mysql:8.4
-        env:
-          MYSQL_DATABASE: keyring_rust_test
-          MYSQL_ROOT_PASSWORD: password
-        ports: ['3306:3306']
-        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
     # The tests make numbered copies of this database for themselves, and
     # race on the database itself, which has to exist.
     env:
-      KEYRING_TEST_DATABASE_URL: ${{ matrix.url }}
-    name: rust (${{ matrix.connection }})
+      KEYRING_TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/keyring_rust_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -429,22 +500,51 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache: rust
+          save: false
       # The doc tests don't touch the database and the rust job runs them,
-      # so they're left out here: each compiles on its own, about a minute.
-      - run: cargo test --locked --lib --bins --tests
+      # so they're left out here.
+      - run: cargo test --locked -p laravel-keyring --lib --tests
         working-directory: rust
+
+  rust-mysql:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    name: rust (mysql)
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: keyring_rust_test
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+    # Each thread makes and migrates a copy of the database of its own, which
+    # is slow on MySQL, so it gets 16 rather than setup-rust's 32.
+    env:
+      KEYRING_TEST_DATABASE_URL: mysql://root:password@127.0.0.1:3306/keyring_rust_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache: rust
+          save: false
+      - run: cargo test --locked -p laravel-keyring --lib --tests
+        working-directory: rust
+        env:
+          RUST_TEST_THREADS: 16
 
   # One check for every Rust job, which passes when none of them failed or
   # was cancelled: when they all passed, or the pull request didn't need
   # them and they were skipped. It's the check for main to require in place
-  # of the Rust jobs' own. A skipped matrix job is reported under its
-  # unexpanded name, "rust (${{ matrix.connection }})", so "rust (pgsql)" and
-  # "rust (mysql)" would wait for ever on a pull request that skips them.
-  # It runs even when the run is cancelled, and fails then, so a run
-  # cancelled by hand can't leave it skipped, which would pass. A run a
-  # newer push replaced shows it failed on its own, older commit.
+  # of the Rust jobs' own. It runs even when the run is cancelled, and fails
+  # then, so a run cancelled by hand can't leave it skipped, which would
+  # pass. A run a newer push replaced shows it failed on its own, older
+  # commit.
   rust-ok:
-    needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-databases]
+    needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-pgsql, rust-mysql, e2e-rust]
     if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:
@@ -455,10 +555,15 @@ jobs:
           failed=$(jq '[.[] | select(.result == "failure" or .result == "cancelled")] | length' <<< "$RESULTS")
           [ "$failed" = 0 ]
 
-  # The Go port in go/: formatted, tidied, vetted and tested on SQLite (the
-  # module under the race detector), then held to the files of the HTTP
-  # contract it passes so far, served by its own contract app.
-  go:
+  # The Go port in go/, in three jobs that run at once: go-checks formats,
+  # tidies and vets the modules and runs the contract app's and starter
+  # kit's tests, go tests the module on SQLite under the race detector, and
+  # go-contract holds it to the files of the HTTP contract it passes, served
+  # by its own contract app. setup-go keys its build cache on the files
+  # named in cache-dependency-path, so each Go job names a different set and
+  # keeps a cache of its own, rather than the first to finish saving one for
+  # all of them.
+  go-checks:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
@@ -469,12 +574,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/keyring/go.mod
-          cache-dependency-path: go/*/go.sum
-      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - run: npm install -g bun@1
+          # go.mod as well as go.sum, so the key isn't the e2e job's.
+          cache-dependency-path: go/*/go.*
       # gofmt -l lists the files it would change, and exits 0 either way.
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
         working-directory: go
@@ -488,11 +589,33 @@ jobs:
         working-directory: go/starter-kit
       - run: go vet ./...
         working-directory: go/keyring
-      - run: go vet ./...
+      - run: go vet ./... && go test ./...
         working-directory: go/contract-app
+      - run: go vet ./... && go test ./...
+        working-directory: go/starter-kit
+
+  go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          # go.mod as well as go.sum, so the key isn't go (pgsql)'s: that
+          # one's cache holds the plain build, this one the race detector's.
+          cache-dependency-path: go/keyring/go.*
       # With the race detector, which finds everything the plain run does
-      # and the data races besides, so the plain run isn't repeated.
-      - run: go test -race ./...
+      # and the data races besides, so the plain run isn't repeated. The
+      # race detector also turns on checkptr, which checks every
+      # unsafe.Pointer conversion: the SQLite driver, modernc.org/sqlite, is
+      # SQLite's C translated to Go, made of them, so checking it took
+      # about a third of the run. It's off for modernc.org's packages only,
+      # and stays on for Keyring's and the rest.
+      - run: go test -race -gcflags='modernc.org/...=-d=checkptr=0' ./...
         working-directory: go/keyring
       # Against the FIPS 140-3 Go Cryptographic Module v1.0.0, whose
       # crypto/mldsa refuses every key, so ML-DSA is left out for real and
@@ -504,22 +627,46 @@ jobs:
         env:
           GOFIPS140: v1.0.0
           KEYRING_EXPECT_NO_MLDSA: '1'
-      - run: go test ./...
-        working-directory: go/contract-app
-      - run: go vet ./... && go test ./...
-        working-directory: go/starter-kit
+
+  go-contract:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/contract-app/go.sum
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
       - run: bun install --frozen-lockfile
         working-directory: contract
       # With no arguments it runs the contract files the Go port passes,
       # listed in the script. It needs python3 and curl, which the runner has.
       - run: contract/bin/run-go --randomize
 
-  # The Go port's tests again on PostgreSQL, as rust-databases runs the
-  # crate's. MySQL isn't checked for the Go port yet.
+  # The Go port's tests again on PostgreSQL and MySQL, as rust-pgsql and rust-mysql
+  # runs the crate's, and on MariaDB.
   go-databases:
     needs: changes
     if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - connection: pgsql
+            url: postgres://postgres:password@127.0.0.1:5432/keyring_go_test?sslmode=disable
+          - connection: mysql
+            url: mysql://root:password@127.0.0.1:3306/keyring_go_test
+          - connection: mariadb
+            url: mariadb://root:password@127.0.0.1:3307/keyring_go_test
     services:
       pgsql:
         image: postgres:18
@@ -528,11 +675,26 @@ jobs:
           POSTGRES_PASSWORD: password
         ports: ['5432:5432']
         options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
-    # The tests make schemas of their own in this database, which has to
-    # exist.
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: keyring_go_test
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_DATABASE: keyring_go_test
+          MARIADB_ROOT_PASSWORD: password
+        ports: ['3307:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=10
+    # The tests make schemas (PostgreSQL) or databases (MySQL, MariaDB) of their own,
+    # and RefreshDatabase borrows a numbered copy of this database, which has
+    # to exist.
     env:
-      KEYRING_TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/keyring_go_test?sslmode=disable
-    name: go (pgsql)
+      KEYRING_TEST_DATABASE_URL: ${{ matrix.url }}
+    name: go (${{ matrix.connection }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -540,13 +702,16 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/keyring/go.mod
+          # go.sum alone, a key of its own: the go job names go.mod too, as
+          # its cache holds the race detector's build, and this one the plain
+          # build.
           cache-dependency-path: go/keyring/go.sum
       - run: go test ./...
         working-directory: go/keyring
 
   # The same as rust-ok, for the Go jobs, so main can require them too.
   go-ok:
-    needs: [changes, go, go-databases]
+    needs: [changes, go-checks, go, go-contract, go-databases]
     if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:

@@ -153,7 +153,7 @@ Failures go back to the login page as in the PHP package: an account nobody link
 
 Users link accounts from your settings page, with `Features.ManageAuthenticators` on. A link is an enrollment like any other sign-in method's: it needs a fresh verification, and the password when the account has one and no established second factor. `POST /user/authenticators/sso` `{ "provider", "password" }` answers `enrollment-started` with `{ "enrollment": { "provider", "url" } }`, and the provider's callback finishes it, answering `authenticator-added`, or `authenticator-updated` for an account the user had already linked, or a `422` on `provider` for one someone else has. The browser package's `linkProvider()` does both steps. What the [PHP docs](../sso.md#linking-and-unlinking) say about the answers, unlinking and the freeze holds here.
 
-`GET /user/authenticators` lists the user's links with `provider` and `email`, and `k.SignInMethods(ctx, user)` offers `sso` among what can be added once a provider is configured. Unlink with `DELETE /user/authenticators/{authenticator}`.
+`GET /user/authenticators` lists the user's links with `provider` and `email`, `k.SignInMethods(ctx, user)` offers `sso` among what can be added once a provider is configured, and `k.SSOProviders(ctx)` returns the configured providers (`Name`, `Label`, `SupportsReauthentication` and `Freshness`, skipping any that can't be built) for a settings page's link buttons. Unlink with `DELETE /user/authenticators/{authenticator}`.
 
 Linking refuses an account any row has already, confirmed or not, before inserting. The PHP package inserts and turns the unique violation away, so only the order differs.
 

@@ -163,11 +163,10 @@ func formatValueDecl(fset *token.FileSet, decl *ast.GenDecl) []string {
 			continue
 		}
 		typ := vs.Type
-		if typ != nil {
-			prevType = typ
-		} else if len(vs.Values) == 0 && prevType != nil {
+		if len(vs.Values) == 0 && typ == nil && decl.Tok == token.CONST {
 			typ = prevType
 		}
+		prevType = typ
 		for idx, name := range vs.Names {
 			if !name.IsExported() {
 				continue
@@ -207,7 +206,13 @@ func formatTypeDecl(fset *token.FileSet, decl *ast.GenDecl) []string {
 		clone.Comment = nil
 		header := "type " + clone.Name.Name
 		if clone.TypeParams != nil {
-			header += renderNode(fset, clone.TypeParams)
+			var params []string
+			for _, field := range clone.TypeParams.List {
+				for _, name := range field.Names {
+					params = append(params, name.Name+" "+singleLine(renderNode(fset, field.Type)))
+				}
+			}
+			header += "[" + strings.Join(params, ", ") + "]"
 		}
 		if clone.Assign.IsValid() {
 			header += " ="

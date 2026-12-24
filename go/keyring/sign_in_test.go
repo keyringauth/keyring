@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +25,8 @@ import (
 )
 
 func TestAPasswordSignsInAUserWithoutASecondFactorAndRecordsTheSession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -38,7 +41,8 @@ func TestAPasswordSignsInAUserWithoutASecondFactorAndRecordsTheSession(t *testin
 		t.Fatalf("there are %d records, want 1", len(rows))
 	}
 	row, now := rows[0], client.Now().Unix()
-	if row.UserID != strconv.FormatInt(id, 10) || row.UserType != "sqlite:users" && row.UserType != "pgsql:users" || row.Guard != "web" {
+	types := []string{"sqlite:users", "pgsql:users", "mysql:users", "mariadb:users"}
+	if row.UserID != strconv.FormatInt(id, 10) || !slices.Contains(types, row.UserType) || row.Guard != "web" {
 		t.Errorf("the record is %s's under %s, guard %s", row.UserID, row.UserType, row.Guard)
 	}
 	if row.Assurance != 1 || row.Remembered || row.RevokedAt != nil {
@@ -74,6 +78,8 @@ func TestAPasswordSignsInAUserWithoutASecondFactorAndRecordsTheSession(t *testin
 }
 
 func TestTheHandleIsTheKeyedHashOfTheRecordAsThePHPPackageMakesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -94,6 +100,8 @@ func TestTheHandleIsTheKeyedHashOfTheRecordAsThePHPPackageMakesIt(t *testing.T) 
 }
 
 func TestSigningInMovesTheBrowserToANewSessionSoCookiesFromBeforeItAreNoUse(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -113,6 +121,8 @@ func TestSigningInMovesTheBrowserToANewSessionSoCookiesFromBeforeItAreNoUse(t *t
 }
 
 func TestTheAddressIsMatchedWithoutRegardToCaseOrSpaces(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 
@@ -122,6 +132,8 @@ func TestTheAddressIsMatchedWithoutRegardToCaseOrSpaces(t *testing.T) {
 }
 
 func TestTheAddressIsTrimmedAsLaravelTrimsItAndAPasswordIsnt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 
@@ -203,6 +215,8 @@ func TestARightPasswordAnswersAtOnce(t *testing.T) {
 }
 
 func TestMissingFieldsAreA422NamingEachOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	browser(client, "Browser 1").PostJSON("/login", map[string]any{}).
@@ -217,6 +231,8 @@ func TestMissingFieldsAreA422NamingEachOne(t *testing.T) {
 }
 
 func TestAUsernameLongerThan255CharactersIsA422(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	// 255 characters, some of them two bytes, is as long as it may be.
@@ -234,6 +250,8 @@ func TestAUsernameLongerThan255CharactersIsA422(t *testing.T) {
 }
 
 func TestAPasswordLongerThanBcryptReadsNeverPassesOnItsStart(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 
@@ -253,6 +271,8 @@ func TestAPasswordLongerThanBcryptReadsNeverPassesOnItsStart(t *testing.T) {
 }
 
 func TestAPasswordAloneDoesntSignInAUserWithAnAuthenticatorApp(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -301,6 +321,8 @@ func TestAPasswordAloneDoesntSignInAUserWithAnAuthenticatorApp(t *testing.T) {
 }
 
 func TestAuthenticatorsStoredUnderAnotherTypeRefuseTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	addTotp(t, client, id, 30)
@@ -323,6 +345,8 @@ func TestAuthenticatorsStoredUnderAnotherTypeRefuseTheSignIn(t *testing.T) {
 }
 
 func TestAnUnconfirmedAuthenticatorUnderAnotherTypeRefusesTheSignInToo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	addTotp(t, client, id, 30)
@@ -335,6 +359,8 @@ func TestAnUnconfirmedAuthenticatorUnderAnotherTypeRefusesTheSignInToo(t *testin
 }
 
 func TestAnAuthenticatorAppTheAccountHasHadAWhileAsksForItToo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	addTotp(t, client, id, 30)
@@ -343,6 +369,8 @@ func TestAnAuthenticatorAppTheAccountHasHadAWhileAsksForItToo(t *testing.T) {
 }
 
 func TestAnAuthenticatorAddedWithoutThePasswordWhileNewAsksForNothingMore(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	authenticator := addTotp(t, client, id, 0)
@@ -356,6 +384,8 @@ func TestAnAuthenticatorAddedWithoutThePasswordWhileNewAsksForNothingMore(t *tes
 }
 
 func TestAnUnconfirmedAuthenticatorAsksForNothingMore(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	authenticator := addTotp(t, client, id, 0)
@@ -367,6 +397,8 @@ func TestAnUnconfirmedAuthenticatorAsksForNothingMore(t *testing.T) {
 }
 
 func TestAnAuthenticatorKeyringCantCheckRefusesTheSignInRatherThanSkipIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	authenticator := addTotp(t, client, id, 30)
@@ -384,6 +416,8 @@ func TestAnAuthenticatorKeyringCantCheckRefusesTheSignInRatherThanSkipIt(t *test
 }
 
 func TestOpenSessionsUnderAnotherConnectionRefuseTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	now := client.Now().Unix()
@@ -399,6 +433,8 @@ func TestOpenSessionsUnderAnotherConnectionRefuseTheSignIn(t *testing.T) {
 }
 
 func TestEndedSessionsUnderAnotherConnectionDontRefuseTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	now := client.Now().Unix()
@@ -443,6 +479,8 @@ func (u changingUsers) Find(ctx context.Context, id string) (*user, error) {
 }
 
 func TestAPasswordChangedWhileSigningInEndsTheSignIn(t *testing.T) {
+	parallel(t)
+
 	k := quick()
 	k.FindUsersWith(changingUsers{})
 	client := newApp(t, k)
@@ -460,6 +498,8 @@ func TestAPasswordChangedWhileSigningInEndsTheSignIn(t *testing.T) {
 }
 
 func TestASignedInBrowserAtTheLoginPageIsSentToTheSitesRoot(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -470,6 +510,8 @@ func TestASignedInBrowserAtTheLoginPageIsSentToTheSitesRoot(t *testing.T) {
 }
 
 func TestRedirectsToTheRootAreWrittenAsPHPWritesThem(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Home = "/" }))
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -481,6 +523,8 @@ func TestRedirectsToTheRootAreWrittenAsPHPWritesThem(t *testing.T) {
 }
 
 func TestSigningInAgainEndsTheRecordTheBrowserWasOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		// The application signs the browser in as someone else, past the
 		// guest middleware, as its own sign up might.
@@ -519,6 +563,8 @@ func TestSigningInAgainEndsTheRecordTheBrowserWasOn(t *testing.T) {
 }
 
 func TestTheGuardsOwnSignInIsRecordedWhenTheRequestIsDone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/own-sign-in", func(r *web.Request) *web.Response {
 			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
@@ -545,6 +591,8 @@ func TestTheGuardsOwnSignInIsRecordedWhenTheRequestIsDone(t *testing.T) {
 }
 
 func TestTheGuardsOwnSignInIsRecordedOnTheBrowsersKnownDevice(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices), webRoutes(func(route *routing.Router) {
 		route.Post("/own-sign-in", func(r *web.Request) *web.Response {
 			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")

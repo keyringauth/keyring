@@ -17,10 +17,11 @@
 
 ## Introduction
 
-Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has two middleware for it:
+Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has three middleware for it:
 
 - `RequireAssurance[U]` requires the session to have reached an [assurance level](policies.md#assurance-levels), as `keyring:{level}`.
-- `RequireFreshVerification[U]` requires a verification within a time window, as `keyring.fresh:{window}`.
+- `RequireFreshVerification[U]` requires a recent verification of what the account counts on, as `keyring.fresh:{window}`.
+- `RequireOwner[U]` requires a recent proof of what the account counts on, for ending sessions or removing new methods, as `keyring.owner:{window}`.
 
 Laravel for Go's middleware are typed values with fields, so they go on a route or group as values rather than strings:
 
@@ -58,13 +59,23 @@ A browser [impersonating](impersonation.md#whats-refused-while-impersonating) th
 
 A user without the authenticators for a level gets the `403` `enroll-first`, and a browser is sent to your [`EnrollmentURL`](configuration.md#account-changes-and-enrollment).
 
-There's no public way yet to read the session's level from your own code, as the PHP package's `SessionAssurance`. See [Differences From PHP](differences.md#not-available-yet).
+To check the level in your own code:
+
+```go
+level, err := keyring.From[models.User](r).SessionAssurance(r).Level(nil)
+if err != nil {
+	return web.Fail(err)
+}
+if level.AtLeast(keyring.AAL2) {
+	// ...
+}
+```
 
 ## Fresh Verification
 
-`RequireFreshVerification[models.User]{}` lets the request through when the user verified, in the last 15 minutes, the strongest combination their account can give, and at least what signing in would ask. `Within` gives a route a window of its own, as `keyring.fresh:5m` is `Within: 5 * time.Minute`. What counts as the strongest combination is the PHP package's, as its [docs](../step-up.md#fresh-verification) describe.
+`RequireFreshVerification[models.User]{}` lets the request through when the user verified what their account counts on within the last 15 minutes. `Within` gives a route a window of its own, as `keyring.fresh:5m` is `Within: 5 * time.Minute`. What the account counts on matches the [PHP docs](../step-up.md#fresh-verification). Where nothing counted can confirm recently, it answers `403` `cannot-confirm` instead of `enroll-first`.
 
-Keyring asks for this on its own sensitive routes through `ChangesMiddleware`, as the PHP package's `changes_middleware`. It starts as `RequireFreshVerification` for your user type, with the 15-minute window. It covers managing authenticators, ending sessions, signing out devices, changing the password and asking for a new address. Set it to `nil` to ask for nothing more than a signed-in user, or list others in its place:
+Keyring asks for this on its own sensitive routes through `ChangesMiddleware`, as the PHP package's `changes_middleware`. It starts as `RequireFreshVerification` for your user type, with the 15-minute window. Routes that only end something — sessions, devices, a pending email change, or a new authenticator or password — swap direct `RequireFreshVerification` values (not wrapped ones) for `RequireOwner`. Any other middleware listed in `ChangesMiddleware` holds for those too. Set `ChangesMiddleware` to `nil` to ask for nothing more than a signed-in user, or list others in its place:
 
 ```go
 cfg.ChangesMiddleware = []web.Middleware{keyring.RequireFreshVerification[models.User]{Within: 5 * time.Minute}}
@@ -74,23 +85,89 @@ cfg.ChangesMiddleware = []web.Middleware{keyring.RequireFreshVerification[models
 
 ## Asking From a Controller
 
-Not available yet. The PHP package's `StepUp` makes the middleware's decision in a controller, for an integration such as an OpenID Connect provider that decides what to ask from `acr_values` and `max_age`. Keyring for Go has no counterpart: put `RequireAssurance` or `RequireFreshVerification` on the route instead. See [Differences From PHP](differences.md#not-available-yet).
+An integration, such as an OpenID Connect provider, may need to decide what to ask from parameters like `acr_values` and `max_age`. `Keyring.StepUp()` makes the same decision in a handler:
+
+```go
+func authorize(r *web.Request) *web.Response {
+	// acr_values=aal2, with the moment this authorization started for max_age,
+	// kept from before the user was sent anywhere.
+	started := storedMoment(r)
+
+	res, err := keyring.From[models.User](r).StepUp().UnlessMet(r, new(keyring.AAL2), &started)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if res != nil {
+		return res
+	}
+
+	// Issue the authorization code...
+	return web.NoContent()
+}
+```
+
+`UnlessMet` returns `nil` when the user has already proved what's asked. Otherwise it returns what the middleware returns: a redirect to the confirm page, a `423` for JSON, or the enroll-first answer. `level` works like `RequireAssurance`, building on what still counts toward it. `since` works like `RequireFreshVerification`.
+
+With nobody signed in, `UnlessMet` returns `auth.ErrUnauthenticated`, which `web.Fail` answers with `401` for JSON or a redirect to log in. It returns an error when asked for nothing, for `keyring.LevelNone`, or for a moment more than `keyring.StepUpClockLeeway` (5 seconds) in the future.
 
 ### Passing a Fixed Moment
 
-Not available yet, as above. The [PHP docs](../step-up.md#passing-a-fixed-moment) explain why a moment that moves with every request can never be met.
+A moment that moves with every request can never be met. Store the moment the authorization request arrived, for that one request only, and pass it, as the [PHP docs](../step-up.md#passing-a-fixed-moment) describe.
 
 ### Asking Without Starting a Confirm
 
-Not available yet, as above. The PHP package's `StepUp::meets()` answers without showing the user anything, for `prompt=none`.
+For requests that must get an answer without showing the user anything, such as `prompt=none`, call `Meets`:
+
+```go
+met, err := keyring.From[models.User](r).StepUp().Meets(r, new(keyring.AAL2), &started)
+```
+
+It takes the same arguments as `UnlessMet` and returns `true` when `UnlessMet` would return `nil`, without starting a confirm. It returns `auth.ErrUnauthenticated` for a guest too, so check for a guest first.
 
 ### An Example
 
-See the [PHP example](../step-up.md#an-example). It needs `StepUp`, which Keyring for Go doesn't have yet.
+The [PHP example](../step-up.md#an-example) translates directly. Read `acr_values`, `max_age` and `prompt`, check outside values before they reach `UnlessMet`, store the moment under an ID only this request carries, then call `UnlessMet` or `Meets`. `keyring.LevelFromName` maps a name such as `aal2` to a `keyring.Level`, and returns an error for one it doesn't know.
 
 ## Reading What Was Proved
 
-Not available yet. The PHP package's `SessionAssurance` reads what the session proved, as `amr`, `acr` and `auth_time` for an ID token. Keyring for Go keeps the same verifications in the session, but has no public way to read them. A [policy](policies.md#deciding-per-user-and-attempt) or a [pipeline step](sign-in-flow.md#the-verification-pipeline) sees the attempt's own `Verifications`, and `Requirement.IsMetBy(verifications)` checks a set against a requirement. See [Verification Properties](#verification-properties).
+An integration may need to say how the user authenticated, such as `amr`, `acr` and `auth_time` in an ID token. Read that from `Keyring.SessionAssurance(r)`:
+
+- `Level(since)` returns the highest `keyring.Level` the session holds now. Pass `nil` for everything, or a `*time.Time` to count only what was proved since then.
+- `CountingToward(level, since)` returns the verifications that still count toward `level`, within its limits.
+- `All()` returns every verification in the session, including ones that no longer count. Report from `Level` and `CountingToward` instead, or `All` overstates the session.
+- `Since(at)` returns verifications made at or after `at`, and `ProvedSince(at)` returns those the user really proved at or after `at`.
+- `SignedInLevel()` returns the level the session signed in at.
+
+```go
+assurance := keyring.From[models.User](r).SessionAssurance(r)
+level, err := assurance.Level(nil)
+if err != nil {
+	return web.Fail(err)
+}
+
+var proved []keyring.Verification
+if level != keyring.LevelNone {
+	proved, err = assurance.CountingToward(level, nil)
+	if err != nil {
+		return web.Fail(err)
+	}
+}
+
+// auth_time: the oldest known moment behind amr, left out when one isn't known.
+var authTime time.Time
+for _, v := range proved {
+	at := v.ProvedAt()
+	if at.IsZero() {
+		authTime = time.Time{}
+		break
+	}
+	if authTime.IsZero() || at.Before(authTime) {
+		authTime = at
+	}
+}
+```
+
+Each item is a `keyring.Verification`, listed under [Verification Properties](#verification-properties). `Requirement.IsMetBy(verifications)` checks a set against a requirement, and `keyring.LevelOf(verifications)` returns the highest level it reaches. See the [PHP docs](../step-up.md#reading-what-was-proved) for `auth_time`, `since` and `mfa`.
 
 ## The Confirm Flow
 
@@ -146,6 +223,8 @@ Each `keyring.Verification` has these fields:
 | `At` | `time.Time` | When it was verified, or the zero time when that isn't known. |
 | `AuthenticatedAt` | `*time.Time` | When the user really proved it, if earlier than `At`, from an identity provider's `auth_time`. `nil` when it's `At`, and a pointer to the zero time when the provider should have said and didn't, so it never counts as recent. |
 | `ProviderAMR`, `ProviderACR` | `[]string`, `string` | What an identity provider's ID token sent. Counted toward nothing. |
+
+`ProvedAt()` returns when the user really proved it, or the zero time when unknown. Use it whenever you report a time.
 
 ## How It Works
 

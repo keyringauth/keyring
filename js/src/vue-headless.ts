@@ -93,8 +93,8 @@ const reserved = Object.keys({
  * and friends. With `navigate`, it goes where an answer says, as an Inertia
  * form follows a redirect: a 202 challenge, a 423 for step-up, or the page
  * after. `error` holds a failure that's neither a field's nor a page to go
- * to, such as a 419 or a network failure, until the next submit or
- * clearErrors(). A field can't take the name of one of the form's own
+ * to, such as a refused CSRF token or a network failure, until the next
+ * submit or clearErrors(). A field can't take the name of one of the form's own
  * properties, such as `errors` or `error`: that throws.
  */
 export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?: Navigate } = {}): Form<T> {

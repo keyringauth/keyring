@@ -44,6 +44,8 @@ pub enum Check {
     ProtectsEmailAndPassword,
     /// Changing sign-in methods needs a fresh verification.
     RequiresAFreshVerificationToChangeSignInMethods,
+    /// Ending other sessions needs a recent owner verification.
+    RequiresARecentVerificationToEndOtherSessions,
     /// Every enrollable factor can begin enrolling, except single sign-on,
     /// which needs a provider to send the user to.
     LetsEveryEnrollableFactorBeginEnrolling,
@@ -75,13 +77,14 @@ pub enum Check {
 
 impl Check {
     /// Every check, in the order they run.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::SignsInWithAPasswordOrAsksForMore,
         Self::KeepsItsMandatoryPipelineSteps,
         Self::GivesTheSameErrorForWrongPasswordsAndUnknownAccounts,
         Self::RegistersATakenAddressLikeAFreeOne,
         Self::ProtectsEmailAndPassword,
         Self::RequiresAFreshVerificationToChangeSignInMethods,
+        Self::RequiresARecentVerificationToEndOtherSessions,
         Self::LetsEveryEnrollableFactorBeginEnrolling,
         Self::RevokesTheSessionOnSignOut,
         Self::AnnouncesEachSessionThatEnds,
@@ -106,6 +109,9 @@ impl Check {
             Self::ProtectsEmailAndPassword => "protects_email_and_password",
             Self::RequiresAFreshVerificationToChangeSignInMethods => {
                 "requires_a_fresh_verification_to_change_sign_in_methods"
+            }
+            Self::RequiresARecentVerificationToEndOtherSessions => {
+                "requires_a_recent_verification_to_end_other_sessions"
             }
             Self::LetsEveryEnrollableFactorBeginEnrolling => {
                 "lets_every_enrollable_factor_begin_enrolling"
@@ -375,6 +381,9 @@ where
             Check::RegistersATakenAddressLikeAFreeOne => self.registers_alike(app).await,
             Check::ProtectsEmailAndPassword => self.protects().await,
             Check::RequiresAFreshVerificationToChangeSignInMethods => self.needs_fresh(app).await,
+            Check::RequiresARecentVerificationToEndOtherSessions => {
+                self.needs_recent_to_end_sessions(app).await
+            }
             Check::LetsEveryEnrollableFactorBeginEnrolling => self.begins_enrolling(app).await,
             Check::RevokesTheSessionOnSignOut => self.revokes_on_sign_out(app).await,
             Check::AnnouncesEachSessionThatEnds => self.announces(app).await,
@@ -576,6 +585,28 @@ where
             Outcome::Failed(format!(
                 "Adding a sign-in method without a recent verification should ask for one \
                  (423), but POST {enroll} answered {status}."
+            ))
+        })
+    }
+
+    async fn needs_recent_to_end_sessions(&self, app: &Application) -> laravel::Result<Outcome> {
+        let user = (self.user)().await?;
+        let a_day_ago =
+            laravel::time::Timestamp::from_second(crate::login::unix_now() - 24 * 60 * 60)
+                .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        let sessions = path("/user/sessions");
+        let answer = json(keyring(app.delete(&sessions)))
+            .acting_as(&user)
+            .with_proofs(Proofs::level(Assurance::Aal1).fresh_at(a_day_ago))
+            .await;
+        let status = answer.status().as_u16();
+
+        Ok(if status == 423 {
+            Outcome::Passed
+        } else {
+            Outcome::Failed(format!(
+                "Ending other sessions without a recent verification should ask for one (423), \
+                 but DELETE {sessions} answered {status}."
             ))
         })
     }

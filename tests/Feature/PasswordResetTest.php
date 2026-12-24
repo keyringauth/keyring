@@ -32,7 +32,7 @@ use Keyring\Tests\Fixtures\User;
 beforeEach(function () {
     $this->plain = User::create(['name' => 'Plain', 'email' => 'plain@example.com', 'password' => 'password', 'email_verified_at' => now()]);
     $this->mfa = User::create(['name' => 'Mfa', 'email' => 'mfa@example.com', 'password' => 'password', 'email_verified_at' => now()]);
-    Authenticator::factory()->totp()->for($this->mfa, 'authenticatable')->create();
+    Authenticator::factory()->totp()->established()->for($this->mfa, 'authenticatable')->create();
 });
 
 it('answers a bad token the same way whether or not the account exists or has mfa', function () {
@@ -128,7 +128,7 @@ it('refuses a new password bcrypt can\'t hash, on a change and a reset', functio
     expect(Hash::check('password', $this->plain->fresh()->password))->toBeTrue();
 });
 
-it('ends outstanding reset links when the password is changed', function (bool $signOutOthers) {
+it('keeps an outstanding reset link when the password is changed, until it\'s used', function (bool $signOutOthers) {
     $token = Password::broker()->createToken($this->plain);
 
     $this->actingAs($this->plain)->freshAt(now())->putJson(route('user-password.update'), [
@@ -139,15 +139,14 @@ it('ends outstanding reset links when the password is changed', function (bool $
     ])->assertOk();
     auth()->logout();
 
-    $this->post(route('password.update'), ['token' => $token, 'email' => 'plain@example.com', 'password' => 'attacker set passphrase', 'password_confirmation' => 'attacker set passphrase'])
-        ->assertSessionHasErrors('email');
-    expect(Hash::check('a brand new passphrase', $this->plain->fresh()->password))->toBeTrue();
-
-    // A link asked for afterwards still works.
-    $token = Password::broker()->createToken($this->plain->fresh());
+    // It goes with the address. Whoever knows the password could otherwise
+    // keep the owner from using one, by changing it.
     $this->post(route('password.update'), ['token' => $token, 'email' => 'plain@example.com', 'password' => 'another brand new passphrase', 'password_confirmation' => 'another brand new passphrase'])
         ->assertRedirect(route('login'));
     expect(Hash::check('another brand new passphrase', $this->plain->fresh()->password))->toBeTrue();
+
+    $this->post(route('password.update'), ['token' => $token, 'email' => 'plain@example.com', 'password' => 'one more brand new passphrase', 'password_confirmation' => 'one more brand new passphrase'])
+        ->assertSessionHasErrors('email');
 })->with(['signing others out' => true, 'staying signed in elsewhere' => false]);
 
 // OWASP ASVS 5.0.0, 6.3.7. Other notices wait for a verified address: this

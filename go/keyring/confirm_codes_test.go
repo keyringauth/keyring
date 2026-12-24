@@ -42,6 +42,8 @@ func confirmWith(b *laraveltest.Client, factor, proof string) *webtest.Response 
 }
 
 func TestTheAppAndThePasswordConfirmAUserWithTwoOnePageAtATime(t *testing.T) {
+	parallel(t)
+
 	var failures []keyring.FactorFailed[user]
 	client := steppingUpWith(t, quick(), []laraveltest.Option{laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.ListenAtDispatch(func(_ context.Context, e keyring.FactorFailed[user]) error {
@@ -92,6 +94,8 @@ func TestTheAppAndThePasswordConfirmAUserWithTwoOnePageAtATime(t *testing.T) {
 }
 
 func TestACodeSpentSigningInCantConfirmAndOneSpentConfirmingCantSignIn(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	userWithApp(t, client, "taylor@example.test")
 	// Short of AAL2, so the confirm asks for the app alone.
@@ -113,6 +117,8 @@ func TestACodeSpentSigningInCantConfirmAndOneSpentConfirmingCantSignIn(t *testin
 }
 
 func TestARecoveryCodeStandsInForTheAppBesideThePasswordOnTheConfirmPage(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id, _ := userWithApp(t, client, "taylor@example.test")
 	codes, set := addRecoveryCodes(t, client, id)
@@ -156,6 +162,8 @@ func TestARecoveryCodeStandsInForTheAppBesideThePasswordOnTheConfirmPage(t *test
 }
 
 func TestARecoveryCodeBesideThePasswordReachesAAL2(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id, app := userWithApp(t, client, "taylor@example.test")
 	codes, set := addRecoveryCodes(t, client, id)
@@ -173,6 +181,8 @@ func TestARecoveryCodeBesideThePasswordReachesAAL2(t *testing.T) {
 }
 
 func TestARecoveryCodeAloneNeverConfirms(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	id, _ := userWithApp(t, client, "taylor@example.test")
 	codes, set := addRecoveryCodes(t, client, id)
@@ -207,6 +217,8 @@ func TestARecoveryCodeAloneNeverConfirms(t *testing.T) {
 }
 
 func TestWrongCodesOnTheConfirmPageShareTheAppsMinuteWithSigningIn(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick())
 	userWithApp(t, client, "taylor@example.test")
 	b := atAAL2WithApp(t, client, "Browser 1")
@@ -236,6 +248,8 @@ func TestWrongCodesOnTheConfirmPageShareTheAppsMinuteWithSigningIn(t *testing.T)
 }
 
 func TestFailuresInARowAtTheConfirmCountOnTheAppAsSigningIns(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.Consecutive = 3
@@ -275,6 +289,8 @@ func TestFailuresInARowAtTheConfirmCountOnTheAppAsSigningIns(t *testing.T) {
 }
 
 func TestWithoutACapASecondFactorsFailuresInARowArentCounted(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.Consecutive = 0
@@ -308,6 +324,8 @@ func TestWithoutACapASecondFactorsFailuresInARowArentCounted(t *testing.T) {
 }
 
 func TestAConfirmKeepsTheRequirementItStartedWith(t *testing.T) {
+	parallel(t)
+
 	strict := false
 	client := steppingUp(t, quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		if strict {

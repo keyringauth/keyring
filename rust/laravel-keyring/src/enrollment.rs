@@ -324,7 +324,12 @@ where
             let handle = passkeys::user_handle(config, encrypter, user.auth_id().to_i64()?).await?;
             let display = address
                 .as_ref()
-                .and_then(|address| address.name().map(str::to_owned))
+                .and_then(|address| {
+                    address
+                        .name()
+                        .filter(|name| !name.trim().is_empty())
+                        .map(str::to_owned)
+                })
                 .unwrap_or_else(|| email.clone());
             // Every key the user has, unconfirmed ones too, so the browser
             // doesn't make a second one on the same authenticator.
@@ -334,7 +339,7 @@ where
             let issued = registration::creation_options(
                 config,
                 &profile,
-                *factor == Factor::Passkey,
+                config.webauthn.is_passkey(factor),
                 &Holder {
                     handle: &handle,
                     name: &email,
@@ -748,7 +753,7 @@ async fn confirm_key(
     meta.insert("backup_eligible".into(), json!(registered.backup_eligible));
     meta.insert("backed_up".into(), json!(registered.backed_up));
 
-    let default = if *factor == Factor::Passkey {
+    let default = if factor.is_passkey() {
         "Passkey"
     } else {
         "Security key"

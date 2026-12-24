@@ -44,6 +44,7 @@ use Keyring\Http\Middleware\RefuseWhileImpersonating;
 use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Http\Middleware\RequireEnrollment;
 use Keyring\Http\Middleware\RequireFreshVerification;
+use Keyring\Http\Middleware\RequireOwner;
 use Keyring\Http\Middleware\RequirePasswordChange;
 use Keyring\Http\Middleware\RequirePasswords;
 use Keyring\Http\Middleware\StartSession as KeyringStartSession;
@@ -185,6 +186,7 @@ class KeyringServiceProvider extends ServiceProvider
 
         $router->aliasMiddleware('keyring', RequireAssurance::class);
         $router->aliasMiddleware('keyring.fresh', RequireFreshVerification::class);
+        $router->aliasMiddleware('keyring.owner', RequireOwner::class);
         $router->aliasMiddleware('keyring.session', AuthenticateSession::class);
         $router->aliasMiddleware('keyring.enrolled', RequireEnrollment::class);
         $router->aliasMiddleware('keyring.password', RequirePasswordChange::class);

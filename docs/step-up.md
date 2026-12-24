@@ -17,10 +17,11 @@
 
 ## Introduction
 
-Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has two middleware for it:
+Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has three middleware for it:
 
 - `keyring:{level}` requires the session to have reached an [assurance level](policies.md#assurance-levels).
-- `keyring.fresh:{window}` requires a verification within a time window.
+- `keyring.fresh:{window}` requires a recent verification of what the account counts on, for changes.
+- `keyring.owner:{window}` requires a recent proof of what the account counts on, for ending sessions or removing new methods.
 
 Put them after `auth`, as route middleware or with Laravel's `#[Middleware]` attribute. They check Keyring's guard, so a request with nobody signed in there gets Laravel's usual `AuthenticationException`:
 
@@ -48,7 +49,7 @@ Route::delete('/account', [AccountController::class, 'destroy'])
 
 `keyring:aal2` lets the request through at AAL2 or higher. `keyring:aal1` and `keyring:aal3` work the same way, and bare `keyring` means `keyring:aal2`. An unknown level throws an `InvalidArgumentException`.
 
-`keyring:aal3` needs a key added with a [verified attestation](passkeys.md#attestation-and-aal3). Without attestation, ask for a named variant of AAL2 instead: `keyring:aal2,device-bound` for a phishing-resistant key that stays on its device, or `keyring:aal2,phishing-resistant` for any passkey or security key. [`keyring.enrolled`](policies.md#requiring-a-second-factor) takes the same names.
+`keyring:aal3` needs a key added with a [verified attestation](passkeys.md#attestation-and-aal3). Without attestation, ask for a named variant of AAL2 instead: `keyring:aal2,device-bound` for a phishing-resistant key that stays on its device, or `keyring:aal2,phishing-resistant` for any passkey or security key. Add `,counted` (for example `keyring:aal2,counted`) to require the level to be reached with sign-in methods the account counts on, as impersonation does. [`keyring.enrolled`](policies.md#requiring-a-second-factor) takes the first two names.
 
 The middleware counts what the session has already proved, so it only asks for what's missing. An emailed code counts for nothing here.
 
@@ -69,16 +70,17 @@ app(SessionAssurance::class)->level()->atLeast(Assurance::AAL2);
 
 ## Fresh Verification
 
-`keyring.fresh:15m` lets the request through when the user verified, within the window, the strongest combination their account can give, and at least what signing in would ask. The window takes any [duration](configuration.md#durations) and defaults to `15m`.
-
-NIST SP 800-63B-4 (Sec. 4.1.2.1) binds a new authenticator at the highest level the account can authenticate at, or at the level the new one will be used at if that's lower. Keyring always asks for the highest level, so what's asked here follows the account, not the sign-in policy:
+`keyring.fresh:15m` lets the request through when the user verified what their account counts on within the window. That's what it has had for `authenticator_changes.established_after` (7 days), what was added with the password typed while that stood alone, and what a younger account began with. The window takes any [duration](configuration.md#durations) and defaults to `15m`.
 
 - Users with only a password confirm with their password, so an account can always add its first sign-in method.
-- Users with two factors prove both again, even where the policy would sign them in with one. A stolen session that's no longer fresh, plus one phished factor, can't add, remove or change anything.
-- Users with a key that can't leave its device use that key, with its own user verification or their password alongside it. A password and an authenticator app's code isn't enough for them, whatever the policy says. Only an [established](authenticators.md#established-authenticators) key counts here, so a key added from a stolen session isn't the one thing the owner has to prove to remove it.
-- Users who have any possession factor (an authenticator app, a passkey or a security key) always use one. An [email code](factors.md#email-codes) isn't a possession factor, so it can't stand in. A user whose only other method is an emailed code proves the password and that code. That's what lets them add a real second factor.
+- Users with two counted factors prove both again, even where the policy would sign them in with one. A sign-in method added this week signs in, and confirms nothing by itself.
+- A key that stays on its device is only asked for where the policy asks for it (`deviceBound()` or `noDowngrade()`).
+- Users with any possession factor (an authenticator app, passkey or security key), new or established, always show one to add or change something. An [email code](factors.md#email-codes) isn't a possession factor, so it can't stand in.
+- Where nothing the account counts on can confirm recently, such as a user whose only sign-in method is a [`never`](sso.md#freshness) identity provider, `keyring.fresh` answers `403` with `cannot-confirm` instead of sending them to `enrollment_url`.
 
-Keyring uses `keyring.fresh:15m` on its own sensitive routes, through the `changes_middleware` option, on top of `auth:{guard}`. Those routes cover managing authenticators, ending sessions, signing out devices, changing the password and starting an email change. The other rules, and the limits on a copy of a just-signed-in session, are in [How It Works](#how-it-works).
+Routes that only end something — other sessions, devices, a pending email change, or a sign-in method or password that's still new — use `keyring.owner` in place of `keyring.fresh`. `keyring.owner` asks for what the account counts on without any new factor beside it, and accepts a recent sign-in through a `never` provider.
+
+Keyring puts these on its own sensitive routes through `changes_middleware`, on top of `auth:{guard}`. Any other middleware you list there, such as a level like `keyring:aal2`, also holds for taking something away. The other rules, and the limits on a copy of a just-signed-in session, are in [How It Works](#how-it-works).
 
 ## Asking From a Controller
 
@@ -91,7 +93,7 @@ public function unlessMet(Request $request, ?Assurance $level = null, ?DateTimeI
 It returns `null` when the user has already proved what's asked. Otherwise it returns what the middleware would: a redirect to the confirm page, a `423` for JSON, or the enroll-first answer.
 
 - `$level` works like `keyring:{level}`, and the confirm asks only for what's missing. The `device-bound` and `phishing-resistant` names are for the middleware only.
-- `$since` works like `keyring.fresh`: the user must have verified the strongest combination at or after that moment. A moment alone doesn't check whether a level lapsed, so pass `$level` too when the current level matters.
+- `$since` works like `keyring.fresh`: the user must have verified what the account counts on at or after that moment. A moment alone doesn't check whether a level lapsed, so pass `$level` too when the current level matters.
 - With both, the confirm asks for both at once. If one confirm can't give both, the user is asked in turn: the level first, then the fresh verification.
 
 With nobody signed in to Keyring's guard, `unlessMet` throws an `AuthenticationException`. It throws an `InvalidArgumentException` when asked for nothing, for `Assurance::None`, or for a moment more than `StepUp::CLOCK_LEEWAY` (5) seconds in the future. A moment less than that ahead counts as now, since another of your servers may have a slightly fast clock.
@@ -291,7 +293,7 @@ When a request needs step-up, Keyring starts a confirm attempt and redirects to 
 
 These need a user signed in to Keyring's guard (`auth:{guard}`). The page is `confirm`, with `purpose: "confirm"` and `canTrustDevice: false`. Visiting `/confirm` with no attempt in progress starts one.
 
-Any single factor except a recovery code satisfies it, provided it was proved recently. A link at a [`never`](sso.md#freshness) identity provider isn't offered on this page. A user with nothing to confirm with is sent to your [`enrollment_url`](configuration.md#account-changes-and-enrollment), or gets a `403`. Identity providers are offered like any other method, except `never` providers, which are only offered toward a level. Their `challenge` prop holds `provider`, `label` and `url`, pointing at `GET /confirm/sso/redirect` (`keyring.sso.confirm`). See [Single Sign-On](sso.md#step-up).
+Any single counted factor except a recovery code satisfies a direct visit, provided it was proved recently. A link at a [`never`](sso.md#freshness) identity provider isn't offered on this page. A user with nothing counted to confirm with gets a `403` `cannot-confirm`. Identity providers are offered like any other method, except `never` providers, which are only offered toward a level or for `keyring.owner`. Their `challenge` prop holds `provider`, `label` and `url`, pointing at `GET /confirm/sso/redirect` (`keyring.sso.confirm`). See [Single Sign-On](sso.md#step-up).
 
 If a page asks again while a confirm for the same requirement is in progress, it continues that attempt, so nothing already proved is lost. Recovery codes are only offered when using one could finish the confirm.
 
@@ -323,7 +325,7 @@ Send the user to `redirect` and let them try again. Keyring remembers the page t
 
 Confirming through Keyring also satisfies Laravel's `password.confirm` middleware, but not the other way round. Laravel's own password confirmation doesn't count for Keyring's middleware.
 
-Keyring sets `auth.password_confirmed_at` to the latest moment the user really proved one of the factors the confirm added (`Verification::provedAt()`). A sign-in at an identity provider that let them straight through counts from when they signed in there. What the confirm built on confirms nothing. A confirm that only added a round trip to a [`never`](sso.md#freshness) provider leaves the value alone, and the value never moves back.
+Keyring sets `auth.password_confirmed_at` to the latest moment the user really proved one of the counted factors the confirm added (`Verification::provedAt()`). A code from a new set of recovery codes doesn't count there, and nor does anything while the account has an unregistered factor. A sign-in at an identity provider that let them straight through counts from when they signed in there. What the confirm built on confirms nothing. A confirm that only added a round trip to a [`never`](sso.md#freshness) provider leaves the value alone, and the value never moves back.
 
 ## Events
 

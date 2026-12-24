@@ -6,12 +6,14 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
@@ -46,6 +48,7 @@ const (
 	verifyEmailFirstMessage  = "Please verify your email address before adding a sign-in method."
 	invalidNameMessage       = "The name has characters that aren't valid text."
 	recoveryNeedsFactor      = "Recovery codes back up another second factor. Add one first, like an authenticator app or a passkey."
+	keyNotAcceptedMessage    = "This key couldn't be added. Only certain security keys are accepted here, and this doesn't appear to be one of them."
 )
 
 // enrollment is a sign-in method being set up, as the PHP package's
@@ -160,11 +163,12 @@ func claimEnrollment(ctx context.Context, kept enrollment) (bool, error) {
 // factors, and links to identity providers while Factors.SingleSignOn is
 // on, which their callback confirms.
 func (k *Keyring[U]) enrollable(factor string) bool {
+	if k.config.isWebAuthnFactor(factor) {
+		return true
+	}
 	switch factor {
 	case "totp", "recovery":
 		return true
-	case "passkey":
-		return k.config.Factors.Passkeys
 	case "sso":
 		return k.config.Factors.SingleSignOn
 	case "email-code":
@@ -214,6 +218,9 @@ type begun struct {
 // beginEnrollment begins adding the factor, as each of the PHP package's
 // factors' beginEnrollment() does.
 func (k *Keyring[U]) beginEnrollment(r *web.Request, user *U, factor string, input map[string]any, authenticators []authenticator) (begun, error) {
+	if profile, primary, ok := k.config.webAuthnProfile(factor); ok {
+		return k.beginWebAuthn(r, user, profile, primary, authenticators)
+	}
 	switch factor {
 	case "totp":
 		return k.beginTotp(r, user, input)
@@ -224,8 +231,6 @@ func (k *Keyring[U]) beginEnrollment(r *web.Request, user *U, factor string, inp
 		}
 
 		return begun{props: ordered{{"codes", set.Codes}}, state: map[string]any{"secret": set.Secret}}, nil
-	case "passkey":
-		return k.beginPasskey(r, user, authenticators)
 	}
 	if settings, ok := k.config.codeSettingsOf(factor); ok {
 		return k.beginCode(r, user, settings, input)
@@ -301,17 +306,18 @@ type credentialParameter struct {
 }
 
 type authenticatorCriteria struct {
-	RequireResidentKey bool   `json:"requireResidentKey"`
-	UserVerification   string `json:"userVerification"`
-	ResidentKey        string `json:"residentKey"`
+	AuthenticatorAttachment string `json:"authenticatorAttachment,omitempty"`
+	RequireResidentKey      bool   `json:"requireResidentKey,omitempty"`
+	UserVerification        string `json:"userVerification"`
+	ResidentKey             string `json:"residentKey"`
 }
 
-// beginPasskey begins adding a passkey, as the PHP package's
-// WebAuthn::beginEnrollment(): creation options for the user, by the
-// handle their keys know them by (Keyring.UserHandle), named by their
-// username and, for people, their name. The options are kept as they were
-// sent, to check the answer against.
-func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []authenticator) (begun, error) {
+// beginWebAuthn begins adding a passkey or security key, as the PHP package's
+// WebAuthn::beginEnrollment(): creation options for the user, by the handle
+// their keys know them by (Keyring.UserHandle), named by their username and,
+// for people, their name. The options are kept as they were sent, to check
+// the answer against.
+func (k *Keyring[U]) beginWebAuthn(r *web.Request, user *U, profile KeyProfile, primary bool, authenticators []authenticator) (begun, error) {
 	handle, err := k.UserHandle(r, user)
 	if err != nil {
 		return begun{}, err
@@ -327,8 +333,24 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 	_, _ = rand.Read(challenge)
 
 	verification := "preferred"
-	if k.config.WebAuthn.RequireUserVerification {
+	if profile.RequireUserVerification {
 		verification = "required"
+	}
+	selection := authenticatorCriteria{
+		AuthenticatorAttachment: "cross-platform",
+		UserVerification:        verification,
+		ResidentKey:             "discouraged",
+	}
+	if primary {
+		selection = authenticatorCriteria{
+			RequireResidentKey: true,
+			UserVerification:   verification,
+			ResidentKey:        "required",
+		}
+	}
+	attestation := "none"
+	if profile.RequireAttestation {
+		attestation = "direct"
 	}
 	options := creationOptions{
 		Challenge:              webauthn.Encode(challenge),
@@ -336,11 +358,14 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 		RP:                     relyingPartyEntity{ID: k.relying.ID, Name: k.relying.ID},
 		User:                   userEntity{ID: webauthn.Encode(handle), Name: name, DisplayName: display},
 		PubKeyCredParams:       []credentialParameter{},
-		AuthenticatorSelection: authenticatorCriteria{RequireResidentKey: true, UserVerification: verification, ResidentKey: "required"},
-		Attestation:            "none",
+		AuthenticatorSelection: selection,
+		Attestation:            attestation,
 		ExcludeCredentials:     []webauthn.Descriptor{},
 	}
 	for _, algorithm := range passkeyAlgorithms(k.config.WebAuthn) {
+		if profile.RequireAttestation && webauthn.IsMLDSA(algorithm) {
+			continue
+		}
 		options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
 	}
 
@@ -407,6 +432,7 @@ type adding struct {
 	PublicKey    *string
 	SignCount    int64
 	AAGUID       *string
+	Attestation  *string
 	// Transports are the ways the browser said it can reach a key, kept
 	// as JSON.
 	Transports *string
@@ -417,6 +443,9 @@ type adding struct {
 // or nil when the proof is wrong. An error is a refusal of its own, such
 // as recovery codes with nothing to back up.
 func (k *Keyring[U]) confirmEnrollment(r *web.Request, factor string, kept enrollment, input map[string]any, authenticators []authenticator) (*adding, error) {
+	if profile, primary, ok := k.config.webAuthnProfile(factor); ok {
+		return k.confirmWebAuthn(r, factor, profile, primary, kept, input)
+	}
 	switch factor {
 	case "totp":
 		return k.confirmTotp(r, kept, input)
@@ -431,8 +460,6 @@ func (k *Keyring[U]) confirmEnrollment(r *web.Request, factor string, kept enrol
 		secret := kept.text("secret")
 
 		return &adding{Factor: "recovery", Name: "Recovery codes", Secret: &secret}, nil
-	case "passkey":
-		return k.confirmPasskey(r, kept, input)
 	}
 	if settings, ok := k.config.codeSettingsOf(factor); ok {
 		return k.confirmCode(r, settings, kept, input)
@@ -466,15 +493,15 @@ func (k *Keyring[U]) confirmTotp(r *web.Request, kept enrollment, input map[stri
 	}, nil
 }
 
-// confirmPasskey checks the key the browser made, as the PHP package's
+// confirmWebAuthn checks the key the browser made, as the PHP package's
 // WebAuthn::confirmEnrollment(): the options are spent whether or not this
 // works, in this session and on the server, so an answer that failed
-// can't be tried again. The key is stored as webauthn-lib stores the
-// record of one with no attestation, so the PHP side signs in with it too.
-// One already registered, to anyone, or with an ID longer than the column
-// takes, is refused as a wrong answer.
-func (k *Keyring[U]) confirmPasskey(r *web.Request, kept enrollment, input map[string]any) (*adding, error) {
-	forgetEnrollment(r, "passkey")
+// can't be tried again. The key is stored as webauthn-lib stores its
+// CredentialRecord, so the PHP side signs in with it too. One already
+// registered, to anyone, or with an ID longer than the column takes, is
+// refused as a wrong answer.
+func (k *Keyring[U]) confirmWebAuthn(r *web.Request, factor string, profile KeyProfile, primary bool, kept enrollment, input map[string]any) (*adding, error) {
+	forgetEnrollment(r, factor)
 
 	options := kept.text("options")
 	spent := ""
@@ -494,7 +521,17 @@ func (k *Keyring[U]) confirmPasskey(r *web.Request, kept enrollment, input map[s
 	if json.Unmarshal([]byte(spent), &issued) != nil {
 		return nil, nil
 	}
-	creation := webauthn.Creation{Challenge: issued.Challenge, RPID: issued.RP.ID, UserVerification: issued.AuthenticatorSelection.UserVerification}
+	creation := webauthn.Creation{
+		Challenge:        issued.Challenge,
+		RPID:             issued.RP.ID,
+		UserVerification: issued.AuthenticatorSelection.UserVerification,
+		Attestation:      profile.RequireAttestation,
+		AAGUIDs:          profile.AAGUIDs,
+		Now:              date.Now(r),
+	}
+	if profile.RequireAttestation {
+		creation.Roots = k.rootsFunc(r)
+	}
 	for _, parameter := range issued.PubKeyCredParams {
 		creation.Algorithms = append(creation.Algorithms, parameter.Alg)
 	}
@@ -505,6 +542,13 @@ func (k *Keyring[U]) confirmPasskey(r *web.Request, kept enrollment, input map[s
 
 	registered, err := k.relying.VerifyRegistration(credentialOf(input), creation)
 	if err != nil {
+		if !errors.Is(err, webauthn.ErrInvalid) {
+			laravel.Report(r, err)
+		}
+		if profile.RequireAttestation {
+			return nil, invalidOn("credential", keyNotAcceptedMessage)
+		}
+
 		return nil, nil
 	}
 
@@ -522,9 +566,22 @@ func (k *Keyring[U]) confirmPasskey(r *web.Request, kept enrollment, input map[s
 		transports = append(transports, transport)
 	}
 	aaguid := formatUUID(registered.AAGUID)
+	attestationType := "none"
+	var trustPath any = []any{}
+	var attestation *string
+	if profile.RequireAttestation {
+		attestationType = registered.AttestationType
+		x5c := make([]any, 0, len(registered.TrustPath))
+		for _, cert := range registered.TrustPath {
+			x5c = append(x5c, cert)
+		}
+		trustPath = Meta{{Key: "x5c", Value: x5c}}
+		att := registered.AttestationType
+		attestation = &att
+	}
 	record, err := passkeyRecord{
-		credentialID: registered.ID, kind: "public-key", transports: transports, attestationType: "none",
-		trustPath: []any{}, aaguid: aaguid, publicKey: registered.PublicKey, userHandle: handle,
+		credentialID: registered.ID, kind: "public-key", transports: transports, attestationType: attestationType,
+		trustPath: trustPath, aaguid: aaguid, publicKey: registered.PublicKey, userHandle: handle,
 		counter: int64(registered.SignCount), backupEligible: &registered.BackupEligible,
 		backupStatus: &registered.BackedUp, uvInitialized: &registered.UserVerified,
 	}.json()
@@ -536,13 +593,19 @@ func (k *Keyring[U]) confirmPasskey(r *web.Request, kept enrollment, input map[s
 		return nil, err
 	}
 
+	defaultName := "Security key"
+	if primary {
+		defaultName = "Passkey"
+	}
+
 	return &adding{
-		Factor:       "passkey",
-		Name:         nameFrom(input, "Passkey"),
+		Factor:       factor,
+		Name:         nameFrom(input, defaultName),
 		CredentialID: &id,
 		PublicKey:    &record,
 		SignCount:    int64(registered.SignCount),
 		AAGUID:       &aaguid,
+		Attestation:  attestation,
 		Transports:   &listed,
 		Meta:         Meta{{"user_verified", registered.UserVerified}, {"backup_eligible", registered.BackupEligible}, {"backed_up", registered.BackedUp}},
 	}, nil
@@ -626,11 +689,11 @@ func validateConfirm(cfg Config, factor string, input map[string]any) error {
 	}
 
 	var answered error
-	switch factor {
-	case "totp":
-		answered = validAnswer(cfg, factor, input)
-	case "passkey":
+	switch {
+	case cfg.isWebAuthnFactor(factor):
 		answered = requiredCredential(input)
+	case factor == "totp":
+		answered = validAnswer(cfg, factor, input)
 	}
 	if _, sends := cfg.codeSettingsOf(factor); sends {
 		answered = validAnswer(cfg, factor, input)

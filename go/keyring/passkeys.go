@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
@@ -215,45 +216,163 @@ func (k *Keyring[U]) passkeyOptions(allow []authenticator, required bool) (webau
 	return options, string(kept), err
 }
 
-// keptLoginOptions are a sign in with a passkey alone's options as the
-// session keeps them, with when they stop being good, in Unix seconds.
-type keptLoginOptions struct {
+// maxLoginOptions is how many pending usernameless challenges one browser
+// session keeps at once so multiple open login tabs, React StrictMode
+// double-mounts, or conditional autofill beside an explicit click do not
+// overwrite each other.
+const maxLoginOptions = 5
+
+// keptLoginOption is one pending usernameless passkey challenge in the session.
+type keptLoginOption struct {
 	Options   string `json:"options"`
 	ExpiresAt int64  `json:"expires_at"`
+}
+
+// keptLoginOptions are the usernameless passkey challenges in the session in
+// FIFO insertion order. Top-level Options and ExpiresAt keep the newest entry
+// for rolling upgrades.
+type keptLoginOptions struct {
+	Options    string            `json:"options"`
+	ExpiresAt  int64             `json:"expires_at"`
+	Challenges []keptLoginOption `json:"challenges,omitempty"`
 }
 
 // showPasskeyOptions answers GET /login/passkey/options: a challenge for
 // any of the site's passkeys to sign, which the browser hands to
 // navigator.credentials.get(), as the PHP package's loginOptions(). It
 // always asks the key to verify the user, which is what makes a passkey
-// enough alone, and is kept in the session for LoginOptionsFor (never
-// less than the browser waits), in place of any there was.
+// enough alone, and is kept in a bounded per-session window for
+// LoginOptionsFor (never less than the browser waits).
 func (k *Keyring[U]) showPasskeyOptions(r *web.Request) *web.Response {
 	options, kept, err := k.passkeyOptions(nil, true)
 	if err != nil {
 		return web.Fail(err)
 	}
 
+	now := unixNow(r)
 	lifetime := max(seconds(k.config.WebAuthn.LoginOptionsFor), int64(math.Ceil(float64(options.Timeout)/1000)))
-	r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{Options: kept, ExpiresAt: unixNow(r) + lifetime})
+	expiresAt := now + lifetime
+
+	existing, _ := r.Session().Value[keptLoginOptions](passkeyLoginOptionsKey)
+	challenges := append(storedLoginOptions(existing, now), keptLoginOption{Options: kept, ExpiresAt: expiresAt})
+	if len(challenges) > maxLoginOptions {
+		challenges = challenges[len(challenges)-maxLoginOptions:]
+	}
+
+	r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{
+		Options:    kept,
+		ExpiresAt:  expiresAt,
+		Challenges: challenges,
+	})
 
 	return web.JSON(struct {
 		Options webauthn.RequestOptions `json:"options"`
 	}{options})
 }
 
-// pullLoginOptions takes the options of a sign in with a passkey alone out
-// of the session, if they're still good, and spends them on the server
-// too, as the PHP package's pullLoginOptions(): taking them uses them up
-// whatever comes of the answer. Empty for none, ones that ran out, or ones
+// pullLoginOptions takes the matching options of a sign in with a passkey
+// alone out of the session, if they're still good, and spends them on the
+// server too, as the PHP package's pullLoginOptions(): taking them uses them
+// up whatever comes of the answer. Empty for none, ones that ran out, or ones
 // spent already.
-func pullLoginOptions(r *web.Request) (string, error) {
-	issued, ok := r.Session().Pull[keptLoginOptions](passkeyLoginOptionsKey)
-	if !ok || issued.Options == "" || issued.ExpiresAt < unixNow(r) {
+func pullLoginOptions(r *web.Request, incomingChallenge string) (string, error) {
+	stored, ok := r.Session().Value[keptLoginOptions](passkeyLoginOptionsKey)
+	if !ok {
+		r.Session().Forget(passkeyLoginOptionsKey)
 		return "", nil
 	}
 
-	return spendChallenge(r, issued.Options, issued.ExpiresAt)
+	now := unixNow(r)
+	challenges := storedLoginOptions(stored, now)
+	if len(challenges) == 0 {
+		r.Session().Forget(passkeyLoginOptionsKey)
+		return "", nil
+	}
+
+	idx := len(challenges) - 1
+	if incomingChallenge != "" {
+		idx = slices.IndexFunc(challenges, func(entry keptLoginOption) bool {
+			return optionChallenge(entry.Options) == incomingChallenge
+		})
+		if idx < 0 {
+			return "", nil
+		}
+	}
+
+	entry := challenges[idx]
+	challenges = slices.Delete(challenges, idx, idx+1)
+
+	if len(challenges) == 0 {
+		r.Session().Forget(passkeyLoginOptionsKey)
+	} else {
+		latest := challenges[len(challenges)-1]
+		r.Session().Put(passkeyLoginOptionsKey, keptLoginOptions{
+			Options:    latest.Options,
+			ExpiresAt:  latest.ExpiresAt,
+			Challenges: challenges,
+		})
+	}
+
+	return spendChallenge(r, entry.Options, entry.ExpiresAt)
+}
+
+func storedLoginOptions(stored keptLoginOptions, now int64) []keptLoginOption {
+	source := stored.Challenges
+	if len(source) == 0 && stored.Options != "" {
+		source = []keptLoginOption{{Options: stored.Options, ExpiresAt: stored.ExpiresAt}}
+	}
+
+	entries := make([]keptLoginOption, 0, len(source))
+	for _, entry := range source {
+		if entry.Options != "" && entry.ExpiresAt >= now {
+			entries = append(entries, entry)
+		}
+	}
+
+	return entries
+}
+
+func optionChallenge(optionsJSON string) string {
+	var decoded struct {
+		Challenge string `json:"challenge"`
+	}
+	if json.Unmarshal([]byte(optionsJSON), &decoded) != nil {
+		return ""
+	}
+	return decoded.Challenge
+}
+
+func credentialChallenge(credential any) string {
+	if text, ok := credential.(string); ok {
+		var decoded any
+		if json.Unmarshal([]byte(text), &decoded) != nil {
+			return ""
+		}
+		credential = decoded
+	}
+	fields, ok := credential.(map[string]any)
+	if !ok {
+		return ""
+	}
+	response, ok := fields["response"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	raw, ok := response["clientDataJSON"].(string)
+	if !ok || raw == "" {
+		return ""
+	}
+	decoded, ok := webauthn.DecodeNoPadding(raw)
+	if !ok {
+		return ""
+	}
+	var clientData struct {
+		Challenge string `json:"challenge"`
+	}
+	if json.Unmarshal(decoded, &clientData) != nil {
+		return ""
+	}
+	return clientData.Challenge
 }
 
 // spendChallenge returns the options of a challenge nobody has answered
@@ -342,7 +461,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 		}
 		answer, _ := webauthn.ParseAssertion(input["credential"])
 
-		options, err := pullLoginOptions(r)
+		options, err := pullLoginOptions(r, credentialChallenge(input["credential"]))
 		if err != nil || answer == nil {
 			return false, err
 		}
@@ -395,7 +514,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, k.hasPassword(r, user))
+		u, err := loadKeyring(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}
@@ -408,7 +527,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(*checked.proof)}},
 			errorKey: "credential", owner: owner,
 		}
-		required, err := k.runSteps(r, steps, authenticators, nil)
+		required, err := k.runSteps(r, steps, u, nil, confirmsNone)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 
@@ -507,7 +626,7 @@ type identifiedPasskey struct {
 // nobody's.
 func (k *Keyring[U]) identifyPasskey(r *web.Request, answer *webauthn.Assertion) (*authenticator, *U, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "authenticatable_id", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "authenticatable_id", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
 		Where("factor", "=", "passkey").
 		Where("credential_id", "=", webauthn.Encode(answer.RawID)).
 		WhereNotNull("confirmed_at").
@@ -528,8 +647,7 @@ func (k *Keyring[U]) identifyPasskey(r *web.Request, answer *webauthn.Assertion)
 		return nil, nil, nil
 	}
 
-	found := rows[0].authenticator
-	found.verifiesUser = k.config.WebAuthn.RequireUserVerification || metaValue(found.Meta, "user_verified") == true
+	found := rows[0].read(r, k.config)
 
 	return &found, user, nil
 }
@@ -616,8 +734,8 @@ func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, an
 		id := passkey.ID
 		checked = passkeyCheck{
 			proof: &verification{
-				Factor: "passkey", Authenticator: &id, Categories: categories, PhishingResistant: true,
-				At: unixNow(ctx), DeviceBound: !eligible,
+				Factor: passkey.Factor, Authenticator: &id, Categories: categories, PhishingResistant: true,
+				At: unixNow(ctx), DeviceBound: !eligible, Attested: passkey.attested,
 			},
 			userVerified: verified,
 		}
@@ -638,14 +756,15 @@ func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, an
 // answer with any of the user's eligible passkeys for this challenge, not
 // just the one the page showed. Options from a sign in with a passkey alone
 // never count here.
-func verifyPasskey[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error) {
+func verifyPasskey[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error) {
 	answer, _ := webauthn.ParseAssertion(input["credential"])
+	factor := shown.Factor
 
 	var kept string
-	if state, ok := current.State["passkey"].(map[string]any); ok {
+	if state, ok := current.State[factor].(map[string]any); ok {
 		kept, _ = state["options"].(string)
 	}
-	delete(current.State, "passkey")
+	delete(current.State, factor)
 	options := ""
 	if kept != "" {
 		var err error
@@ -660,7 +779,7 @@ func verifyPasskey[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt,
 	answered := shown
 	if id := webauthn.Encode(answer.RawID); shown.CredentialID == nil || *shown.CredentialID != id {
 		at := slices.IndexFunc(candidates, func(a authenticator) bool {
-			return a.Factor == "passkey" && a.CredentialID != nil && *a.CredentialID == id
+			return a.Factor == factor && a.CredentialID != nil && *a.CredentialID == id
 		})
 		if at < 0 {
 			return nil, nil
@@ -679,26 +798,27 @@ func verifyPasskey[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt,
 	return checked.proof, nil
 }
 
-// passkeyChallenge is what the challenge or confirm page sends for a
-// passkey, as the PHP package's WebAuthn::challenge(): new options for any
-// of the user's passkeys to sign, kept in the attempt to check the answer
-// against. They ask the key to verify the user when the factor does.
-func (k *Keyring[U]) passkeyChallenge(shown *attempt, authenticators []authenticator) (map[string]any, error) {
+// passkeyChallenge is what the challenge or confirm page sends for a WebAuthn
+// key factor, as the PHP package's WebAuthn::challenge(): new options for any
+// of the user's keys of that factor to sign, kept in the attempt to check the
+// answer against. They ask the key to verify the user when the factor does.
+func (k *Keyring[U]) passkeyChallenge(shown *attempt, factor string, authenticators []authenticator) (map[string]any, error) {
 	var keys []authenticator
 	for _, a := range authenticators {
-		if a.Factor == "passkey" {
+		if a.Factor == factor {
 			keys = append(keys, a)
 		}
 	}
 
-	options, kept, err := k.passkeyOptions(keys, k.config.WebAuthn.RequireUserVerification)
+	profile, _, _ := k.config.webAuthnProfile(factor)
+	options, kept, err := k.passkeyOptions(keys, profile.RequireUserVerification)
 	if err != nil {
 		return nil, err
 	}
 	if shown.State == nil {
 		shown.State = map[string]any{}
 	}
-	shown.State["passkey"] = map[string]any{"options": kept}
+	shown.State[factor] = map[string]any{"options": kept}
 
 	return map[string]any{"options": options}, nil
 }
@@ -853,11 +973,11 @@ func (p passkeyRecord) json() (string, error) {
 	return phpJSON(fields)
 }
 
-// PasskeyRecord is a passkey as keyring_authenticators keeps it in
-// public_key: web-auth/webauthn-lib's CredentialRecord JSON, for a key added
-// with no attestation. It's for code that adds passkeys without an
-// enrollment, such as a contract app's test hooks; Keyring's own enrollment
-// (POST /user/authenticators/passkey) writes the same.
+// PasskeyRecord is a WebAuthn key as keyring_authenticators keeps it in
+// public_key: web-auth/webauthn-lib's CredentialRecord JSON. It's for code
+// that adds keys without an enrollment, such as a contract app's test hooks;
+// Keyring's own enrollment (POST /user/authenticators/{factor}) writes the
+// same.
 type PasskeyRecord struct {
 	CredentialID []byte
 	// PublicKey is the key as COSE, the form WebAuthn registers it in (see
@@ -871,6 +991,12 @@ type PasskeyRecord struct {
 	UserVerified   bool
 	BackupEligible bool
 	BackedUp       bool
+	// AAGUID is the authenticator's RFC 4122 UUID, or all zeros when empty.
+	AAGUID string
+	// AttestationType is "none" or "basic"; empty is "none".
+	AttestationType string
+	// TrustPath holds the PEM certificates of a verified attestation chain.
+	TrustPath []string
 }
 
 // JSON is the record as the PHP package stores it.
@@ -879,10 +1005,26 @@ func (p PasskeyRecord) JSON() (string, error) {
 	for _, transport := range p.Transports {
 		transports = append(transports, transport)
 	}
+	aaguid := p.AAGUID
+	if aaguid == "" {
+		aaguid = "00000000-0000-0000-0000-000000000000"
+	}
+	attestationType := p.AttestationType
+	if attestationType == "" {
+		attestationType = "none"
+	}
+	var trustPath any = []any{}
+	if len(p.TrustPath) > 0 {
+		x5c := make([]any, 0, len(p.TrustPath))
+		for _, cert := range p.TrustPath {
+			x5c = append(x5c, cert)
+		}
+		trustPath = Meta{{Key: "x5c", Value: x5c}}
+	}
 
 	return passkeyRecord{
-		credentialID: p.CredentialID, kind: "public-key", transports: transports, attestationType: "none",
-		trustPath: []any{}, aaguid: "00000000-0000-0000-0000-000000000000", publicKey: p.PublicKey,
+		credentialID: p.CredentialID, kind: "public-key", transports: transports, attestationType: attestationType,
+		trustPath: trustPath, aaguid: aaguid, publicKey: p.PublicKey,
 		userHandle: p.UserHandle, counter: int64(p.Counter),
 		backupEligible: &p.BackupEligible, backupStatus: &p.BackedUp, uvInitialized: &p.UserVerified,
 	}.json()

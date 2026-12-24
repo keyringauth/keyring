@@ -1,8 +1,8 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 // The password reset tokens of a new Laravel app, which the PHP contract app
 // has too, and Keyring's password resets keep their links in.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("password_reset_tokens", |table| {
             table.string("email").primary();

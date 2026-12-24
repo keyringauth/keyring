@@ -194,7 +194,10 @@ impl PasswordRules {
     {
         let keyring = crate::http::config();
         let authenticators = crate::changes::load(user, &keyring).await?;
-        let with_mfa = crate::login::keyring::has_second_factor(&authenticators, &keyring);
+        let changed =
+            crate::login::authenticators::changed_at(&keyring, user.auth_id().to_i64()?).await?;
+        let counted = crate::login::keyring::counted(&authenticators, changed, &keyring);
+        let with_mfa = crate::login::keyring::has_second_factor(&counted, &keyring);
         let config = laravel::config();
 
         let mut rules = Self::under(

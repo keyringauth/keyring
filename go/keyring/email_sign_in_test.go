@@ -79,6 +79,8 @@ func createUserWithoutPassword(t testing.TB, client *laraveltest.Client, email s
 }
 
 func TestACodeEmailedToTheAddressSignsIn(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -95,6 +97,8 @@ func TestACodeEmailedToTheAddressSignsIn(t *testing.T) {
 }
 
 func TestAnAddressWithNoAccountGetsTheSameAnswerAndIsSentNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	b := browser(client, "Browser 1")
 
@@ -107,6 +111,8 @@ func TestAnAddressWithNoAccountGetsTheSameAnswerAndIsSentNothing(t *testing.T) {
 }
 
 func TestAWrongCodeIsRefusedAsACodeForAnAddressWithNoAccountIs(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	createUser(t, client, "taylor@example.test")
 	known := browser(client, "Browser 1")
@@ -127,6 +133,8 @@ func TestAWrongCodeIsRefusedAsACodeForAnAddressWithNoAccountIs(t *testing.T) {
 }
 
 func TestFiveWrongGuessesEndAnEmailSignInWithAnAccountOrWithout(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	createUser(t, client, "taylor@example.test")
 
@@ -147,6 +155,8 @@ func TestFiveWrongGuessesEndAnEmailSignInWithAnAccountOrWithout(t *testing.T) {
 }
 
 func TestAskingAgainAfterTheLastWrongGuessStartsAnEmailSignInWhoseCodeWorks(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -164,6 +174,8 @@ func TestAskingAgainAfterTheLastWrongGuessStartsAnEmailSignInWhoseCodeWorks(t *t
 }
 
 func TestAskingAgainAfterTheLastWrongGuessStartsOverForAnAddressWithNoAccount(t *testing.T) {
+	parallel(t)
+
 	client, _ := emailSigningIn(t)
 	b := browser(client, "Browser 1")
 	askForCode(b, "nobody@example.test").AssertOK()
@@ -176,6 +188,8 @@ func TestAskingAgainAfterTheLastWrongGuessStartsOverForAnAddressWithNoAccount(t 
 }
 
 func TestWithoutAskingForACodeThereIsNothingToTypeItFor(t *testing.T) {
+	parallel(t)
+
 	client, _ := emailSigningIn(t)
 
 	typeCode(browser(client, "Browser 1"), "12345678").AssertUnprocessable().
@@ -184,6 +198,8 @@ func TestWithoutAskingForACodeThereIsNothingToTypeItFor(t *testing.T) {
 }
 
 func TestAnAddressIsSentThreeCodesInTenMinutesWithAnAccountOrWithout(t *testing.T) {
+	parallel(t)
+
 	// Without the six presses a minute an IP address gets, which would
 	// refuse the last of these first: one of its own checks it.
 	client, fake := emailSigningIn(t, func(cfg *keyring.Config) { cfg.Limits.GuestForms = 0 })
@@ -206,6 +222,8 @@ func TestAnAddressIsSentThreeCodesInTenMinutesWithAnAccountOrWithout(t *testing.
 }
 
 func TestSomeoneTheApplicationKeepsOutIsSentNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, signingInByEmail().AllowSignInWhen(func(context.Context, *user) bool { return false }))
 	createUser(t, client, "taylor@example.test")
 
@@ -217,6 +235,8 @@ func TestSomeoneTheApplicationKeepsOutIsSentNothing(t *testing.T) {
 }
 
 func TestAnEmailSignInVerifiesAnAccountWithoutAPassword(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
 	createUserWithoutPassword(t, client, "ada@example.test", true)
 	b := browser(client, "Browser 1")
@@ -230,6 +250,8 @@ func TestAnEmailSignInVerifiesAnAccountWithoutAPassword(t *testing.T) {
 }
 
 func TestAnUnverifiedAccountWithAPasswordIsSentNoCode(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
 	id := createUser(t, client, "taylor@example.test")
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"email_verified_at": nil}); err != nil {
@@ -244,6 +266,8 @@ func TestAnUnverifiedAccountWithAPasswordIsSentNoCode(t *testing.T) {
 }
 
 func TestThePolicyStillAsksForASecondFactorAfterAnEmailSignIn(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	id := createUserWithoutPassword(t, client, "taylor@example.test", false)
 	addAppAgo(t, client, id, 30)
@@ -261,6 +285,8 @@ func TestThePolicyStillAsksForASecondFactorAfterAnEmailSignIn(t *testing.T) {
 }
 
 func TestAnUnverifiedAccountWithAPasswordIsSentNoCodeWithRegistrationOff(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t, func(cfg *keyring.Config) { cfg.Features.EmailVerification = true })
 	id := createUser(t, client, "taylor@example.test")
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"email_verified_at": nil}); err != nil {
@@ -275,6 +301,8 @@ func TestAnUnverifiedAccountWithAPasswordIsSentNoCodeWithRegistrationOff(t *test
 }
 
 func TestAnEmailSignInThatVerifiesTheAddressSignsOutWhoeverRegisteredIt(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, quick(hidingRegistration, revealing, signingInByEmailToo).CreateUsersWith(noPasswordRegistrar{}))
 	registrant := browser(client, "Browser 1")
 	registrant.PostJSON("/register", map[string]any{"name": "Ada", "email": "ada@example.test"}).AssertOK().AssertJSONPath("status", "authenticated")
@@ -298,6 +326,8 @@ func TestAnEmailSignInThatVerifiesTheAddressSignsOutWhoeverRegisteredIt(t *testi
 }
 
 func TestATypedCodeWithNoCodeOnRecordCountsAGuess(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t, func(cfg *keyring.Config) { cfg.Factors.EmailCodes.ExpireAfter = time.Minute })
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -326,6 +356,8 @@ func (u aliasedUsers) FindForLogin(ctx context.Context, login string) (*user, er
 }
 
 func TestAnAccountIsSentItsCodesAtMostHoweverItsAddressIsTyped(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, signingInByEmail(func(cfg *keyring.Config) { cfg.Limits.Codes = 2 }).FindUsersWith(aliasedUsers{}))
 	createUser(t, client, "taylor@example.test")
 
@@ -341,6 +373,8 @@ func TestAnAccountIsSentItsCodesAtMostHoweverItsAddressIsTyped(t *testing.T) {
 }
 
 func TestStartingAnotherSignInForgetsTheEmailSignIn(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -352,6 +386,8 @@ func TestStartingAnotherSignInForgetsTheEmailSignIn(t *testing.T) {
 }
 
 func TestTheSignInLinkSignsInAnEmailSignInFromTheBrowserThatAsked(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t, func(cfg *keyring.Config) {
 		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
 	})
@@ -367,6 +403,8 @@ func TestTheSignInLinkSignsInAnEmailSignInFromTheBrowserThatAsked(t *testing.T) 
 }
 
 func TestEveryUserHasAnEmailedCodeNobodyAddsOrRemoves(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) { cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn() })
 	id := createUser(t, client, "taylor@example.test")
 	// One added while emailed codes were a step counts for nothing.
@@ -390,6 +428,8 @@ func TestEveryUserHasAnEmailedCodeNobodyAddsOrRemoves(t *testing.T) {
 }
 
 func TestTheEmailSignInRoutesAreMissingUnlessEmailedCodesSignIn(t *testing.T) {
+	parallel(t)
+
 	client, _ := emailSigningIn(t, func(cfg *keyring.Config) { cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep() })
 	b := browser(client, "Browser 1")
 
@@ -404,6 +444,8 @@ func signingInByEmailToo(cfg *keyring.Config) {
 }
 
 func TestGuessesAreCappedAtAnAddressAndItsAccountAtWhatTheirCodesCouldTake(t *testing.T) {
+	parallel(t)
+
 	k := signingInByEmail()
 	client := newApp(t, k, webRoutes(func(route *routing.Router) {
 		route.Post("/guess", func(r *web.Request) *web.Response {
@@ -451,6 +493,8 @@ func TestGuessesAreCappedAtAnAddressAndItsAccountAtWhatTheirCodesCouldTake(t *te
 // can spell: with "|known" on the end of everyone else's, an address typed
 // as "taylor@example.test|known" shared them.
 func TestAStrangerAskingForCodesCantUseUpTheKnownBrowsersWhateverAddressTheyType(t *testing.T) {
+	parallel(t)
+
 	for _, typed := range []string{"taylor@example.test|known", "taylor@example.test"} {
 		t.Run(typed, func(t *testing.T) {
 			client, fake := emailSigningIn(t, func(cfg *keyring.Config) {
@@ -493,6 +537,8 @@ func TestAStrangerAskingForCodesCantUseUpTheKnownBrowsersWhateverAddressTheyType
 }
 
 func TestAStrangerGuessingCantUseUpTheKnownBrowsersGuessesWithAnAddressTypedToLookLikeTheirs(t *testing.T) {
+	parallel(t)
+
 	k := signingInByEmail(func(cfg *keyring.Config) { cfg.Features.Devices = true })
 	client := newApp(t, k, webRoutes(func(route *routing.Router) {
 		route.Post("/guess", func(r *web.Request) *web.Response {
@@ -531,6 +577,8 @@ func TestAStrangerGuessingCantUseUpTheKnownBrowsersGuessesWithAnAddressTypedToLo
 }
 
 func TestAskingForCodesIsLimitedByTheIPAddressWithAnAccountOrWithout(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningIn(t)
 	for _, email := range []string{"a@example.test", "c@example.test", "e@example.test", "g@example.test"} {
 		createUser(t, client, email)
@@ -617,6 +665,8 @@ func TestTypingAnEmailedCodeLooksTheAccountUpOnlyInsideTheTimebox(t *testing.T) 
 }
 
 func TestAnUnverifiedAccountWithAnyWayInStoredIsSentNoCodeAndCantSignInByEmail(t *testing.T) {
+	parallel(t)
+
 	for _, factor := range []string{"sso", "passkey", "totp"} {
 		t.Run(factor, func(t *testing.T) {
 			client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
@@ -648,6 +698,8 @@ func TestAnUnverifiedAccountWithAnyWayInStoredIsSentNoCodeAndCantSignInByEmail(t
 }
 
 func TestAnUnverifiedAccountWhoseOnlyRowIsAnEmailedCodeStillSignsInByEmail(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
 	id := createUserWithoutPassword(t, client, "ada@example.test", true)
 	// Left from when emailed codes were a step: it counts for nothing.
@@ -663,6 +715,8 @@ func TestAnUnverifiedAccountWhoseOnlyRowIsAnEmailedCodeStillSignsInByEmail(t *te
 }
 
 func TestUnderTwoFactorsIfEnrolledAnEmailSignInDoesntStandInForTheApp(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, signingInByEmail().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		return keyring.RequireFactors(2).IfEnrolled()
 	}))
@@ -684,6 +738,8 @@ func TestUnderTwoFactorsIfEnrolledAnEmailSignInDoesntStandInForTheApp(t *testing
 }
 
 func TestAWayInStoredAfterTheAccountWasLookedUpLeavesItUnverifiedAndRefusesTheCode(t *testing.T) {
+	parallel(t)
+
 	var client *laraveltest.Client
 	racing := false
 	// Whoever registered the address saves a passkey from their own
@@ -722,6 +778,8 @@ func TestAWayInStoredAfterTheAccountWasLookedUpLeavesItUnverifiedAndRefusesTheCo
 }
 
 func TestGuessesAtASignInWhoseAccountCantUseItAnyMoreRunOutAsWithNoAccount(t *testing.T) {
+	parallel(t)
+
 	client, _ := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
 	id := createUserWithoutPassword(t, client, "ada@example.test", true)
 	b := browser(client, "Browser 1")
@@ -735,6 +793,8 @@ func TestGuessesAtASignInWhoseAccountCantUseItAnyMoreRunOutAsWithNoAccount(t *te
 }
 
 func TestAnAddressVerifiedAfterTheAccountWasLookedUpSignsInWithoutVerifyingAgain(t *testing.T) {
+	parallel(t)
+
 	var client *laraveltest.Client
 	racing := false
 	k := registering(registrar{}, signingInByEmailToo).AllowSignInWhen(func(ctx context.Context, u *user) bool {
@@ -761,6 +821,8 @@ func TestAnAddressVerifiedAfterTheAccountWasLookedUpSignsInWithoutVerifyingAgain
 }
 
 func TestVerifyingByEmailCancelsAnEmailChangeWhoeverRegisteredTheAddressAskedFor(t *testing.T) {
+	parallel(t)
+
 	client, fake := emailSigningInWith(t, registering(registrar{}, signingInByEmailToo))
 	id := createUserWithoutPassword(t, client, "ada@example.test", true)
 	now := date.Now(client.Context()).UTC().Truncate(time.Second)
@@ -793,6 +855,8 @@ func TestVerifyingByEmailCancelsAnEmailChangeWhoeverRegisteredTheAddressAskedFor
 // whoever holds it doesn't sign in as the new one. The guess counts, as one
 // at a sign in the account can't use does.
 func TestACodeForAnAddressTheAccountMovedFromIsRefusedAndCountsAGuess(t *testing.T) {
+	parallel(t)
+
 	for _, tt := range []struct {
 		name       string
 		unverified bool
@@ -855,6 +919,8 @@ func TestACodeForAnAddressTheAccountMovedFromIsRefusedAndCountsAGuess(t *testing
 }
 
 func TestACodeForAnAddressTheAccountMovedFromLeavesAnEmailChangeWaitingAlone(t *testing.T) {
+	parallel(t)
+
 	var client *laraveltest.Client
 	racing := false
 	k := registering(registrar{}, signingInByEmailToo).AllowSignInWhen(func(ctx context.Context, u *user) bool {

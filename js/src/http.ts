@@ -219,7 +219,9 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   let token = target.trusted && settings.bearerToken === null ? xsrf() : null
 
   if (token === null && method !== 'GET' && settings.csrfCookie !== null && settings.bearerToken === null && target.trusted && typeof document !== 'undefined') {
+    options.signal?.throwIfAborted()
     await csrfCookie()
+    options.signal?.throwIfAborted()
     token = xsrf()
 
     // Laravel set it, but for a domain this page isn't on, so posting now
@@ -254,17 +256,21 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   } else {
     try {
       data = await response.json()
-    } catch {
+    } catch (error) {
+      if (options.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+        throw error
+      }
+
       if (!response.ok) {
         data = {}
       } else {
-        throw new KeyringRequestError(response.status, 'Expected a JSON response', {}, {})
+        throw new KeyringRequestError(response.status, 'Expected a JSON response', {}, {}, response.headers)
       }
     }
   }
 
   if (!response.ok) {
-    throw new KeyringRequestError(response.status, data?.message ?? 'Request failed', data?.errors ?? {}, data)
+    throw new KeyringRequestError(response.status, data?.message ?? 'Request failed', data?.errors ?? {}, data, response.headers)
   }
 
   return data as T
@@ -289,13 +295,27 @@ export type RefusalReason =
   | (string & {})
 
 export class KeyringRequestError extends Error {
+  /**
+   * The answer's `X-CSRF-Error` header, the only one kept, so an error that's
+   * logged or serialised carries none of the answer's cookies or tokens.
+   * Empty for an error that had no answer, or no such header.
+   */
+  public headers: Headers = new Headers()
+
   constructor(
     public status: number,
     message: string,
     public errors: Record<string, string[]>,
     public data: any,
+    /** The answer's headers, of which only `X-CSRF-Error` is kept. */
+    headers?: Headers,
   ) {
     super(message)
+
+    const csrfError = headers?.get(CSRF_ERROR_HEADER)
+    if (csrfError != null) {
+      this.headers.set(CSRF_ERROR_HEADER, csrfError)
+    }
   }
 
   /**
@@ -308,13 +328,53 @@ export class KeyringRequestError extends Error {
 }
 
 /**
+ * The header Laravel for Go and Laravel for Rust send, as `token-mismatch`,
+ * with the 403 that refuses a missing or mismatched CSRF token.
+ */
+export const CSRF_ERROR_HEADER = 'X-CSRF-Error'
+
+/** Headers as fetch(), Inertia or an HTTP client of your own hands them over. */
+export type ResponseHeaders = Headers | Record<string, string | string[] | null | undefined>
+
+/**
+ * Whether a response, or a KeyringRequestError, refused the request's CSRF
+ * token, as when the session expired. Laravel answers 419; Laravel for Go
+ * and Laravel for Rust answer 403 with `X-CSRF-Error: token-mismatch`. Any
+ * other 403, such as an ability that was denied, isn't one.
+ */
+export function isCsrfMismatch(response: { status: number, headers?: ResponseHeaders | null } | null | undefined): boolean {
+  if (response?.status === 419) {
+    return true
+  }
+
+  if (response?.status !== 403 || !response.headers) {
+    return false
+  }
+
+  return headerValue(response.headers, CSRF_ERROR_HEADER)?.trim().toLowerCase() === 'token-mismatch'
+}
+
+/** A header's value, whatever case its name is in. */
+function headerValue(headers: ResponseHeaders, name: string): string | null {
+  if (typeof (headers as Headers).get === 'function') {
+    return (headers as Headers).get(name)
+  }
+
+  const bag = headers as Record<string, string | string[] | null | undefined>
+  const key = Object.keys(bag).find(key => key.toLowerCase() === name.toLowerCase())
+  const value = key === undefined ? null : bag[key]
+
+  return (Array.isArray(value) ? value[0] : value) ?? null
+}
+
+/**
  * Fetch the CSRF cookie, once for however many requests are waiting on it.
  */
 function csrfCookie(): Promise<void> {
   fetchingCsrfCookie ??= send(locate(settings.csrfCookie!), { method: 'GET' })
     .then((response) => {
       if (!response.ok) {
-        throw new KeyringRequestError(response.status, 'Could not fetch the CSRF cookie', {}, {})
+        throw new KeyringRequestError(response.status, 'Could not fetch the CSRF cookie', {}, {}, response.headers)
       }
     })
     .finally(() => {

@@ -135,15 +135,15 @@ describe('changing email', function () {
         Event::assertDispatched(EmailChanged::class);
     });
 
-    it('only needs the new address to confirm when there is a second factor', function () {
+    it('needs both as well from a session that proved a second factor', function () {
         signInWithTotp($this->user);
 
         $this->postJson(route('keyring.email.store'), ['email' => 'new@example.com'])->assertOk();
 
-        $notice = sentTo('taylor@example.com', EmailChangeNotice::class);
-        expect($notice->confirmUrl)->toBeNull();
-
         follow(linkIn(sentTo('new@example.com', ConfirmEmailChange::class), 'Confirm email address'));
+        expect($this->user->fresh()->email)->toBe('taylor@example.com');
+
+        follow(linkIn(sentTo('taylor@example.com', EmailChangeNotice::class), 'Confirm the change'));
         expect($this->user->fresh()->email)->toBe('new@example.com');
     });
 
@@ -184,6 +184,7 @@ describe('changing email', function () {
 
         $this->postJson(route('keyring.email.store'), ['email' => 'attacker@example.com']);
         follow(linkIn(sentTo('attacker@example.com', ConfirmEmailChange::class), 'Confirm email address'));
+        follow(linkIn(sentTo('taylor@example.com', EmailChangeNotice::class), 'Confirm the change'));
         expect($this->user->fresh()->email)->toBe('attacker@example.com');
 
         $this->travel(3)->days();
@@ -202,6 +203,7 @@ describe('changing email', function () {
 
         $this->postJson(route('keyring.email.store'), ['email' => 'new@example.com']);
         follow(linkIn(sentTo('new@example.com', ConfirmEmailChange::class), 'Confirm email address'));
+        follow(linkIn(sentTo('taylor@example.com', EmailChangeNotice::class), 'Confirm the change'));
 
         $this->travel(8)->days();
 
@@ -256,8 +258,9 @@ describe('changing password', function () {
 
     it('lets a user without a password set one with the fresh verification alone', function () {
         $this->user->forceFill(['password' => null])->saveQuietly();
+        $passkey = Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create();
 
-        $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL2)
+        $this->actingAs($this->user->fresh())->verifiedWith($passkey)
             ->putJson(route('user-password.update'), [
                 'password' => 'correct horse battery staple',
                 'password_confirmation' => 'correct horse battery staple',

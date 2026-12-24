@@ -447,11 +447,11 @@ pub async fn start(
         )));
     }
 
-    let config = laravel::config();
+    let config = crate::config::current();
 
     flow::start(
         session,
-        config.section::<KeyringConfig>(),
+        &config,
         provider,
         purpose,
         redirect_uri,
@@ -480,15 +480,9 @@ pub async fn complete(
     request: &laravel::http::Request,
     provider: &str,
 ) -> laravel::Result<Identity> {
-    let config = laravel::config();
+    let config = crate::config::current();
 
-    flow::complete(
-        session,
-        config.section::<KeyringConfig>(),
-        &query_of(request),
-        provider,
-    )
-    .await
+    flow::complete(session, &config, &query_of(request), provider).await
 }
 
 /// A provider as it's configured and built, as the PHP package's
@@ -519,8 +513,7 @@ impl ConfiguredProvider {
 /// Whether a provider is configured under the name, as the PHP package's
 /// `Keyring::sso()->has()`, without building it.
 pub fn has(name: &str) -> bool {
-    laravel::config()
-        .section::<KeyringConfig>()
+    crate::config::current()
         .sso
         .providers
         .iter()
@@ -530,8 +523,7 @@ pub fn has(name: &str) -> bool {
 /// The name of every configured provider, in the config's order, without
 /// building any of them, as the PHP package's `Keyring::sso()->names()`.
 pub fn names() -> Vec<String> {
-    laravel::config()
-        .section::<KeyringConfig>()
+    crate::config::current()
         .sso
         .providers
         .iter()
@@ -549,9 +541,9 @@ pub fn names() -> Vec<String> {
 /// empty `client_id`, say, or a driver of the application's own reporting
 /// another name).
 pub fn provider(name: &str) -> laravel::Result<ConfiguredProvider> {
-    let config = laravel::config();
+    let config = crate::config::current();
 
-    match self::provider_of(config.section::<KeyringConfig>(), name)? {
+    match self::provider_of(&config, name)? {
         Some(provider) => Ok(ConfiguredProvider::of(&provider)),
         None => Err(laravel::abort(404)),
     }
@@ -574,8 +566,7 @@ pub fn freshness(name: &str) -> laravel::Result<SsoFreshness> {
 /// left out, so it doesn't take the page down with it; asked for by name
 /// with [`provider()`], it's still an error.
 pub fn providers() -> Vec<ConfiguredProvider> {
-    let config = laravel::config();
-    let config = config.section::<KeyringConfig>();
+    let config = crate::config::current();
 
     config
         .sso
@@ -658,8 +649,8 @@ where
     U: laravel::auth::Authenticatable,
     U::Id: crate::user::IntegerId,
 {
-    let config = laravel::config();
-    let config = config.section::<KeyringConfig>();
+    let config = crate::config::current();
+    let config = &config;
     let account = crate::account::Account::of(user, config)?;
 
     let check = || async {
@@ -702,6 +693,7 @@ where
         flow::adding(identity, &label_of(config, &identity.provider)),
         None,
         false,
+        false,
         true,
         config,
         &encrypter,
@@ -720,7 +712,7 @@ where
         Err(
             crate::changes::Refused::Error(error) | crate::changes::Refused::AfterSaved(_, error),
         ) => Err(error),
-        Err(crate::changes::Refused::Frozen(_)) => Err(laravel::Error::msg(
+        Err(crate::changes::Refused::Frozen(_, _)) => Err(laravel::Error::msg(
             "The user's sign-in methods are frozen, so nothing can be linked now.",
         )),
     }
@@ -778,6 +770,126 @@ pub(crate) fn freshness_of(config: &KeyringConfig, name: Option<&str>) -> Option
         .ok()
         .flatten()
         .map(|provider| provider.freshness())
+}
+
+/// The name a link's provider is configured under, as the PHP package's
+/// `Sso::nameOf()`: the one it was made with, unless that's another
+/// provider's by now, or else the one with its issuer, for a provider that
+/// was renamed. `None` when the app has none. Nothing is built, so one that
+/// can't be just now is still named.
+///
+/// With `maybe`, one that might be it will do where nothing else is: a
+/// Microsoft provider whose tenant is named by its domain, and then whatever
+/// has the name now. That's only for what an account counts on.
+pub(crate) fn name_of(
+    config: &KeyringConfig,
+    name: Option<&str>,
+    issuer: Option<&str>,
+    maybe: bool,
+) -> Option<String> {
+    let named = name.filter(|name| config.sso.providers.iter().any(|p| p.name == *name));
+
+    let Some(issuer) = issuer else {
+        return named.map(str::to_owned);
+    };
+
+    if let Some(named) = named
+        && is_issuer(config, named, issuer) != Some(false)
+    {
+        return Some(named.to_owned());
+    }
+
+    if let Some(found) = config
+        .sso
+        .providers
+        .iter()
+        .find(|p| is_issuer(config, &p.name, issuer) == Some(true))
+    {
+        return Some(found.name.clone());
+    }
+
+    if maybe {
+        config
+            .sso
+            .providers
+            .iter()
+            .find(|p| {
+                built_in_driver(config, p) == Some(&Driver::Microsoft)
+                    && is_issuer(config, &p.name, issuer).is_none()
+            })
+            .map(|p| p.name.clone())
+            .or_else(|| named.map(str::to_owned))
+    } else {
+        None
+    }
+}
+
+/// Whether the configured provider named `name` issues tokens for `issuer`,
+/// or `None` when its config can't say.
+fn is_issuer(config: &KeyringConfig, name: &str, issuer: &str) -> Option<bool> {
+    let configured = config.sso.providers.iter().find(|p| p.name == name)?;
+
+    match built_in_driver(config, configured) {
+        Some(Driver::Google) => Some(issuer == providers::GOOGLE_ISSUER),
+        Some(Driver::GitHub) => Some(issuer == providers::GITHUB_ISSUER),
+        Some(Driver::Microsoft) => Microsoft::issues(configured.tenant.as_deref(), issuer),
+        _ => configured
+            .issuer
+            .as_deref()
+            .map(|configured| configured == issuer),
+    }
+}
+
+/// Keyring's own driver for the provider, or `None` when overridden by
+/// `SsoConfig::extend` or a custom driver.
+fn built_in_driver<'a>(config: &KeyringConfig, provider: &'a SsoProvider) -> Option<&'a Driver> {
+    if config.sso.driver(provider.driver.key()).is_some() {
+        return None;
+    }
+
+    match &provider.driver {
+        Driver::Custom(_) => None,
+        driver => Some(driver),
+    }
+}
+
+/// The name the link's provider is configured under now, if any, as the PHP
+/// package's `SingleSignOn::providerOf()`.
+pub(crate) fn provider_name_of(
+    config: &KeyringConfig,
+    authenticator: &crate::login::authenticators::Authenticator,
+) -> Option<String> {
+    name_of(
+        config,
+        authenticator.link_provider(),
+        authenticator.link_issuer(),
+        false,
+    )
+}
+
+/// Whether the link's provider is still configured, even if it can't be
+/// built right now or is a Microsoft domain tenant that might be it, as the
+/// PHP package's `SingleSignOn::mayHaveProvider()`.
+pub(crate) fn may_have_provider(
+    config: &KeyringConfig,
+    authenticator: &crate::login::authenticators::Authenticator,
+) -> bool {
+    name_of(
+        config,
+        authenticator.link_provider(),
+        authenticator.link_issuer(),
+        true,
+    )
+    .is_some()
+}
+
+/// Whether the link's provider is configured and can be built right now, as
+/// the PHP package's `SingleSignOn::hasProvider()`.
+pub(crate) fn has_provider(
+    config: &KeyringConfig,
+    authenticator: &crate::login::authenticators::Authenticator,
+) -> bool {
+    freshness_of(config, provider_name_of(config, authenticator).as_deref()).is_some()
 }
 
 /// Whether single sign-on is on: `features.sso`, with at least one provider
@@ -838,4 +950,229 @@ fn label_of(config: &KeyringConfig, name: &str) -> String {
         .ok()
         .flatten()
         .map_or_else(|| name.to_owned(), |provider| provider.label())
+}
+
+#[cfg(test)]
+mod name_of_tests {
+    use super::*;
+    use crate::config::KeyringConfig;
+    use crate::sso::{Driver, SsoProvider};
+
+    const CONTOSO: &str = "22222222-3333-4444-5555-666666666666";
+
+    fn oidc(name: &str, issuer: &str) -> SsoProvider {
+        SsoProvider::oidc(name, issuer, "id", Some("secret".to_owned()))
+    }
+
+    fn tenant(name: &str, tenant: &str) -> SsoProvider {
+        SsoProvider::microsoft(
+            name,
+            Some(tenant.to_owned()),
+            "id",
+            Some("secret".to_owned()),
+        )
+    }
+
+    fn custom(name: &str) -> SsoProvider {
+        SsoProvider {
+            driver: Driver::Custom("own".to_owned()),
+            issuer: None,
+            ..SsoProvider::oidc(
+                name,
+                "https://unused.example",
+                "id",
+                Some("secret".to_owned()),
+            )
+        }
+    }
+
+    #[test]
+    fn finds_a_links_provider_by_name_unless_taken_then_by_issuer() {
+        let contoso = format!("https://login.microsoftonline.com/{CONTOSO}/v2.0");
+        let another = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0";
+        let personal =
+            "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
+
+        type NameCase<'a> = (
+            &'a str,
+            Vec<SsoProvider>,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+
+        let cases: Vec<NameCase<'_>> = vec![
+            (
+                "its own name",
+                vec![
+                    oidc("work", "https://a.test"),
+                    oidc("same", "https://a.test"),
+                ],
+                "same",
+                Some("https://a.test"),
+                Some("same"),
+                Some("same"),
+            ),
+            (
+                "renamed",
+                vec![oidc("work", "https://a.test")],
+                "old",
+                Some("https://a.test"),
+                Some("work"),
+                Some("work"),
+            ),
+            (
+                "renamed, and the name is another one's",
+                vec![
+                    oidc("old", "https://b.test"),
+                    oidc("work", "https://a.test"),
+                ],
+                "old",
+                Some("https://a.test"),
+                Some("work"),
+                Some("work"),
+            ),
+            (
+                "the name is another one's, and it's nowhere",
+                vec![oidc("old", "https://b.test")],
+                "old",
+                Some("https://a.test"),
+                None,
+                Some("old"),
+            ),
+            (
+                "dropped",
+                vec![oidc("work", "https://b.test")],
+                "old",
+                Some("https://a.test"),
+                None,
+                None,
+            ),
+            (
+                "google and github, whatever they're called",
+                vec![
+                    SsoProvider::google("g", "id", Some("secret".to_owned())),
+                    SsoProvider::github("h", "id", Some("secret".to_owned())),
+                ],
+                "old",
+                Some(providers::GITHUB_ISSUER),
+                Some("h"),
+                Some("h"),
+            ),
+            (
+                "a driver of the app's",
+                vec![custom("own"), oidc("work", "https://a.test")],
+                "own",
+                Some("https://a.test"),
+                Some("own"),
+                Some("own"),
+            ),
+            (
+                "a driver of the app's under another name",
+                vec![custom("own")],
+                "old",
+                Some("https://a.test"),
+                None,
+                None,
+            ),
+            (
+                "a link from before issuers were kept",
+                vec![oidc("work", "https://a.test")],
+                "work",
+                None,
+                Some("work"),
+                Some("work"),
+            ),
+            (
+                "a tenant by its ID, in capitals",
+                vec![tenant("now", &CONTOSO.to_uppercase())],
+                "old",
+                Some(&contoso),
+                Some("now"),
+                Some("now"),
+            ),
+            (
+                "another tenant",
+                vec![tenant("now", CONTOSO)],
+                "old",
+                Some(another),
+                None,
+                None,
+            ),
+            (
+                "any tenant",
+                vec![tenant("now", "common")],
+                "old",
+                Some(another),
+                Some("now"),
+                Some("now"),
+            ),
+            (
+                "a personal account, for organisations",
+                vec![tenant("now", "organizations")],
+                "old",
+                Some(personal),
+                None,
+                None,
+            ),
+            (
+                "an organisation, for personal accounts",
+                vec![tenant("now", "consumers")],
+                "old",
+                Some(&contoso),
+                None,
+                None,
+            ),
+            (
+                "what isn't a tenant",
+                vec![tenant("now", "common")],
+                "old",
+                Some("https://login.microsoftonline.com/common/v2.0"),
+                None,
+                None,
+            ),
+            (
+                "a tenant by its domain",
+                vec![tenant("now", "contoso.example")],
+                "old",
+                Some(&contoso),
+                None,
+                Some("now"),
+            ),
+            (
+                "a tenant by its domain, under its own name",
+                vec![tenant("now", "contoso.example")],
+                "now",
+                Some(&contoso),
+                Some("now"),
+                Some("now"),
+            ),
+            (
+                "a tenant by its domain, beside one that's certain",
+                vec![tenant("now", "contoso.example"), tenant("by-id", CONTOSO)],
+                "old",
+                Some(&contoso),
+                Some("by-id"),
+                Some("by-id"),
+            ),
+        ];
+
+        for (case, providers, name, issuer, is, may_be) in cases {
+            let mut config = KeyringConfig::default();
+            config.features.sso = true;
+            config.sso.providers = providers;
+
+            assert_eq!(
+                name_of(&config, Some(name), issuer, false).as_deref(),
+                is,
+                "{case} (maybe = false)"
+            );
+            assert_eq!(
+                name_of(&config, Some(name), issuer, true).as_deref(),
+                may_be,
+                "{case} (maybe = true)"
+            );
+        }
+    }
 }

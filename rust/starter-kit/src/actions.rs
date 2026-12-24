@@ -19,6 +19,10 @@ use serde_json::Value;
 
 use crate::users::{User, Users, now};
 
+/// Registers users: a name, an address and a password, with Keyring's
+/// password rules. With Keyring's password factor off
+/// (`PASSWORD_SIGN_IN=false`), there's no password: the new user signs in
+/// with an emailed code.
 pub struct CreateNewUser;
 
 impl CreatesNewUsers<User> for CreateNewUser {
@@ -40,11 +44,15 @@ impl CreatesNewUsers<User> for CreateNewUser {
 
         // There's no user yet, so the name and address given count as the
         // words a password mustn't be made of.
-        let context = [name.clone(), email.clone()].into_iter().flatten();
-        let password = PasswordRules::new()
-            .context(context)
-            .validate(&input, &mut errors)
-            .await;
+        let password = if passwords() {
+            let context = [name.clone(), email.clone()].into_iter().flatten();
+            PasswordRules::new()
+                .context(context)
+                .validate(&input, &mut errors)
+                .await
+        } else {
+            None
+        };
 
         if !errors.is_empty() {
             return Err(errors.into());
@@ -53,7 +61,9 @@ impl CreatesNewUsers<User> for CreateNewUser {
         let mut validated = Input::new();
         validated.insert("name".into(), Value::from(name));
         validated.insert("email".into(), Value::from(email));
-        validated.insert("password".into(), Value::from(password));
+        if let Some(password) = password {
+            validated.insert("password".into(), Value::from(password));
+        }
 
         Ok(validated)
     }
@@ -61,8 +71,11 @@ impl CreatesNewUsers<User> for CreateNewUser {
     async fn create(&self, input: Input) -> laravel::Result<User> {
         let name = input["name"].as_str().unwrap_or_default();
         let email = input["email"].as_str().unwrap_or_default();
-        let hash = laravel::hash::make(input["password"].as_str().unwrap_or_default()).await?;
-        let (hash, now) = (hash.as_str(), now());
+        let hash = match input.get("password").and_then(Value::as_str) {
+            Some(password) => Some(laravel::hash::make(password).await?),
+            None => None,
+        };
+        let (hash, now) = (hash.as_ref().map(|hash| hash.as_str()), now());
 
         db::query!(
             "INSERT INTO users (name, email, password, created_at, updated_at)
@@ -76,6 +89,14 @@ impl CreatesNewUsers<User> for CreateNewUser {
             .await?
             .ok_or_else(|| laravel::Error::msg("the new user wasn't saved"))
     }
+}
+
+/// Whether users have passwords: Keyring's password factor.
+fn passwords() -> bool {
+    laravel::config()
+        .section::<laravel_keyring::KeyringConfig>()
+        .factors
+        .password
 }
 
 pub struct ResetUserPassword;

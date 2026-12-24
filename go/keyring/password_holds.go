@@ -184,7 +184,7 @@ func holdsUser(ctx context.Context, owner account, password string) (bool, error
 		return false, nil
 	}
 
-	return inForce(owner).On(db.Writer(ctx)).Exists(ctx)
+	return inForce(owner).Exists(db.Writer(ctx))
 }
 
 // holdsSession reports whether the signed-in user is held, asked on every
@@ -292,7 +292,7 @@ func (k *Keyring[U]) restoreHold(ctx context.Context, user *U) error {
 // a browser impersonating the user: only they can choose their password.
 // Keyring appends it to the web group after [AuthenticateSession], unless
 // [Sessions.Middleware] is off: then add both, this one inside.
-type RequirePasswordChange[U any] struct{}
+type RequirePasswordChange[U auth.Authenticatable] struct{}
 
 // passwordChangeExcept are the routes a held user still needs, as the PHP
 // package's RequirePasswordChange::$except. A browser impersonating
@@ -519,11 +519,11 @@ func (k *Keyring[U]) pullDetour(r *web.Request, user *U, key string) (string, er
 		return "", nil
 	}
 
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return "", err
 	}
-	if canConfirm(r, required, nil, answering(withoutFallbacks(managedOf(authenticators)), purposeConfirm)) {
+	if u.withoutFallbacks().canConfirm(required, nil) {
 		return saved.URL, nil
 	}
 	r.Session().Put(key, raw)

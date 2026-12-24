@@ -518,7 +518,7 @@ describe('failures in a row, however slowly they come', function () {
     beforeEach(function () {
         config(['keyring.limits.consecutive' => 3]);
         $this->user = account('taylor@example.com');
-        $this->totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        $this->totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
     });
 
     /**
@@ -703,7 +703,7 @@ describe('a completed password reset', function () {
     });
 
     it('leaves a second factor locked, because a reset only proves the mailbox', function () {
-        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
 
         $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
 

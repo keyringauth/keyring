@@ -8,16 +8,17 @@ use DateTimeInterface;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Keyring\Contracts\Responses\ConfirmationRequiredResponse;
 use Keyring\Contracts\Responses\EnrollmentRequiredResponse;
 use Keyring\Devices\DeviceManager;
 use Keyring\Enums\Assurance;
-use Keyring\Enums\Category;
+use Keyring\Enums\Confirms;
 use Keyring\Enums\Purpose;
 use Keyring\Exceptions\UnregisteredFactor;
-use Keyring\Factors\RecoveryCodes;
+use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Sessions\SessionAssurance;
@@ -29,6 +30,8 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class StepUp
 {
+    use ChoosesFormat;
+
     /**
      * How many seconds ahead of this server's clock unlessMet() takes a
      * moment to be, as one another server stored a little ahead of it.
@@ -50,8 +53,8 @@ class StepUp
      * keyring and keyring.fresh middleware give: the confirm page, or
      * enrolling first for a user who can't reach what's asked.
      *
-     * Freshness asks what keyring.fresh does, the strongest combination the
-     * account can give, verified at or after $since. With a level as well,
+     * Freshness asks what keyring.fresh does, what the account counts on,
+     * verified at or after $since. With a level as well,
      * both are asked for in one confirm, or in turn when the account can't
      * freshly prove the level (unlessFresh()). Give $since as a fixed
      * moment: once the user confirms, any moment before the confirm is
@@ -87,7 +90,9 @@ class StepUp
         $asked = $this->asked($level, $since);
 
         // Throws for a guest, as unlessReached() does.
-        if (! $this->checksEvery($this->keyring->user())) {
+        $keyring = $this->keyring->for($this->keyring->user());
+
+        if (! $this->checksEvery($keyring->user, $keyring)) {
             return false;
         }
 
@@ -95,33 +100,41 @@ class StepUp
             return $this->reached($asked, Requirement::for($asked));
         }
 
-        $requirement = $this->freshRequirement($request, $level);
+        $requirement = $this->toChange($request, $keyring, $level);
 
-        return $this->verifiedSince($asked, $requirement, $level)
-            || ($level !== null && $this->inTurn($requirement) && $this->reached($level, Requirement::for($level)) && $this->verifiedSince($asked, $this->freshRequirement($request), null));
+        return $this->verifiedSince($asked, $requirement, $level, $keyring)
+            || ($level !== null && $this->inTurn($requirement, $keyring) && $this->reached($level, Requirement::for($level)) && $this->verifiedSince($asked, $this->toChange($request, $keyring), null, $keyring));
     }
 
     /**
      * The keyring middleware's decision: the session must have reached the
      * level, and what still counts toward it must meet the requirement.
-     * What's missing is asked for, building on what still counts.
+     * What's missing is asked for, building on what still counts. With
+     * $counted, only what the account counts on meets it (Confirms::Level).
      *
      * @internal
      */
-    public function unlessReached(Request $request, Assurance $level, Requirement $requirement): ?Response
+    public function unlessReached(Request $request, Assurance $level, Requirement $requirement, bool $counted = false): ?Response
     {
         // Throws for a guest. Their session can still hold what the last user
         // proved, when the guard can no longer load that user, say because
         // the account was deleted.
-        if (! $this->checksEvery($this->keyring->user())) {
-            return $this->require($request, $requirement);
+        $keyring = $this->keyring->for($this->keyring->user());
+        $confirms = $counted ? Confirms::Level : null;
+
+        if (! $this->checksEvery($keyring->user, $keyring)) {
+            return $this->require($request, $requirement, confirms: $confirms, keyring: $keyring);
         }
 
-        if ($this->reached($level, $requirement)) {
+        $reached = $confirms === null
+            ? $this->reached($level, $requirement)
+            : $this->assurance->level()->atLeast($level) && new Confirming($keyring)->isMet($requirement, $this->assurance->countingToward($level), $confirms);
+
+        if ($reached) {
             return null;
         }
 
-        return $this->require($request, $requirement, $this->assurance->countingToward($level));
+        return $this->require($request, $requirement, $this->assurance->countingToward($level), $confirms, $keyring);
     }
 
     /**
@@ -135,24 +148,55 @@ class StepUp
      * it, then the fresh verification alone. A user with a link whose sign
      * ins are never fresh and an authenticator app, and no password, can't
      * freshly prove AAL2, but reaches it with a round trip and the app, and
-     * the app is then fresh.
+     * the app is then fresh. Nor can what the account counts on prove a
+     * level that takes something new beside it.
      *
      * @internal
      */
     public function unlessFresh(Request $request, int $since, ?Assurance $level = null): ?Response
     {
-        $requirement = $this->freshRequirement($request, $level);
+        $keyring = $this->keyring->for($this->keyring->user());
+        $requirement = $this->toChange($request, $keyring, $level);
 
-        if ($this->checksEvery($this->keyring->user()) && $this->verifiedSince($since, $requirement, $level)) {
+        if ($this->checksEvery($keyring->user, $keyring) && $this->verifiedSince($since, $requirement, $level, $keyring)) {
             return null;
         }
 
-        if ($level !== null && $this->inTurn($requirement)) {
+        if ($level !== null && $this->inTurn($requirement, $keyring)) {
             return $this->unlessReached($request, $level, Requirement::for($level))
                 ?? $this->unlessFresh($request, $since);
         }
 
-        return $this->require($request, $requirement);
+        return $this->require($request, $requirement, confirms: Confirms::Change, keyring: $keyring);
+    }
+
+    /**
+     * The keyring.owner middleware's decision: what the account counts on,
+     * verified at or after the timestamp, as Confirming has it for taking
+     * something away. Any sign in with it will do, also through an identity
+     * provider that never says when: coming back from it since then counts.
+     * Where nothing it counts on can say when, that's what's asked for.
+     *
+     * An authenticator of a factor that isn't registered stands in nobody's
+     * way here: it can't count, and the owner has to be able to end what
+     * somebody else may have.
+     *
+     * @internal
+     */
+    public function unlessOwner(Request $request, int $since): ?Response
+    {
+        $keyring = $this->keyring->for($this->keyring->user());
+        $confirming = new Confirming($keyring);
+        $policy = $this->policyFor($request, $keyring);
+        $recently = $confirming->requirement($policy);
+        $ever = $confirming->requirement($policy, recently: false);
+        $proved = $this->assurance->provedOrCameBackSince($since);
+
+        if ($confirming->isMet($recently, $proved, Confirms::TakeAway) || $confirming->isMet($ever, $proved, Confirms::TakeAway)) {
+            return null;
+        }
+
+        return $this->require($request, $confirming->isPossible($recently) ? $recently : $ever, confirms: Confirms::TakeAway, keyring: $keyring);
     }
 
     /**
@@ -160,9 +204,9 @@ class StepUp
      * authenticator of: an unknown factor fails closed so step-up doesn't
      * let the request through on a weakened requirement, matching Rust and Go.
      */
-    protected function checksEvery(Authenticatable&Model $user): bool
+    protected function checksEvery(Authenticatable&Model $user, ?UserKeyring $keyring = null): bool
     {
-        if (($unregistered = $this->keyring->for($user)->unregistered()) === []) {
+        if (($unregistered = ($keyring ?? $this->keyring->for($user))->unregistered()) === []) {
             return true;
         }
 
@@ -174,24 +218,50 @@ class StepUp
     /**
      * @param  list<Verification>  $proved  what still counts from this session, to build on
      *                                      (raising assurance), or nothing to ask afresh
+     * @param  Confirms|null  $confirms  what a confirm that it's the owner is for, or null to raise assurance
+     * @param  UserKeyring|null  $keyring  the signed-in user's, when it's been loaded already
      */
-    public function require(Request $request, Requirement $requirement, array $proved = []): Response
+    public function require(Request $request, Requirement $requirement, array $proved = [], ?Confirms $confirms = null, ?UserKeyring $keyring = null): Response
     {
         // Whoever is impersonating the user can't prove anything as them.
         if (app(Impersonation::class)->active($request)) {
             return app(Impersonation::class)->refuse($request);
         }
 
+        $keyring ??= $this->keyring->for($this->keyring->user());
+
+        // Where nothing the account counts on can confirm, a confirm would
+        // be a dead end, and so would enrolling: that takes one as well.
+        // Except for someone who can't reach a level with all they have.
+        if ($confirms !== null && ! new Confirming($keyring)->isPossible($requirement, $confirms, $proved) && ($confirms !== Confirms::Level || $keyring->canConfirm($requirement, $proved))) {
+            return $this->cannotConfirm($request);
+        }
+
         // Without the sign-in methods to meet it on the confirm page,
         // building on what's proved, confirming can't help: the user would
         // prove what they can and be stuck, or go round in a loop.
-        if (! $this->keyring->for($this->keyring->user())->canConfirm($requirement, $proved)) {
+        if (($confirms === null || $confirms === Confirms::Level) && ! $keyring->canConfirm($requirement, $proved)) {
             return $this->enrollFirst($request, requirement: $requirement);
         }
 
-        $this->begin($request, $requirement, $proved);
+        $this->begin($request, $requirement, $proved, $confirms);
 
         return $this->keyring->response(ConfirmationRequiredResponse::class)->toResponse($request);
+    }
+
+    /**
+     * Refuse someone whom nothing their account counts on can confirm: all
+     * of it is new, or at a provider that never says when they signed in.
+     *
+     * @internal
+     */
+    public function cannotConfirm(Request $request): Response
+    {
+        $message = (string) $this->keyring->statusMessage('cannot-confirm');
+
+        return $this->wantsJson($request)
+            ? new JsonResponse(['status' => 'cannot-confirm', 'message' => $message], 403)
+            : abort(403, $message);
     }
 
     /**
@@ -221,11 +291,11 @@ class StepUp
      *
      * @param  list<Verification>  $proved
      */
-    public function begin(Request $request, Requirement $requirement, array $proved = []): Attempt
+    public function begin(Request $request, Requirement $requirement, array $proved = [], ?Confirms $confirms = null): Attempt
     {
         $current = $this->attempts->current(Purpose::Confirm);
 
-        if ($current?->requirement?->toArray() === $requirement->toArray()) {
+        if ($current?->requirement?->toArray() === $requirement->toArray() && $current->confirms === $confirms) {
             return $current;
         }
 
@@ -234,58 +304,47 @@ class StepUp
             $this->keyring->user(),
             requirement: $requirement,
             verifications: $proved,
+            confirms: $confirms,
         );
     }
 
     /**
-     * What a fresh verification asks of the signed-in user: the strongest
-     * combination their account can give, at least what signing in would
-     * ask of them, and a possession factor whenever they have one. Only
-     * what can be proved recently counts (Requirement::freshlyProved()):
-     * not a link at an identity provider whose sign ins are never fresh.
-     * Otherwise a stolen session plus one phished factor could add new ones
-     * without ever touching the rest.
-     *
-     * The policy is asked twice: about this browser as a sign in would find
-     * it, and about one nothing is known of. The stricter answer stands, so
-     * a policy that asks more of a new device is heard here, and one that
-     * asks less of a trusted device gets no discount.
+     * What a fresh verification asks of the signed-in user: as much of what
+     * their account counts on as signing in would ask of them, with a
+     * second factor if there is one, and something they have whenever
+     * there's anything of the kind (Confirming::requirement()). Only what
+     * can be proved recently counts (Requirement::freshlyProved()): not a
+     * link at an identity provider whose sign ins are never fresh. And only
+     * proofs of what the account counts on meet it.
      *
      * With a level, it asks for that level's requirement as well, and takes
      * a recovery code beside another factor as the level alone would.
      */
     public function freshRequirement(Request $request, ?Assurance $level = null): Requirement
     {
-        $user = $this->keyring->user();
-        // Only what a confirm can prove recently. A link at a provider whose
-        // sign ins are never fresh can't, so a user with one and a second
-        // factor, and no password, gives the second factor alone.
-        $keyring = $this->keyring->for($user)->withoutFallbacks()->freshlyProvable();
+        return $this->toChange($request, $this->keyring->for($this->keyring->user()), $level);
+    }
 
-        $here = Attempt::start(Purpose::Login, $user);
+    protected function toChange(Request $request, UserKeyring $keyring, ?Assurance $level = null): Requirement
+    {
+        return new Confirming($keyring)->requirement($this->policyFor($request, $keyring), also: $level === null ? null : Requirement::for($level));
+    }
+
+    /**
+     * What signing in would ask of the user, as far as they can. The policy
+     * is asked twice: about this browser as a sign in would find it, and
+     * about one nothing is known of. The stricter answer stands, so a
+     * policy that asks more of a new device is heard here, and one that
+     * asks less of a trusted device gets no discount.
+     */
+    protected function policyFor(Request $request, UserKeyring $keyring): Requirement
+    {
+        $user = $keyring->user;
+        $here = Attempt::start(Purpose::Login, $user)->with($keyring);
         $here->resolveDevice($this->devices->find($request, $user)?->id);
 
-        $policy = $this->keyring->requirementFor($user, $here, reachable: true)
-            ->atLeast($this->keyring->requirementFor($user, Attempt::start(Purpose::Login, $user), reachable: true));
-
-        // Together they must still be something the account can prove, or
-        // it could never add anything again.
-        $requirement = $keyring->reachable($policy->atLeast($this->strongest($keyring, $policy)));
-
-        if ($keyring->has(Category::Possession)) {
-            $requirement = $requirement->atLeast(Requirement::aal1()->including(Category::Possession));
-        }
-
-        if ($level !== null) {
-            $requirement = $requirement->atLeast(Requirement::for($level));
-        }
-
-        // A recovery code stands in for a lost factor beside another one. It
-        // is never the whole of a verification: with one factor to prove,
-        // that factor is what's asked for.
-        $requirement = $requirement->freshlyProved();
-
-        return $requirement->factors < 2 ? $requirement->withoutRecoveryCodes() : $requirement;
+        return $this->keyring->requirementFor($user, $here, reachable: true)
+            ->atLeast($this->keyring->requirementFor($user, Attempt::start(Purpose::Login, $user)->with($keyring), reachable: true));
     }
 
     /**
@@ -322,9 +381,9 @@ class StepUp
      * can't give their requirement together (freshRequirement() with the
      * level), since the account can't freshly prove the level.
      */
-    protected function inTurn(Requirement $requirement): bool
+    protected function inTurn(Requirement $requirement, UserKeyring $keyring): bool
     {
-        return ! $this->keyring->for($this->keyring->user())->canConfirm($requirement);
+        return ! new Confirming($keyring)->isPossible($requirement);
     }
 
     /**
@@ -338,49 +397,16 @@ class StepUp
 
     /**
      * Whether the user proved what the requirement asks at or after the
-     * timestamp, by when they really proved it, with a recovery code
-     * counting only where it takes one.
+     * timestamp, by when they really proved it, with what the account
+     * counts on (Confirming).
      * With a level, the session must have reached it too.
      */
-    protected function verifiedSince(int $since, Requirement $requirement, ?Assurance $level): bool
+    protected function verifiedSince(int $since, Requirement $requirement, ?Assurance $level, UserKeyring $keyring): bool
     {
         if ($level !== null && ! $this->reached($level, Requirement::for($level))) {
             return false;
         }
 
-        $proved = $this->assurance->provedSince($since);
-
-        if (! $requirement->acceptsRecoveryCodes) {
-            $proved = array_values(array_filter($proved, fn (Verification $verification) => $verification->factor !== RecoveryCodes::KEY));
-        }
-
-        return $requirement->isMetBy($proved);
-    }
-
-    /**
-     * The most the account's authenticators can prove together, whatever
-     * the policy asks at sign in. NIST SP 800-63B-4 (Sec. 4.1.2.1) has a new
-     * authenticator bound at the highest level the account can reach, or at
-     * the level the new one will be used at if that's lower. Keyring always
-     * asks for the highest: otherwise a user who holds a key that can't
-     * leave its device could add another after proving only a password and
-     * a code.
-     *
-     * A key nothing vouches for is asked for too: if it is what it says, it
-     * is the best the account has. A recovery code is taken in a lost key's
-     * place, as it is at sign in, unless the policy takes none there. An
-     * account with nothing beyond one factor proves that, so it can always
-     * add its first.
-     *
-     * Only established keys count, as they do for noDowngrade(): otherwise
-     * a key added from a stolen session would be the one thing the owner
-     * had to prove to remove it.
-     */
-    protected function strongest(UserKeyring $keyring, Requirement $policy): Requirement
-    {
-        $strongest = array_find([Requirement::aal3(), Requirement::aal2()->deviceBound()], $keyring->established()->canMeet(...));
-
-        return $strongest?->acceptingInstead($policy->noDowngrade ? $policy->downgradeExceptions : [RecoveryCodes::KEY])
-            ?? $keyring->reachable(Requirement::aal2());
+        return new Confirming($keyring)->isMet($requirement, $this->assurance->provedSince($since), Confirms::Change);
     }
 }

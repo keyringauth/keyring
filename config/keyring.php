@@ -179,7 +179,7 @@ return [
     | anyone at a browser still signed in there gets a fresh verification.
     | It's "reauthenticate" for "oidc" and "microsoft" (add the auth_time
     | optional claim to the app registration), and "never" for "google"
-    | and "github": see docs/sso.md.
+    | and "github": see keyringauth.com/docs/0.x/sso.
     |
     | Every endpoint has to be HTTPS, except on localhost, and the token
     | endpoint and key set can't be on a private address other than the
@@ -214,11 +214,16 @@ return [
     | Extra middleware for the routes that change how someone signs in: their
     | authenticators, devices, password and email address (on top of being
     | signed in to Keyring's guard). By default they need a recent
-    | verification.
+    | verification. The routes that only end something, such as another
+    | session, use keyring.owner in place of keyring.fresh, for as long, also
+    | where that's in a middleware group of yours. Anything else you list
+    | holds for those too. With a level such as keyring:aal2, an owner has to
+    | reach it to take off what somebody else added.
     |
     | An authenticator, or a set of recovery codes, is established once the
     | account has had it for "established_after". Until then it signs in
-    | like any other, but doesn't make noDowngrade() ask for a passkey.
+    | like any other, but doesn't make noDowngrade() ask for a passkey, and
+    | doesn't confirm a change by itself. 0 turns all of this off.
     | While the account has a factor that isn't established yet, or lost or
     | replaced something that was within that time, it can't remove,
     | rename or replace established ones. So whoever got into a session
@@ -419,7 +424,9 @@ return [
     | With Features::impersonation(), whoever Keyring::allowImpersonationWhen()
     | lets can sign in as another user, and come back to their own account.
     | Starting takes the "middleware": by default, two factors proved in the
-    | last 15 minutes. An empty list asks for nothing more: any signed-in
+    | last 15 minutes. From keyring:aal2 up, a level here takes sign-in
+    | methods that the account counts on: one added this week from a session
+    | gets nobody into another account. An empty list asks for nothing more: any signed-in
     | session the callback allows can start, with no step-up. A bearer
     | request skips the middleware, as starting is refused over one anyway.
     | It ends by itself after "lifetime". Nothing proved before carries
@@ -486,9 +493,9 @@ return [
     |
     | An email change can be confirmed from its emailed link for
     | "confirmable_for", and undone from the old address for "revertable_for".
-    | A second factor only lets a change skip the old address's confirmation
-    | once the account has had it for "established_after", and undoing a
-    | change removes the sign-in methods newer than that.
+    | Undoing one removes the sign-in methods newer than the
+    | "established_after" of "authenticator_changes". The one here is
+    | deprecated: it only still counts where it's longer than that.
     |
     */
 

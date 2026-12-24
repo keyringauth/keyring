@@ -25,10 +25,10 @@ import (
 //	app := kt.Add(&user, keyringtest.TOTP())
 //	codes := kt.Add(&user, keyringtest.RecoveryCodes().Default())
 //
-// A key made here ([Passkey]) has no real public key, so it only verifies
-// through [Keyring.Fake]. For real WebAuthn answers, add a
-// [VirtualAuthenticator] with [VirtualAuthenticator.AddTo], or enroll one
-// through Keyring's routes.
+// A key made here ([Passkey], [SecurityKey]) has no real public key, so it
+// only verifies through [Keyring.Fake]. For real WebAuthn answers, add a
+// [VirtualAuthenticator] with [VirtualAuthenticator.AddTo] or
+// [VirtualAuthenticator.AddToAs], or enroll one through Keyring's routes.
 //
 // One made without [Authenticators.Established] was added just now, so it
 // isn't established: the account's other sign-in methods stay frozen while
@@ -41,6 +41,8 @@ type Authenticators struct {
 	recovery     bool
 	credentialID *string
 	publicKey    *string
+	aaguid       *string
+	attestation  *string
 	transports   any
 	meta         map[string]any
 	isDefault    bool
@@ -102,6 +104,48 @@ func Passkey(synced bool) Authenticators {
 		transports: []string{"internal"},
 		meta:       map[string]any{"user_verified": true, "backup_eligible": synced, "backed_up": synced},
 	}
+}
+
+// SecurityKey is a device-bound hardware security key, verifying the user or
+// not, as the PHP package's AuthenticatorFactory::securityKey(). It has no
+// real public key, so it only verifies through [Keyring.Fake]. Chain
+// [Authenticators.Attested] to mark it attested for AAL3.
+func SecurityKey(userVerified bool) Authenticators {
+	id := make([]byte, 32)
+	_, _ = rand.Read(id)
+	credentialID := base64.RawURLEncoding.EncodeToString(id)
+	publicKey := "{}"
+
+	return Authenticators{
+		factor: "security-key", name: "Security key", credentialID: &credentialID, publicKey: &publicKey,
+		transports: []string{"usb"},
+		meta:       map[string]any{"user_verified": userVerified, "backup_eligible": false, "backed_up": false},
+	}
+}
+
+// Attested marks a WebAuthn key as enrolled with a verified attestation: its
+// model AAGUID (empty for all zeros) and attestation type ("basic" when
+// omitted), as the PHP package's AuthenticatorFactory::attested().
+func (a Authenticators) Attested(aaguid string, kind ...string) Authenticators {
+	if aaguid == "" {
+		aaguid = "00000000-0000-0000-0000-000000000000"
+	}
+	attestation := "basic"
+	if len(kind) > 0 && kind[0] != "" {
+		attestation = kind[0]
+	}
+	a.aaguid = &aaguid
+	a.attestation = &attestation
+
+	return a
+}
+
+// ForFactor changes the factor key stored for this authenticator, such as a
+// custom WebAuthn key factor configured in WebAuthn.Keys.
+func (a Authenticators) ForFactor(factor string) Authenticators {
+	a.factor = factor
+
+	return a
 }
 
 // SSO is an account at an identity provider, linked for single sign-on:
@@ -229,6 +273,12 @@ func (k *Keyring[U]) Add(user *U, a Authenticators) Authenticator {
 	}
 	if a.publicKey != nil {
 		row["public_key"] = *a.publicKey
+	}
+	if a.aaguid != nil {
+		row["aaguid"] = *a.aaguid
+	}
+	if a.attestation != nil {
+		row["attestation"] = *a.attestation
 	}
 	for column, value := range map[string]any{"transports": a.transports, "meta": a.meta} {
 		if value == nil || column == "meta" && len(a.meta) == 0 {

@@ -9,7 +9,7 @@ const fixturePath = resolve(import.meta.dir, 'fixtures/public-api.json')
 const formatFlags = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope
 
 type ExportEntry =
-  | { kind: 'class', members: Record<string, string> }
+  | { kind: 'class', constructor: string, members: Record<string, string> }
   | { kind: 'interface', members: Record<string, string> }
   | { kind: 'type', type: string }
   | { kind: 'function' | 'value' | 'value+type', type: string }
@@ -20,8 +20,10 @@ function collectMembers(checker: ts.TypeChecker, type: ts.Type, symbol: ts.Symbo
   for (const prop of checker.getPropertiesOfType(type).sort((a, b) => a.name.localeCompare(b.name))) {
     // Skip inherited Error / Object builtins so Node/TS lib bumps don't churn the snapshot.
     const decls = prop.getDeclarations() ?? []
-    const isLocal = decls.some(d => !d.getSourceFile().isDeclarationFile || d.getSourceFile().fileName.startsWith(root))
-    if (!isLocal && (symbol.flags & ts.SymbolFlags.Class) !== 0) {
+    const isLocal = decls.some(d => !d.getSourceFile().isDeclarationFile)
+    if ((!isLocal && (symbol.flags & ts.SymbolFlags.Class) !== 0)
+      || decls.some(d => ts.getCombinedModifierFlags(d) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected))
+      || prop.name.startsWith('#')) {
       continue
     }
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0 ? '?' : ''
@@ -46,6 +48,7 @@ function describeSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): ExportEntry
   if ((flags & ts.SymbolFlags.Class) !== 0) {
     return {
       kind: 'class',
+      constructor: checker.getTypeOfSymbol(target).getConstructSignatures().map(signature => checker.signatureToString(signature, undefined, formatFlags)).join(' | '),
       members: collectMembers(checker, checker.getDeclaredTypeOfSymbol(target), target),
     }
   }

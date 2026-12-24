@@ -32,6 +32,8 @@ func removal(current string) map[string]any {
 }
 
 func TestRemovingThePasswordSignsTheOthersOutAndTellsTheUser(t *testing.T) {
+	parallel(t)
+
 	client, fake := removing(t)
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -68,6 +70,8 @@ func TestRemovingThePasswordSignsTheOthersOutAndTellsTheUser(t *testing.T) {
 }
 
 func TestRemovingThePasswordIsRefusedWhenNothingLeftCouldSignIn(t *testing.T) {
+	parallel(t)
+
 	client, _ := removing(t, func(cfg *keyring.Config) { cfg.Factors.EmailCodes = nil })
 	id := createUser(t, client, "taylor@example.test")
 	addAppAgo(t, client, id, 30)
@@ -90,6 +94,8 @@ func TestRemovingThePasswordIsRefusedWhenNothingLeftCouldSignIn(t *testing.T) {
 }
 
 func TestRemovingAnEstablishedPasswordIsRefusedWhileTheAccountIsFrozen(t *testing.T) {
+	parallel(t)
+
 	client, _ := removing(t)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -110,6 +116,8 @@ func TestRemovingAnEstablishedPasswordIsRefusedWhileTheAccountIsFrozen(t *testin
 }
 
 func TestRemovingAnEstablishedPasswordStartsTheFreezeOver(t *testing.T) {
+	parallel(t)
+
 	client, _ := removing(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -123,6 +131,8 @@ func TestRemovingAnEstablishedPasswordStartsTheFreezeOver(t *testing.T) {
 }
 
 func TestAWrongCurrentPasswordIsRefusedAsAWrongProofAndNothingIsRemoved(t *testing.T) {
+	parallel(t)
+
 	client, _ := removing(t)
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -142,9 +152,14 @@ func TestAWrongCurrentPasswordIsRefusedAsAWrongProofAndNothingIsRemoved(t *testi
 }
 
 func TestOnceThePasswordIsGoneRemovingItIsA404AndANewOneCanBeSet(t *testing.T) {
+	parallel(t)
+
 	client, _ := removing(t)
-	createUser(t, client, "taylor@example.test")
-	b := signedInBrowser(t, client, "Browser 1")
+	id := createUser(t, client, "taylor@example.test")
+	addAppAgo(t, client, id, 8)
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertStatus(202)
+	b.PostJSON("/login/challenge/totp", map[string]any{"code": codeFor(t, client, appSecret, 0)}).AssertOK()
 	b.DeleteJSON("/user/password", removal(password)).AssertOK()
 
 	b.DeleteJSON("/user/password", removal(password)).AssertNotFound()
@@ -152,6 +167,8 @@ func TestOnceThePasswordIsGoneRemovingItIsA404AndANewOneCanBeSet(t *testing.T) {
 }
 
 func TestForcingThePasswordOffSignsOutEverySessionAndTellsTheUser(t *testing.T) {
+	parallel(t)
+
 	client, fake := removing(t)
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -174,6 +191,8 @@ func TestForcingThePasswordOffSignsOutEverySessionAndTellsTheUser(t *testing.T) 
 }
 
 func TestForcingOffAPasswordThatIsntThereRemovesNothing(t *testing.T) {
+	parallel(t)
+
 	client, _ := removing(t)
 	id := createUserWithoutPassword(t, client, "taylor@example.test", false)
 

@@ -349,4 +349,4 @@ laravel::Application::configure()
 
 ## Laravel's Auth Events
 
-Not available: Laravel for Rust has no `Failed`, `Lockout`, `PasswordReset`, `Registered` or `Verified` events, so Keyring dispatches its own alone, and listeners built for Laravel's won't hear them. See [Events](events.md).
+Keyring dispatches Laravel for Rust's `LoginFailed`, `LoginThrottled`, `PasswordReset`, `PasswordResetLinkSent`, `Registered` and `EmailVerified` events (`laravel::auth::events`) alongside its own, so listeners built for them hear Keyring's flows. Listeners on `LoginFailed`, `LoginThrottled` and `PasswordReset` run after Keyring has written its security log entry and sent its notice. One that fails on any of the six is reported without failing the request. See [Laravel's Auth Events](events.md#laravels-auth-events).

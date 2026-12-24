@@ -11,7 +11,6 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
-	"go.laravel.com/queue"
 
 	keyring "keyringauth.com/go"
 )
@@ -63,7 +62,6 @@ func queuedToTheDatabase(box *mailbox) []laraveltest.Option {
 		laraveltest.Env(map[string]string{"QUEUE_CONNECTION": "database", "MAIL_MAILER": "mailbox"}),
 		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 			options.Mailers = map[string]mail.Transport{"mailbox": box}
-			options.Migrations = append(options.Migrations, db.Migration{Name: "0001_01_01_000002_create_jobs_table", Run: queue.CreateTables})
 		}),
 	}
 }
@@ -87,6 +85,8 @@ func assertNoJobHolds(t testing.TB, client *laraveltest.Client, text string) {
 }
 
 func TestTheResetLinkIsSentNotQueued(t *testing.T) {
+	parallel(t)
+
 	box := &mailbox{}
 	client := newApp(t, passwords(passwordAction{}), queuedToTheDatabase(box)...)
 	createUser(t, client, "taylor@example.test")
@@ -108,6 +108,8 @@ func TestTheResetLinkIsSentNotQueued(t *testing.T) {
 }
 
 func TestTheVerificationLinksAreSentNotQueued(t *testing.T) {
+	parallel(t)
+
 	box := &mailbox{}
 	client := newApp(t, registering(registrar{}, revealing), queuedToTheDatabase(box)...)
 	b := browser(client, "Browser 1")
@@ -133,6 +135,8 @@ func TestTheVerificationLinksAreSentNotQueued(t *testing.T) {
 }
 
 func TestTheNoteToATakenAddressIsSentNotQueued(t *testing.T) {
+	parallel(t)
+
 	box := &mailbox{}
 	client := newApp(t, registering(registrar{}), queuedToTheDatabase(box)...)
 	createUser(t, client, "taylor@example.test")

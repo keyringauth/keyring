@@ -15,7 +15,6 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
-	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/web"
@@ -109,12 +108,16 @@ func humanSpan(span int64) string {
 }
 
 // frozenError is a change refused for the freeze, as the PHP package's
-// SignInChangesFrozen: a validation error on authenticator, which JSON
-// gets with the freeze and which factors could prove the change now.
+// SignInChangesFrozen: a validation error on authenticator (or password),
+// which JSON gets with the freeze and which factors could prove the change
+// now when provable is true.
 type frozenError struct {
 	freeze freeze
 	// now is when it was refused, for the message.
 	now int64
+	// provable is whether a freeze skip proof can get this change past the
+	// freeze (false when the account would rest on something new after it).
+	provable bool
 }
 
 func (e *frozenError) Error() string {
@@ -284,35 +287,27 @@ func needsPasswordFor(ctx context.Context, cfg Config, authenticators []authenti
 	return len(ofFactor(kept, "password")) > 0 && !hasSecondFactorIn(ctx, kept)
 }
 
-// countedOn reports whether the account counts on the authenticator, as
-// the PHP package's countedOn(): a factor, or recovery codes with some
-// left, that it has had for EstablishedAfter, or a step to an address of
-// its own it has had that long, which the owner's sign ins go through as
-// they would a factor. Not an emailed code, which isn't a factor and goes
-// to the account's own address.
-func countedOn(ctx context.Context, cfg Config, a authenticator) bool {
-	return a.isEstablished(ctx, cfg.EstablishedAfter) && (len(authenticating(a.categories())) > 0 || a.bringsItsOwnAddress())
-}
-
-// leftAfter is what's left once the authenticator is removed, and the
-// recovery codes that go with it, as the PHP package's leftAfter(): they're
-// only useful while there's a second factor to recover.
-func leftAfter(authenticators []authenticator, removed authenticator) ([]authenticator, []authenticator) {
-	remaining := without(authenticators, removed)
+// leftAfterKeyring is what's left once removed is taken off u, and the
+// recovery codes that go with it, as the PHP package's
+// AuthenticatorChanges::leftAfter(): they're only useful while there's a
+// second factor (or an unregistered factor) to recover.
+func leftAfterKeyring(u userKeyring, removed authenticator) (userKeyring, []authenticator) {
+	remaining := u.without(removed)
 	var cascade []authenticator
-	if !hasFactorToRecover(remaining) {
-		cascade = ofFactor(remaining, "recovery")
+	if !remaining.hasFactorToRecover() && len(remaining.unregistered()) == 0 {
+		cascade = remaining.of("recovery")
 	}
 
-	return without(remaining, cascade...), cascade
+	return remaining.without(cascade...), cascade
 }
 
-// leavesNoSecondFactor reports whether removing it leaves the account with
-// no second factor.
-func leavesNoSecondFactor(ctx context.Context, authenticators []authenticator, removed authenticator) bool {
-	left, _ := leftAfter(authenticators, removed)
+// takesPasswordToLose reports whether losing removed leaves a counted
+// password on its own, which has to be typed for that, as the PHP package's
+// AuthenticatorChanges::takesPasswordToLose().
+func takesPasswordToLose(u userKeyring, removed authenticator) bool {
+	left, _ := leftAfterKeyring(u, removed)
 
-	return hasSecondFactorIn(ctx, authenticators) && !hasSecondFactorIn(ctx, left)
+	return u.takesCurrentPassword() && u.hasSecondFactor() && !left.hasSecondFactor()
 }
 
 // find is the authenticator with the ID, among those given.
@@ -335,12 +330,13 @@ func (k *Keyring[U]) managedAuthenticators(ctx context.Context, user *U) ([]auth
 
 // frozen is why the account is frozen, and until when, or nil when it
 // isn't, as the PHP package's frozen(): for EstablishedAfter after a
-// sign-in method that isn't established yet was added (a first password
-// set from a session among them), and after one it counted on was removed
-// or replaced. The later of the two stands.
-func (k *Keyring[U]) frozen(ctx context.Context, owner account, authenticators []authenticator) (*freeze, error) {
+// sign-in method that isn't established yet was added (a password set
+// without typing the one before it among them), and after one it counted on
+// was removed or replaced. The later of the two stands.
+func (k *Keyring[U]) frozen(ctx context.Context, _ account, u userKeyring) (*freeze, error) {
 	after := seconds(k.config.EstablishedAfter)
 	now := unixNow(ctx)
+	cutoff := u.now.Add(-k.config.EstablishedAfter)
 
 	var found *freeze
 	consider := func(reason string, at int64) {
@@ -349,39 +345,32 @@ func (k *Keyring[U]) frozen(ctx context.Context, owner account, authenticators [
 		}
 	}
 
-	// A factor Keyring for Go can't check, added by the PHP side, freezes
-	// the account as it would there.
-	unchecked, err := uncheckedFactors(ctx, k.config, owner)
-	if err != nil {
-		return nil, err
-	}
-	newer := func(a authenticator) bool {
-		if mayBeFactor(a) {
-			return a.CreatedAt != nil && a.CreatedAt.After(date.Now(ctx).Add(-k.config.EstablishedAfter))
-		}
-
-		return !a.isEstablished(ctx, k.config.EstablishedAfter)
-	}
-
 	var added *int64
-	for _, a := range append(slices.Clone(authenticators), unchecked...) {
-		if a.Factor == "recovery" || !newer(a) || a.CreatedAt == nil {
+	noteAdded := func(at *time.Time) {
+		if at == nil {
+			return
+		}
+		ts := at.Unix()
+		if added == nil || ts > *added {
+			added = &ts
+		}
+	}
+	for _, a := range u.all {
+		if a.Factor == "recovery" || u.isEstablished(a) {
 			continue
 		}
-		at := a.CreatedAt.Unix()
-		if added == nil || at > *added {
-			added = &at
+		noteAdded(a.CreatedAt)
+	}
+	for _, a := range u.stored {
+		if a.unknown && a.CreatedAt != nil && a.CreatedAt.After(cutoff) {
+			noteAdded(a.CreatedAt)
 		}
 	}
 	if added != nil {
 		consider("new-authenticator", *added)
 	}
 
-	changed, err := signInChangesOf(owner).Value[*time.Time](ctx, "changed_at")
-	if _, none := errors.AsType[*db.NotFoundError](err); !none && err != nil {
-		return nil, err
-	}
-	if changed != nil {
+	if changed := u.lostAt(); changed != nil {
 		consider("recent-change", changed.Unix())
 	}
 
@@ -390,19 +379,23 @@ func (k *Keyring[U]) frozen(ctx context.Context, owner account, authenticators [
 
 // ensureMayLose reports whether losing these takes something the account
 // counts on, and refuses it while the account is frozen, unless
-// ignoreFreeze, as the PHP package's ensureMayLose().
-func (k *Keyring[U]) ensureMayLose(ctx context.Context, owner account, authenticators, lost []authenticator, ignoreFreeze bool) (bool, error) {
-	destructive := slices.ContainsFunc(lost, func(a authenticator) bool { return countedOn(ctx, k.config, a) })
+// ignoreFreeze, or proved when the account wouldn't rest on something new
+// after it, as the PHP package's ensureMayLose().
+func (k *Keyring[U]) ensureMayLose(ctx context.Context, owner account, u userKeyring, lost []authenticator, ignoreFreeze, proved bool, restsOnNew func() bool) (bool, error) {
+	destructive := slices.ContainsFunc(lost, u.countsOn)
 	if !destructive || ignoreFreeze {
 		return destructive, nil
 	}
 
-	found, err := k.frozen(ctx, owner, authenticators)
+	found, err := k.frozen(ctx, owner, u)
 	if err != nil {
 		return false, err
 	}
 	if found != nil {
-		return false, &frozenError{freeze: *found, now: unixNow(ctx)}
+		provable := restsOnNew == nil || !restsOnNew()
+		if !proved || !provable {
+			return false, &frozenError{freeze: *found, now: unixNow(ctx), provable: provable}
+		}
 	}
 
 	return true, nil
@@ -472,7 +465,7 @@ func (k *Keyring[U]) insertAuthenticator(ctx context.Context, owner account, new
 	row := storedAuthenticator{
 		authenticator: authenticator{
 			ID: newULID(), Factor: new.Factor, Name: scrubbedName(new.Name), CreatedAt: &now, IsDefault: isDefault,
-			CredentialID: new.CredentialID, Transports: new.Transports,
+			CredentialID: new.CredentialID, Transports: new.Transports, Attestation: new.Attestation,
 		},
 		Type: owner.kind, ConfirmedAt: &now,
 	}
@@ -507,6 +500,7 @@ func (k *Keyring[U]) insertAuthenticator(ctx context.Context, owner account, new
 		values["public_key"] = new.PublicKey
 		values["sign_count"] = new.SignCount
 		values["aaguid"] = new.AAGUID
+		values["attestation"] = new.Attestation
 		values["transports"] = new.Transports
 	}
 
@@ -591,7 +585,7 @@ type added struct {
 // Once it's saved, a listener that fails (AuthenticatorAdded's, say) is
 // returned with what was saved, so the caller still sees to what follows a
 // new sign-in method.
-func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignoreFreeze, passwordConfirmed bool) (*added, error) {
+func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignoreFreeze, passwordConfirmed, proved bool) (*added, error) {
 	owner := accountOf(k.config, user)
 	isRecovery := new.Factor == "recovery"
 
@@ -604,7 +598,7 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 		if err := k.stillSignedIn(ctx, r, owner); err != nil {
 			return err
 		}
-		all, err := k.managedAuthenticators(ctx, user)
+		u, err := k.keyringOf(ctx, user)
 		if err != nil {
 			return err
 		}
@@ -612,7 +606,7 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 		// Checked again here, where no other change can come between: a
 		// factor that was established when the enrollment began may have
 		// gone since.
-		if !passwordConfirmed && addsLikeAFactor(k.config, new.Factor) && needsPasswordFor(ctx, k.config, all) {
+		if !passwordConfirmed && addsLikeAFactor(k.config, new.Factor) && u.addsFactorsWithPassword() {
 			refused = passwordRequiredError{}
 
 			return nil
@@ -623,7 +617,7 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 		// another request, is kept rather than replaced by one the user
 		// never sees again.
 		set = nil
-		if !isRecovery && answersChallenges(new.Factor) && isFactorKey(k.config, new.Factor) && !hasRecoveryCodes(all) {
+		if !isRecovery && answersChallenges(new.Factor) && isFactorKey(k.config, new.Factor) && !u.hasRecoveryCodes() {
 			made, err := k.GenerateRecoveryCodes(ctx)
 			if err != nil {
 				return err
@@ -634,13 +628,15 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 		// A factor a user has one of (recovery codes, an emailed code)
 		// replaces the old one.
 		if !k.config.multiple(new.Factor) {
-			replaced = ofFactor(all, new.Factor)
+			replaced = u.of(new.Factor)
 		}
 		lost := slices.Clone(replaced)
 		if set != nil {
-			lost = append(lost, ofFactor(all, "recovery")...)
+			lost = append(lost, u.of("recovery")...)
 		}
-		destructive, err := k.ensureMayLose(ctx, owner, all, lost, ignoreFreeze)
+		destructive, err := k.ensureMayLose(ctx, owner, u, lost, ignoreFreeze, proved, func() bool {
+			return !isRecovery && u.wouldRestOnNew(u.without(replaced...), true)
+		})
 		if frozen, ok := errors.AsType[*frozenError](err); ok {
 			refused = frozen
 
@@ -649,11 +645,12 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 		if err != nil {
 			return err
 		}
+		destructive = destructive && !isRecovery && !u.restsOnWhatItBeganWith(replaced...)
 
 		if !passwordConfirmed && addsLikeAFactor(k.config, new.Factor) {
 			new.Meta = append(new.Meta, MetaField{Key: addedWithoutPassword, Value: true})
 		}
-		hasDefault := slices.ContainsFunc(all, func(a authenticator) bool {
+		hasDefault := slices.ContainsFunc(u.all, func(a authenticator) bool {
 			return !slices.ContainsFunc(replaced, func(old authenticator) bool { return old.ID == a.ID }) &&
 				(a.IsDefault || !a.virtual && answersChallenges(a.Factor))
 		})
@@ -701,7 +698,7 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			saved = &stored
 
 			if set != nil {
-				if err := deleteAuthenticators(ctx, owner, ofFactor(all, "recovery")); err != nil {
+				if err := deleteAuthenticators(ctx, owner, u.of("recovery")); err != nil {
 					return err
 				}
 				secret := set.Secret
@@ -786,14 +783,14 @@ func (k *Keyring[U]) updateAuthenticator(r *web.Request, user *U, chosen authent
 
 	err := changing(r, owner, func(ctx context.Context) error {
 		updatingAuthenticator(ctx)
-		all, err := k.managedAuthenticators(ctx, user)
+		u, err := k.keyringOf(ctx, user)
 		if err != nil {
 			return err
 		}
 		// Removed since the request found it: there's nothing to change,
 		// where the PHP package would save its stale copy to no row and
 		// answer that it did.
-		current, ok, err := k.ownedAmong(ctx, owner, all, chosen.ID)
+		current, ok, err := k.ownedAmong(ctx, owner, u.all, chosen.ID)
 		if err != nil {
 			return err
 		}
@@ -803,7 +800,7 @@ func (k *Keyring[U]) updateAuthenticator(r *web.Request, user *U, chosen authent
 		updated = current
 
 		if name != nil && *name != updated.Name {
-			if _, err := k.ensureMayLose(ctx, owner, all, []authenticator{updated}, ignoreFreeze); err != nil {
+			if _, err := k.ensureMayLose(ctx, owner, u, []authenticator{updated}, ignoreFreeze, false, nil); err != nil {
 				return err
 			}
 		}
@@ -869,7 +866,7 @@ const (
 //
 // Someone else's, or one that never was, is the 404 a missing one gets,
 // and goes on record (AccessRefused).
-func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password string, ignoreFreeze bool) error {
+func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password string, ignoreFreeze, proved bool) error {
 	owner := accountOf(k.config, user)
 
 	// A password given is checked before the lock, so a wrong one stays
@@ -879,12 +876,12 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 	passwordChecked := false
 	checkedHash := ""
 	if password != "" {
-		all, err := k.managedAuthenticators(r, user)
+		u, err := k.keyringOf(r, user)
 		if err != nil {
 			return err
 		}
-		if owned, ok := find(all, id); ok && leavesNoSecondFactor(r, all, owned) {
-			if passwordChecked, err = k.passwordStandsAlone(r, user, password); err != nil {
+		if owned, ok := u.find(id); ok && takesPasswordToLose(u, owned) {
+			if passwordChecked, err = k.passwordStandsAlone(r, user, password, u.counts(owned)); err != nil {
 				return err
 			}
 			if passwordChecked {
@@ -907,13 +904,13 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		if locked == nil {
 			return auth.ErrUnauthenticated
 		}
-		all, err := k.managedAuthenticators(ctx, locked)
+		u, err := k.keyringOf(ctx, locked)
 		if err != nil {
 			return err
 		}
 		// An unconfirmed one is the user's to remove too, gauged against
 		// the confirmed ones.
-		found, ok, err := k.ownedAmong(ctx, owner, all, id)
+		found, ok, err := k.ownedAmong(ctx, owner, u.all, id)
 		if err != nil {
 			return err
 		}
@@ -923,8 +920,11 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 			return nil
 		}
 		gone = found
+		left, cascade := leftAfterKeyring(u, found)
 
-		destructive, err := k.ensureMayLose(ctx, owner, all, []authenticator{found}, ignoreFreeze)
+		destructive, err := k.ensureMayLose(ctx, owner, u, []authenticator{found}, ignoreFreeze, proved, func() bool {
+			return u.wouldRestOnNew(left, false)
+		})
 		if frozen, ok := errors.AsType[*frozenError](err); ok {
 			outcome, refusal = keptFrozen, frozen
 
@@ -934,22 +934,12 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 			return err
 		}
 
-		// The recovery codes stay while a factor Keyring for Go can't
-		// check is left for them to back up, as the PHP package would see
-		// it. What's left is then asked about as Keyring for Go knows it.
-		unchecked, err := uncheckedFactors(ctx, k.config, owner)
-		if err != nil {
-			return err
-		}
-		left, cascade := leftAfter(append(slices.Clone(all), unchecked...), found)
-		left = managedOf(left)
-
 		// As the PHP package asks it, about a sign in Keyring knows
 		// nothing of: what's left has to start a sign in, and meet a
 		// policy that isn't only for those who have what it asks. The
 		// policy is asked about the user as the lock found them.
 		asked := k.ask(ctx, locked, unknownAttempt())
-		if !canSignIn(left) || !asked.IfEnrolled && !asked.isMetBy(proofsOf(ctx, left)) {
+		if !left.canSignIn() || !asked.IfEnrolled && !left.canMeet(asked) {
 			outcome = keptLast
 
 			return nil
@@ -960,11 +950,11 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		// here, where no other change can come between.
 		lockedHash := k.passwordOf(ctx, locked)
 		samePassword := passwordChecked && checkedHash != "" && subtle.ConstantTimeCompare([]byte(checkedHash), []byte(lockedHash)) == 1
-		if !samePassword && leavesNoSecondFactor(ctx, all, found) && lockedHash != "" {
+		if !samePassword && takesPasswordToLose(u, found) {
 			return invalidOn("password", passwordToRemoveMessage)
 		}
 
-		if err := k.take(ctx, owner, append([]authenticator{found}, cascade...), destructive); err != nil {
+		if err := k.take(ctx, owner, u, append([]authenticator{found}, cascade...), destructive); err != nil {
 			return err
 		}
 		outcome = removed
@@ -1003,7 +993,9 @@ var removingAuthenticator = func(context.Context) {}
 // when the account counted on any of it. Distrusting the devices is part of
 // the removal, as in the PHP package's transaction: when it fails, nothing
 // is removed, and nothing is said to have been.
-func (k *Keyring[U]) take(ctx context.Context, owner account, gone []authenticator, destructive bool) error {
+func (k *Keyring[U]) take(ctx context.Context, owner account, u userKeyring, gone []authenticator, destructive bool) error {
+	destructive = destructive && !u.restsOnWhatItBeganWith(gone...)
+
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		if err := deleteAuthenticators(ctx, owner, gone); err != nil {
 			return err
@@ -1053,7 +1045,16 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 
 	var gone []authenticator
 	err := changing(ctx, owner, func(ctx context.Context) error {
-		all, err := loadAuthenticators(ctx, k.config, owner, k.hasPassword(ctx, user))
+		// As they're stored: a password saved since the caller loaded them
+		// is one to count on too.
+		now, err := k.findUser(ctx, owner.id)
+		if err != nil {
+			return err
+		}
+		if now == nil {
+			now = user
+		}
+		u, err := loadKeyring(ctx, k.config, owner, k.hasPassword(ctx, now))
 		if err != nil {
 			return err
 		}
@@ -1071,15 +1072,15 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 		// Ignoring the freeze, it only says whether this starts it over. One
 		// of a factor Keyring for Go can't check can't say whether it was
 		// counted on, so it's taken to be, as the freeze fails closed.
-		destructive, err := k.ensureMayLose(ctx, owner, all, []authenticator{found}, true)
+		destructive, err := k.ensureMayLose(ctx, owner, u, []authenticator{found}, true, false, nil)
 		if err != nil {
 			return err
 		}
 		destructive = destructive || found.unknown
-		_, cascade := leftAfter(all, found)
+		_, cascade := leftAfterKeyring(u, found)
 		gone = append([]authenticator{found}, cascade...)
 
-		return k.take(ctx, owner, gone, destructive)
+		return k.take(ctx, owner, u, gone, destructive)
 	})
 	if err != nil {
 		return nil, err
@@ -1160,7 +1161,7 @@ func (k *Keyring[U]) forceRemoveEach(ctx context.Context, user *U, chosen func(a
 // a failed password, and long enough to stand on its own
 // (Passwords.MinWithoutMFA). It reports false for a user with no password
 // to sign in with.
-func (k *Keyring[U]) passwordStandsAlone(r *web.Request, user *U, password string) (bool, error) {
+func (k *Keyring[U]) passwordStandsAlone(r *web.Request, user *U, password string, counted bool) (bool, error) {
 	if !k.hasPassword(r, user) {
 		return false, nil
 	}
@@ -1173,7 +1174,7 @@ func (k *Keyring[U]) passwordStandsAlone(r *web.Request, user *U, password strin
 		return false, refusedBecause(ReasonInvalidProof, "password", passwordToRemoveMessage)
 	}
 
-	if minimum := k.config.Passwords.MinWithoutMFA; utf8.RuneCountInString(normalizePassword(password)) < minimum {
+	if minimum := k.config.Passwords.MinWithoutMFA; counted && utf8.RuneCountInString(normalizePassword(password)) < minimum {
 		return false, invalidOn("password", fmt.Sprintf("Without a second factor your password needs at least %d characters. Change it first, then remove this.", minimum))
 	}
 

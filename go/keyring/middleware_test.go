@@ -48,6 +48,8 @@ func ownLogout(middleware ...web.Middleware) func(route *routing.Router) {
 }
 
 func TestAuthenticateSessionPlacedByTheApplicationChecksEverySession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, placedByTheApplication(), webGroup(keyring.AuthenticateSession[user]{}), webRoutes(ownLogout()))
 	id := createUser(t, client, "taylor@example.test")
 
@@ -81,6 +83,8 @@ func TestAuthenticateSessionPlacedByTheApplicationChecksEverySession(t *testing.
 }
 
 func TestAGuardBeforeAuthenticateSessionRefusesEveryRequest(t *testing.T) {
+	parallel(t)
+
 	// The order the docs once gave: auth.Session would recall a remember
 	// cookie, or empty a deleted user's session, before Keyring saw it.
 	client := newApp(t, placedByTheApplication(), webGroup(auth.Session[user]{}, keyring.AuthenticateSession[user]{}), webRoutes(ownLogout()))
@@ -96,6 +100,8 @@ func TestAGuardBeforeAuthenticateSessionRefusesEveryRequest(t *testing.T) {
 }
 
 func TestActingAsStillSignsInATestsRequests(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	found, err := auth.ModelUsers[user]{}.Find(client.Context(), itoa(id))
@@ -107,6 +113,8 @@ func TestActingAsStillSignsInATestsRequests(t *testing.T) {
 }
 
 func TestAnAuthSessionOfTheApplicationsOwnInsideKeyringsSignsOutWithTheRecordEnded(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(ownLogout(auth.Session[user]{})))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -134,7 +142,12 @@ func (regenerating) Handle(r *web.Request, next web.Next) *web.Response {
 	return next(r)
 }
 
-func TestASignedInSessionMovedBeforeKeyringSawItIsSignedOutRatherThanRecorded(t *testing.T) {
+func TestASignedInSessionRegeneratedBeforeKeyringIsNotMistakenForARememberRecall(t *testing.T) {
+	parallel(t)
+
+	// With auth.ViaRemember, middleware regenerating a pre-existing session
+	// ahead of AuthenticateSession is no longer mistaken for a remember-cookie
+	// recall: the session is registered cleanly instead of signed out.
 	client := newApp(t, placedByTheApplication(), webGroup(regenerating{}, keyring.AuthenticateSession[user]{}), webRoutes(func(route *routing.Router) {
 		route.Post("/forget-record", func(r *web.Request) *web.Response {
 			r.Session().Forget("keyring.session")
@@ -146,9 +159,9 @@ func TestASignedInSessionMovedBeforeKeyringSawItIsSignedOutRatherThanRecorded(t 
 	b := signedInBrowser(t, client, "Browser 1")
 	b.PostJSON("/forget-record", map[string]any{}).AssertNoContent()
 
-	assertSignedOut(t, b.WithHeader("X-Regenerate", "1").GetJSON("/user/sessions"))
-	if rows := sessionRows(t, client); len(rows) != 1 {
-		t.Errorf("there are %d records, want the sign in's alone", len(rows))
+	b.WithHeader("X-Regenerate", "1").GetJSON("/user/sessions").AssertOK()
+	if rows := sessionRows(t, client); len(rows) != 2 {
+		t.Errorf("there are %d records, want the original and the newly registered one", len(rows))
 	}
 }
 
@@ -164,6 +177,8 @@ func (panickingRememberTokens) UpdateRememberToken(context.Context, *user, strin
 }
 
 func TestASignOutWhoseGuardPanicsStillEmptiesTheSession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Users = append(options.Users, laravel.Users[user](panickingRememberTokens{}))
 	}))
@@ -180,6 +195,8 @@ func TestASignOutWhoseGuardPanicsStillEmptiesTheSession(t *testing.T) {
 }
 
 func TestASignInEndedWhoseGuardCantSignOutIsntRecordedAfresh(t *testing.T) {
+	parallel(t)
+
 	// The password changes while the sign in is checked, which ends it, and
 	// the guard couldn't save a new remember token. Signing out this
 	// browser alone, as the PHP package does, asks it for none, so the sign
@@ -218,10 +235,12 @@ func innerSignIn(route *routing.Router) {
 }
 
 func TestASignInByAnAuthSessionOfTheApplicationsOwnInsideKeyringsIsRecordedAtOnce(t *testing.T) {
+	parallel(t)
+
 	// With the cookie driver the session is the cookie, so a copy of the
 	// sign in's own, kept from before the browser signed out, comes back
 	// signed in: it has to carry the record that signing out ended.
-	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn), withDDL)
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
 
@@ -239,25 +258,17 @@ func TestASignInByAnAuthSessionOfTheApplicationsOwnInsideKeyringsIsRecordedAtOnc
 	}
 }
 
-// unfindableUsers finds no one, as an application's auth.Users leaving
-// some users out of Keyring would.
-type unfindableUsers struct {
-	auth.ModelUsers[user]
-}
-
-func (unfindableUsers) Find(context.Context, string) (*user, error) {
-	return nil, nil
-}
-
 func TestASignInByAnAuthSessionOfTheApplicationsOwnThatCantBeRecordedIsSignedOut(t *testing.T) {
-	k := quick()
-	k.FindUsersWith(unfindableUsers{})
-	client := newApp(t, k, laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
+	parallel(t)
+
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn), withDDL)
 	createUser(t, client, "taylor@example.test")
+	refuseRecording(t, client)
 	b := browser(client, "Browser 1")
 
 	res := b.PostJSON("/inner-sign-in", map[string]any{}).AssertStatus(500)
 
+	allowRecording(t, client)
 	copyOf(t, client, res.Cookie(sessionCookie(client)), "Browser 1").GetJSON("/user/sessions").AssertUnauthorized()
 	if rows := sessionRows(t, client); len(rows) != 0 {
 		t.Errorf("there are %d records, want none", len(rows))

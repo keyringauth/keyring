@@ -1,6 +1,6 @@
 import type { Challenge, FactorComponent } from '@keyringjs/keyring/react'
 import { KeyRound } from 'lucide-react'
-import { useEffect, useRef, type FormEvent } from 'react'
+import { useEffect, type FormEvent } from 'react'
 import CodeInput, { TOTP_LENGTH } from '@/components/code-input'
 import InputError from '@/components/input-error'
 import PasswordInput from '@/components/password-input'
@@ -145,16 +145,11 @@ function Code({ challenge }: { challenge: Challenge }) {
 
 /** A passkey or security key: the browser's prompt opens straight away. */
 function SecurityKey({ challenge }: { challenge: Challenge }) {
-  const started = useRef(false)
   const error = useFieldErrors(challenge.form.errors)
 
   useEffect(() => {
-    // Once, under StrictMode too.
-    if (!started.current) {
-      started.current = true
-      void challenge.verifyKey()
-    }
-  }, [challenge])
+    void challenge.verifyKey()
+  }, [challenge.props.factor, challenge.props.authenticator.id, challenge.props.challenge])
 
   return (
     <div className="grid gap-2">

@@ -27,7 +27,7 @@
 
 A **factor** is one way a user proves who they are, such as a password, an authenticator app or a passkey. Each user's copy of a factor is an **authenticator**, a row in `keyring_authenticators`, the PHP package's table. A factor's **key**, such as `totp` or `passkey`, appears in URLs like `/login/challenge/totp`. Keys are lowercase letters, digits and dashes.
 
-The factors are the PHP package's, with the same keys, categories, priorities and stored rows, so an authenticator added on either side works on the other. The exception is Ed25519 passkeys, which the crate can't verify (see [Signature Algorithms](passkeys.md#signature-algorithms)).
+The factors are the PHP package's, with the same keys, categories, priorities and stored rows, so an authenticator added on either side works on the other.
 
 ## Registering Factors
 
@@ -56,6 +56,7 @@ laravel::Application::configure().with_config(|config, _| {
 | `factors.passkeys` | `passkey` | On |
 | `webauthn.security_keys` | `security-key` | Off |
 | `webauthn.keys` | More WebAuthn second factors under keys of their own | None |
+| `webauthn.passkeys` | More standalone passkey factors under keys of their own | None |
 | `email_codes` | `email-code` | Off |
 
 With nothing set, the crate has the password, authenticator apps, recovery codes and passkeys. The PHP package's `Keyring::factors()` with nothing listed has the password alone, so set the others to `None` or `false` to match. Single sign-on is a feature rather than a factor setting: see [Single Sign-On](sso.md).
@@ -205,7 +206,7 @@ When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing co
 
 ### Passkeys and Security Keys
 
-Both use one WebAuthn driver with two profiles, as in the PHP package. Passkeys (`factors.passkeys`) are discoverable and always verify the user when they sign in alone. Security keys (`webauthn.security_keys`) are a second factor, and `require_attestation` limits them to keys whose maker vouches for them. `webauthn.keys` adds more security key factors under keys of their own, as `WebAuthn::securityKeys()->as()`, but a second passkey factor that signs in alone isn't there. See [Passkeys & Security Keys](passkeys.md).
+Both use one WebAuthn driver with two profiles, as in the PHP package. Passkeys (`factors.passkeys`) are discoverable and always verify the user when they sign in alone. Security keys (`webauthn.security_keys`) are a second factor, and `require_attestation` limits them to keys whose maker vouches for them. `webauthn.keys` adds more security key factors under keys of their own, as `WebAuthn::securityKeys()->as()`, and `webauthn.passkeys` adds more standalone passkey factors, as `WebAuthn::passkeys()->as()`. See [Passkeys & Security Keys](passkeys.md).
 
 ### Single Sign-On
 

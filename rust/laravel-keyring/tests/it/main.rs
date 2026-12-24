@@ -9,9 +9,12 @@
 
 mod support;
 
+mod account_change_failures;
+mod account_change_trust;
 mod accounts;
 mod app_rules;
 mod assurance;
+mod auth_events;
 mod authenticators;
 mod bearer_tokens;
 mod cache_registry;

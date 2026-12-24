@@ -57,6 +57,7 @@ pub fn registered_factors() -> Vec<String> {
             .webauthn
             .keys
             .iter()
+            .chain(config.webauthn.passkeys.iter())
             .map(|keys| Factor::Key(keys.key.clone())),
     )
     .chain([Factor::EmailCode, Factor::Sso])

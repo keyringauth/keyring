@@ -813,17 +813,14 @@ async fn a_step_up_that_cant_be_confirmed_saves_the_page(app: Application) -> la
         .await
         .assert_no_content();
 
-    // `/danger` needs a fresh verification, which an account with nothing
-    // to prove can't give.
-    navigate(&mut browser, &app, "/danger?step=1")
+    // `/aal1` needs a sign-in proof, which an account with nothing to prove
+    // can't give, so it's sent to enroll first.
+    navigate(&mut browser, &app, "/aal1?step=1")
         .await
         .assert_redirect_to("/settings/security");
 
     let added = add_totp(&mut browser).await;
-    assert_eq!(
-        added["continue"],
-        laravel::url::to("/danger?step=1").as_str()
-    );
+    assert_eq!(added["continue"], laravel::url::to("/aal1?step=1").as_str());
 
     Ok(())
 }
@@ -840,8 +837,8 @@ async fn a_confirm_that_cant_go_on_saves_the_page_it_was_for(
         .await
         .assert_no_content();
 
-    // Sent to confirm for `/danger`, with the app.
-    navigate(&mut browser, &app, "/danger")
+    // Sent to confirm for `/aal1`, with the app.
+    navigate(&mut browser, &app, "/aal1")
         .await
         .assert_redirect_to(laravel::url::to("/confirm"));
 
@@ -855,7 +852,7 @@ async fn a_confirm_that_cant_go_on_saves_the_page_it_was_for(
         .assert_redirect_to("/settings/security");
 
     let added = add_totp(&mut browser).await;
-    assert_eq!(added["continue"], laravel::url::to("/danger").as_str());
+    assert_eq!(added["continue"], laravel::url::to("/aal1").as_str());
 
     Ok(())
 }
@@ -879,7 +876,7 @@ async fn a_confirm_page_visited_on_its_own_saves_nothing(app: Application) -> la
 
     navigate(&mut browser, &app, "/confirm")
         .await
-        .assert_redirect_to("/settings/security");
+        .assert_forbidden();
 
     let added = add_totp(&mut browser).await;
     assert!(added.get("continue").is_none(), "{added}");

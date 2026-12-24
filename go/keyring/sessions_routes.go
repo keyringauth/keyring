@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"time"
 
 	laravel "go.laravel.com"
@@ -21,55 +20,17 @@ import (
 // active first, each under its handle, the one asking marked current. A
 // record's own ID never leaves the server.
 func (k *Keyring[U]) listSessions(r *web.Request) *web.Response {
-	user := auth.User[U](r)
-	current := recordOf(r)
-
-	records, err := activeSessions(r, accountOf(k.config, user), unixNow(r), idleOf(k.config))
+	sessions, err := k.ListSessions(r, auth.User[U](r))
 	if err != nil {
 		return web.Fail(err)
-	}
-
-	sessions := make([]listedSession, 0, len(records))
-	for _, record := range records {
-		// One someone else is signed in to as the user is left out with
-		// Impersonation.ShowInSessions off, unless it's the one asking.
-		if record.ImpersonatorID != nil && k.config.Impersonation.ShowInSessions != nil && !*k.config.Impersonation.ShowInSessions && record.ID != current {
-			continue
-		}
-		handles, err := sessionHandles(r, record.origin())
-		if err != nil {
-			return web.Fail(err)
-		}
-
-		// Someone else signed in as the user, with impersonation: what the
-		// record holds is theirs, not the user's, and who it is is said by
-		// name.
-		listed := listedSession{
-			ID:           handles[0],
-			Remembered:   record.Remembered,
-			SignedInAt:   iso8601(record.AuthenticatedAt),
-			LastActiveAt: iso8601(record.LastActivityAt),
-			ExpiresAt:    iso8601(record.ExpiresAt),
-			Current:      record.ID == current,
-			Impersonated: record.ImpersonatorID != nil,
-		}
-		if !listed.Impersonated {
-			if record.UserAgent != nil {
-				listed.Name = nullable(k.describeDevice(r, *record.UserAgent))
-			}
-			listed.IP, listed.Device = record.IP, record.DeviceID
-		} else if listed.Impersonator, err = k.describeImpersonator(r, record); err != nil {
-			return web.Fail(err)
-		}
-		sessions = append(sessions, listed)
 	}
 
 	return web.JSON(map[string]any{"sessions": sessions})
 }
 
-// listedSession is a session as GET /user/sessions lists it, in the PHP
-// package's order.
-type listedSession struct {
+// ListedSession is a session as GET /user/sessions and [Keyring.ListSessions]
+// list it, in the PHP package's JSON key order.
+type ListedSession struct {
 	ID           string  `json:"id"`
 	Name         *string `json:"name"`
 	IP           *string `json:"ip"`
@@ -80,9 +41,14 @@ type listedSession struct {
 	ExpiresAt    string  `json:"expiresAt"`
 	Current      bool    `json:"current"`
 	Impersonated bool    `json:"impersonated"`
-	// Impersonator is who is signed in as the user, {name}, for an
-	// impersonated session whose impersonator is still there.
-	Impersonator any `json:"impersonator"`
+	// Impersonator is who is signed in as the user, for an impersonated
+	// session whose impersonator is still there, or nil.
+	Impersonator *SessionImpersonator `json:"impersonator"`
+}
+
+// SessionImpersonator names who is impersonating a user in a [ListedSession].
+type SessionImpersonator struct {
+	Name *string `json:"name"`
 }
 
 // iso8601 is a Unix time as the PHP package's toIso8601String() writes it,
@@ -106,42 +72,57 @@ func iso8601(unix int64) string {
 // moved on, rather than ending the record the first moved it to. Signing
 // one device out has neither, as in the PHP package.
 func (k *Keyring[U]) changeRoutes(route *routing.Router) {
-	route.Delete("/user/sessions", k.endOtherSessions).
-		Middleware(limitSessionChanges[U]{}, BlockSession{}).
-		Name("keyring.sessions.destroy-others")
-	// Only something shaped like a handle gets as far as being looked for,
-	// or logged: anything else is the 404 of a route that doesn't match,
-	// before the fresh verification is asked for. A record's own ID never
-	// is one.
-	route.Delete("/user/sessions/{session}", k.endOneSession).
-		Where("session", routing.Matches(`[0-9a-f]{64}`)).
-		Name("keyring.sessions.destroy")
-
-	if k.config.Features.Devices {
-		route.Delete("/user/devices", k.endOtherSessions).
+	// What only ends something takes changesToTakeAway (RequireOwner in place
+	// of RequireFreshVerification): an owner has to be able to, whatever
+	// somebody else may have added.
+	route.Middleware(k.confirmChangeMiddleware("ending")).Group(func(route *routing.Router) {
+		route.Delete("/user/sessions", k.endOtherSessions).
 			Middleware(limitSessionChanges[U]{}, BlockSession{}).
-			Name("keyring.devices.destroy-others")
-		// Any ID is looked for, and one that isn't the user's logged, as the
-		// PHP package's route takes any.
-		route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
-	}
+			Name("keyring.sessions.destroy-others")
+		// Only something shaped like a handle gets as far as being looked for,
+		// or logged: anything else is the 404 of a route that doesn't match,
+		// before the fresh verification is asked for. A record's own ID never
+		// is one.
+		route.Delete("/user/sessions/{session}", k.endOneSession).
+			Where("session", routing.Matches(`[0-9a-f]{64}`)).
+			Name("keyring.sessions.destroy")
+
+		if k.config.Features.Devices {
+			route.Delete("/user/devices", k.endOtherSessions).
+				Middleware(limitSessionChanges[U]{}, BlockSession{}).
+				Name("keyring.devices.destroy-others")
+			// Any ID is looked for, and one that isn't the user's logged, as the
+			// PHP package's route takes any.
+			route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
+		}
+
+		if k.config.Features.EmailChanges {
+			route.Delete("/user/email", k.cancelEmailChange).Name("keyring.email.destroy")
+		}
+	})
 
 	// Changing or removing the password signs the others out and gives
 	// this session a new ID, so they share the limiter and take the
-	// session lock too. Neither is there without passwords.
+	// session lock too. Neither is there without passwords. ConfirmChange
+	// picks toTakeAway when the password is new, and returns 404 when
+	// AllowPasswordsWhen refuses the user.
 	if k.config.Features.UpdatePasswords && k.config.Factors.Password {
-		route.Put("/user/password", k.changePassword).
-			Middleware(limitSessionChanges[U]{}, BlockSession{}).
-			Name("user-password.update")
-		route.Delete("/user/password", k.removePassword).
-			Middleware(limitSessionChanges[U]{}, BlockSession{}).
-			Name("user-password.destroy")
+		route.Middleware(k.confirmChangeMiddleware("password")).Group(func(route *routing.Router) {
+			route.Put("/user/password", k.changePassword).
+				Middleware(limitSessionChanges[U]{}, BlockSession{}).
+				Name("user-password.update")
+			route.Delete("/user/password", k.removePassword).
+				Middleware(limitSessionChanges[U]{}, BlockSession{}).
+				Name("user-password.destroy")
+		})
 	}
 
 	// Asking for a new address, which mails both addresses, so it draws on
 	// the forms' limit as well as the notices'.
 	if k.config.Features.EmailChanges {
-		route.Post("/user/email", k.requestEmailChange).Middleware(limitForms[U]{}).Name("keyring.email.store")
+		route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
+			route.Post("/user/email", k.requestEmailChange).Middleware(limitForms[U]{}).Name("keyring.email.store")
+		})
 	}
 
 	// Adding, renaming and removing sign-in methods.
@@ -272,7 +253,7 @@ func (k *Keyring[U]) signOutEverywhereAnd(ctx context.Context, user *U, except s
 		if err != nil {
 			return 0, err
 		}
-		if record != nil {
+		if record != nil && record.belongsTo(owner) {
 			kept = record.DeviceID
 		}
 	}
@@ -302,15 +283,15 @@ func (k *Keyring[U]) signOutEverywhereAnd(ctx context.Context, user *U, except s
 
 // cycleRememberToken gives a user who has a remember token a new one, as
 // the PHP package's Sessions::cycleRememberToken(), so no "remember me"
-// cookie brings another browser back. One with none, or a user type with
-// no RememberToken field, is left as it is, where the PHP package gives
+// cookie brings another browser back. One with none, whose
+// AuthRememberToken answers "", is left as it is, where the PHP package gives
 // one with none a token too (Laravel's getRememberToken() casts a null to
 // "", which isn't null): no cookie carries a token the user doesn't have,
 // and saving one would wait on the user's row with no limit, when the PHP
 // side holds it. A panic saving it is returned as an error, so what comes
 // after it is still done.
 func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error) {
-	if !reflect.ValueOf(user).Elem().FieldByName("RememberToken").IsValid() || textOf(user, "RememberToken") == "" {
+	if (*user).AuthRememberToken() == "" {
 		return nil
 	}
 

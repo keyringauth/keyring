@@ -157,6 +157,7 @@ const (
 	reasonDeviceReported      endReason = "device_reported"
 	reasonDeviceLimit         endReason = "device_limit"
 	reasonSessionLimit        endReason = "session_limit"
+	reasonAccountDeleted      endReason = "account_deleted"
 	reasonIdle                endReason = "idle"
 	reasonExpired             endReason = "expired"
 	reasonOtherUser           endReason = "other_user"
@@ -181,11 +182,10 @@ const (
 )
 
 // storedEndReasons are the reasons the PHP package's SessionEndReason has,
-// which either side may have written to end_reason on a shared database:
-// Keyring for Go's, and the PHP package's account_deleted.
+// which either side may have written to end_reason on a shared database.
 var storedEndReasons = []endReason{
 	reasonRevoked, reasonLoggedOut, reasonSignedOutEverywhere, reasonSignedInAgain, reasonDeviceRevoked,
-	reasonDeviceReported, reasonDeviceLimit, reasonSessionLimit, "account_deleted", reasonPasswordChanged,
+	reasonDeviceReported, reasonDeviceLimit, reasonSessionLimit, reasonAccountDeleted, reasonPasswordChanged,
 	reasonPasswordReset, reasonPasswordRemoved, reasonEmailChanged, reasonEmailChangeUndone, reasonRisk, reasonIdle, reasonExpired,
 	reasonOtherUser, reasonReused, reasonContested, reasonNotAllowed, reasonImpersonationEnded,
 }
@@ -266,8 +266,10 @@ func keyedHash(key []byte, purpose, value string) (string, error) {
 const holdOwnerFor = 10 * time.Second
 
 // waitForOwner is how long another change waits for the owner's lock, as
-// long as the session lock's.
-var waitForOwner = 10 * time.Second
+// long as the session lock's (waitForSession): a second past the lock's
+// time, which its expiry rounded up to the database's time precision can
+// run over.
+var waitForOwner = holdOwnerFor + time.Second
 
 // actionLeeway is how long before the owner's lock lapses an application's
 // password action run under it (a change's or a reset's) has to be done:
@@ -350,44 +352,40 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 		return changed
 	}
 
-	lock := cache.Lock(ctx, name, holdOwnerFor)
+	lock := cache.Lock(name, holdOwnerFor)
+	if err := takeLock(ctx, lock, name, waitForOwner); err != nil {
+		// Laravel answers its own lock timeout with a 423, which a Keyring
+		// client reads as a step-up the request needs.
+		if timeout, ok := errors.AsType[*cache.LockTimeoutError](err); ok {
+			return fmt.Errorf("keyring: the lock on the user's sessions wasn't free within %s: %s", waitForOwner, timeout.Name)
+		}
+
+		return err
+	}
 
 	var ended []endedRecord
-	var changed error
-	ran := false
-	err := lock.BlockRun(ctx, waitForOwner, func(ctx context.Context) error {
-		ran = true
+	changed := func() error {
+		// Once the change has run, its own result stands, as the session
+		// lock's route does (sessionLock): what it changed is done, and a
+		// lock that wasn't let go expires. Taken for the change failing, a
+		// sign in would answer 500 with its record left open, and a move
+		// would end the session it had just moved.
+		defer func() {
+			if _, err := lock.Release(ctx); err != nil {
+				laravel.Report(ctx, fmt.Errorf("keyring: couldn't let go of the lock on the user's sessions: %w", err))
+			}
+		}()
 		// Taken a moment before this, so it lapses a moment sooner than
 		// this says: well inside the leeway a password action leaves
 		// (actionLeeway).
 		held := &heldLock{own: &ended, lapses: date.Now(ctx).Add(holdOwnerFor)}
 		defer held.release()
-		changed = change(context.WithValue(ctx, heldOwnerLock{name}, held), &ended)
 
-		return nil
-	})
+		return change(context.WithValue(ctx, heldOwnerLock{name}, held), &ended)
+	}()
 	announce(ctx, ended)
 
-	// Once the change has run, its own result stands, as the session
-	// lock's route does (sessionLock): what it changed is done, and a lock
-	// that wasn't let go expires. Taken for the change failing, a sign in
-	// would answer 500 with its record left open, and a move would end the
-	// session it had just moved.
-	if ran {
-		if err != nil {
-			laravel.Report(ctx, fmt.Errorf("keyring: couldn't let go of the lock on the user's sessions: %w", err))
-		}
-
-		return changed
-	}
-
-	// Laravel answers its own lock timeout with a 423, which a Keyring
-	// client reads as a step-up the request needs.
-	if timeout, ok := errors.AsType[*cache.LockTimeoutError](err); ok {
-		return fmt.Errorf("keyring: the lock on the user's sessions wasn't free within %s: %s", waitForOwner, timeout.Name)
-	}
-
-	return err
+	return changed
 }
 
 // heldOwnerLock is the context key holding marks the owner's lock with, by
@@ -606,9 +604,12 @@ func lockUserRow(ctx context.Context, table string, id int64) error {
 		return err
 	}
 	// A lock that timed out leaves the transaction open, and the setting
-	// outlives it, so it's put back either way.
+	// outlives it, so it's put back either way, even if the request's
+	// context was canceled while waiting for the lock.
 	locked := locking()
-	_, putBack := db.Exec(ctx, "set session innodb_lock_wait_timeout = "+strconv.FormatInt(was, 10))
+	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, putBack := db.Exec(restore, "set session innodb_lock_wait_timeout = "+strconv.FormatInt(was, 10))
 	if locked != nil {
 		return timedOut(locked)
 	}
@@ -857,7 +858,7 @@ func endWhileFound(ctx context.Context, find func(ctx context.Context) ([]string
 // a session that just ended carry on, or a record that just moved not
 // found.
 func findSession(ctx context.Context, id string) (*sessionRecord, error) {
-	record, err := db.Writer(ctx).SelectOne[sessionRecord](ctx, "select "+recordColumns+" from keyring_sessions where id = ?", id)
+	record, err := db.SelectOne[sessionRecord](db.Writer(ctx), "select "+recordColumns+" from keyring_sessions where id = ?", id)
 	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
 		return nil, nil
 	}
@@ -915,9 +916,11 @@ func touchSession(ctx context.Context, id string, now int64) error {
 // openSessions are the owner's records that haven't ended, moved on or
 // expired, most recently active first, as the PHP package's
 // SessionRegistry::forUser(): one that has idled out is among them, as its
-// record doesn't say so until something comes across it.
+// record doesn't say so until something comes across it. Read from the
+// writer, as findSession reads, so a replica a moment behind doesn't show
+// a session that just ended.
 func openSessions(ctx context.Context, owner account, now int64) ([]sessionRecord, error) {
-	return db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
+	return db.Select[sessionRecord](db.Writer(ctx), "select "+recordColumns+` from keyring_sessions
 		where user_type = ? and user_id = ? and revoked_at is null and replaced_by is null and expires_at > ?
 		order by last_activity_at desc`,
 		owner.sessionKind, owner.sessionUserID(), now)
@@ -1126,7 +1129,7 @@ func announceOne(ctx context.Context, ended endedRecord) error {
 	}
 
 	attempts := int64(1)
-	if tried, readErr := db.Table("keyring_sessions").On(db.Writer(ctx)).Where("id", "=", ended.id).Value[int64](ctx, "announce_attempts"); readErr == nil {
+	if tried, readErr := db.Table("keyring_sessions").Where("id", "=", ended.id).Value[int64](db.Writer(ctx), "announce_attempts"); readErr == nil {
 		attempts = tried + 1
 	}
 	_, _ = db.Table("keyring_sessions").Where("id", "=", ended.id).Update(ctx, db.Values{
@@ -1462,7 +1465,7 @@ func openSessionIDs(ctx context.Context, owner account, except string) ([]string
 
 	// Two ranges either side of the owner's own type, so each reads the
 	// (user_type, user_id) index.
-	rows, err := db.Writer(ctx).Select[found](ctx, `select id, user_type from keyring_sessions
+	rows, err := db.Select[found](db.Writer(ctx), `select id, user_type from keyring_sessions
 		where ((user_type = ? and user_id = ?) or (user_type < ? and user_id = ?) or (user_type > ? and user_id = ?))
 			and revoked_at is null and replaced_by is null and id != ?
 		order by id`,

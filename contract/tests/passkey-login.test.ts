@@ -141,4 +141,55 @@ describe('signing in with a passkey', () => {
     expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(theirs) }))
     expect(await signedIn(browser)).toBe(false)
   })
+
+  test('multiple login tabs in one session keep their own challenges without clobbering each other', async () => {
+    const user = await createUser()
+    const passkey = await VirtualPasskey.for(user)
+    const browser = new Browser()
+
+    // Tab 1 and Tab 2 (or React StrictMode double-mount) both fetch options.
+    const first = await options(browser)
+    const second = await options(browser)
+
+    // A failed answer to Tab 1's challenge spends only Tab 1's challenge;
+    // Tab 2's challenge still signs in cleanly.
+    expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(first, 'https://evil.example') }))
+    expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(first) }))
+    expect(await signedIn(browser)).toBe(false)
+
+    const answer = await browser.post('/login/passkey', { credential: await passkey.assert(second) })
+    expect(answer.status).toBe(200)
+    expect(await signedIn(browser)).toBe(true)
+
+    // Also verify answering the earlier challenge directly succeeds when valid.
+    expect((await browser.post('/logout')).status).toBe(204)
+    const earlier = await options(browser)
+    await options(browser)
+    const earlierAnswer = await browser.post('/login/passkey', { credential: await passkey.assert(earlier) })
+    expect(earlierAnswer.status).toBe(200)
+    expect(await signedIn(browser)).toBe(true)
+  })
+
+  test('a credential with padded binary fields and null clientExtensionResults signs in', async () => {
+    const user = await createUser()
+    const passkey = await VirtualPasskey.for(user)
+    const browser = new Browser()
+    const pad = (value: string) => value.padEnd(Math.ceil(value.length / 4) * 4, '=')
+
+    const assertion = await passkey.assert(await options(browser))
+    const padded = {
+      ...assertion,
+      rawId: pad(assertion.rawId),
+      clientExtensionResults: null,
+      response: {
+        ...assertion.response,
+        authenticatorData: pad(assertion.response.authenticatorData),
+        signature: pad(assertion.response.signature),
+      },
+    }
+
+    const answer = await browser.post('/login/passkey', { credential: padded })
+    expect(answer.status).toBe(200)
+    expect(await signedIn(browser)).toBe(true)
+  })
 })

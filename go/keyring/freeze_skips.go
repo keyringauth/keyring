@@ -37,7 +37,7 @@ import (
 const freezeSkipKey = "keyring.freeze_skip"
 
 // freezeActions are the changes a proof can be for.
-var freezeActions = []string{"remove", "replace", "rename"}
+var freezeActions = []string{"remove", "replace", "rename", "email"}
 
 // The messages a proof is refused with, as the PHP package's.
 const (
@@ -57,8 +57,12 @@ type issuedProof struct {
 
 // freezeChange is the change a challenge is for, as the PHP package's
 // FreezeSkips::change(). A rename is bound to the name it gives, so its
-// proof can't give the key another.
+// proof can't give the key another. Another address is normalized as it
+// would be saved.
 func freezeChange(action, target string, name *string) string {
+	if action == "email" {
+		target = normalizeUsername(target)
+	}
 	if name == nil {
 		return action + ":" + target
 	}
@@ -80,14 +84,15 @@ func forgetFreezeProofs(r *web.Request) {
 // app can be phished as it's typed. No other code ever can, nor can a link
 // to an identity provider, whose proof only comes back with a callback.
 func (k *Keyring[U]) mayProve(a authenticator) bool {
-	return a.Factor == "passkey" || a.Factor == "totp" && k.config.SkipFreezeWithTOTP
+	return a.isKey || a.Factor == "totp" && k.config.SkipFreezeWithTOTP
 }
 
 // provers are the authenticators that can prove a change in this session,
 // as the PHP package's provers(): of a factor that may, added at least
 // EstablishedAfter ago, and before this session signed in. None when
-// there's no record of when it did.
-func (k *Keyring[U]) provers(r *web.Request, all []authenticator) ([]authenticator, error) {
+// there's no record of when it did. Never an authenticator app for another
+// address ("email"), whatever SkipFreezeWithTOTP says.
+func (k *Keyring[U]) provers(r *web.Request, all []authenticator, action string) ([]authenticator, error) {
 	id := recordOf(r)
 	if id == "" {
 		return nil, nil
@@ -101,7 +106,7 @@ func (k *Keyring[U]) provers(r *web.Request, all []authenticator) ([]authenticat
 
 	var provers []authenticator
 	for _, a := range all {
-		if !a.virtual && a.CreatedAt != nil && a.CreatedAt.Unix() < before && k.mayProve(a) {
+		if !a.virtual && a.CreatedAt != nil && a.CreatedAt.Unix() < before && k.mayProve(a) && (action != "email" || a.Factor != "totp") {
 			provers = append(provers, a)
 		}
 	}
@@ -117,7 +122,7 @@ func (k *Keyring[U]) skipFactors(r *web.Request, user *U) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	provers, err := k.provers(r, all)
+	provers, err := k.provers(r, all, "")
 	if err != nil {
 		return nil, err
 	}
@@ -145,13 +150,14 @@ func (k *Keyring[U]) proofLifetime() int64 {
 // has (emailed codes, and its own). A factor it has that can't prove
 // anything gets the 422 on proof, not a 404.
 func (k *Keyring[U]) registersFactor(factor string) bool {
+	if k.config.isWebAuthnFactor(factor) {
+		return true
+	}
 	switch factor {
 	case "password":
 		return k.config.Factors.Password
 	case "totp", "recovery":
 		return true
-	case "passkey":
-		return k.config.Factors.Passkeys
 	case "sso":
 		return k.config.ssoRoutes()
 	}
@@ -169,7 +175,7 @@ func (k *Keyring[U]) registersFactor(factor string) bool {
 // signs, which any of those passkeys may answer and no newer one; for an
 // app, nothing ([] as PHP writes it). It's kept in the session until it's
 // answered, for as long as a sign in with a passkey alone's would be.
-func (k *Keyring[U]) proofOptions(r *web.Request, user *U, factor, change string) (any, error) {
+func (k *Keyring[U]) proofOptions(r *web.Request, user *U, factor, action, target string, name *string) (any, error) {
 	if !k.registersFactor(factor) {
 		return nil, &web.Error{Status: 404}
 	}
@@ -178,7 +184,7 @@ func (k *Keyring[U]) proofOptions(r *web.Request, user *U, factor, change string
 	if err != nil {
 		return nil, err
 	}
-	provers, err := k.provers(r, all)
+	provers, err := k.provers(r, all, action)
 	if err != nil {
 		return nil, err
 	}
@@ -190,13 +196,13 @@ func (k *Keyring[U]) proofOptions(r *web.Request, user *U, factor, change string
 	issued := issuedProof{
 		Nonce:     str.Random(40),
 		State:     map[string]any{},
-		Change:    change,
+		Change:    freezeChange(action, target, name),
 		User:      k.enrollmentOwner(user),
 		ExpiresAt: unixNow(r) + k.proofLifetime(),
 	}
 	var props any = []any{}
-	if factor == "passkey" {
-		options, kept, err := k.passkeyOptions(keys, k.config.WebAuthn.RequireUserVerification)
+	if profile, _, ok := k.config.webAuthnProfile(factor); ok {
+		options, kept, err := k.passkeyOptions(keys, profile.RequireUserVerification)
 		if err != nil {
 			return nil, err
 		}
@@ -281,7 +287,7 @@ func validProof(proof any) (map[string]any, error) {
 // challenge is used up by the first answer, right or wrong, in any copy of
 // the session, and each try counts against the factor's rate limits, as a
 // step-up's would.
-func (k *Keyring[U]) proves(r *web.Request, user *U, input map[string]any, change string) (bool, error) {
+func (k *Keyring[U]) proves(r *web.Request, user *U, input map[string]any, action, target string, name *string) (bool, error) {
 	if input["proof"] == nil {
 		return false, nil
 	}
@@ -295,7 +301,7 @@ func (k *Keyring[U]) proves(r *web.Request, user *U, input map[string]any, chang
 	if err != nil {
 		return false, err
 	}
-	provers, err := k.provers(r, all)
+	provers, err := k.provers(r, all, action)
 	if err != nil {
 		return false, err
 	}
@@ -315,8 +321,9 @@ func (k *Keyring[U]) proves(r *web.Request, user *U, input map[string]any, chang
 
 	// A key answers the challenge issued for this change, to this
 	// account. A code from an app needs none.
+	change := freezeChange(action, target, name)
 	checking := newAttempt(r, k.config, purposeConfirm, user, nil, aal1())
-	if factor == "passkey" {
+	if k.config.isWebAuthnFactor(factor) {
 		if issued == nil || issued.Change != change || issued.User != k.enrollmentOwner(user) {
 			return false, invalidOn("proof", proofInvalidMessage)
 		}

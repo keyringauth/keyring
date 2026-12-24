@@ -2,6 +2,7 @@ import { expect } from 'bun:test'
 import type { Answer, Browser } from './browser'
 import { latestCodeTo, type User } from './hooks'
 import { type Account, signIn } from './idp'
+import type { VirtualPasskey } from './passkey'
 import { totp } from './totp'
 
 /**
@@ -19,6 +20,18 @@ export function sessionCookie(): string {
   return process.env.KEYRING_CONTRACT_SESSION_COOKIE ?? 'laravel_session'
 }
 
+/**
+ * Expect the answer to refuse the request's CSRF token: Laravel answers
+ * 419, and Laravel for Go and Laravel for Rust 403 with
+ * `X-CSRF-Error: token-mismatch`. A 403 without it, such as a denied
+ * ability, doesn't count.
+ */
+export function expectCsrfRefused(answer: Answer): void {
+  if (answer.status !== 419) {
+    expect({ status: answer.status, csrfError: answer.headers.get('X-CSRF-Error') }).toEqual({ status: 403, csrfError: 'token-mismatch' })
+  }
+}
+
 /** Whether the browser is signed in, asked the way a frontend would. */
 export async function signedIn(browser: Browser): Promise<boolean> {
   const answer = await browser.get('/user/sessions')
@@ -31,6 +44,14 @@ export async function signedIn(browser: Browser): Promise<boolean> {
 /** A TOTP code for the time on this browser's clock. */
 export function codeFor(browser: Browser, secret: string): Promise<string> {
   return totp(secret, Date.now() / 1000 + browser.clock)
+}
+
+/** The "proof" of a change, signed by the passkey. */
+export async function passkeyProof(here: Browser, key: VirtualPasskey, action: string, target: string) {
+  const answer = await here.post('/user/authenticators/passkey/proof-options', { action, target })
+  expect(answer.status).toBe(200)
+
+  return { factor: 'passkey', credential: await key.assert(answer.body.options) }
 }
 
 /** Sign in with a password alone, for a user who needs nothing more. */

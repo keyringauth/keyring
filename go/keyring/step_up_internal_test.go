@@ -22,7 +22,9 @@ func settled(now int64, verifications ...verification) proved {
 }
 
 func TestARecoveryCodeAloneNeverReachesAAL1(t *testing.T) {
-	type assurance = RequireAssurance[struct{}]
+	t.Parallel()
+
+	type assurance = RequireAssurance[struct{ authenticatable }]
 	recovery := verification{Factor: "recovery", Authenticator: new("codes"), Categories: []string{possession}, At: 100}
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 100}
 
@@ -48,7 +50,9 @@ func TestARecoveryCodeAloneNeverReachesAAL1(t *testing.T) {
 }
 
 func TestAskingMoreOfTheLevelTakesAKeyThatWasProved(t *testing.T) {
-	type assurance = RequireAssurance[struct{}]
+	t.Parallel()
+
+	type assurance = RequireAssurance[struct{ authenticatable }]
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 100}
 	totp := verification{Factor: "totp", Authenticator: new("app"), Categories: []string{possession}, At: 100}
 	key := verification{Factor: "security-key", Authenticator: new("key"), Categories: []string{possession}, PhishingResistant: true, DeviceBound: true, At: 100}
@@ -79,6 +83,8 @@ func TestAskingMoreOfTheLevelTakesAKeyThatWasProved(t *testing.T) {
 }
 
 func TestEachLevelLapsesOnItsOwnClock(t *testing.T) {
+	t.Parallel()
+
 	password := verification{Factor: "password", Categories: []string{knowledge}, At: 0}
 	totp := verification{Factor: "totp", Authenticator: new("app"), Categories: []string{possession}, At: 0}
 
@@ -110,47 +116,60 @@ func TestEachLevelLapsesOnItsOwnClock(t *testing.T) {
 	}
 }
 
-func TestAFreshVerificationAsksForTheBestTheAccountCanGive(t *testing.T) {
-	ctx := laraveltest.New(t, laravel.Options{}).Context()
+func TestAFreshVerificationAsksForWhatTheAccountCountsOn(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
 	cfg := Config{EstablishedAfter: 7 * 24 * time.Hour}
-	k := &Keyring[struct{}]{config: cfg}
 	password := authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true}
-	added := time.Now().AddDate(0, 0, -30)
+	added := now.AddDate(0, 0, -30)
 	totp := authenticator{ID: "app", Factor: "totp", CreatedAt: &added}
 	recovery := authenticator{ID: "codes", Factor: "recovery", CreatedAt: &added}
+	policy := aal2().ifEnrolled()
 
 	// A password alone is what a password-only account gives, never a
 	// recovery code.
-	alone := freshWith(ctx, k.config, []authenticator{password}, 0)
+	u := userKeyring{cfg: cfg, now: now, all: []authenticator{password}}
+	alone := (confirming{u}).requirement(policy, true, nil)
 	if alone.Factors != 1 || len(alone.Categories) != 0 || alone.AcceptsRecoveryCodes || !alone.Fresh {
 		t.Errorf("for a password alone a fresh verification asks %+v", alone)
 	}
 
 	// Both factors for a user with two, a recovery code taken for the app.
-	both := freshWith(ctx, k.config, []authenticator{password, totp, recovery}, 0)
+	u = userKeyring{cfg: cfg, now: now, all: []authenticator{password, totp, recovery}}
+	both := (confirming{u}).requirement(policy, true, nil)
 	if both.Factors != 2 || !slices.Equal(both.Categories, []string{possession}) || !both.AcceptsRecoveryCodes || !both.Fresh {
 		t.Errorf("for a password and an app a fresh verification asks %+v", both)
 	}
 
-	// An app alone, without a password: something the user has, never the
-	// codes alone.
-	app := freshWith(ctx, k.config, []authenticator{totp, recovery}, 0)
+	// An app alone, without a password: something the user has, never
+	// offering the codes alone, and a new set of codes isn't enough.
+	newCodes := authenticator{ID: "codes", Factor: "recovery", CreatedAt: &now}
+	u = userKeyring{cfg: cfg, now: now, all: []authenticator{totp, newCodes}}
+	app := (confirming{u}).requirement(policy, true, nil)
 	if app.Factors != 1 || !slices.Equal(app.Categories, []string{possession}) || app.AcceptsRecoveryCodes {
 		t.Errorf("for an app alone a fresh verification asks %+v", app)
 	}
 	codes := verification{Factor: "recovery", Authenticator: new("codes"), Categories: []string{possession}, At: 1}
-	if verifiedSince(settled(1, codes), 0, app) {
-		t.Error("a recovery code alone is a fresh verification")
+	if (confirming{u}).isMet(app, settled(1, codes).provedSince(0), confirmsChange) {
+		t.Error("a new recovery code alone is a fresh verification")
+	}
+	if opts := (confirming{u}).options(app, nil, confirmsChange); len(opts) != 1 || opts[0].ID != "app" {
+		t.Errorf("options for app alone offered %+v, want only app", opts)
 	}
 
 	// With a level, its requirement too.
-	if leveled := freshWith(ctx, k.config, []authenticator{password, totp}, 2); leveled.Factors != 2 {
+	u = userKeyring{cfg: cfg, now: now, all: []authenticator{password, totp}}
+	aal2Req := aal2()
+	if leveled := (confirming{u}).requirement(policy, true, &aal2Req); leveled.Factors != 2 {
 		t.Errorf("at AAL2 a fresh verification asks %+v", leveled)
 	}
 }
 
 func TestTheConfirmPageOffersWhatBringsTheConfirmCloser(t *testing.T) {
-	ctx := laraveltest.New(t, laravel.Options{}).Context()
+	t.Parallel()
+
+	now := time.Now()
 	password := authenticator{ID: "password", Factor: "password", virtual: true}
 	totp := authenticator{ID: "app", Factor: "totp"}
 	recovery := authenticator{ID: "codes", Factor: "recovery", remaining: 8}
@@ -167,33 +186,38 @@ func TestTheConfirmPageOffersWhatBringsTheConfirmCloser(t *testing.T) {
 
 	// The app first, then the password; recovery codes can't finish it
 	// alone, beside the password still to come.
-	if got := ids(usefulFor(ctx, aal2(), nil, all)); !slices.Equal(got, []string{"app", "password", "codes"}) {
+	u := userKeyring{now: now, all: all}
+	if got := ids(u.usefulFor(aal2(), nil, purposeConfirm)); !slices.Equal(got, []string{"app", "password", "codes"}) {
 		t.Errorf("for AAL2 the page offers %v", got)
 	}
 	// The password proved, the app or a code stands in for it.
 	proved := []verification{password.wouldProve(1)}
-	if got := ids(usefulFor(ctx, aal2(), proved, all)); !slices.Equal(got, []string{"app", "codes"}) {
+	if got := ids(u.usefulFor(aal2(), proved, purposeConfirm)); !slices.Equal(got, []string{"app", "codes"}) {
 		t.Errorf("after the password the page offers %v", got)
 	}
 	// A set that's used up proves nothing, so it isn't offered.
 	spent := recovery
 	spent.remaining = 0
-	if got := ids(usefulFor(ctx, aal2(), proved, []authenticator{password, spent, totp})); !slices.Equal(got, []string{"app"}) {
+	uSpent := userKeyring{now: now, all: []authenticator{password, spent, totp}}
+	if got := ids(uSpent.usefulFor(aal2(), proved, purposeConfirm)); !slices.Equal(got, []string{"app"}) {
 		t.Errorf("with the codes used up the page offers %v", got)
 	}
 	// A confirm that takes no codes never offers them.
-	if got := ids(usefulFor(ctx, aal2().withoutRecoveryCodes(), proved, all)); !slices.Equal(got, []string{"app"}) {
+	if got := ids(u.usefulFor(aal2().withoutRecoveryCodes(), proved, purposeConfirm)); !slices.Equal(got, []string{"app"}) {
 		t.Errorf("without codes the page offers %v", got)
 	}
 	// The user's default first.
 	defaulted := password
 	defaulted.IsDefault = true
-	if got := ids(usefulFor(ctx, aal2(), nil, []authenticator{defaulted, totp})); !slices.Equal(got, []string{"password", "app"}) {
+	uDefault := userKeyring{now: now, all: []authenticator{defaulted, totp}}
+	if got := ids(uDefault.usefulFor(aal2(), nil, purposeConfirm)); !slices.Equal(got, []string{"password", "app"}) {
 		t.Errorf("with the password the default the page offers %v", got)
 	}
 }
 
 func TestTheStricterOfTwoRequirementsAsksForBoth(t *testing.T) {
+	t.Parallel()
+
 	stricter := aal1().withoutRecoveryCodes().atLeast(aal2().freshlyProved())
 
 	if stricter.Factors != 2 || !slices.Equal(stricter.Categories, []string{possession}) || stricter.AcceptsRecoveryCodes || !stricter.Fresh {
@@ -210,6 +234,8 @@ func TestTheStricterOfTwoRequirementsAsksForBoth(t *testing.T) {
 }
 
 func TestALapsedLevelTakesTheOnesAboveAlong(t *testing.T) {
+	t.Parallel()
+
 	// AAL2 may go unused for less time than AAL3 here, so only taking AAL3
 	// along with it lapses AAL3 at once.
 	cfg := Config{Sessions: Sessions{Idle: 2 * time.Hour, Absolute: 30 * 24 * time.Hour}}
@@ -234,25 +260,35 @@ func TestALapsedLevelTakesTheOnesAboveAlong(t *testing.T) {
 	b.GetJSON("/touch").AssertOK().AssertExactJSON(map[string]any{"2": now, "3": now})
 }
 
-func TestAFreshVerificationAsksForSomethingTheUserHasWhenTheyHaveIt(t *testing.T) {
-	ctx := laraveltest.New(t, laravel.Options{}).Context()
-	k := &Keyring[struct{}]{config: Config{EstablishedAfter: 7 * 24 * time.Hour}}
+func TestANewAppAddedWithoutThePasswordIsNotCountedOnForConfirming(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	cfg := Config{EstablishedAfter: 7 * 24 * time.Hour}
 	password := authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true}
-	// An app added a moment ago without the password typed for it counts
-	// for nothing toward signing in yet, so neither the policy nor the
-	// strongest the account can give asks for it.
-	added := time.Now()
+	// An app added a moment ago without the password typed for it isn't
+	// counted on yet, so confirming asks only for what the account counts
+	// on (the password), and the uncounted app does not satisfy confirmsTakeAway
+	// (while confirmsChange also requires showing possession).
+	added := now
 	meta := `{"added_without_password":true}`
 	totp := authenticator{ID: "app", Factor: "totp", CreatedAt: &added, Meta: &meta}
 
-	required := freshWith(ctx, k.config, []authenticator{password, totp}, 0)
-	if !slices.Contains(required.Categories, possession) {
-		t.Errorf("for a password and a new app a fresh verification asks %+v, want something the user has", required)
+	u := userKeyring{cfg: cfg, now: now, all: []authenticator{password, totp}}
+	required := (confirming{u}).requirement(aal2().ifEnrolled(), true, nil)
+	if slices.Contains(required.Categories, possession) {
+		t.Errorf("for a password and an uncounted app a fresh verification asks %+v, want password alone", required)
 	}
-	if required.isMetBy([]verification{password.wouldProve(1)}) {
-		t.Error("the password alone is a fresh verification for a user with an app")
+	if !(confirming{u}).isMet(required, []verification{password.wouldProve(1)}, confirmsTakeAway) {
+		t.Error("the password isn't a fresh verification for take-away when the new app isn't counted")
 	}
-	if !required.isMetBy([]verification{totp.wouldProve(1)}) {
-		t.Error("the app isn't a fresh verification")
+	if (confirming{u}).isMet(required, []verification{password.wouldProve(1)}, confirmsChange) {
+		t.Error("the password alone meets confirmsChange without showing possession")
+	}
+	if !(confirming{u}).isMet(required, []verification{password.wouldProve(1), totp.wouldProve(1)}, confirmsChange) {
+		t.Error("the password plus showing possession doesn't meet confirmsChange")
+	}
+	if (confirming{u}).isMet(required, []verification{totp.wouldProve(1)}, confirmsChange) {
+		t.Error("an uncounted app alone satisfies confirmsChange")
 	}
 }

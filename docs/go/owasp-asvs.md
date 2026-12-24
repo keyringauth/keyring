@@ -25,7 +25,7 @@ There's no installer to accept defaults from. `keyring:install` with nothing nam
 
 - the password, authenticator apps, recovery codes and passkeys as sign-in methods, where the PHP installer's default is the password alone,
 - every feature off but the security log, where the PHP installer turns on registration, resets, email verification and password changes, since each runs code of yours,
-- eight of the eleven security emails the PHP page lists: second factor failed, recovery code used and account locked aren't sent yet (see [Differences From PHP](differences.md#not-available-yet)),
+- every security email the PHP page lists (`clone_suspected` starts off until listed in `Notifications.On`),
 - no risk signals, where the PHP installer adds three,
 - the same rate limits, timebox, session registry and session limits as the PHP package.
 
@@ -92,7 +92,6 @@ The rows are the PHP page's, with these differences:
 |---|---|
 | 6.2.8 The password is verified exactly as received | Deviates, as in the PHP package: every password is put in NFC form before it's hashed or checked. Your actions get the form's passwords already normalised. |
 | 6.3.3 Multi-factor authentication is required | Needs setup: `RequireEnrollment`, as above. |
-| 6.3.5 Users are notified of suspicious authentication attempts | Partly: the emails for a failed second factor, a recovery code used and a locked account aren't sent yet. The log entries are written, and "was this you?" alerts show at the next sign in. |
 | 6.5.5 Code lifetimes | Deviates, as in the PHP package: set `Factors.TOTPWindow` to `0` to meet it exactly. |
 
 ### V7 Session Management
@@ -102,7 +101,7 @@ The rows are the PHP page's, with these differences:
 | Requirement | In the Go Port |
 |---|---|
 | 7.4.1 A terminated session can't be used again | Met for Keyring's record and the browser's next request. The ended session's data stays in the store until it expires, as Laravel for Go can't destroy another browser's session. |
-| 7.4.2 Sessions end when an account is disabled or deleted | Partly: a disabled account is your app's flag, read by `AllowSignInWhen`, as above. A deleted user's sessions are signed out on their next request. Either way each session ends on its next request, not at once. |
+| 7.4.2 Sessions end when an account is disabled or deleted | Partly: a disabled account is your app's flag, read by `AllowSignInWhen`, and signed out with `SignOutEverywhere`. `model.Delete`, `UserDeleted` and `UserSoftDeleted` end a deleted user's sessions with `account_deleted`. Each session still ends on its next request, not at once. |
 | 7.4.3 The option to end other sessions after a factor changes | Met: a password change always ends every other session, as `sign_out_others: false` can't keep them. |
 | 7.5.1 Re-authentication before changing sign-in details | Met by default: `Config.ChangesMiddleware` starts as `RequireFreshVerification` within 15 minutes. Don't set it to nil. |
 

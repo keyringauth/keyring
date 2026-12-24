@@ -23,7 +23,7 @@ Add the crate's `testing` feature to your dev-dependencies only. Cargo unifies i
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { version = "0.7", features = ["testing"] }
+laravel-keyring = { version = "0.8", features = ["testing"] }
 ```
 
 Refused checks take at least `timebox` (500 ms). `testing::instant_timebox(&app)` has them answer at once, where the PHP package's `InteractsWithKeyring` does it by itself:
@@ -103,7 +103,7 @@ app.get("/admin")
 
 ## Impersonating
 
-There's no helper to act as an impersonated session. Start one through `POST /impersonate/{user}` with a session that has proved what `impersonation.requires_aal2` and `fresh_for` ask, and carry the session cookie to the next request.
+There's no helper to act as an impersonated session. Start one through `POST /impersonate/{user}` with a session that has proved what `impersonation.requires_aal2` (two counted factors) and `fresh_for` ask, and carry the session cookie to the next request. `with_assurance(Assurance::Aal2)` stands for a password and an authenticator app, so give the admin an established authenticator app or use `verified_with()` for a passkey.
 
 ## Faking Factors
 
@@ -161,7 +161,7 @@ let credential = key.register(&options);
 let answer = key.assert(&options);
 ```
 
-`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, `rsa(bits)` makes an RS256 key, `ml_dsa(level)` an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key (Keyring only takes one once `webauthn.algorithms` lists its algorithm), and `rewind_counter()` makes it look cloned. `VirtualAuthenticator::eddsa()` makes Ed25519 keys, which the crate refuses, for testing that refusal.
+`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, and `rewind_counter()` makes it look cloned. `eddsa()` makes an Ed25519 key, `rsa(bits)` makes an RS256 key, and `ml_dsa(level)` makes an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key (accepted once `webauthn.algorithms` lists it).
 
 ### Keys That Attest
 

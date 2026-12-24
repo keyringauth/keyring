@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/str"
@@ -19,47 +21,71 @@ import (
 )
 
 // The PHP package and Keyring for Go serving the same users on one
-// PostgreSQL database: each side's changes to a user's sessions lock the
-// user's row, so they wait for each other. These tests play the PHP side
-// with SQL of its own on a second connection, so they need what each side
-// writes to be committed: they run on a schema of their own, outside
-// RefreshDatabase's transaction, and only on PostgreSQL (SQLite has no row
-// locks).
+// PostgreSQL or MySQL database: each side's changes to a user's sessions
+// lock the user's row, so they wait for each other. These tests play the
+// PHP side with SQL of its own on a second connection, so they need what
+// each side writes to be committed: they run on a schema or database of
+// their own, outside RefreshDatabase's transaction, and only on PostgreSQL
+// or MySQL (SQLite has no row locks).
 
 // sharedApp returns an application with Keyring installed on a new schema
-// of the PostgreSQL database KEYRING_TEST_DATABASE_URL names, migrated and
-// committed as it goes, and a connection of its own to play the PHP side.
-// It skips the test on SQLite.
+// (PostgreSQL) or temporary database (MySQL) on KEYRING_TEST_DATABASE_URL,
+// migrated and committed as it goes, and a connection of its own to play
+// the PHP side. It skips the test on SQLite.
 func sharedApp(t *testing.T, k *keyring.Keyring[user]) (*laraveltest.Client, *phpSide) {
 	t.Helper()
 
 	base := os.Getenv("KEYRING_TEST_DATABASE_URL")
 	if base == "" {
-		t.Skip("the PHP side's row lock needs PostgreSQL: set KEYRING_TEST_DATABASE_URL")
+		t.Skip("the PHP side's row lock needs PostgreSQL or MySQL: set KEYRING_TEST_DATABASE_URL")
 	}
 
-	admin, err := db.Open(db.Config{URL: base}, postgres.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := "keyring_row_" + strings.ToLower(str.Random(12))
-	if _, err := admin.Exec(context.Background(), "create schema "+schema); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = admin.Exec(context.Background(), "drop schema "+schema+" cascade")
-		_ = admin.Close()
-	})
+	var dbURL, dbName string
+	var admin *db.DB
+	var err error
+	useMySQL := isMySQLURL(base)
 
-	separator := "?"
-	if strings.Contains(base, "?") {
-		separator = "&"
+	if useMySQL {
+		admin, err = db.Open(db.Config{URL: base}, mysql.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbName = "keyring_row_" + strings.ToLower(str.Random(12))
+		if _, err := admin.Exec(context.Background(), "create database `"+dbName+"`"); err != nil {
+			_ = admin.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.Background(), "drop database if exists `"+dbName+"`")
+			_ = admin.Close()
+		})
+		dbURL = withMySQLDatabase(t, base, dbName)
+	} else {
+		admin, err = db.Open(db.Config{URL: base}, postgres.Driver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schemaName := "keyring_row_" + strings.ToLower(str.Random(12))
+		if _, err := admin.Exec(context.Background(), "create schema "+schemaName); err != nil {
+			_ = admin.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.Background(), "drop schema "+schemaName+" cascade")
+			_ = admin.Close()
+		})
+		separator := "?"
+		if strings.Contains(base, "?") {
+			separator = "&"
+		}
+		dbURL = base + separator + "search_path=" + schemaName
 	}
+
 	client := laraveltest.New(t, laravel.Options{
-		Drivers:    []db.Driver{postgres.Driver},
+		Drivers:    []db.Driver{postgres.Driver, mysql.Driver},
 		Packages:   []laravel.Package{k},
 		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}},
-	}, laraveltest.Env(map[string]string{"DATABASE_URL": base + separator + "search_path=" + schema, "BCRYPT_ROUNDS": "4"}))
+	}, laraveltest.Env(map[string]string{"DATABASE_URL": dbURL, "BCRYPT_ROUNDS": "4"}))
 	client.Command("migrate --force").AssertSuccessful()
 
 	conn, err := db.From(client.Context()).Pool().Conn(context.Background())
@@ -67,27 +93,52 @@ func sharedApp(t *testing.T, k *keyring.Keyring[user]) (*laraveltest.Client, *ph
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	php := &phpSide{t: t, conn: conn, watch: admin.Pool()}
-	if err := conn.QueryRowContext(context.Background(), "select pg_backend_pid()").Scan(&php.pid); err != nil {
-		t.Fatal(err)
+	php := &phpSide{t: t, conn: conn, watch: admin.Pool(), mysql: useMySQL, dbName: dbName, userType: "pgsql:users"}
+	if useMySQL {
+		php.userType = "mysql:users"
+		php.mariaDB = db.From(client.Context()).Dialect() == db.MariaDB
+		if php.mariaDB {
+			php.userType = "mariadb:users"
+		}
+		if err := conn.QueryRowContext(context.Background(), "select connection_id()").Scan(&php.pid); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := conn.QueryRowContext(context.Background(), "select pg_backend_pid()").Scan(&php.pid); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	return client, php
 }
 
+var pgPlaceholder = regexp.MustCompile(`\$\d+`)
+
 // phpSide is the PHP package on a connection of its own.
 type phpSide struct {
-	t    *testing.T
-	conn *sql.Conn
-	pid  int64
+	t        *testing.T
+	conn     *sql.Conn
+	pid      int64
+	mysql    bool
+	mariaDB  bool
+	dbName   string
+	userType string
 	// watch is a connection of the test's own, to see who waits on a lock.
 	watch *sql.DB
+}
+
+func (p *phpSide) rebind(query string) string {
+	if !p.mysql {
+		return query
+	}
+
+	return pgPlaceholder.ReplaceAllString(query, "?")
 }
 
 func (p *phpSide) exec(query string, args ...any) {
 	p.t.Helper()
 
-	if _, err := p.conn.ExecContext(context.Background(), query, args...); err != nil {
+	if _, err := p.conn.ExecContext(context.Background(), p.rebind(query), args...); err != nil {
 		p.t.Error(err)
 	}
 }
@@ -109,7 +160,7 @@ func (p *phpSide) signIn(id int64, now int64) string {
 	record := str.Random(40)
 	p.exec(`insert into keyring_sessions (id, user_id, user_type, guard, assurance, authenticated_at, last_activity_at,
 			expires_at, remembered)
-		values ($1, $2, 'pgsql:users', 'web', 1, $3, $3, $4, false)`, record, itoa(id), now, now+3600)
+		values ($1, $2, $3, 'web', 1, $4, $5, $6, false)`, record, itoa(id), p.userType, now, now, now+3600)
 
 	return record
 }
@@ -125,12 +176,12 @@ func (p *phpSide) signOutEverywhere(id int64, now int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, "select id from users where id = $1 for update", id); err != nil {
+	if _, err := tx.ExecContext(ctx, p.rebind("select id from users where id = $1 for update"), id); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `select id from keyring_sessions
-		where user_type = 'pgsql:users' and user_id = $1 and revoked_at is null and replaced_by is null
-		order by id for update`, itoa(id))
+	rows, err := tx.QueryContext(ctx, p.rebind(`select id from keyring_sessions
+		where user_type = $1 and user_id = $2 and revoked_at is null and replaced_by is null
+		order by id for update`), p.userType, itoa(id))
 	if err != nil {
 		return err
 	}
@@ -146,8 +197,8 @@ func (p *phpSide) signOutEverywhere(id int64, now int64) error {
 		return err
 	}
 	for _, record := range found {
-		if _, err := tx.ExecContext(ctx, `update keyring_sessions set revoked_at = $1, end_reason = 'signed_out_everywhere'
-			where id = $2 and revoked_at is null and replaced_by is null`, now, record); err != nil {
+		if _, err := tx.ExecContext(ctx, p.rebind(`update keyring_sessions set revoked_at = $1, end_reason = 'signed_out_everywhere'
+			where id = $2 and revoked_at is null and replaced_by is null`), now, record); err != nil {
 			return err
 		}
 	}
@@ -162,9 +213,39 @@ func (p *phpSide) signOutEverywhere(id int64, now int64) error {
 func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 	p.t.Helper()
 
-	query := "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database() and pid <> $1"
-	if php {
-		query = "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and pid = $1"
+	var query string
+	var args []any
+	if p.mysql {
+		// Who waits, by connection: MySQL keeps it in performance_schema,
+		// and MariaDB, which has no data_lock_waits there, where MySQL 5.7
+		// did.
+		waits := `performance_schema.data_lock_waits w
+			join performance_schema.threads t on t.THREAD_ID = w.REQUESTING_THREAD_ID
+			join information_schema.processlist c on c.ID = t.PROCESSLIST_ID`
+		if p.mariaDB {
+			waits = `information_schema.innodb_lock_waits w
+				join information_schema.innodb_trx t on t.trx_id = w.requesting_trx_id
+				join information_schema.processlist c on c.ID = t.trx_mysql_thread_id`
+		}
+		if php {
+			query = "select count(*) from " + waits + " where c.ID = ?"
+			args = []any{p.pid}
+		} else {
+			query = "select count(*) from " + waits + " where c.DB = ? and c.ID <> ?"
+			args = []any{p.dbName, p.pid}
+		}
+	} else {
+		query = "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database() and pid <> $1"
+		if php {
+			query = "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and pid = $1"
+		}
+		args = []any{p.pid}
+	}
+	pause := 20 * time.Millisecond
+	if p.mariaDB {
+		// It answers from a cache it only renews when nobody has read it
+		// for a tenth of a second.
+		pause = 150 * time.Millisecond
 	}
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
 		select {
@@ -174,7 +255,7 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 		}
 
 		var waiting int
-		if err := p.watch.QueryRowContext(context.Background(), query, p.pid).Scan(&waiting); err != nil {
+		if err := p.watch.QueryRowContext(context.Background(), query, args...).Scan(&waiting); err != nil {
 			p.t.Error(err)
 
 			return false
@@ -182,7 +263,7 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 		if waiting > 0 {
 			return true
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(pause)
 	}
 
 	return false
@@ -344,6 +425,9 @@ func TestAChangeFailsRatherThanGoingOnWithoutTheUsersRow(t *testing.T) {
 
 func TestAnOpenInsertReferringToTheUserHoldsUpNoSignInOrConfirm(t *testing.T) {
 	client, php := sharedApp(t, quick())
+	if php.mysql {
+		t.Skip("FOR NO KEY UPDATE is PostgreSQL-only; MySQL uses FOR UPDATE")
+	}
 	keyring.WaitForUserRowForTest(t.Cleanup, time.Second)
 	id := createUser(t, client, "taylor@example.test")
 	php.exec("create table imports (id bigserial primary key, user_id bigint not null references users (id))")
@@ -373,7 +457,7 @@ func (p *phpSide) insertRecord(id string, user int64, device string, now int64) 
 
 	p.exec(`insert into keyring_sessions (id, user_id, user_type, guard, device_id, assurance, authenticated_at,
 			last_activity_at, expires_at, remembered)
-		values ($1, $2, 'pgsql:users', 'web', $3, 1, $4, $4, $5, false)`, id, itoa(user), device, now, now+3600)
+		values ($1, $2, $3, 'web', $4, 1, $5, $6, $7, false)`, id, itoa(user), p.userType, device, now, now, now+3600)
 }
 
 func TestEndingSessionsOnADeviceLocksTheRecordsInIDOrder(t *testing.T) {
@@ -460,9 +544,19 @@ func TestEndingSessionsOnADeviceWaitsForThePHPSidesRowLock(t *testing.T) {
 	}
 }
 
-// lockTimeout is PostgreSQL's lock_timeout on ctx's connection.
+// lockTimeout is PostgreSQL's lock_timeout or MySQL's
+// innodb_lock_wait_timeout on ctx's connection.
 func lockTimeout(t testing.TB, ctx context.Context) string {
 	t.Helper()
+
+	if isMySQL(ctx) {
+		seconds, err := db.SelectOne[int64](ctx, "select cast(@@session.innodb_lock_wait_timeout as signed)")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return itoa(seconds) + "s"
+	}
 
 	timeout, err := db.SelectOne[string](ctx, "select current_setting('lock_timeout')")
 	if err != nil {
@@ -472,15 +566,28 @@ func lockTimeout(t testing.TB, ctx context.Context) string {
 	return timeout
 }
 
+func setLockTimeout7s(ctx context.Context) error {
+	if isMySQL(ctx) {
+		_, err := db.Exec(ctx, "set session innodb_lock_wait_timeout = 7")
+
+		return err
+	}
+	_, err := db.Exec(ctx, "select set_config('lock_timeout', '7s', true)")
+
+	return err
+}
+
 // The wait for the row is the row lock's alone: the transaction it runs
 // in is left as it was, a wait of its own included.
 func TestTheWaitForTheUsersRowIsPutBackOnceItIsLocked(t *testing.T) {
+	parallel(t)
+
 	client, _ := sharedApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 
 	var during, after string
 	err := db.Transaction(client.Context(), func(ctx context.Context) error {
-		if _, err := db.Exec(ctx, "select set_config('lock_timeout', '7s', true)"); err != nil {
+		if err := setLockTimeout7s(ctx); err != nil {
 			return err
 		}
 		err := keyring.HoldingUserRowForTest(ctx, &user{ID: id}, func(ctx context.Context) error {
@@ -514,7 +621,7 @@ func TestTheWaitForTheUsersRowIsPutBackWhenItRunsOut(t *testing.T) {
 	var locked error
 	var after string
 	err := db.Transaction(client.Context(), func(ctx context.Context) error {
-		if _, err := db.Exec(ctx, "select set_config('lock_timeout', '7s', true)"); err != nil {
+		if err := setLockTimeout7s(ctx); err != nil {
 			return err
 		}
 		locked = keyring.HoldingUserRowForTest(ctx, &user{ID: id}, func(context.Context) error { return nil })

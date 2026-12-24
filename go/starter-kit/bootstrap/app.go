@@ -8,6 +8,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	laravel "go.laravel.com"
@@ -35,17 +36,80 @@ type StarterKit struct {
 	// REQUIRE_SECOND_FACTOR, on unless it's false. Until they have one,
 	// every page sends them to the sign-in methods page.
 	RequireSecondFactor bool
+	// PasswordSignIn is whether users have passwords, Keyring's password
+	// factor: PASSWORD_SIGN_IN, on unless it's false. Off, nobody signs in
+	// with a password, registration asks for none, and the password
+	// settings page is gone. It needs EmailSignIn then, for new accounts
+	// to sign in with: the app refuses to start with both off.
+	PasswordSignIn bool
+	// EmailSignIn is whether the login page offers a code emailed to the
+	// address as a way in: EMAIL_SIGN_IN, off unless it's true. Off, emailed
+	// codes are only a second factor.
+	EmailSignIn bool
+	// LastLoginMethod is whether the login page marks the way this browser
+	// last signed in "Last used": LAST_LOGIN_METHOD, off unless it's true.
+	LastLoginMethod bool
+}
+
+// DefaultSettings are the settings with nothing set in the environment.
+func DefaultSettings() StarterKit {
+	return StarterKit{RequireSecondFactor: true, PasswordSignIn: true}
 }
 
 // Settings reads the starter kit's settings from the environment.
 func Settings(env *config.Env) StarterKit {
-	return StarterKit{RequireSecondFactor: env.Bool("REQUIRE_SECOND_FACTOR", true)}
+	defaults := DefaultSettings()
+
+	return StarterKit{
+		RequireSecondFactor: env.Bool("REQUIRE_SECOND_FACTOR", defaults.RequireSecondFactor),
+		PasswordSignIn:      env.Bool("PASSWORD_SIGN_IN", defaults.PasswordSignIn),
+		EmailSignIn:         env.Bool("EMAIL_SIGN_IN", defaults.EmailSignIn),
+		LastLoginMethod:     env.Bool("LAST_LOGIN_METHOD", defaults.LastLoginMethod),
+	}
+}
+
+// errNoWayIn refuses to start the app with neither passwords nor emailed
+// sign-in codes: a new account would have no way to sign in.
+var errNoWayIn = errors.New("PASSWORD_SIGN_IN is false and EMAIL_SIGN_IN isn't true, so a new account would have no way to sign in: set EMAIL_SIGN_IN=true, or leave PASSWORD_SIGN_IN on")
+
+// Validate refuses settings the app can't run with.
+func (s StarterKit) Validate() error {
+	if !s.PasswordSignIn && !s.EmailSignIn {
+		return errNoWayIn
+	}
+
+	return nil
+}
+
+// configureKeyring changes Keyring's settings as the environment asks,
+// after Keyring has set them. Email sign-in keeps the rest of the emailed
+// codes' settings, such as a sign-in link.
+func (s StarterKit) configureKeyring(cfg *keyring.Config) {
+	cfg.Factors.Password = s.PasswordSignIn
+	if s.EmailSignIn {
+		if cfg.Factors.EmailCodes == nil {
+			cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
+		} else {
+			codes := *cfg.Factors.EmailCodes
+			codes.SignIn = true
+			cfg.Factors.EmailCodes = &codes
+		}
+	}
+	cfg.Features.LastLoginMethod = s.LastLoginMethod
 }
 
 // Options returns the application's configuration.
 func Options() laravel.Options {
-	var settings StarterKit
-	k := NewKeyring()
+	return OptionsWith()
+}
+
+// OptionsWith is Options with Keyring's settings changed by configure (for
+// a test, say), after the app's own and the environment's.
+func OptionsWith(configure ...func(cfg *keyring.Config)) laravel.Options {
+	settings := DefaultSettings()
+	// Configure reads the settings before Keyring registers, so they're
+	// there when this runs.
+	k := NewKeyring(append([]func(cfg *keyring.Config){func(cfg *keyring.Config) { settings.configureKeyring(cfg) }}, configure...)...)
 
 	return laravel.Options{
 		Drivers:  []db.Driver{sqlite.Driver},
@@ -53,6 +117,9 @@ func Options() laravel.Options {
 		Views:    resources.Views,
 		Configure: func(_ *config.Config, env *config.Env) {
 			settings = Settings(env)
+		},
+		Register: func(*laravel.Registrar) error {
+			return settings.Validate()
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
 			// The appearance and sidebar cookies are written by the
@@ -107,6 +174,12 @@ func Policy(ctx context.Context, _ *models.User, attempt keyring.Attempt) keyrin
 
 // Keyring configures Keyring: the features this app has, its factors, and
 // where its emails and answers send users to the app's own pages.
+//
+// The environment's settings (StarterKit) run after this and own
+// Factors.Password (PASSWORD_SIGN_IN), whether emailed codes sign in
+// (EMAIL_SIGN_IN) and Features.LastLoginMethod (LAST_LOGIN_METHOD), so
+// setting those here is overridden. The emailed codes' other settings,
+// such as WithLink(), are kept.
 func Keyring(cfg *keyring.Config) {
 	cfg.Features.Registration = true
 	cfg.Features.ResetPasswords = true

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/hash"
@@ -41,6 +43,25 @@ type user struct {
 	UpdatedAt       *time.Time
 }
 
+func (u user) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u user) AuthPassword() string { return textOf(u.Password) }
+
+func (u user) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u user) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u user) EmailForVerification() string { return u.Email }
+
+// textOf is a *string field's value, or "" for nil.
+func textOf(text *string) string {
+	if text == nil {
+		return ""
+	}
+
+	return *text
+}
+
 // password is every test user's password.
 const password = "correct horse battery staple"
 
@@ -52,7 +73,7 @@ const email = "taylor@example.test"
 // with routes of its own behind a step-up: DELETE /danger needs a fresh
 // verification within five minutes, and GET /aal1, /aal2,
 // /aal2-device-bound and /aal3 the level each names.
-func newApp[U any](t testing.TB, k *keyring.Keyring[U], with ...laraveltest.Option) *laraveltest.Client {
+func newApp[U auth.Authenticatable](t testing.TB, k *keyring.Keyring[U], with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
 
 	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
@@ -66,7 +87,7 @@ func newApp[U any](t testing.TB, k *keyring.Keyring[U], with ...laraveltest.Opti
 	}, with...)
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver},
 		Packages: []laravel.Package{k},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
@@ -127,7 +148,7 @@ func insertUser(t testing.TB, client *laraveltest.Client, address, password stri
 }
 
 // find is the user with this ID.
-func find[U any](t testing.TB, client *laraveltest.Client, id int64) *U {
+func find[U auth.Authenticatable](t testing.TB, client *laraveltest.Client, id int64) *U {
 	t.Helper()
 
 	found, err := auth.ModelUsers[U]{}.Find(client.Context(), fmt.Sprint(id))

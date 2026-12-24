@@ -221,7 +221,7 @@ func (k *Keyring[U]) offersLoginMethod(r *web.Request, method string) bool {
 		if !k.config.ssoRoutes() || !urls.Has(r, "keyring.sso.redirect") {
 			return false
 		}
-		_, err := k.config.SSO.provider(provider)
+		_, err := k.sso(r).provider(provider)
 
 		return err == nil
 	}

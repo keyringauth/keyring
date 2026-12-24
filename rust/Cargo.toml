@@ -9,9 +9,8 @@ license = "MIT"
 repository = "https://github.com/keyringauth/keyring"
 
 [workspace.dependencies]
-# Pinned exactly, as Laravel for Rust pins its own crates: 0.x makes no promise
-# between patch releases.
-laravel-rust = { version = "=0.2.0", default-features = false }
+# Pinned exactly, as Laravel for Rust pins its own crates: 0.x makes no promise between patch releases.
+laravel-rust = { version = "=0.4.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["time", "macros", "rt"] }
@@ -61,3 +60,16 @@ unicode-normalization = "0.1"
 # PasswordRules reads letters and digits as the PHP package's patterns do
 # (\p{L}, \p{N}), with the version Laravel for Rust already builds.
 regex = "1"
+
+# Builds for development and tests, which the test profile takes from dev.
+# Line tables keep file and line numbers in a panic's backtrace without the
+# rest of the debug info, which was most of what linking the test binaries
+# cost and most of the target directory; the dependencies keep none. They
+# stay unoptimised: optimising them cut the tests' CPU time, but the tests
+# mostly wait, so it saved a few seconds a run and cost more than a minute
+# whenever the dependencies were built again.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

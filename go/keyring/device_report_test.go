@@ -75,6 +75,8 @@ func press(b *laraveltest.Client, path, expires, signature string) *webtest.Resp
 }
 
 func TestTheLinkOpensAPageThatChangesNothing(t *testing.T) {
+	parallel(t)
+
 	client, _, b, link := reported(t)
 	path, expires, signature := parts(t, link)
 
@@ -94,6 +96,8 @@ func TestTheLinkOpensAPageThatChangesNothing(t *testing.T) {
 }
 
 func TestTheLinksPageSendsNoRefererToAnyoneAndItsButtonsAnswerDoes(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t)
 	path, expires, signature := parts(t, link)
 
@@ -103,6 +107,8 @@ func TestTheLinksPageSendsNoRefererToAnyoneAndItsButtonsAnswerDoes(t *testing.T)
 }
 
 func TestTheButtonSignsTheDeviceOutAndSendsWhoeverPressedItToLogIn(t *testing.T) {
+	parallel(t)
+
 	client, id, b, link := reported(t)
 	path, expires, signature := parts(t, link)
 	device := deviceOn(t, client, "Browser 1")
@@ -139,6 +145,8 @@ func TestTheButtonSignsTheDeviceOutAndSendsWhoeverPressedItToLogIn(t *testing.T)
 }
 
 func TestTheButtonsFieldsAreTrimmedAsLaravelTrimsThem(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t)
 	path, expires, signature := parts(t, link)
 
@@ -147,6 +155,8 @@ func TestTheButtonsFieldsAreTrimmedAsLaravelTrimsThem(t *testing.T) {
 }
 
 func TestAnInertiaAppLeavingTheLinksPageLoadsTheNextPageInFull(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t)
 	path, expires, signature := parts(t, link)
 
@@ -172,6 +182,8 @@ func TestAnInertiaAppLeavingTheLinksPageLoadsTheNextPageInFull(t *testing.T) {
 }
 
 func TestPressingItAgainChangesNothingMore(t *testing.T) {
+	parallel(t)
+
 	client, id, _, link := reported(t)
 	path, expires, signature := parts(t, link)
 	press(browser(client, "Phone"), path, expires, signature).AssertOK()
@@ -194,6 +206,8 @@ func TestPressingItAgainChangesNothingMore(t *testing.T) {
 }
 
 func TestALinkToADeviceSignedOutSinceChangesNothing(t *testing.T) {
+	parallel(t)
+
 	client, id, b, link := reported(t)
 	path, expires, signature := parts(t, link)
 	device := deviceOn(t, client, "Browser 1")
@@ -217,6 +231,8 @@ func TestALinkToADeviceSignedOutSinceChangesNothing(t *testing.T) {
 }
 
 func TestTheButtonWorksSignedInAsSomeoneElseAndLeavesThemSignedIn(t *testing.T) {
+	parallel(t)
+
 	client, _, b, link := reported(t)
 	path, expires, signature := parts(t, link)
 	createUser(t, client, "other@example.test")
@@ -235,6 +251,8 @@ func TestTheButtonWorksSignedInAsSomeoneElseAndLeavesThemSignedIn(t *testing.T) 
 }
 
 func TestALinkTamperedWithIsRefusedAndOnRecord(t *testing.T) {
+	parallel(t)
+
 	client, _, b, link := reported(t)
 	path, expires, signature := parts(t, link)
 	stranger := browser(client, "Phone")
@@ -267,6 +285,8 @@ func TestALinkTamperedWithIsRefusedAndOnRecord(t *testing.T) {
 }
 
 func TestTheSignatureInTheURLRatherThanTheBodyIsRefused(t *testing.T) {
+	parallel(t)
+
 	client, _, b, link := reported(t)
 	path, expires, signature := parts(t, link)
 
@@ -280,6 +300,8 @@ func TestTheSignatureInTheURLRatherThanTheBodyIsRefused(t *testing.T) {
 }
 
 func TestALinkForOneDeviceDoesntWorkForAnother(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t)
 	_, expires, signature := parts(t, link)
 	createUser(t, client, "other@example.test")
@@ -296,6 +318,8 @@ func TestALinkForOneDeviceDoesntWorkForAnother(t *testing.T) {
 }
 
 func TestTheLinkRunsOutAfterSevenDays(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t)
 	path, expires, signature := parts(t, link)
 
@@ -317,6 +341,8 @@ func TestTheLinkRunsOutAfterSevenDays(t *testing.T) {
 }
 
 func TestHowLongTheLinkWorksIsASetting(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t, func(cfg *keyring.Config) {
 		cfg.Devices.ReportLinkFor = time.Hour
 	})
@@ -359,6 +385,8 @@ func withPHPDevice(t testing.TB, previous bool) *laraveltest.Client {
 }
 
 func TestALinkThePHPPackageSignedWorks(t *testing.T) {
+	parallel(t)
+
 	// Each on an application of its own, one after the other, as two
 	// RefreshDatabase transactions on one PostgreSQL database would wait
 	// for each other.
@@ -378,6 +406,8 @@ func TestALinkThePHPPackageSignedWorks(t *testing.T) {
 }
 
 func TestALinkKeyringSignsIsLaravelsSignature(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t)
 	unsigned, signature, _ := strings.Cut(link, "&signature=")
 
@@ -390,6 +420,8 @@ func TestALinkKeyringSignsIsLaravelsSignature(t *testing.T) {
 }
 
 func TestALinkToADeviceThatIsntThereIsA404(t *testing.T) {
+	parallel(t)
+
 	client := withPHPDevice(t, false)
 	if _, err := db.Table("keyring_devices").Delete(client.Context()); err != nil {
 		t.Fatal(err)
@@ -401,6 +433,8 @@ func TestALinkToADeviceThatIsntThereIsA404(t *testing.T) {
 }
 
 func TestTheLinksPagesAndButtonAreLimited(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t, func(cfg *keyring.Config) {
 		cfg.Limits.Pages = 2
 		cfg.Limits.GuestForms = 1
@@ -420,8 +454,8 @@ func TestTheLinksPagesAndButtonAreLimited(t *testing.T) {
 	press(stranger, path, expires, signature).AssertStatus(429)
 
 	limited := loggedOf(t, client, "rate_limited")
-	if len(limited) != 2 || text(limited[0].Meta) != `{"limiter":"keyring-pages","route":"keyring.devices.report","retry_after":60}` ||
-		text(limited[1].Meta) != `{"limiter":"keyring","route":"keyring.devices.report.store","retry_after":60}` {
+	if len(limited) != 2 || !sameJSON(client.Context(), text(limited[0].Meta), `{"limiter":"keyring-pages","route":"keyring.devices.report","retry_after":60}`) ||
+		!sameJSON(client.Context(), text(limited[1].Meta), `{"limiter":"keyring","route":"keyring.devices.report.store","retry_after":60}`) {
 		t.Errorf("the limits were logged as %+v", limited)
 	}
 
@@ -434,6 +468,8 @@ func TestTheLinksPagesAndButtonAreLimited(t *testing.T) {
 }
 
 func TestTheButtonsLimitForAGuestIsItsOwn(t *testing.T) {
+	parallel(t)
+
 	client, _, _, link := reported(t, func(cfg *keyring.Config) {
 		cfg.Limits.Forms = 1
 		cfg.Limits.GuestForms = 0
@@ -455,6 +491,8 @@ func TestTheButtonsLimitForAGuestIsItsOwn(t *testing.T) {
 }
 
 func TestWithDevicesOffTheLinkHasNoRoutes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.Env(map[string]string{"APP_KEY": phpKey}))
 	client.TravelTo(time.Unix(1767225600, 0).Add(-time.Hour))
 	path, expires, signature := parts(t, phpLink)

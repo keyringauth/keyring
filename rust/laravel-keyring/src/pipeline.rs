@@ -180,6 +180,7 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use laravel::auth::Authenticatable;
 use laravel::http::Request;
@@ -306,6 +307,9 @@ pub struct Context<'a> {
     pub(crate) account: Account,
     /// The attempt as the risk signals see it, from when the steps began.
     pub(crate) seen: events::Attempt,
+    /// Set by [`Context::lockout`]: `Some(retry_after)` stops the pipeline
+    /// and answers `429` without counting a failure.
+    locked_out: Option<Option<u64>>,
 }
 
 impl Debug for Context<'_> {
@@ -341,7 +345,7 @@ impl<'a> Context<'a> {
         U: Authenticatable,
         U::Id: IntegerId,
     {
-        let config = laravel::config().section::<KeyringConfig>().clone();
+        let config = crate::config::current();
         let seen = events::Attempt {
             purpose: attempt.purpose,
             verifications: attempt.verifications.clone(),
@@ -357,7 +361,40 @@ impl<'a> Context<'a> {
             user,
             account: Account::of(user, &config)?,
             seen,
+            locked_out: None,
         })
+    }
+
+    /// Lock the verification out, answering `429` as a rate limit does (the
+    /// PHP package's `$context->lockout()`): `Some(wait)` says how long until
+    /// another attempt is allowed (rounded up to whole seconds, at least one,
+    /// or locked until reset or re-setup when past `limits.longest_lock`),
+    /// and `None` locks it out without a wait time (waiting won't lift it).
+    ///
+    /// Stops the pipeline after this step returns, whether it returns the
+    /// [`Flow`] this gives back or [`Flow::Next`]: the attempt isn't counted
+    /// as a failure (`FactorFailed` and `AccountLocked` don't fire), and
+    /// [`Lockout`](crate::events::Lockout) is dispatched (logging `locked_out`
+    /// in the security log).
+    ///
+    /// # Security
+    ///
+    /// Custom pipeline steps in this crate run after [`VERIFY_FACTOR`], once
+    /// the proof has already succeeded. Calling `lockout()` therefore answers
+    /// `429` for a valid proof while a wrong proof answers `422`, letting a
+    /// caller distinguish the two. Only use `lockout()` when that signal is
+    /// acceptable (for example, on already-authenticated confirm or challenge
+    /// steps, or checks where credential confirmation is expected); return
+    /// [`Flow::Fail`] to refuse quietly like a wrong proof.
+    pub fn lockout(&mut self, retry_after: Option<Duration>) -> Flow {
+        self.locked_out = Some(retry_after.map(retry_after_seconds));
+        Flow::Fail
+    }
+
+    /// Whether a step locked this verification out, and how many seconds it
+    /// asked the caller to wait (`Some(None)` when waiting won't lift it).
+    pub fn locked_out(&self) -> Option<Option<u64>> {
+        self.locked_out
     }
 
     /// The user as the risk signals and `Assessment` hold them.
@@ -698,9 +735,26 @@ pub(crate) fn warn_dangerously_changed(steps: &Steps) {
     }
 }
 
+/// Round a lockout wait duration up to whole seconds, at least one.
+fn retry_after_seconds(wait: Duration) -> u64 {
+    let seconds = wait
+        .as_secs()
+        .saturating_add(u64::from(wait.subsec_nanos() > 0));
+    seconds.max(1)
+}
+
+/// How running the steps between a right proof and completing the attempt went.
+pub(crate) enum Outcome<'a> {
+    Passed(Box<Context<'a>>),
+    Failed,
+    LockedOut(Option<u64>),
+}
+
 /// Run the steps between a right proof and completing the attempt, in
-/// order. `None` when one failed it, which the caller answers as a wrong
-/// proof, without saying the factor failed (`FactorFailed`): it was right.
+/// order. [`Outcome::Failed`] refuses as a wrong proof without saying the
+/// factor failed (`FactorFailed`): it was right. [`Outcome::LockedOut`]
+/// locks the attempt out (`429`, `Lockout` event, `locked_out` log entry)
+/// without counting it as a failure.
 ///
 /// `authenticators` are the user's as they are now, which the requirement
 /// is decided from; `stored` is the requirement a confirm was started with,
@@ -712,7 +766,7 @@ pub(crate) async fn run<'a, U>(
     stored: Option<&Requirement>,
     config: &KeyringConfig,
     session: Option<&Session>,
-) -> laravel::Result<Option<Context<'a>>>
+) -> laravel::Result<Outcome<'a>>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -764,8 +818,12 @@ where
             Entry::Custom(step) => step.handle(&mut context).await?,
         };
 
+        if let Some(retry_after) = context.locked_out {
+            return Ok(Outcome::LockedOut(retry_after));
+        }
+
         if flow == Flow::Fail {
-            return Ok(None);
+            return Ok(Outcome::Failed);
         }
     }
 
@@ -804,10 +862,10 @@ where
         })
         .await?;
 
-        return Ok(None);
+        return Ok(Outcome::Failed);
     }
 
-    Ok(Some(context))
+    Ok(Outcome::Passed(Box::new(context)))
 }
 
 /// The final gate, as the PHP package's `CompleteAttempt::skippedChecks()`:

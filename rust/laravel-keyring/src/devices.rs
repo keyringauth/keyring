@@ -546,7 +546,7 @@ pub struct Device {
 }
 
 impl Device {
-    pub(crate) fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+    pub(crate) fn from_row(row: &db::Row) -> laravel::Result<Self> {
         Ok(Self {
             id: row.try_get("id")?,
             authenticatable_type: row.try_get("authenticatable_type")?,

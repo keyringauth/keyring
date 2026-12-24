@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -26,6 +27,7 @@ import (
 	"app/factors"
 	"app/models"
 	"app/policies"
+	"app/provider"
 	"app/risk"
 	"app/routes"
 	"app/services"
@@ -87,9 +89,9 @@ func Options() laravel.Options {
 			cfg.Session.Lottery = lottery.Odds(0, 100)
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			// Outside everything else, so the moved clock is what loading
-			// the session sees too.
-			m.Global.Prepend(moveClock)
+			// Outside everything else, so the moved clock and per-request
+			// provider override are what loading the session sees too.
+			m.Global.Prepend(moveClock, provider.Other{})
 			// The last login method's cookie, left unencrypted, as the PHP
 			// package leaves it.
 			m.Web.Replace(middleware.EncryptCookies{Except: k.UnencryptedCookies()})
@@ -128,9 +130,23 @@ func Keyring(cfg *keyring.Config) {
 	// account, and on one signed-in user's presses, still apply.
 	cfg.Limits.PerIP = 10_000
 	cfg.Limits.GuestForms = 10_000
+	// How long every refused sign in takes at least: Keyring's half a
+	// second, unless KEYRING_CONTRACT_TIMEBOX gives another, such as the
+	// 50ms contract/bin/run-go sets. The suite never times an answer, and
+	// it refuses hundreds of sign ins, so the default's waits were most of
+	// a run.
+	if timebox := os.Getenv("KEYRING_CONTRACT_TIMEBOX"); timebox != "" {
+		parsed, err := time.ParseDuration(timebox)
+		if err != nil || parsed <= 0 {
+			panic("KEYRING_CONTRACT_TIMEBOX is " + timebox + ": set it to a duration longer than zero, such as 50ms")
+		}
+		cfg.Timebox = parsed
+	}
 	// The keyring-login-options limiter on passkey options, which the PHP
 	// app raises to 10,000 a minute too.
 	cfg.Limits.LoginOptions = 10_000
+	// The keyring-pages limiter on the pages emailed links open, likewise.
+	cfg.Limits.Pages = 10_000
 	// The PHP contract app's user model and connection, so the two write
 	// the same rows.
 	cfg.AuthenticatableType = `Workbench\App\Models\User`
@@ -185,6 +201,7 @@ func Keyring(cfg *keyring.Config) {
 		contract := keyring.OIDCProvider("contract", issuer, "keyring-contract", "contract-secret")
 		contract.Label = "Contract"
 		cfg.SSO.Providers = []keyring.SSOProvider{contract}
+		cfg.SSO.ProvidersFor = provider.For(cfg.SSO.Providers)
 	}
 	cfg.Devices.Describe = func(agent string) string {
 		if strings.Contains(agent, "KeyringContractApp/") {

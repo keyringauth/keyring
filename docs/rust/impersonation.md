@@ -48,7 +48,7 @@ laravel::Application::configure()
 
 The migration that adds the impersonation columns always runs with the provider's others, so there's no `MissingMigration`.
 
-Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. Laravel for Rust has no middleware names for a setting to list, so it's two settings instead: `impersonation.requires_aal2` (what `RequireAssurance::aal2()` asks) and `impersonation.fresh_for`. For an application that only signs in with a password:
+Starting needs AAL2 with two counted factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. A second factor added this week beside an identity provider doesn't count until it's a week old. Laravel for Rust has no middleware names for a setting to list, so it's two settings instead: `impersonation.requires_aal2` and `impersonation.fresh_for`. For an application that only signs in with a password:
 
 ```rust
 let impersonation = &mut config.section_mut::<KeyringConfig>().impersonation;
@@ -80,7 +80,7 @@ They're there while `features.impersonation` is on, in the `web` group with its 
 
 ### Starting
 
-The browser package's `impersonate(user.id)` works with the crate unchanged. One who hasn't proved what `requires_aal2` and `fresh_for` ask is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`. A refusal is a `403` `impersonation-refused`, the same for every reason. Success goes to `impersonation.redirect_url`, `home` when `None`. Keyring's start and stop send `Clear-Site-Data: "storage"`, leaving out `"cache"` as the [PHP package](../impersonation.md#how-it-works) does, and an Inertia visit loads the next page in full. What the browser cached of your application's own answers isn't cleared on a switch, so send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`: `no-cache` still lets the browser show a copy again on back and forward.
+The browser package's `impersonate(user.id)` works with the crate unchanged. One who hasn't proved what `requires_aal2` and `fresh_for` ask is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`, and one whose only second factor is too new to count gets `403` `cannot-confirm`. A refusal is a `403` `impersonation-refused`, the same for every reason. Success goes to `impersonation.redirect_url`, `home` when `None`. Keyring's start and stop send `Clear-Site-Data: "storage"`, leaving out `"cache"` as the [PHP package](../impersonation.md#how-it-works) does, and an Inertia visit loads the next page in full. What the browser cached of your application's own answers isn't cleared on a switch, so send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`: `no-cache` still lets the browser show a copy again on back and forward.
 
 ### Stopping
 

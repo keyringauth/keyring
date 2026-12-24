@@ -46,7 +46,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 The migration that adds the impersonation columns to `keyring_sessions` already runs with Keyring's others, so the table is ready, and sessions a PHP application impersonates on a shared database keep their columns.
 
-Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. In Go that's `Impersonation.Middleware`, a list of middleware values, which `Register` fills in with `RequireAssurance[U]{Level: keyring.AAL2}` and `RequireFreshVerification[U]{Within: 15 * time.Minute}` when you leave it `nil`. For an application that only signs in with a password:
+Starting needs AAL2 and two counted factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. A second factor added this week beside an identity provider doesn't count until it's a week old. In Go that's `Impersonation.Middleware`, a list of middleware values, which `Register` fills in with `RequireAssurance[U]{Level: keyring.AAL2}` and `RequireFreshVerification[U]{Within: 15 * time.Minute}` when you leave it `nil`. Keyring swaps direct `RequireAssurance` values (not wrapped ones) for counted assurance. For an application that only signs in with a password:
 
 ```go
 cfg.Impersonation.Middleware = []web.Middleware{
@@ -87,7 +87,7 @@ They're there while `Features.Impersonation` is on, in the `web` group with its 
 
 ### Starting
 
-The browser package's `impersonate(user.id)` works unchanged. One who hasn't proved what `Impersonation.Middleware` asks is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`. A refusal is a `403`, the same for every reason:
+The browser package's `impersonate(user.id)` works unchanged. One who hasn't proved what `Impersonation.Middleware` asks is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`, and one whose only second factor is too new to count gets `403` `cannot-confirm`. A refusal is a `403`, the same for every reason:
 
 ```json
 { "status": "impersonation-refused", "message": "You can't sign in as that user." }
@@ -193,7 +193,7 @@ Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`,
 
 A refusal is an `*keyring.ImpersonationRefusedError`, logged on the impersonator's account. Its `Reason` says why, for your own code, and its message and its answer are the same whatever the reason, so `web.Fail(err)` never tells the browser why. Find it with `errors.AsType[*keyring.ImpersonationRefusedError](err)`.
 
-`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, the session is emptied, but Laravel for Go has no way to make the guard forget a user without `auth.Logout`, which would change the user's remember token: `auth.User` still returns the impersonated user for the rest of the request. Answer straight away, with a redirect, rather than carry on as them.
+`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, it uses `auth.LogoutCurrentDevice` so `auth.User` returns `nil` for the rest of the request without rotating anyone's remember token. The exception is when another request ended the impersonation first: this request's session is emptied and nothing else is touched, cookies included, and Laravel for Go has no way to make the guard forget a user without taking back its remember cookie, so `auth.User` still returns the impersonated user for the rest of the request. `StopImpersonating` returns `nil` either way, so answer straight away on `nil`, with a redirect, rather than carry on as whoever `auth.User` returns.
 
 `k.Impersonator(r)` loads who is impersonating, or `nil`, as `Keyring::impersonator()`.
 
@@ -317,7 +317,7 @@ As in the PHP package: the start and end are logged on both accounts as `imperso
 
 `keyring.ImpersonationStarted[U]` (`Impersonator`, `User`, `Handle`) and `keyring.ImpersonationEnded[U]` (`Impersonator`, `User`, `Reason`, `Returned`, `Handle`) fire as the PHP package's events. `Handle` is the impersonated session's, as the user's sessions list knows it. The impersonated session's record ends as `impersonation_ended`, which `RegisteredSessionEnded` gives. See [Events](events.md#sessions-and-devices).
 
-`Impersonation.ShowInActivity` is there for the PHP package's `show_in_activity`, but Keyring for Go has no activity feed yet, so nothing reads it.
+Setting `Impersonation.ShowInActivity` to `new(false)` leaves `impersonation_started` and `impersonation_ended` out of `Keyring.Activity()`. The entries are still written to `keyring_events`.
 
 ## How It Works
 

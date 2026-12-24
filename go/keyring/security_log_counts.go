@@ -37,7 +37,7 @@ func (k *Keyring[U]) AccountsFrom(r *web.Request, entryType string, within time.
 		owner = &found
 	}
 
-	return accountsFrom(r, recordedIP(r), entryType, within, owner)
+	return accountsFrom(r, k.recordedIP(r), entryType, within, owner)
 }
 
 func countEntries(ctx context.Context, owner account, entryType string, within time.Duration, since string) int {

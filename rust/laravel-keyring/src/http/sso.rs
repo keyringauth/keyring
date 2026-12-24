@@ -29,8 +29,8 @@ use crate::enrollment;
 use crate::events;
 use crate::login::attempts;
 use crate::login::authenticators::{self, Authenticator};
-use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Purpose, Refusal, SignInRecord, unix_now};
+use crate::login::throttle::{self, Check, Throttled};
+use crate::login::{self, AfterFirst, Factor, Purpose, Refusal, SignInRecord, unix_now};
 use crate::sso::flow;
 use crate::sso::{self, CONFIRM, LINK, LOGIN, SsoFailed, SsoFailure, SsoFreshness, pending};
 use crate::step_up::CONFIRM_PAGE;
@@ -153,9 +153,10 @@ where
         crate::passwords::has_password(&user),
     )
     .await?;
+    let changed_at = authenticators::changed_at(&config, attempt.user_id).await?;
 
     let options: Vec<&Authenticator> = attempt
-        .options(&authenticators, &config)
+        .options(&authenticators, changed_at, &config)
         .into_iter()
         .filter(|option| option.factor == Factor::Sso)
         .collect();
@@ -172,7 +173,7 @@ where
         return Err(laravel::abort(404));
     };
 
-    let name = chosen.link_provider().unwrap_or_default().to_owned();
+    let name = sso::provider_name_of(&config, chosen).unwrap_or_default();
     let reauthenticates =
         sso::freshness_of(&config, Some(&name)) == Some(SsoFreshness::Reauthenticate);
     let login_hint = chosen
@@ -523,19 +524,19 @@ where
                 // One nobody linked signs nobody in, and is answered like a
                 // wrong password.
                 let Some(link) = flow::linked(identity).await? else {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 };
 
                 if link.owner_type != config.authenticatable_type {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 }
 
                 let Some(user) = users.find(&IntegerId::from_i64(link.owner_id)?).await? else {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 };
 
                 if !crate::verification::allows_sign_in(&user, Some(session)).await? {
-                    return Ok(None);
+                    return Ok(Check::Failed);
                 }
 
                 let authenticator = events::Authenticator::from(&link.authenticator);
@@ -547,7 +548,7 @@ where
                 crate::faked::record(factor.key(), faked != Some(false)).await;
 
                 let proof = match faked {
-                    Some(false) => return Ok(None),
+                    Some(false) => return Ok(Check::Failed),
                     Some(true) => {
                         login::keyring::verified(&link.authenticator, None, config).proved_now()
                     }
@@ -588,7 +589,7 @@ where
                 // A risk lock, risk denying it, or a step of the
                 // application's own refuses it now, as after a password or a
                 // passkey.
-                let Some(passed) = login::after_first_factor::<P>(
+                let passed = match login::after_first_factor::<P>(
                     request,
                     config,
                     &user,
@@ -598,10 +599,16 @@ where
                     session,
                 )
                 .await?
-                else {
-                    refused.store(true, std::sync::atomic::Ordering::Relaxed);
+                {
+                    AfterFirst::Passed(passed) => *passed,
+                    AfterFirst::Failed => {
+                        refused.store(true, std::sync::atomic::Ordering::Relaxed);
 
-                    return Ok(None);
+                        return Ok(Check::Failed);
+                    }
+                    AfterFirst::LockedOut(retry_after) => {
+                        return Ok(Check::LockedOut(retry_after));
+                    }
                 };
 
                 // One Keyring can't check would be skipped, so the sign in
@@ -613,7 +620,7 @@ where
                     return Err(login::unavailable(&config.username));
                 }
 
-                Ok(Some((user, proof, passed)))
+                Ok(Check::Verified((user, proof, passed)))
             },
             async || {
                 if refused.load(std::sync::atomic::Ordering::Relaxed) {
@@ -721,9 +728,10 @@ where
                 crate::passwords::has_password(user),
             )
             .await?;
+            let changed_at = authenticators::changed_at(config, attempt.user_id).await?;
 
             let link = attempt
-                .options(&authenticators, config)
+                .options(&authenticators, changed_at, config)
                 .into_iter()
                 .find(|option| Some(option.id.as_str()) == pending.data_str("authenticator"))
                 .cloned();
@@ -900,7 +908,7 @@ where
         let mut data = Map::new();
         data.insert(
             "authenticator".to_owned(),
-            linked.authenticator.present_managed(None),
+            linked.authenticator.present_managed(None, config),
         );
 
         return super::answer_status(
@@ -933,6 +941,7 @@ where
         user,
         flow::adding(&identity, &label),
         Some(session),
+        false,
         enrollment.state_bool(super::authenticators::PROVED),
         enrollment.state_bool(super::authenticators::PASSWORD_CONFIRMED),
         config,
@@ -985,7 +994,7 @@ where
 
             return Err(error);
         }
-        Err(Refused::Frozen(_)) => return refuse().await,
+        Err(Refused::Frozen(_, _)) => return refuse().await,
     };
 
     let proved = flow::proved_by(config, &added, &identity);
@@ -1009,7 +1018,10 @@ where
     .await?;
 
     let mut data = Map::new();
-    data.insert("authenticator".to_owned(), added.present_managed(None));
+    data.insert(
+        "authenticator".to_owned(),
+        added.present_managed(None, config),
+    );
 
     // Where they were going when sent to enroll, once the link meets what
     // sent them: as the authenticator routes hand it back.

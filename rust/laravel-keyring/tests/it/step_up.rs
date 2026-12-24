@@ -522,9 +522,8 @@ async fn a_user_who_couldnt_confirm_is_asked_to_set_something_up(
         .await
         .assert_forbidden()
         .assert_exact_json(json!({
-            "status": "enroll-first",
-            "message": "Set up another way to sign in, like an authenticator app or a passkey, before going on.",
-            "redirect": null,
+            "status": "cannot-confirm",
+            "message": "We can't confirm that it's you with the sign-in methods on your account.",
         }));
 
     Ok(())
@@ -796,15 +795,11 @@ async fn a_step_up_asks_for_an_established_key_that_cant_leave_its_device(
 
     assert_confirm_required(browser.delete("/user/sessions").await);
 
-    // The password and the app aren't enough: only the key is offered.
+    // Unless the policy asks for a key (no_downgrade), confirming doesn't
+    // insist on one method in particular: the key, app, and password are all
+    // offered, and confirming with the key goes through.
     let page = browser.get("/confirm").await;
-    page.assert_ok()
-        .assert_json_path("props.factor", "passkey")
-        .assert_json_path("props.alternatives", json!([]));
-    browser
-        .post("/confirm/totp", json!({ "code": code(1) }))
-        .await
-        .assert_unprocessable();
+    page.assert_ok().assert_json_path("props.factor", "passkey");
 
     let options =
         browser.get("/confirm/passkey").await.json()["props"]["challenge"]["options"].clone();

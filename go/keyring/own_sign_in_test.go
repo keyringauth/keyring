@@ -132,6 +132,8 @@ func signUpApp(t testing.TB, configure ...func(cfg *keyring.Config)) (*laravelte
 }
 
 func TestANewAccountIsSignedInWithWhatCreatingItProved(t *testing.T) {
+	parallel(t)
+
 	// The provider's sign ins never count as fresh, as the Rust crate's
 	// test has it, so only the sign up itself can.
 	client, p := signUpApp(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.SSONever })
@@ -150,7 +152,7 @@ func TestANewAccountIsSignedInWithWhatCreatingItProved(t *testing.T) {
 	// logged of its adding, as nothing is there.
 	rows := ssoRows(t, client)
 	if len(rows) != 1 || rows[0].Name != "IdP (taylor@example.test)" || rows[0].IsDefault ||
-		rows[0].Meta == nil || *rows[0].Meta != `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"taylor","email":"taylor@example.test"}` {
+		rows[0].Meta == nil || !sameJSON(client.Context(), *rows[0].Meta, `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"taylor","email":"taylor@example.test"}`) {
 		t.Errorf("the link is %+v", rows)
 	}
 	for _, row := range events(t, client) {
@@ -165,6 +167,8 @@ func TestANewAccountIsSignedInWithWhatCreatingItProved(t *testing.T) {
 }
 
 func TestSomeoneWhoSignedUpAlreadySignsInThroughThePipeline(t *testing.T) {
+	parallel(t)
+
 	client, p := signUpApp(t)
 	taylor := account{subject: "taylor", email: "taylor@example.test"}
 	signUpAt(t, p, browser(client, "Browser 1"), taylor, "").AssertOK()
@@ -188,6 +192,8 @@ func TestSomeoneWhoSignedUpAlreadySignsInThroughThePipeline(t *testing.T) {
 }
 
 func TestRememberMeCarriesOnFromTheSignUpAndASignInAlike(t *testing.T) {
+	parallel(t)
+
 	client, p := signUpApp(t)
 	taylor := account{subject: "taylor", email: "taylor@example.test"}
 
@@ -211,6 +217,8 @@ func TestRememberMeCarriesOnFromTheSignUpAndASignInAlike(t *testing.T) {
 // audit has it: someone else's link, or a password the account hasn't
 // got, signs nobody in.
 func TestOnlyTheUsersOwnSignInMethodsCount(t *testing.T) {
+	parallel(t)
+
 	client, p := signUpApp(t)
 	signUpAt(t, p, browser(client, "Browser 1"), account{subject: "taylor", email: "taylor@example.test"}, "").AssertOK()
 	link := ssoRows(t, client)[0].ID
@@ -234,6 +242,8 @@ func TestOnlyTheUsersOwnSignInMethodsCount(t *testing.T) {
 }
 
 func TestThePasswordCountsForAUserWhoHasOne(t *testing.T) {
+	parallel(t)
+
 	client, _ := signUpApp(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -245,6 +255,8 @@ func TestThePasswordCountsForAUserWhoHasOne(t *testing.T) {
 }
 
 func TestAnIdentityNobodyLinkedIsRefusedAsAWrongPassword(t *testing.T) {
+	parallel(t)
+
 	client, _ := signUpApp(t)
 
 	browser(client, "Browser 1").PostJSON("/own/sso", map[string]any{}).AssertStatus(422).
@@ -252,12 +264,16 @@ func TestAnIdentityNobodyLinkedIsRefusedAsAWrongPassword(t *testing.T) {
 }
 
 func TestAnIdentitySignsNobodyInWithSingleSignOnOff(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(signingUp))
 
 	browser(client, "Browser 1").PostJSON("/own/sso", map[string]any{}).AssertStatus(404)
 }
 
 func TestLinkNewAccountOnlyLinksAnAccountWithNoSignInMethod(t *testing.T) {
+	parallel(t)
+
 	client, _ := signUpApp(t)
 	k := keyring.From[user](client.Context())
 	identity := &keyring.Identity{Provider: "idp", Issuer: idpIssuer, Subject: "taylor"}
@@ -305,6 +321,8 @@ func TestLinkNewAccountOnlyLinksAnAccountWithNoSignInMethod(t *testing.T) {
 }
 
 func TestANewAccountSignsUpWhileEmailedCodesSignIn(t *testing.T) {
+	parallel(t)
+
 	// Every user has the emailed code while codes sign in, without adding
 	// it, so a new account isn't refused for it, with passwords or without,
 	// as the PHP package's example links it.
@@ -333,6 +351,8 @@ func TestANewAccountSignsUpWhileEmailedCodesSignIn(t *testing.T) {
 }
 
 func TestLinkNewAccountStillRefusesAUserWhoIsntNewWhileEmailedCodesSignIn(t *testing.T) {
+	parallel(t)
+
 	// The emailed code doesn't count, but everything else does. A user who
 	// signed in before isn't new either, even with nothing else stored.
 	for name, configure := range map[string]func(cfg *keyring.Config){
@@ -386,6 +406,8 @@ func TestLinkNewAccountStillRefusesAUserWhoIsntNewWhileEmailedCodesSignIn(t *tes
 }
 
 func TestAStoredEmailCodeDoesntStopTheLinkWhileCodesSignIn(t *testing.T) {
+	parallel(t)
+
 	// Saved while codes were a step after the password. While they sign
 	// in, Keyring leaves it aside.
 	client, _ := signUpApp(t, passwordsOff)
@@ -400,6 +422,8 @@ func TestAStoredEmailCodeDoesntStopTheLinkWhileCodesSignIn(t *testing.T) {
 }
 
 func TestLinkNewAccountReadsThePasswordAsStoredNow(t *testing.T) {
+	parallel(t)
+
 	client, _ := signUpApp(t, signingInByEmailToo)
 	k := keyring.From[user](client.Context())
 
@@ -419,6 +443,8 @@ func TestLinkNewAccountReadsThePasswordAsStoredNow(t *testing.T) {
 }
 
 func TestLinkNewAccountCountsAPasswordTheAppTurnsOff(t *testing.T) {
+	parallel(t)
+
 	// Saying yes again would bring it back, so it still counts.
 	k := quick(ssoOn, signingInByEmailToo).AllowPasswordsWhen(func(_ context.Context, u *user) bool {
 		return u.Email != "keyless@example.test"
@@ -437,6 +463,8 @@ func TestLinkNewAccountCountsAPasswordTheAppTurnsOff(t *testing.T) {
 }
 
 func TestLinkNewAccountCountsASessionUnderAnotherConnectionsName(t *testing.T) {
+	parallel(t)
+
 	// The PHP side may write the same table under another connection's
 	// name, as ensureOneUserType allows for.
 	client, _ := signUpApp(t, signingInByEmailToo)
@@ -458,6 +486,8 @@ func TestLinkNewAccountCountsASessionUnderAnotherConnectionsName(t *testing.T) {
 }
 
 func TestLinkNewAccountRefusesAUserWhoSignedInBefore(t *testing.T) {
+	parallel(t)
+
 	// Signed in with a password, which then went: nothing is stored, but
 	// the session record is.
 	client, _ := signUpApp(t, signingInByEmailToo)
@@ -515,6 +545,8 @@ func newUserWithoutPassword(t testing.TB, client *laraveltest.Client, email stri
 // application's own route as from Keyring's, as the Rust crate's audit has
 // it.
 func TestAPasswordChangedWhileItSignedInSignsNobodyIn(t *testing.T) {
+	parallel(t)
+
 	// Changes the password between the proof and the sign in, as a reset
 	// from another browser that saved meanwhile would.
 	changing := stepFuncR{name: "ChangePassword", handle: func(r *web.Request, c *keyring.StepContext[user]) error {
@@ -567,6 +599,8 @@ func (s stepFuncR) Handle(r *web.Request, c *keyring.StepContext[user]) error { 
 // back to the form with the error, a lockout too, a sign in on to where it
 // was going, and a browser signed in already Home.
 func TestABrowserIsAnsweredAsKeyringsOwnRoutesAnswerIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(signingUp))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -591,6 +625,8 @@ func TestABrowserIsAnsweredAsKeyringsOwnRoutesAnswerIt(t *testing.T) {
 // A sign in from the application's own route forgets one half done in the
 // browser, as Keyring's own do.
 func TestASignInOfTheAppsOwnForgetsTheOneHalfDone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(signingUp))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -611,6 +647,8 @@ func TestASignInOfTheAppsOwnForgetsTheOneHalfDone(t *testing.T) {
 // nothing, as the PHP package throws UnknownFactor: a passkey with
 // passkeys off signs nobody in.
 func TestSignInAsRefusesAFactorTheAppDoesntHave(t *testing.T) {
+	parallel(t)
+
 	for _, passkeys := range []bool{true, false} {
 		t.Run(fmt.Sprintf("passkeys %v", passkeys), func(t *testing.T) {
 			client, _ := signUpApp(t, func(cfg *keyring.Config) { cfg.Factors.Passkeys = passkeys })
@@ -641,6 +679,8 @@ func TestSignInAsRefusesAFactorTheAppDoesntHave(t *testing.T) {
 // A user the application keeps out is refused as a wrong password, and
 // whoever was signed in on the browser stays so.
 func TestSignInAsRefusesAUserWhoMayNotSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn).AllowSignInWhen(notBanned), webRoutes(signingUp))
 	client.FreezeSecond()
 	refused := createUser(t, client, "taylor@example.test")
@@ -667,6 +707,8 @@ func TestSignInAsRefusesAUserWhoMayNotSignIn(t *testing.T) {
 }
 
 func TestRiskRefusesASignInFromTheAppsOwnRouteAsAWrongPasswordWouldBe(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn).RiskSignals(found{signal: "critical", score: 90}), webRoutes(signingUp))
 	client.FreezeSecond()
 	p := newIdP(t, client)
@@ -687,6 +729,8 @@ func TestRiskRefusesASignInFromTheAppsOwnRouteAsAWrongPasswordWouldBe(t *testing
 }
 
 func TestAPasskeySignsInFromARouteOfTheAppsOwn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(signingUp))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -707,6 +751,8 @@ func TestAPasskeySignsInFromARouteOfTheAppsOwn(t *testing.T) {
 // A passkey taken off the account while it signed in signs nobody in, as
 // the Rust crate's audit has it.
 func TestAPasskeyTakenOffWhileItSignedInSignsNobodyIn(t *testing.T) {
+	parallel(t)
+
 	takingOff := stepFuncR{name: "TakeOffPasskeys", handle: func(r *web.Request, c *keyring.StepContext[user]) error {
 		if c.Factor != "passkey" {
 			return nil
@@ -737,6 +783,8 @@ func TestAPasskeyTakenOffWhileItSignedInSignsNobodyIn(t *testing.T) {
 }
 
 func TestABrowserWithASecondFactorToProveGoesOnToTheChallenge(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(signingUp))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -753,6 +801,8 @@ func TestABrowserWithASecondFactorToProveGoesOnToTheChallenge(t *testing.T) {
 // SingleSignOn::linked(), so the sign-up route signs in rather than making
 // an account, and the sign in finds nobody of this type.
 func TestAnAccountAnotherUserTypeLinkedIsTakenAndSignsNobodyIn(t *testing.T) {
+	parallel(t)
+
 	client, p := signUpApp(t)
 	sum := sha256.Sum256([]byte(idpIssuer + "\x00taylor"))
 	now := date.Now(client.Context()).UTC().Truncate(time.Second)

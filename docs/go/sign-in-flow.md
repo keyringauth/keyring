@@ -100,11 +100,11 @@ To ask it from your own code, call `k.AllowsSignIn(r, user)`. Pass a nil `r` out
 > [!WARNING]
 > Keyring only learns an account is kept out when one of its sessions makes a request. Sign the account out when you set the flag. OWASP ASVS 5.0.0 (7.4.2) asks for this:
 
-```bash
-go run . keyring:sign-out 42
+```go
+_, err := keyring.From[models.User](ctx).SignOutEverywhere(ctx, user, nil)
 ```
 
-There's no public way yet to sign a user out everywhere from your own code. See [For Administrators](devices-and-sessions.md#for-administrators).
+Or from the console with `go run . keyring:sign-out 42`. See [For Administrators](devices-and-sessions.md#for-administrators).
 
 > [!WARNING]
 > A passkey alone loads its user with `Find`, not `FindForLogin`. So a user your `FindForLogin` hides still gets in with a passkey. Use `AllowSignInWhen` to keep someone out of every factor.
@@ -520,7 +520,7 @@ The response sends `Clear-Site-Data: "cache", "storage"`. It leaves cookies alon
 > [!NOTE]
 > Signing out uses Laravel for Go's `auth.Logout`, which gives the user a new remember token. So their other remembered browsers are signed out too. See [Signing In and Out](differences.md#signing-in-and-out).
 
-To sign out from your own code, call `auth.Logout(r)` on a route in the `web` group, which runs `AuthenticateSession`. Once the handler returns, Keyring notices the session's record leaving, and ends it.
+To sign out from your own code, call `auth.Logout(r)` (or `auth.LogoutCurrentDevice(r)` to keep other remembered browsers signed in) on a route in the `web` group, which runs `AuthenticateSession`. Keyring's listeners on `auth.LoggedOut` and `auth.CurrentDeviceLoggedOut` end the session's record immediately at dispatch.
 
 ## The Verification Pipeline
 
@@ -759,7 +759,7 @@ The paths and names are the same in every port. The routes go in the web group, 
 
 The registration routes exist only when `Features.Registration` is on. `POST /register` is limited to `Limits.GuestForms` (six a minute per address).
 
-The routes that spend session state take the session lock (`keyring.BlockSession`), so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 10 seconds for it. A request that waits the full 10 seconds gets a `500`, not a `423`.
+The routes that spend session state take the session lock (`keyring.BlockSession`), so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 11 seconds for it, a second past the hold, as the database cache store rounds a lock's expiry up to `DB_TIME_PRECISION`. A request that waits the full 11 seconds gets a `500`, not a `423`.
 
 > [!NOTE]
 > Your default cache store must support locks.

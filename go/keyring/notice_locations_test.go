@@ -64,6 +64,8 @@ func noticeOfNewSignIn(t *testing.T, configure ...func(cfg *keyring.Config)) (ke
 }
 
 func TestItSaysWhereASignInCameFromAsNearTheTownTheLocatorGave(t *testing.T) {
+	parallel(t)
+
 	notice, email, _ := noticeOfNewSignIn(t, locatedAt(fakeAt(t, keyring.Location{
 		{Key: "city", Value: "Leeds"}, {Key: "region", Value: "England"}, {Key: "country", Value: "GB"},
 		{Key: "latitude", Value: 53.8}, {Key: "longitude", Value: -1.55},
@@ -84,6 +86,8 @@ func TestItSaysWhereASignInCameFromAsNearTheTownTheLocatorGave(t *testing.T) {
 }
 
 func TestItKeepsOnlyTheTownRegionAndCountryWhateverElseTheLocatorGives(t *testing.T) {
+	parallel(t)
+
 	notice, _, _ := noticeOfNewSignIn(t, locatedAt(gives{
 		{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}, {Key: "latitude", Value: 53.8}, {Key: "longitude", Value: -1.55},
 		{Key: "postcode", Value: "LS1 4DY"}, {Key: "region", Value: keyring.Meta{{Key: "not", Value: "text"}}},
@@ -95,6 +99,8 @@ func TestItKeepsOnlyTheTownRegionAndCountryWhateverElseTheLocatorGives(t *testin
 }
 
 func TestItLeavesOutBlankPartsOfALocationAndALocationWithNothingElse(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name    string
 		located keyring.Location
@@ -115,6 +121,8 @@ func TestItLeavesOutBlankPartsOfALocationAndALocationWithNothingElse(t *testing.
 }
 
 func TestItSaysOnlyTheCountryWhenThatIsAllTheLocatorKnows(t *testing.T) {
+	parallel(t)
+
 	notice, email, _ := noticeOfNewSignIn(t, locatedAt(fakeAt(t, keyring.Location{{Key: "country", Value: "GB"}})))
 
 	if notice.Place() != "United Kingdom" || !strings.Contains(email.Text, "Location: United Kingdom") {
@@ -123,6 +131,8 @@ func TestItSaysOnlyTheCountryWhenThatIsAllTheLocatorKnows(t *testing.T) {
 }
 
 func TestItSaysNothingOfWhereASignInCameFromWhenNothingPlacedIt(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name      string
 		configure func(cfg *keyring.Config)
@@ -145,6 +155,8 @@ func TestItSaysNothingOfWhereASignInCameFromWhenNothingPlacedIt(t *testing.T) {
 }
 
 func TestItStillSendsTheEmailWithoutALocationWhenTheLocatorFailsAndReportsIt(t *testing.T) {
+	parallel(t)
+
 	notice, email, client := noticeOfNewSignIn(t, locatedAt(failingLocator{}))
 
 	if notice.Location != nil || strings.Contains(email.Text, "Location") {
@@ -154,6 +166,8 @@ func TestItStillSendsTheEmailWithoutALocationWhenTheLocatorFailsAndReportsIt(t *
 }
 
 func TestItShowsAPlaceFromTheLocatorAsPlainTextCutToOneLine(t *testing.T) {
+	parallel(t)
+
 	notice, email, _ := noticeOfNewSignIn(t, locatedAt(fakeAt(t, keyring.Location{{Key: "city", Value: "<b>Leeds\n\nnext"}, {Key: "country", Value: "GB"}})))
 
 	if city, _ := notice.Location.Get("city"); city != "<b>Leeds next" {
@@ -168,6 +182,8 @@ func TestItShowsAPlaceFromTheLocatorAsPlainTextCutToOneLine(t *testing.T) {
 }
 
 func TestItLeavesOutAPartOfALocationThatDoesntLookLikeAPlace(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name    string
 		located keyring.Location
@@ -192,6 +208,8 @@ func TestItLeavesOutAPartOfALocationThatDoesntLookLikeAPlace(t *testing.T) {
 }
 
 func TestItGivesTheLocationToTheAppsOwnEmail(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, locatedAt(fakeAt(t, keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}})), func(cfg *keyring.Config) {
 		cfg.Notifications.Mail = func(_ context.Context, notice keyring.SecurityNotice) mail.Mailable {
 			country, _ := notice.Location.Get("country")
@@ -220,6 +238,8 @@ func (l countingLocated) Locate(*web.Request) (keyring.Location, error) {
 }
 
 func TestItAsksTheLocatorNothingForANoticeThatIsOff(t *testing.T) {
+	parallel(t)
+
 	for _, on := range []bool{false, true} {
 		t.Run(map[bool]string{false: "off", true: "on"}[on], func(t *testing.T) {
 			var asked atomic.Int32
@@ -252,6 +272,8 @@ func TestItAsksTheLocatorNothingForANoticeThatIsOff(t *testing.T) {
 }
 
 func TestACountryIsNamedInEnglishFromTheTableEveryPortShares(t *testing.T) {
+	parallel(t)
+
 	for code, name := range map[string]string{
 		"GB": "United Kingdom",
 		"US": "United States",
@@ -271,6 +293,8 @@ func TestACountryIsNamedInEnglishFromTheTableEveryPortShares(t *testing.T) {
 }
 
 func TestThePlaceIsAsTheLocatorGaveItWhenItIsNoCountryCode(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		location keyring.Location
 		place    string
@@ -287,7 +311,14 @@ func TestThePlaceIsAsTheLocatorGaveItWhenItIsNoCountryCode(t *testing.T) {
 }
 
 func TestEveryNoticeSaysWhereAfterTheDeviceAndNothingWithoutALocation(t *testing.T) {
-	for _, kind := range []string{"new_device", "password_changed", "authenticator_added", "authenticator_removed", "suspicious_activity", "email_changed", "email_change_reverted", "recovery_codes_generated"} {
+	parallel(t)
+
+	for _, kind := range []string{
+		"new_device", "password_changed", "password_removed", "password_outcome_unknown",
+		"authenticator_added", "authenticator_removed", "second_factor_failed", "recovery_code_used",
+		"recovery_codes_generated", "suspicious_activity", "account_locked", "clone_suspected",
+		"email_changed", "email_change_reverted",
+	} {
 		notice := keyring.SecurityNotice{Type: kind, When: "Monday", Device: "Firefox on Windows", IP: "127.0.0.1", Name: "YubiKey", Reasons: "Testing.", URL: "https://example.com/x"}
 		without := notice.Build().Text
 		notice.Location = keyring.Location{{Key: "country", Value: "GB"}}

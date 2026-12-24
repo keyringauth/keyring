@@ -6,8 +6,6 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 
 	keyring "keyringauth.com/go"
@@ -34,7 +32,7 @@ func replicated(t testing.TB, writer, reader string, with ...laraveltest.Option)
 	}
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{quick()},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
@@ -87,6 +85,8 @@ func endedOnTheWriter(t testing.TB, writer *laraveltest.Client) string {
 }
 
 func TestSigningEveryoneOutFindsTheSessionsOnTheWriter(t *testing.T) {
+	parallel(t)
+
 	var said []keyring.EveryoneSignedOut
 	app, writer := withReplica(t, 3600, everyoneSignedOut(&said))
 
@@ -98,6 +98,8 @@ func TestSigningEveryoneOutFindsTheSessionsOnTheWriter(t *testing.T) {
 }
 
 func TestTheSweepEndsAndAnnouncesTheSessionsOnTheWriter(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	app, writer := withReplica(t, -1, announcements(&announced))
 
@@ -115,6 +117,8 @@ func TestTheSweepEndsAndAnnouncesTheSessionsOnTheWriter(t *testing.T) {
 // A request announces what it ended after its transaction, with no reads
 // sent to the writer for it: the announcement still finds the record.
 func TestAnAnnouncementFindsTheRecordOnTheWriter(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	app, writer := withReplica(t, 3600, announcements(&announced))
 
@@ -135,6 +139,8 @@ func TestAnAnnouncementFindsTheRecordOnTheWriter(t *testing.T) {
 // Signing out everywhere else finds the sessions to end on the writer: a
 // replica a moment behind would leave one that just opened signed in.
 func TestSigningOutElsewhereFindsTheSessionsOnTheWriter(t *testing.T) {
+	parallel(t)
+
 	app, writer := withReplica(t, 3600)
 
 	count, err := keyring.RevokeOthersForTest(app.Context(), &user{ID: 1}, "")
@@ -149,6 +155,8 @@ func TestSigningOutElsewhereFindsTheSessionsOnTheWriter(t *testing.T) {
 // A second start from a session finds the impersonation the first parked
 // on the writer, and ends it.
 func TestASecondImpersonationFindsTheFirstOnTheWriter(t *testing.T) {
+	parallel(t)
+
 	app, writer := withReplica(t, 3600)
 	ctx := writer.Context()
 	now := writer.Now().Unix()
@@ -172,6 +180,8 @@ func TestASecondImpersonationFindsTheFirstOnTheWriter(t *testing.T) {
 // A hold placed a moment ago holds the user, however far behind the
 // replica is.
 func TestAHoldIsFoundOnTheWriter(t *testing.T) {
+	parallel(t)
+
 	app, writer := withReplica(t, 3600)
 	hash := "$2y$04$hash"
 	held := &user{ID: 1, Email: "taylor@example.test", Password: &hash}
@@ -189,6 +199,8 @@ func TestAHoldIsFoundOnTheWriter(t *testing.T) {
 // The prune and the import read from the writer too, and still run with
 // a replica that has nothing.
 func TestPruningAndImportingWorkWithAnEmptyReplica(t *testing.T) {
+	parallel(t)
+
 	app, _ := withReplica(t, 3600)
 
 	app.Command("keyring:prune").AssertSuccessful()

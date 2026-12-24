@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/urls"
@@ -69,11 +70,16 @@ func (c Config) ssoRoutes() bool {
 	return c.Factors.SingleSignOn && len(c.SSO.Providers) > 0
 }
 
+// sso returns the SSO settings for ctx, reading ProvidersFor when configured.
+func (k *Keyring[U]) sso(ctx context.Context) SSO {
+	return k.config.SSO.forContext(ctx)
+}
+
 // ssoFailure is the message for a sign in or a link with a provider that
 // didn't work, with its label.
-func (k *Keyring[U]) ssoFailure(provider, message string) string {
+func (k *Keyring[U]) ssoFailure(ctx context.Context, provider, message string) string {
 	label := provider
-	if built, err := k.config.SSO.provider(provider); err == nil {
+	if built, err := k.sso(ctx).provider(provider); err == nil {
 		label = built.Label()
 	}
 
@@ -96,6 +102,40 @@ func (k *Keyring[U]) ssoRedirectURI(ctx context.Context, provider string) string
 	return k.linkRoot(ctx) + path
 }
 
+// ConfiguredProvider is an identity provider from [SSO.Providers], built
+// and checked, as the Rust crate's sso::ConfiguredProvider: what a
+// settings page needs to offer a link button.
+type ConfiguredProvider struct {
+	Name                     string       `json:"name"`
+	Label                    string       `json:"label"`
+	SupportsReauthentication bool         `json:"supportsReauthentication"`
+	Freshness                SSOFreshness `json:"freshness"`
+}
+
+// SSOProviders are every configured identity provider, in config order, as
+// the Rust crate's sso::providers(): one that can't be built is reported
+// and left out, so it doesn't take a page down with it.
+func (k *Keyring[U]) SSOProviders(ctx context.Context) []ConfiguredProvider {
+	sso := k.sso(ctx)
+	providers := []ConfiguredProvider{}
+	for _, name := range sso.names() {
+		built, err := sso.provider(name)
+		if err != nil {
+			reportSSO(ctx, err)
+
+			continue
+		}
+		providers = append(providers, ConfiguredProvider{
+			Name:                     built.Name(),
+			Label:                    built.Label(),
+			SupportsReauthentication: built.SupportsReauthentication(),
+			Freshness:                built.freshness,
+		})
+	}
+
+	return providers
+}
+
 // ssoProviders are the providers the login page offers, in order: each
 // one's name, what its button says, and where it sends a user to sign in,
 // as the PHP package's SingleSignOn::providers(). One that can't be built
@@ -107,8 +147,9 @@ func (k *Keyring[U]) ssoProviders(r *web.Request) []ordered {
 		return providers
 	}
 
-	for _, name := range k.config.SSO.names() {
-		built, err := k.config.SSO.provider(name)
+	sso := k.sso(r)
+	for _, name := range sso.names() {
+		built, err := sso.provider(name)
 		if err != nil {
 			reportSSO(r, err)
 
@@ -128,8 +169,8 @@ func (k *Keyring[U]) ssoProviders(r *web.Request) []ordered {
 // and the URL that sends the user there to sign in again, as the PHP
 // package's SingleSignOn::challenge(). Showing the page starts nothing.
 func (k *Keyring[U]) ssoChallenge(r *web.Request, link authenticator) (ordered, error) {
-	provider, _ := metaValue(link.Meta, "provider").(string)
-	built, err := k.config.SSO.provider(provider)
+	provider := link.ssoProvider
+	built, err := k.sso(r).provider(provider)
 	if err != nil {
 		return nil, err
 	}
@@ -143,11 +184,18 @@ func (k *Keyring[U]) ssoChallenge(r *web.Request, link authenticator) (ordered, 
 
 // ssoFreshness is what a sign in or a confirm with the link counts for:
 // the strictest of the freshness of the provider the identity came
-// through and of the one the link was made with, as the PHP package's
-// SingleSignOn::freshness(). A provider that was renamed or removed
-// loosens nothing.
-func (k *Keyring[U]) ssoFreshness(link authenticator, identity *Identity) SSOFreshness {
-	return strictestFreshness(k.config.SSO.freshnessOf(identity.Provider), link.freshness)
+// through and of the one the link was made with, if that's still what has
+// its name, as the PHP package's SingleSignOn::freshness(). A provider
+// that was renamed or removed loosens nothing.
+func (k *Keyring[U]) ssoFreshness(ctx context.Context, link authenticator, identity *Identity) SSOFreshness {
+	sso := k.sso(ctx)
+	name, _ := metaValue(link.Meta, "provider").(string)
+	var stored SSOFreshness
+	if name != "" && link.ssoProvider == name {
+		stored = sso.freshnessOf(name)
+	}
+
+	return strictestFreshness(sso.freshnessOf(identity.Provider), stored)
 }
 
 // ssoProvedBy is the verification a sign in or a new link brings, as its
@@ -156,7 +204,7 @@ func (k *Keyring[U]) ssoFreshness(link authenticator, identity *Identity) SSOFre
 // (unknown without an auth_time), with round_trip now, and with never, or
 // anything else, at an unknown time, so it never counts as recent.
 func (k *Keyring[U]) ssoProvedBy(ctx context.Context, link authenticator, identity *Identity) verification {
-	switch k.ssoFreshness(link, identity) {
+	switch k.ssoFreshness(ctx, link, identity) {
 	case SSOReauthenticate:
 		at := unknownProvedAt
 		if identity.AuthTime != nil {
@@ -177,8 +225,14 @@ func (k *Keyring[U]) ssoProvedBy(ctx context.Context, link authenticator, identi
 // in there, as far as it's kept. It's the provider's say, and counts
 // toward nothing.
 func ssoProved(ctx context.Context, link authenticator, identity *Identity, authenticatedAt *int64) verification {
-	v := link.wouldProve(unixNow(ctx))
-	v.AuthenticatedAt = authenticatedAt
+	id := link.ID
+	v := verification{
+		Factor:          "sso",
+		Authenticator:   &id,
+		Categories:      []string{knowledge},
+		At:              unixNow(ctx),
+		AuthenticatedAt: authenticatedAt,
+	}
 
 	var amr []string
 	for _, value := range identity.AMR {
@@ -250,7 +304,7 @@ func (k *Keyring[U]) ssoBroughtUpToDate(link authenticator, identity *Identity) 
 	if err != nil {
 		return "", err
 	}
-	if provider, _ := metaValue(link.Meta, "provider").(string); !k.config.SSO.has(provider) {
+	if provider, _ := metaValue(link.Meta, "provider").(string); link.ssoProvider != provider {
 		return withMeta(&meta, "provider", identity.Provider)
 	}
 
@@ -262,7 +316,7 @@ func (k *Keyring[U]) ssoBroughtUpToDate(link authenticator, identity *Identity) 
 func saveLinkMeta(ctx context.Context, link authenticator, meta string, used bool) error {
 	now := storedNow(ctx)
 	values := db.Values{}
-	if link.Meta == nil || *link.Meta != meta {
+	if !sameMeta(link.Meta, meta) {
 		values["meta"] = meta
 	}
 	if used {
@@ -277,6 +331,91 @@ func saveLinkMeta(ctx context.Context, link authenticator, meta string, used boo
 	return err
 }
 
+// sameMeta reports whether stored holds the same JSON value as next.
+// MySQL's JSON column reorders object keys and formats values with spaces
+// when read back, so comparing the decoded values avoids rewriting
+// unchanged rows.
+func sameMeta(stored *string, next string) bool {
+	if stored == nil {
+		return false
+	}
+	left, err := decodePHPJSON(*stored)
+	if err != nil {
+		return false
+	}
+	right, err := decodePHPJSON(next)
+	if err != nil {
+		return false
+	}
+
+	return sameJSONValue(left, right)
+}
+
+func sameJSONValue(left, right any) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	switch l := left.(type) {
+	case Meta:
+		r, ok := right.(Meta)
+		if !ok {
+			return false
+		}
+		lm, rm := metaToMap(l), metaToMap(r)
+		if len(lm) != len(rm) {
+			return false
+		}
+		for key, lval := range lm {
+			rval, exists := rm[key]
+			if !exists || !sameJSONValue(lval, rval) {
+				return false
+			}
+		}
+
+		return true
+	case []any:
+		r, ok := right.([]any)
+		if !ok || len(l) != len(r) {
+			return false
+		}
+		for i := range l {
+			if !sameJSONValue(l[i], r[i]) {
+				return false
+			}
+		}
+
+		return true
+	case int64:
+		r, ok := right.(int64)
+
+		return ok && l == r
+	case float64:
+		r, ok := right.(float64)
+
+		return ok && l == r
+	case string:
+		r, ok := right.(string)
+
+		return ok && l == r
+	case bool:
+		r, ok := right.(bool)
+
+		return ok && l == r
+	}
+
+	return false
+}
+
+func metaToMap(fields Meta) map[string]any {
+	mapped := make(map[string]any, len(fields))
+	for _, field := range fields {
+		mapped[field.Key] = field.Value
+	}
+
+	return mapped
+}
+
 // ssoIdentityKey is where the callback puts the provider's identity in
 // the request's context, for the confirm's verifier to read, as the PHP
 // package's SingleSignOn::IDENTITY request attribute.
@@ -289,17 +428,17 @@ type ssoIdentityKey struct{}
 // are never fresh proves a time nobody knows, which counts toward the
 // level alone. Accepted, the link's address is brought up to date, it's
 // marked used, and ProviderIdentityAccepted says so.
-func verifySSO[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, _ []authenticator, _ map[string]any) (*verification, error) {
+func verifySSO[U auth.Authenticatable](k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, _ []authenticator, _ map[string]any) (*verification, error) {
 	identity, _ := r.Context().Value(ssoIdentityKey{}).(*Identity)
 	if identity == nil || shown.CredentialID == nil || *shown.CredentialID != ssoCredentialID(identity.Issuer, identity.Subject) {
 		return nil, nil
 	}
-	if current.Purpose != purposeConfirm || !k.ssoConfirmedBy(identity, user, shown) {
+	if current.Purpose != purposeConfirm || !k.ssoConfirmedBy(r, identity, user, shown) {
 		return nil, nil
 	}
 
 	proved := ssoProved(r, shown, identity, nil)
-	if freshness := k.ssoFreshness(shown, identity); freshness != SSOReauthenticate && freshness != SSORoundTrip {
+	if freshness := k.ssoFreshness(r, shown, identity); freshness != SSOReauthenticate && freshness != SSORoundTrip {
 		unknown := unknownProvedAt
 		proved.AuthenticatedAt = &unknown
 	}
@@ -319,14 +458,14 @@ func verifySSO[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, 
 // back from a confirm started for this user, with this link, and when its
 // freshness is reauthenticate, from a request for a new sign in, which
 // completeSSO has already held to its auth_time.
-func (k *Keyring[U]) ssoConfirmedBy(identity *Identity, user *U, link authenticator) bool {
+func (k *Keyring[U]) ssoConfirmedBy(ctx context.Context, identity *Identity, user *U, link authenticator) bool {
 	request := identity.Request
 	asked := request.MaxAge != nil && *request.MaxAge == 0
 
 	return request.Purpose == ssoConfirm &&
 		request.Data["user"] == strconv.FormatInt(idOf(user), 10) &&
 		request.Data["authenticator"] == link.ID &&
-		(k.ssoFreshness(link, identity) != SSOReauthenticate || asked)
+		(k.ssoFreshness(ctx, link, identity) != SSOReauthenticate || asked)
 }
 
 // ssoStartedBy reports whether the request was started by this user, who
@@ -356,7 +495,7 @@ func (i *Identity) withoutSecrets() Identity {
 // props hold the URL to send them to, and the callback confirms it. The
 // page they started from is where the callback sends them back to.
 func (k *Keyring[U]) beginSSO(r *web.Request, user *U, input map[string]any) (begun, error) {
-	provider, err := ssoProviderField(input, k.config.SSO.names(), k.config.ssoRoutes())
+	provider, err := ssoProviderField(input, k.sso(r).names(), k.config.ssoRoutes())
 	if err != nil {
 		return begun{}, err
 	}
@@ -370,7 +509,7 @@ func (k *Keyring[U]) beginSSO(r *web.Request, user *U, input map[string]any) (be
 	if failed, ok := errors.AsType[*SSOFailed](err); ok {
 		reportSSO(r, failed)
 
-		return begun{}, invalidOn("provider", k.ssoFailure(provider, ssoFailedMessage))
+		return begun{}, invalidOn("provider", k.ssoFailure(r, provider, ssoFailedMessage))
 	}
 	if err != nil {
 		return begun{}, err
@@ -422,19 +561,19 @@ func ssoProviderField(input map[string]any, names []string, routed bool) (string
 // provider's label and the address it has, cut to 64 characters, with
 // the provider, issuer, subject and address in its meta. Nil for an
 // identity from another provider than the enrollment's.
-func (k *Keyring[U]) ssoAdding(identity *Identity, kept enrollment) (*adding, error) {
+func (k *Keyring[U]) ssoAdding(ctx context.Context, identity *Identity, kept enrollment) (*adding, error) {
 	if identity.Provider != kept.text("provider") {
 		return nil, nil
 	}
 
-	return k.ssoNewLink(identity)
+	return k.ssoNewLink(ctx, identity)
 }
 
 // ssoNewLink is the account the identity names, as a new link: named after
 // the provider's label and the address it has, cut to 64 characters, with
 // the provider, issuer, subject and address in its meta.
-func (k *Keyring[U]) ssoNewLink(identity *Identity) (*adding, error) {
-	built, err := k.config.SSO.provider(identity.Provider)
+func (k *Keyring[U]) ssoNewLink(ctx context.Context, identity *Identity) (*adding, error) {
+	built, err := k.sso(ctx).provider(identity.Provider)
 	if err != nil {
 		return nil, err
 	}

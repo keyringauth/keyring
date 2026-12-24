@@ -69,7 +69,7 @@ expect($this->sessionErrors()->first('email'))->toBe(__('auth.failed'));
 
 ## Acting With Real Authenticators
 
-`withAssurance` only pretends, so its verifications aren't tied to any authenticator. Code that looks up the authenticator behind a verification, such as the [email change](protected-changes.md#confirming) check for an established second factor, finds none. Tell the test which authenticator the session verified:
+`withAssurance` only pretends, so its verifications aren't tied to any authenticator. `withAssurance(Assurance::AAL2)` stands for a password and an authenticator app, and doesn't start an impersonation or pass `keyring.fresh` unless the user has those counted on their account. For a user with a passkey or a specific authenticator, tell the test which authenticator the session verified:
 
 ```php
 use Keyring\Models\Authenticator;
@@ -89,7 +89,7 @@ Authenticator::factory()->passkey()->established()->for($user, 'authenticatable'
 
 ## Impersonating
 
-[Starting an impersonation](impersonation.md#starting) takes two factors proved in the last 15 minutes by default. So act at AAL2 to start one, once your callback says who may:
+[Starting an impersonation](impersonation.md#starting) takes two counted factors proved in the last 15 minutes by default. Give the admin an established second factor and act with `verifiedWith()` (or `withAssurance(Assurance::AAL2)` for an admin with a password and an established authenticator app), once your callback says who may:
 
 ```php
 use Keyring\Enums\Assurance;

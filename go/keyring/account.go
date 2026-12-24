@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/auth"
 )
 
 // account is a user as Keyring's tables and rate limits name them. The PHP
@@ -55,10 +57,23 @@ func idOf[U any](user *U) int64 {
 	panic(fmt.Sprintf("keyring: %T.ID is a %s, but Keyring keeps users by integer IDs", user, field.Type()))
 }
 
+// checkIdentifier refuses a user whose AuthIdentifier isn't its ID as
+// strconv.FormatInt writes it, before auth.Login keeps that identifier in
+// the session: Keyring reads the signed-in user's ID back from it, and keeps
+// users by their ID, so the session would be another user's, or no one's,
+// to Keyring.
+func checkIdentifier[U auth.Authenticatable](user *U) error {
+	if got, want := (*user).AuthIdentifier(), strconv.FormatInt(idOf(user), 10); got != want {
+		return fmt.Errorf("keyring: %T's AuthIdentifier returned %q for the user whose ID is %s: it must return the ID as strconv.FormatInt writes it, since Keyring keeps users by their ID", *user, got, want)
+	}
+
+	return nil
+}
+
 // passwordOf returns the user's password hash, or "" for a user who has
-// none.
-func passwordOf[U any](user *U) string {
-	return textOf(user, "Password")
+// none, as auth reads it: from the user type's AuthPassword.
+func passwordOf[U auth.Authenticatable](user *U) string {
+	return (*user).AuthPassword()
 }
 
 // emailOf returns the user's email address.
@@ -100,18 +115,16 @@ func normalizeUsername(username string) string {
 	return strings.ToLower(strings.TrimSpace(username))
 }
 
-// checkUserType refuses a user type Keyring or auth can't read, so the
-// mistake stops the application at startup rather than panicking once
-// someone has signed in: a struct with an integer ID, and an Email, a
-// Password and a RememberToken that are each a string or a *string, as auth
-// reads them. auth needs the RememberToken whatever finds the users: it
-// reads it from any browser sending a remember cookie, and auth.ModelUsers
-// sets it as auth.Logout gives the user a new one, so without it a sign out
-// panics.
+// checkUserType refuses a user type Keyring can't read, so the mistake
+// stops the application at startup rather than panicking once someone has
+// signed in: a struct with an integer ID, and an Email that's a string or a
+// *string. The password hash and the remember token come from the type's
+// auth.Authenticatable methods, as auth reads them, which the compiler
+// checks.
 func checkUserType[U any]() error {
 	user := reflect.TypeFor[U]()
 	if user.Kind() != reflect.Struct {
-		return fmt.Errorf("keyring: the user type %s isn't a struct: Keyring reads its ID, Email, Password and RememberToken fields", user)
+		return fmt.Errorf("keyring: the user type %s isn't a struct: Keyring reads its ID and Email fields", user)
 	}
 
 	var problems []string
@@ -120,14 +133,12 @@ func checkUserType[U any]() error {
 	} else if !slices.Contains([]reflect.Kind{reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64}, field.Type.Kind()) {
 		problems = append(problems, fmt.Sprintf("its ID is a %s, but Keyring keeps users by integer IDs", field.Type))
 	}
-	for _, name := range []string{"Email", "Password", "RememberToken"} {
-		field, ok := user.FieldByName(name)
-		switch {
-		case !ok:
-			problems = append(problems, fmt.Sprintf("it has no %s field: add %s string", name, name))
-		case field.Type.Kind() != reflect.String && !(field.Type.Kind() == reflect.Pointer && field.Type.Elem().Kind() == reflect.String):
-			problems = append(problems, fmt.Sprintf("its %s is a %s, but it must be a string or a *string", name, field.Type))
-		}
+	field, ok := user.FieldByName("Email")
+	switch {
+	case !ok:
+		problems = append(problems, "it has no Email field: add Email string")
+	case field.Type.Kind() != reflect.String && !(field.Type.Kind() == reflect.Pointer && field.Type.Elem().Kind() == reflect.String):
+		problems = append(problems, fmt.Sprintf("its Email is a %s, but it must be a string or a *string", field.Type))
 	}
 
 	if len(problems) == 0 {

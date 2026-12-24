@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/crypt"
 	"go.laravel.com/str"
 	"go.laravel.com/web"
@@ -74,6 +75,10 @@ type attempt struct {
 	// Carried is how many of the verifications it started with: what a
 	// confirm built on. The rest were proved during the attempt.
 	Carried int `json:"carried"`
+	// Confirms is what a confirm that it's the owner is for, which only
+	// what the account counts on can answer. Empty for a sign in and for a
+	// plain step-up to a level.
+	Confirms confirmsKind `json:"confirms,omitempty"`
 	// Credentials stand in for the user's password hash and address, so a
 	// password or address changed since ends the sign in.
 	Credentials string `json:"credentials"`
@@ -96,7 +101,7 @@ type attemptDevice struct {
 
 // startAttempt is a pending login by user, with what it has proved so far,
 // to meet required, and what was ticked with the password.
-func startAttempt[U any](r *web.Request, cfg Config, user *U, proved []verification, required requirement, asked ticked) attempt {
+func startAttempt[U auth.Authenticatable](r *web.Request, cfg Config, user *U, proved []verification, required requirement, asked ticked) attempt {
 	started := newAttempt(r, cfg, purposeLogin, user, proved, required)
 	started.Remember = asked.remember
 	started.Device.Trust = asked.trust
@@ -111,7 +116,7 @@ func startAttempt[U any](r *web.Request, cfg Config, user *U, proved []verificat
 // starting with what's been proved already, as the PHP package's
 // Attempt::start(): for a confirm, what still counts toward the level it
 // raises, which it builds on.
-func newAttempt[U any](r *web.Request, cfg Config, purpose string, user *U, proved []verification, required requirement) attempt {
+func newAttempt[U auth.Authenticatable](r *web.Request, cfg Config, purpose string, user *U, proved []verification, required requirement) attempt {
 	if proved == nil {
 		proved = []verification{}
 	}
@@ -133,15 +138,37 @@ func newAttempt[U any](r *web.Request, cfg Config, purpose string, user *U, prov
 
 // credentialsOf stands in for the user's password hash and address, as the
 // PHP package's AttemptStore::credentials() takes them: SHA-256 of the two.
-func credentialsOf[U any](user *U) string {
+func credentialsOf[U auth.Authenticatable](user *U) string {
 	sum := sha256.Sum256([]byte(passwordOf(user) + "|" + normalizeUsername(emailOf(user))))
 
 	return hex.EncodeToString(sum[:])
 }
 
-// complete reports whether what it has proved meets its requirement.
-func (a attempt) complete() bool {
-	return a.Requirement != nil && a.Requirement.isMetBy(a.Verifications)
+// complete reports whether what it has proved meets its requirement, and
+// for a confirm that it's the owner, shows that, as the PHP package's
+// Attempt::$complete.
+func (a attempt) complete(u userKeyring) bool {
+	if a.Requirement == nil {
+		return false
+	}
+	if a.Confirms != confirmsNone {
+		return confirming{u}.isMet(*a.Requirement, a.Verifications, a.Confirms)
+	}
+
+	return a.Requirement.isMetBy(a.Verifications)
+}
+
+// options returns the authenticators the challenge or confirm page can
+// offer next, as the PHP package's Attempt::options().
+func (a attempt) options(u userKeyring) []authenticator {
+	if a.Requirement == nil {
+		return nil
+	}
+	if a.Confirms != confirmsNone {
+		return confirming{u}.options(*a.Requirement, a.Verifications, a.Confirms)
+	}
+
+	return u.usefulFor(*a.Requirement, a.Verifications, a.Purpose)
 }
 
 // added is what it proved itself, without what it started with.
@@ -169,18 +196,28 @@ func (a *attempt) present(shown authenticator) {
 	a.Presented[shown.Factor] = shown.ID
 }
 
-// firstFactor is the first step of a sign in, when it has passed: the
-// first thing it proved that the user knows, such as the password, as the
-// PHP package's FactorFailed::firstFactor() finds it. Empty for a sign in
-// that hasn't, and for a confirm.
-func (a attempt) firstFactor() string {
+// firstVerification is the first step of a sign in, when it has passed:
+// the first thing it proved that the user knows, such as the password, as
+// the PHP package's FactorFailed::firstFactor() finds it. Nil for a sign
+// in that hasn't, and for a confirm.
+func (a attempt) firstVerification() *verification {
 	if a.Purpose != purposeLogin {
-		return ""
+		return nil
 	}
-	for _, v := range a.Verifications {
-		if slices.Contains(v.Categories, knowledge) {
-			return v.Factor
+	for i := range a.Verifications {
+		if slices.Contains(a.Verifications[i].Categories, knowledge) {
+			return &a.Verifications[i]
 		}
+	}
+
+	return nil
+}
+
+// firstFactor is the factor of the first step of a sign in, when it has
+// passed, or "" for a sign in that hasn't and for a confirm.
+func (a attempt) firstFactor() string {
+	if first := a.firstVerification(); first != nil {
+		return first.Factor
 	}
 
 	return ""
@@ -260,7 +297,7 @@ func (k *Keyring[U]) storedAttempt(r *web.Request, purpose string, signedIn int6
 		return nil, nil, nil
 	}
 	var kept attempt
-	if json.Unmarshal([]byte(decrypted), &kept) != nil || kept.Purpose != purpose || kept.Requirement == nil {
+	if json.Unmarshal([]byte(decrypted), &kept) != nil || kept.Purpose != purpose || kept.Requirement == nil || !kept.Confirms.known() {
 		return nil, nil, nil
 	}
 	if purpose == purposeConfirm && kept.UserID != signedIn {

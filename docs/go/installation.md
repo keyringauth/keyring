@@ -19,8 +19,8 @@ The package is early, and its API may change before 1.0. Releases are tagged `go
 ## Requirements
 
 - Go 1.27 or later.
-- `go.laravel.com` v0.1.1. Laravel for Go is a beta, and makes no promises between 0.x releases.
-- A database driver for Laravel for Go, listed in `laravel.Options.Drivers`. Keyring's tables are checked against the PHP package's on SQLite and PostgreSQL. MySQL isn't checked yet, and its timestamp columns differ (see [Differences From PHP](differences.md#not-available-yet)).
+- `go.laravel.com` v0.4.0. Laravel for Go is a beta, and makes no promises between 0.x releases.
+- A database driver for Laravel for Go, listed in `laravel.Options.Drivers`. Keyring's tables are checked on SQLite, PostgreSQL, MySQL 8.4 and MariaDB 11.8. On MySQL and MariaDB, Laravel for Go creates `datetime` columns where PHP creates `timestamp`, and Keyring reads and writes either (see [Differences From PHP](differences.md#what-laravel-for-go-would-need)).
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia. Keyring's pages are Inertia components, unless you answer one yourself with `Config.RenderPage`, so add Laravel for Go's `inertia.Middleware` to the `web` group. A frontend Laravel for Go doesn't serve can use JSON instead. See [Pages](sign-in-flow.md#pages) and [Headless Frontends](headless.md).
 
@@ -112,13 +112,14 @@ Keyring's timestamp columns keep whole seconds, as the PHP package's do, and Key
 
 ## Preparing Your User Model
 
-There's no `HasKeyring` trait. Keyring is generic over your user type, as Laravel for Go's `auth.Session[U]` is, and reads the same fields `auth` does:
+There's no `HasKeyring` trait. Keyring is generic over your user type, as Laravel for Go's `auth.Session[U]` is. It reads the `ID` and `Email` fields by name, and everything else through the `auth` interfaces the type implements:
 
 ```go
 package models
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"go.laravel.com/db"
@@ -142,9 +143,41 @@ type User struct {
 func (u *User) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[User](ctx).GuardChanges(ctx, u, values)
 }
+
+// auth.Authenticatable, which Laravel for Go's auth signs users in by.
+
+func (u User) AuthIdentifier() string {
+	return strconv.FormatInt(u.ID, 10)
+}
+
+func (u User) AuthPassword() string {
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
+}
+
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+
+	return *u.RememberToken
+}
+
+// auth.MustVerifyEmail, for Features.EmailVerification.
+
+func (u User) HasVerifiedEmail() bool {
+	return u.EmailVerifiedAt != nil
+}
+
+func (u User) EmailForVerification() string {
+	return u.Email
+}
 ```
 
-`Register` refuses a user type without an integer `ID`, and an `Email`, `Password` and `RememberToken` that are each a `string` or a `*string`. A `*string` password lets a user have none, as one who signed up with an identity provider has. Security emails go to `Email`.
+The user type implements `auth.Authenticatable` with value receivers, as Laravel for Go asks: `keyring.New[U]` doesn't compile for a type that doesn't. Keyring reads the password hash and the remember token through `AuthPassword` and `AuthRememberToken`, as auth does. `AuthIdentifier` must return the `ID` as decimal text, as `strconv.FormatInt` writes it, since Keyring's tables keep users by that `ID`: Keyring refuses to sign in a user whose `AuthIdentifier` says otherwise, with an error. `Register` refuses a user type without an integer `ID`, and an `Email` that's a `string` or a `*string`. A `*string` password lets a user have none, as one who signed up with an identity provider has: `AuthPassword` returns `""` for it. Security emails go to `Email`.
 
 Keyring finds users with `auth.ModelUsers[U]` on `Config.Username`, `email` by default. Laravel for Go keeps the provider you register in `laravel.Options.Users` to itself, so if you have one, give Keyring the same with `FindUsersWith`. Otherwise a user your provider leaves out could still sign in through Keyring:
 
@@ -158,9 +191,9 @@ What the PHP trait does, your application does where it saves and deletes users:
 
 - **`$user->keyring`** has no counterpart. `SignInMethods` gives a settings page what it shows. See [Your Settings Page](quick-start.md#your-settings-page) and [From Go](authenticators.md#from-go).
 - **Protected attributes.** Call `GuardChanges` with the columns a write changes, from the model's `Updating` hook as above, or before any write that doesn't go through the model. `Register` refuses a user type without the hook while anything is protected, unless `Config.GuardChangesManually` says you call it yourself. It refuses a protected attribute outside Keyring's flows, and an address held for someone else. Creating a user isn't a change: check its address with `AddressReserved`. See [Protected Attributes](protected-changes.md#protected-attributes).
-- **Deleting a user.** Nothing in Keyring for Go tidies up after a deleted user yet. See [Differences From PHP](differences.md#protected-attributes-and-users).
+- **Deleting a user.** Keyring listens to `model.Deleted[U]` and runs `UserDeleted` once `model.Delete` commits. For direct table deletes, call `UserDeleted` yourself. For soft deletes, call `UserSoftDeleted` instead. See [Deleting a User](protected-changes.md#deleting-a-user).
 
-`Features.EmailVerification` stands in for PHP's `MustVerifyEmail`. Laravel for Go reads an `EmailVerifiedAt` field any user type may have, so having the field alone isn't taken as opting in. With the feature on, the type needs an `EmailVerifiedAt` (a `*time.Time`, `time.Time` or `sql.NullTime`) or an `EmailVerified bool`, and the users Keyring finds them with must be an `auth.EmailVerifier`, as `auth.ModelUsers` is. `Register` checks both. As in the PHP package:
+`Features.EmailVerification` stands in for PHP's `MustVerifyEmail`, so a user type can implement `auth.MustVerifyEmail` for Laravel for Go's own `auth.RequireVerifiedEmail` without Keyring taking it as opting in. With the feature on, the type must implement `auth.MustVerifyEmail`, whose `HasVerifiedEmail` decides whether an address is verified, and have an `EmailVerifiedAt` (a `*time.Time`, `time.Time` or `sql.NullTime`) or an `EmailVerified bool`, which Keyring sets as it verifies an address. The users Keyring finds them with must be an `auth.EmailVerifier`, as `auth.ModelUsers` is. `Register` checks all three. As in the PHP package:
 
 - A user whose address isn't verified gets no security emails, and can't have a device trusted.
 - With registration on and hiding taken addresses, `Register` refuses to start unless email verification is on. [`Registration.RevealTaken`](configuration.md#registration) turns that rule off.

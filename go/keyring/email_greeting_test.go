@@ -29,8 +29,10 @@ func greetedEmails(greeting string) map[string]mail.Mailable {
 		"already_registered":   keyring.AccountEmail{Type: "already_registered", URL: "https://example.test/login", Greeting: greeting},
 	}
 	for _, notice := range []string{
-		"new_device", "password_changed", "authenticator_added", "authenticator_removed",
-		"recovery_codes_generated", "suspicious_activity", "email_changed", "email_change_reverted",
+		"new_device", "password_changed", "password_removed", "password_outcome_unknown",
+		"authenticator_added", "authenticator_removed", "second_factor_failed", "recovery_code_used",
+		"recovery_codes_generated", "suspicious_activity", "account_locked", "clone_suspected",
+		"email_changed", "email_change_reverted",
 	} {
 		emails[notice] = keyring.SecurityNotice{
 			Type: notice, When: "Mon, Nov 30, 2026 3:04 PM", Device: "Firefox on Windows", IP: "127.0.0.1",
@@ -62,6 +64,8 @@ func greetingFor(t testing.TB, k *keyring.Keyring[user], u *user, address string
 }
 
 func TestEveryEmailHasNoGreetingUntilTheAppGivesAName(t *testing.T) {
+	parallel(t)
+
 	taylor := &user{Name: "Taylor Smith", Email: "taylor@example.test"}
 	if greeting := greetingFor(t, quick(), taylor, taylor.Email); greeting != "" {
 		t.Errorf("without GreetUsing the greeting is %q", greeting)
@@ -76,6 +80,8 @@ func TestEveryEmailHasNoGreetingUntilTheAppGivesAName(t *testing.T) {
 }
 
 func TestEveryEmailKeyringBuildsGreetsTheReaderByTheNameTheAppGives(t *testing.T) {
+	parallel(t)
+
 	taylor := &user{Name: "Taylor Smith", Email: "taylor@example.test"}
 	if greeting := greetingFor(t, quick().GreetUsing(byFirstName), taylor, taylor.Email); greeting != "Hello Taylor," {
 		t.Errorf("the greeting is %q", greeting)
@@ -90,6 +96,8 @@ func TestEveryEmailKeyringBuildsGreetsTheReaderByTheNameTheAppGives(t *testing.T
 }
 
 func TestASecurityNoticeGreetsTheUserItsFor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices).GreetUsing(byFirstName))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -104,6 +112,8 @@ func TestASecurityNoticeGreetsTheUserItsFor(t *testing.T) {
 }
 
 func TestAnEmailedCodeGreetsTheUserItsFor(t *testing.T) {
+	parallel(t)
+
 	client, fake := codingWith(t, nil, &texts{}, nil)
 	keyring.From[user](client.Context()).GreetUsing(byFirstName)
 	id := createUser(t, client, "taylor@example.test")
@@ -176,6 +186,8 @@ func TestAnAddressRegisteredAgainIsGreetedAsABareAddress(t *testing.T) {
 }
 
 func TestAnEmailToABareAddressHasNoGreetingUnlessTheAppHasANameForIt(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges().GreetUsing(byFirstName))
 	createUser(t, client, "taylor@example.test")
 	askFor(t, signedInBrowser(t, client, "Browser 1"), "new@example.test")
@@ -188,6 +200,8 @@ func TestAnEmailToABareAddressHasNoGreetingUnlessTheAppHasANameForIt(t *testing.
 }
 
 func TestAnAppliedChangesNoticesGreetTheUserAndTheBareAddressApart(t *testing.T) {
+	parallel(t)
+
 	greet := func(ctx context.Context, u *user, address string) string {
 		if u == nil {
 			return "there"
@@ -199,6 +213,7 @@ func TestAnAppliedChangesNoticesGreetTheUserAndTheBareAddressApart(t *testing.T)
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 	revert := changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/revert/")
 	client.Travel(time.Minute)
@@ -230,6 +245,8 @@ func TestAnAppliedChangesNoticesGreetTheUserAndTheBareAddressApart(t *testing.T)
 const markup = "Taylor\n  [Reset your password](https://evil.example) <b>now</b> ![x](https://evil.example/x.png)"
 
 func TestTheNameIsOnePlainLineInEveryEmailSoItCantAddALinkOrMarkup(t *testing.T) {
+	parallel(t)
+
 	line := "Taylor [Reset your password](https://evil.example) <b>now</b> ![x](https://evil.example/x.png)"
 	greeting := greetingFor(t, quick().GreetUsing(func(context.Context, *user, string) string { return markup }), &user{}, "taylor@example.test")
 	if greeting != "Hello "+line+"," {
@@ -256,6 +273,8 @@ func TestTheNameIsOnePlainLineInEveryEmailSoItCantAddALinkOrMarkup(t *testing.T)
 }
 
 func TestANameIsCutTo100Characters(t *testing.T) {
+	parallel(t)
+
 	for given, want := range map[string]string{
 		strings.Repeat("a", 99) + "bcdef": "Hello " + strings.Repeat("a", 99) + "b...,",
 		strings.Repeat("a", 100):          "Hello " + strings.Repeat("a", 100) + ",",
@@ -267,6 +286,8 @@ func TestANameIsCutTo100Characters(t *testing.T) {
 }
 
 func TestANamesLengthIsCountedOnceItsSpacesAreSquishedSoPaddingDoesntCutIt(t *testing.T) {
+	parallel(t)
+
 	padded := strings.Repeat(" ", 120) + "Taylor" + strings.Repeat(" ", 120) + "\n Otwell"
 
 	if greeting := greetingFor(t, quick().GreetUsing(func(context.Context, *user, string) string { return padded }), &user{}, ""); greeting != "Hello Taylor Otwell," {
@@ -275,6 +296,8 @@ func TestANamesLengthIsCountedOnceItsSpacesAreSquishedSoPaddingDoesntCutIt(t *te
 }
 
 func TestAnEmptyNameHasNoGreeting(t *testing.T) {
+	parallel(t)
+
 	for _, name := range []string{"", " \n\t ", "​"} {
 		if greeting := greetingFor(t, quick().GreetUsing(func(context.Context, *user, string) string { return name }), &user{}, ""); greeting != "" {
 			t.Errorf("%q greets as %q", name, greeting)
@@ -301,6 +324,8 @@ func TestTheEmailGoesWithoutAGreetingWhenTheAppsFunctionPanics(t *testing.T) {
 }
 
 func TestTheResetAndVerificationLinksAreGreetedByTheAppsOwnEmail(t *testing.T) {
+	parallel(t)
+
 	// Laravel's wording, which Keyring's own keep, has no greeting.
 	for _, kind := range []string{"reset_password", "verify_email"} {
 		if built := (keyring.AccountEmail{Type: kind, URL: "https://example.test/link", Greeting: "Hello Taylor,"}).Build(); strings.Contains(built.Text, "Hello") {

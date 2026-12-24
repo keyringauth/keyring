@@ -12,6 +12,8 @@ import (
 )
 
 func TestSigningOutEverywhereElseIsLimitedToSixAMinuteASession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -33,7 +35,7 @@ func TestSigningOutEverywhereElseIsLimitedToSixAMinuteASession(t *testing.T) {
 	// Logged once for the wait, however often it refuses.
 	limited := loggedOf(t, client, "rate_limited")
 	if len(limited) != 1 || *limited[0].AuthenticatableID != id || limited[0].Severity != "warning" ||
-		text(limited[0].Meta) != `{"limiter":"keyring-session-changes","route":"keyring.sessions.destroy-others","retry_after":60}` {
+		!sameJSON(client.Context(), text(limited[0].Meta), `{"limiter":"keyring-session-changes","route":"keyring.sessions.destroy-others","retry_after":60}`) {
 		t.Errorf("the refusals were logged as %+v", limited)
 	}
 	if !signedIn(t, b) {
@@ -45,6 +47,8 @@ func TestSigningOutEverywhereElseIsLimitedToSixAMinuteASession(t *testing.T) {
 }
 
 func TestEachSessionHasItsOwnLimitUnderTheUsers(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 2, 3
 	}))
@@ -63,6 +67,8 @@ func TestEachSessionHasItsOwnLimitUnderTheUsers(t *testing.T) {
 }
 
 func TestZeroIsNoLimitOnSessionChanges(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 0, 0
 	}))
@@ -86,6 +92,8 @@ func endAllRecords(t testing.TB, client *laraveltest.Client) {
 }
 
 func TestRequestsOnEndedRecordsShareOneCountForTheUser(t *testing.T) {
+	parallel(t)
+
 	// With auth.Session rather than AuthenticateSession, nothing signs a
 	// browser out when its record ends, so its requests reach the limiter.
 	client := newApp(t, quick(func(cfg *keyring.Config) {
@@ -110,6 +118,8 @@ func TestRequestsOnEndedRecordsShareOneCountForTheUser(t *testing.T) {
 }
 
 func TestEachUserHasTheirOwnCountForEndedRecords(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Middleware, cfg.ChangesMiddleware = false, nil
 		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 1, 10
@@ -134,6 +144,8 @@ func TestEachUserHasTheirOwnCountForEndedRecords(t *testing.T) {
 }
 
 func TestARefusedRequestCountsAgainstNoLimit(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 2, 3
 	}))

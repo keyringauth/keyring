@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/console"
 	"go.laravel.com/schema"
 )
@@ -20,7 +21,7 @@ import (
 // the settings, the package and the actions are written in
 // bootstrap/app.go. So this checks the sign-in methods and features asked
 // for, and prints the code that turns them on, with what's left to do.
-type installCommand[U any] struct {
+type installCommand[U auth.Authenticatable] struct {
 	k                                         *Keyring[U]
 	factors, features                         listFlag
 	requireSecondFactor, optionalSecondFactor bool
@@ -40,11 +41,11 @@ func (l *listFlag) Set(value string) error {
 
 // installFactors are the sign-in methods keyring:install takes besides the
 // password, with each one's line in the settings. None is picked unless
-// asked for: a new application starts with the password. The PHP
-// package's security-keys aren't in Keyring for Go.
+// asked for: a new application starts with the password.
 var installFactors = []struct{ name, line string }{
 	{"totp", "// Authenticator apps are Keyring's own: users add one under /user/authenticators."},
 	{"passkeys", "// Passkeys are on: users add one under /user/authenticators, and sign in with one alone."},
+	{"security-keys", "// Hardware security keys as a second factor.\n\tcfg.WebAuthn.SecurityKeys = keyring.SecurityKeys()"},
 	{"email-codes", "// An extra step at sign in, not a second factor: a password and an emailed code is still AAL1.\n\tcfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()"},
 }
 
@@ -54,7 +55,7 @@ const noFactors = "none"
 // secondFactors are the sign-in methods that count as a second factor
 // everyone could be made to set up. An emailed code doesn't: the inbox also
 // resets the password.
-var secondFactors = []string{"totp", "passkeys"}
+var secondFactors = []string{"totp", "passkeys", "security-keys"}
 
 // installFeatures are the features keyring:install takes, each with its
 // switch in Config.Features.
@@ -87,9 +88,9 @@ func (*installCommand[U]) Description() string {
 }
 
 func (i *installCommand[U]) Flags(flags *flag.FlagSet) {
-	flags.Var(&i.factors, "factor", "A sign-in method to add besides the password: totp, passkeys or email-codes. Without one, or with none, users sign in with the password alone")
+	flags.Var(&i.factors, "factor", "A sign-in method to add besides the password: totp, passkeys, security-keys or email-codes. Without one, or with none, users sign in with the password alone")
 	flags.Var(&i.features, "feature", "A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log, impersonation, last-login-method or bearer-tokens")
-	flags.BoolVar(&i.requireSecondFactor, "require-second-factor", false, "Make every user set up a second factor (the default once you add an authenticator app or passkeys)")
+	flags.BoolVar(&i.requireSecondFactor, "require-second-factor", false, "Make every user set up a second factor (the default once you add an authenticator app, passkeys or security keys)")
 	flags.BoolVar(&i.optionalSecondFactor, "optional-second-factor", false, "Leave setting up a second factor to each user")
 }
 
@@ -163,7 +164,7 @@ func (i *installCommand[U]) Run(ctx context.Context, c *console.Console) error {
 	c.Line(bullets(
 		"Add the package above to Packages in bootstrap/app.go, with your actions for the features above (CreateUsersWith, ResetPasswordsWith, UpdatePasswordsWith), and FindUsersWith your auth.Users if the application has its own",
 		when(len(protected) > 0, fmt.Sprintf("Give your user model an Updating hook, so the %s only change%s through Keyring's flows: func (u *User) Updating(ctx context.Context, values db.Values) error { return keyring.From[User](ctx).GuardChanges(ctx, u, values) }. For users that aren't Laravel for Go models, set Config.GuardChangesManually and call GuardChanges before every write of a user instead", strings.Join(protected, " and "), when(len(protected) == 1, "s"))),
-		when(has("email-verification"), "Give your user type an EmailVerifiedAt field (a *time.Time), and find users with an auth.Users that's an auth.EmailVerifier, as auth.ModelUsers is"),
+		when(has("email-verification"), "Give your user type an EmailVerifiedAt field (a *time.Time) and the auth.MustVerifyEmail methods (HasVerifiedEmail and EmailForVerification), and find users with an auth.Users that's an auth.EmailVerifier, as auth.ModelUsers is"),
 		when(has("email-changes"), "Give Keyring your ValidatesEmailChanges with ValidateEmailChangesWith(), which checks the new address"),
 		when(has("impersonation"), "Say who may impersonate whom with AllowImpersonationWhen: until then nobody may"),
 		when(has("last-login-method"), "Leave the last login method cookie unencrypted, so your pages' scripts can read it: add Keyring.UnencryptedCookies() to the Except of the web group's EncryptCookies"),

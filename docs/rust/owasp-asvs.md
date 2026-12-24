@@ -51,7 +51,7 @@ As the [PHP page](../owasp-asvs.md#level-2) says. The second factor is required 
 
 ## Level 3
 
-As the [PHP page](../owasp-asvs.md#level-3) says, with attested security keys from `webauthn.security_keys` with `require_attestation`, `webauthn.attestation_roots` or `webauthn.trusts`, and `RequireAssurance::aal3()`. Ed25519 keys can't be used.
+As the [PHP page](../owasp-asvs.md#level-3) says, with attested security keys from `webauthn.security_keys` with `require_attestation`, `webauthn.attestation_roots` or `webauthn.trusts`, and `RequireAssurance::aal3()`.
 
 ## Requirement by Requirement
 

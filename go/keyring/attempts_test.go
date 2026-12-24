@@ -40,6 +40,8 @@ func tampering(route *routing.Router) {
 }
 
 func TestAPendingLoginOnlyStandsForItsOwnPurposeAndGuard(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name, field, value string
 		stands             bool

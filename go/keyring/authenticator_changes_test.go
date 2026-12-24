@@ -70,6 +70,8 @@ func addUnchecked(t testing.TB, client *laraveltest.Client, id int64, daysAgo in
 }
 
 func TestARemovalWhoseDevicesCantBeDistrustedRemovesNothingAndSaysNothing(t *testing.T) {
+	parallel(t)
+
 	client := forgetting(t, withDevices)
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -85,6 +87,8 @@ func TestARemovalWhoseDevicesCantBeDistrustedRemovesNothingAndSaysNothing(t *tes
 }
 
 func TestAnAddWhoseBrowsersCantBeForgottenSavesNothing(t *testing.T) {
+	parallel(t)
+
 	client := forgetting(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -101,6 +105,8 @@ func TestAnAddWhoseBrowsersCantBeForgottenSavesNothing(t *testing.T) {
 }
 
 func TestAReplacementWhoseDevicesCantBeDistrustedSavesNothing(t *testing.T) {
+	parallel(t)
+
 	client := forgetting(t, withDevices, func(cfg *keyring.Config) {
 		cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
 		cfg.ChangesMiddleware = nil
@@ -123,6 +129,8 @@ func TestAReplacementWhoseDevicesCantBeDistrustedSavesNothing(t *testing.T) {
 }
 
 func TestAnAddedMethodForgetsTheAccountsBrowsers(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -148,6 +156,8 @@ func TestAnAddedMethodForgetsTheAccountsBrowsers(t *testing.T) {
 }
 
 func TestSignInMethodsOffersRecoveryCodesOnlyWithSomethingToBackUp(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -220,6 +230,8 @@ func TestMakingTheDefaultTheDefaultAgainAfterAnotherTookItLeavesOne(t *testing.T
 }
 
 func TestAFactorKeyringForGoCantCheckFreezesTheAccount(t *testing.T) {
+	parallel(t)
+
 	client := unchecking(t)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -236,6 +248,8 @@ func TestAFactorKeyringForGoCantCheckFreezesTheAccount(t *testing.T) {
 }
 
 func TestRecoveryCodesStayWhileAFactorKeyringForGoCantCheckIsLeft(t *testing.T) {
+	parallel(t)
+
 	client := unchecking(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addApp(t, client, id, appSecret, "sha1")
@@ -283,6 +297,8 @@ func TestRecoveryCodesMadeMeanwhileAreKept(t *testing.T) {
 }
 
 func TestAnswersWithSecretsAreNeverCached(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
@@ -353,6 +369,8 @@ func TestAChangeWaitsForThePHPSidesRowLock(t *testing.T) {
 }
 
 func TestConfirmingWithSignOutOthersEndsTheOtherSessions(t *testing.T) {
+	parallel(t)
+
 	t.Run("factor", func(t *testing.T) {
 		client := managing(t)
 		createUser(t, client, "taylor@example.test")
@@ -391,6 +409,8 @@ func TestConfirmingWithSignOutOthersEndsTheOtherSessions(t *testing.T) {
 }
 
 func TestAProofLetsNewRecoveryCodesReplaceTheSetAndFreezesTheAccountAgain(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -418,14 +438,14 @@ func TestAProofLetsNewRecoveryCodesReplaceTheSetAndFreezesTheAccountAgain(t *tes
 		t.Fatal("the established set wasn't replaced")
 	}
 
-	// Replacing a set the account counted on starts the freeze over.
+	// Replacing recovery codes doesn't record changed_at: the account has
+	// everything it had, so someone who lost a device can still take it off.
 	changed, _ := db.Table("keyring_sign_in_changes").WhereNotNull("changed_at").Count(client.Context())
-	if changed != 1 {
+	if changed != 0 {
 		t.Fatalf("%d", changed)
 	}
-	until := client.Now().UTC().Add(7 * 24 * time.Hour).Format("2006-01-02T15:04:05+00:00")
 	b.PatchJSON("/user/authenticators/"+app, map[string]any{"name": "Renamed"}).AssertUnprocessable().
-		AssertJSONPath("frozen.reason", "recent-change").AssertJSONPath("frozen.until", until)
+		AssertJSONPath("frozen.reason", "new-authenticator")
 }
 
 func TestThePasswordIsAskedForAgainWhenTheSecondFactorWentMeanwhile(t *testing.T) {
@@ -452,6 +472,8 @@ func TestThePasswordIsAskedForAgainWhenTheSecondFactorWentMeanwhile(t *testing.T
 }
 
 func TestANewerPasskeyCantAnswerAProofsOptions(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 8)
@@ -476,6 +498,8 @@ func TestANewerPasskeyCantAnswerAProofsOptions(t *testing.T) {
 }
 
 func TestAddingDoesNotCreateSecondDefaultWhenUnmanagedRowIsDefault(t *testing.T) {
+	parallel(t)
+
 	client := managing(t, func(cfg *keyring.Config) {
 		cfg.ChangesMiddleware = []web.Middleware{}
 	})
@@ -506,6 +530,8 @@ func TestAddingDoesNotCreateSecondDefaultWhenUnmanagedRowIsDefault(t *testing.T)
 }
 
 func TestAProofAimedAtOneKeyTakesOnlyThatKeysAnswer(t *testing.T) {
+	parallel(t)
+
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
 	app := addAppAgo(t, client, id, 8)

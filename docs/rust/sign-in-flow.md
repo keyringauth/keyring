@@ -370,7 +370,7 @@ The emails go out after the answer:
 - an account that was never verified gets another link,
 - a taken address gets the `already_registered` email.
 
-Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). There's no Laravel `Registered` event.
+Keyring sends the verification link itself, as its own email (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)), not from a listener on Laravel for Rust's `Registered` event, which it dispatches for your own listeners once the user is created.
 
 If your `create()` fails with anything other than `InvalidInput`, Keyring reports it and gives the same answer.
 
@@ -434,7 +434,7 @@ With it on, a new user is signed in straight away with nothing proved.
 The response sends `Clear-Site-Data: "cache", "storage"`. It leaves cookies alone, so the device survives.
 
 > [!NOTE]
-> Signing out uses Laravel for Rust's `Auth::logout`, which gives the user a new remember token. So their other remembered browsers are signed out too. See [Signing In and Out](differences.md#signing-in-and-out).
+> Explicit sign-outs (`POST /logout`) use Laravel for Rust's `Auth::logout`, which gives the user a new remember token. Automatic sign-outs (such as an expired or revoked session) and impersonation sign-outs use `Auth::logout_current_device`, leaving other remembered browsers signed in. See [Signing In and Out](differences.md#signing-in-and-out).
 
 To sign out from your own code, call `Sessions::sign_out()`. It returns the user who was signed out, or `None`, and dispatches `LoggedOut`:
 
@@ -444,9 +444,9 @@ use laravel_keyring::Sessions;
 let user = Sessions::<Users>::sign_out(&auth, &session, &request, false).await?;
 ```
 
-Pass `true` as the last argument to leave the remember token alone. Only do that where you answer straight away (see [Services for Your Own Code](differences.md#services-for-your-own-code)).
+Pass `true` as the last argument to sign out only this browser (`Auth::logout_current_device`), leaving the user's remember token alone.
 
-Your own `auth.logout()` ends the session's record too, once the handler returns, but only on routes in the `web` group.
+Your own `auth.logout()` and `auth.logout_current_device()` end the session's record (and any active impersonation) as soon as Laravel for Rust dispatches `LoggedOut` or `CurrentDeviceLoggedOut`, on routes in the `web` group.
 
 ## The Verification Pipeline
 
@@ -538,7 +538,12 @@ The context holds:
 
 `context.user::<User>()` gives the user. There's no `authenticator`, `verification` or `outcome`.
 
-`Flow::Fail` refuses the verification as a wrong proof is refused. It counts toward the rate limits, but doesn't dispatch `FactorFailed`. A step can't answer with a lockout.
+`Flow::Fail` refuses the verification as a wrong proof is refused. It counts toward the rate limits, but doesn't dispatch `FactorFailed`.
+
+`context.lockout(retry_after)` locks the attempt out instead, matching PHP's `$context->lockout()`. Pass `Some(Duration)` for a timed lockout (`429` `throttled`), or `None` for an indefinite lock (`429` `account_locked` or `factor_locked`). It dispatches `Lockout`, writes a `locked_out` security log entry, and releases the attempt's rate limits without counting a failure or dispatching `FactorFailed`.
+
+> [!WARNING]
+> Custom pipeline steps run after `VerifyFactor`, once the proof has already succeeded. Calling `context.lockout()` returns `429` for a valid proof while a wrong proof returns `422`, letting a caller tell the two apart. Only call `lockout()` when that distinction is acceptable, such as on confirm or challenge steps or checks where credential confirmation is expected. Return `Flow::Fail` to refuse quietly like a wrong proof.
 
 Every verification runs the steps:
 
@@ -700,7 +705,7 @@ The paths are the same in every port. Laravel for Rust's routes have no names.
 
 The registration routes exist only when `features.registration` is on. They're under the `keyring` limiter (`limits.guest_forms`, six a minute per address).
 
-The routes that spend session state take the session lock, so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, and a request waits at most 10 seconds for it, as in Laravel. A request that waits the full 10 seconds gets a `500`, not a `423`.
+The routes that spend session state take the session lock, so parallel requests wait their turn. Keyring holds the lock for at most 10 seconds, as in Laravel, and a request waits at most 11 seconds for it, a second past the hold, as the `database` cache store rounds a lock's expiry up to `DB_TIME_PRECISION`. A request that waits the full 11 seconds gets a `500`, not a `423`.
 
 > [!NOTE]
 > Your default cache store must support locks.
@@ -717,4 +722,4 @@ Keyring dispatches these events, from `laravel_keyring::events`:
 
 They're dispatched at the same points in every port. They carry plain values rather than the request or models. `FactorFailed` has the `username` that was typed, and `Lockout` and `Attempting` the factor. See [Events](events.md).
 
-Laravel's `Login`, `Logout`, `Registered`, `Failed`, `Lockout` and `PasswordReset` events aren't dispatched, as Laravel for Rust has none of them.
+Keyring also dispatches Laravel for Rust's `LoggedIn`, `UserAuthenticated`, `LoggedOut`, `CurrentDeviceLoggedOut`, `LoginFailed`, `LoginThrottled`, `Registered`, `EmailVerified`, `PasswordResetLinkSent` and `PasswordReset` events (`laravel::auth::events`). See [Laravel's Auth Events](events.md#laravels-auth-events).

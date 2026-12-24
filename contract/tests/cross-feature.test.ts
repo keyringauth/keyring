@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
-import { codeFor, signedIn } from '../src/flows'
+import { codeFor, passkeyProof, signedIn } from '../src/flows'
 import {
   addEmailCode,
   addRecoveryCodes,
@@ -8,28 +8,18 @@ import {
   addUnregisteredFactor,
   createUser,
   latestCodeTo,
-  mailTo,
+  latestLinkTo,
   securityLog,
   sessionRecords,
-  type SentMail,
   type User,
 } from '../src/hooks'
 import { type Account, PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
 
-// Cross-feature ("kitchen-sink") contract tests: one account holding many
-// factors at once (password, SSO link, TOTP, recovery codes, passkey,
-// confirmed & unconfirmed email-code, and shared-DB unregistered rows),
-// exercised across sign-in, passkey excludeCredentials, step-up, freeze skips,
-// email change & revert, removal cascades, and fail-closed shared-DB checks.
-
-const CONFIRM_SUBJECT = 'Confirm your new email address'
-const NOTICE_SUBJECT = 'Your email address is being changed'
-
-let subjects = 0
-
+// Exercise sign-in methods together, including rows written by a different
+// application sharing the database.
 function idpAccount(): Account {
-  const subject = `kitchen-${crypto.randomUUID()}-${++subjects}`
+  const subject = `account-${crypto.randomUUID()}`
 
   return { subject, email: `${subject}@idp.test` }
 }
@@ -51,11 +41,8 @@ async function signInWithPasskey(browser: Browser, key: VirtualPasskey) {
   return answer
 }
 
-async function linkSso(browser: Browser, as: Account, password?: string) {
-  const begun = await browser.post('/user/authenticators/sso', {
-    provider: PROVIDER,
-    ...(password === undefined ? {} : { password }),
-  })
+async function linkSso(browser: Browser, as: Account) {
+  const begun = await browser.post('/user/authenticators/sso', { provider: PROVIDER })
   expect(begun.status).toBe(200)
 
   const linked = await browser.get(signIn(begun.body.enrollment.url, { ...as, clock: browser.clock }))
@@ -63,35 +50,6 @@ async function linkSso(browser: Browser, as: Account, password?: string) {
   expect(linked.body.status).toBe('authenticator-added')
 
   return linked.body.authenticator.id as string
-}
-
-async function mailed(email: string, subject: string): Promise<SentMail> {
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const found = (await mailTo(email)).find(sent => sent.subject === subject)
-
-    if (found !== undefined) {
-      return found
-    }
-
-    await Bun.sleep(50)
-  }
-
-  throw new Error(`No email "${subject}" arrived at ${email}.`)
-}
-
-function linksIn(mail: SentMail, prefix: string): string[] {
-  const body = `${mail.text ?? ''}\n${mail.html ?? ''}`
-  const found = new Set<string>()
-
-  for (const match of body.matchAll(/https?:\/\/[^\s"'<>)\]]+/g)) {
-    const url = new URL(match[0].replaceAll('&amp;', '&'))
-
-    if (url.pathname.startsWith(prefix)) {
-      found.add(url.pathname)
-    }
-  }
-
-  return [...found]
 }
 
 async function pressEmailChangeLink(browser: Browser, link: string) {
@@ -111,7 +69,7 @@ async function challengeFactorId(user: User, factor: string): Promise<string> {
   return page.body.props.authenticator.id as string
 }
 
-describe('cross-feature kitchen-sink accounts', () => {
+describe('accounts with several sign-in methods', () => {
   test('password, SSO, TOTP, recovery, passkey, and confirmed/unconfirmed email-code coexist on sign-in, excludeCredentials, and management', async () => {
     const user = await createUser()
     await addTotp(user, { addedDaysAgo: 8 })
@@ -175,12 +133,16 @@ describe('cross-feature kitchen-sink accounts', () => {
     const totp = await addTotp(user, { addedDaysAgo: 8 })
     await addRecoveryCodes(user, { addedDaysAgo: 8 })
 
-    const browser = new Browser()
+    const linking = new Browser()
+    expect((await linking.post('/login', { email: user.email, password: user.password })).status).toBe(202)
+    expect((await linking.post('/login/challenge/totp', { code: await codeFor(linking, totp.secret) })).status).toBe(200)
+    const as = idpAccount()
+    await linkSso(linking, as)
+
+    // A new link can't confirm a change until the account counts on it.
+    const browser = new Browser().travel(8 * 86400)
     expect((await browser.post('/login', { email: user.email, password: user.password })).status).toBe(202)
     expect((await browser.post('/login/challenge/totp', { code: await codeFor(browser, totp.secret) })).status).toBe(200)
-
-    const as = idpAccount()
-    await linkSso(browser, as)
 
     // Travel past the 15-minute fresh window so a sensitive route asks to confirm.
     browser.travel(16 * 60)
@@ -231,28 +193,19 @@ describe('cross-feature kitchen-sink accounts', () => {
 
     const frozenPwRemoval = await browser.delete('/user/password', { current_password: user.password })
     expect(frozenPwRemoval.status).toBe(422)
-    expect(frozenPwRemoval.body.frozen).toMatchObject({ reason: 'new-authenticator', skip: [] })
+    expect(frozenPwRemoval.body.frozen).toMatchObject({ reason: 'new-authenticator', skip: ['passkey'] })
 
     // A passkey proof scoped to removing establishedTotpId cannot be reused for renaming it.
-    const wrongOpts = await browser.post('/user/authenticators/passkey/proof-options', {
-      action: 'remove',
-      target: establishedTotpId,
-    })
-    expect(wrongOpts.status).toBe(200)
     const wrongUse = await browser.patch(`/user/authenticators/${establishedTotpId}`, {
       name: 'Renamed',
-      proof: { factor: 'passkey', credential: await key.assert(wrongOpts.body.options) },
+      proof: await passkeyProof(browser, key, 'remove', establishedTotpId),
     })
     expect(wrongUse.status).toBe(422)
+    expect(Object.keys(wrongUse.body.errors)).toEqual(['proof'])
 
     // A properly scoped proof removes the established TOTP past the freeze.
-    const rightOpts = await browser.post('/user/authenticators/passkey/proof-options', {
-      action: 'remove',
-      target: establishedTotpId,
-    })
-    expect(rightOpts.status).toBe(200)
     const removed = await browser.delete(`/user/authenticators/${establishedTotpId}`, {
-      proof: { factor: 'passkey', credential: await key.assert(rightOpts.body.options) },
+      proof: await passkeyProof(browser, key, 'remove', establishedTotpId),
     })
     expect(removed.status).toBe(200)
     expect(removed.body.status).toBe('authenticator-removed')
@@ -271,12 +224,12 @@ describe('cross-feature kitchen-sink accounts', () => {
     await signInWithPasskey(browser, key)
 
     const nextEmail = `reverted-${crypto.randomUUID()}@example.test`
-    expect((await browser.post('/user/email', { email: nextEmail })).status).toBe(200)
+    expect((await browser.post('/user/email', { email: nextEmail, proof: await passkeyProof(browser, key, 'email', nextEmail) })).status).toBe(200)
     const pending = await browser.get('/user/email')
     expect(pending.body.pending.needsCurrentConfirmation).toBe(false)
 
     // Confirm the new address.
-    const confirmLink = linksIn(await mailed(nextEmail, CONFIRM_SUBJECT), '/email-changes/')[0]!
+    const confirmLink = (await latestLinkTo(nextEmail, '/email-changes/'))!
     const applied = await pressEmailChangeLink(browser, confirmLink)
     expect(applied.status).toBe(200)
     expect(applied.body.status).toBe('email-changed')
@@ -291,8 +244,7 @@ describe('cross-feature kitchen-sink accounts', () => {
     const postChangeTotpId = confirmed.body.authenticator.id as string
 
     // Revert from the link mailed to the original address.
-    const notice = await mailed(user.email, NOTICE_SUBJECT)
-    const revertLink = linksIn(notice, '/email-changes/').find(link => link.includes('/revert/'))!
+    const revertLink = (await latestLinkTo(user.email, '/email-changes/'))!
     const reverted = await pressEmailChangeLink(new Browser(), revertLink)
     expect(reverted.status).toBe(200)
     expect(reverted.body.status).toBe('email-change-reverted')
@@ -346,7 +298,8 @@ describe('cross-feature kitchen-sink accounts', () => {
     const totp = await addTotp(user, { addedDaysAgo: 8 })
     await addRecoveryCodes(user, { addedDaysAgo: 8 })
 
-    // Sign in first while all factors are registered, then insert a shared-DB unregistered row.
+    // An unconfirmed row from another app cannot change the factors required here.
+    await addUnregisteredFactor(user, { unconfirmed: true })
     const browser = new Browser()
     expect((await browser.post('/login', { email: user.email, password: user.password })).status).toBe(202)
     expect((await browser.post('/login/challenge/totp', { code: await codeFor(browser, totp.secret) })).status).toBe(200)

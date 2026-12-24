@@ -21,6 +21,8 @@ import (
 var theMoment = time.Date(2026, time.December, 3, 19, 41, 0, 0, time.UTC)
 
 func TestTheTimeIsShownAsItAlwaysWasInUTC(t *testing.T) {
+	parallel(t)
+
 	notice := keyring.SecurityNotice{Type: "password_changed", When: "Thu, Dec 3, 2026 7:41 PM", At: theMoment}
 
 	if got := notice.WhenShown(); got != "Thu, Dec 3, 2026 7:41 PM" || got != notice.When {
@@ -32,6 +34,8 @@ func TestTheTimeIsShownAsItAlwaysWasInUTC(t *testing.T) {
 }
 
 func TestTheTimeIsWrittenAsCarbonsLlllInEnglish(t *testing.T) {
+	parallel(t)
+
 	// What the PHP package's whenFor() gives for an "en" app, Carbon's
 	// isoFormat('llll'), for the same moment in each timezone.
 	for _, c := range []struct {
@@ -59,6 +63,8 @@ func TestTheTimeIsWrittenAsCarbonsLlllInEnglish(t *testing.T) {
 }
 
 func TestEachUserSeesTheTimeInTheTimezoneTheApplicationGivesThemAndABareAddressInUTC(t *testing.T) {
+	parallel(t)
+
 	var asked []string
 	k := emailChanges().TimezoneUsing(func(_ context.Context, u *user) string {
 		asked = append(asked, u.Email)
@@ -71,6 +77,8 @@ func TestEachUserSeesTheTimeInTheTimezoneTheApplicationGivesThemAndABareAddressI
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
 
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).
+		AssertOK().AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).
 		AssertOK().AssertJSONPath("status", "email-changed")
 
@@ -89,6 +97,8 @@ func TestEachUserSeesTheTimeInTheTimezoneTheApplicationGivesThemAndABareAddressI
 }
 
 func TestTheApplicationsOwnEmailIsGivenTheUsersTimezone(t *testing.T) {
+	parallel(t)
+
 	var given keyring.SecurityNotice
 	k := quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Notifications.Mail = func(_ context.Context, notice keyring.SecurityNotice) mail.Mailable {
@@ -113,6 +123,8 @@ func TestTheApplicationsOwnEmailIsGivenTheUsersTimezone(t *testing.T) {
 }
 
 func TestATimezoneThatIsntOneIsReportedAndTheEmailStillGoesInUTC(t *testing.T) {
+	parallel(t)
+
 	for _, timezone := range []string{"Mars/Olympus_Mons", "Local"} {
 		t.Run(timezone, func(t *testing.T) {
 			client := newApp(t, quick(withDevices).TimezoneUsing(func(context.Context, *user) string { return timezone }))
@@ -131,6 +143,8 @@ func TestATimezoneThatIsntOneIsReportedAndTheEmailStillGoesInUTC(t *testing.T) {
 }
 
 func TestATimezoneCallbackThatPanicsIsReportedAndTheEmailStillGoesInUTC(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices).TimezoneUsing(func(context.Context, *user) string { panic("no column") }))
 	client.TravelTo(theMoment).FreezeSecond()
 	fake := mailtest.New(client)
@@ -145,6 +159,8 @@ func TestATimezoneCallbackThatPanicsIsReportedAndTheEmailStillGoesInUTC(t *testi
 }
 
 func TestABlankTimezoneSuchAsAnEmptyColumnIsNone(t *testing.T) {
+	parallel(t)
+
 	for name, blank := range map[string]string{"empty": "", "spaces": "  "} {
 		t.Run(name, func(t *testing.T) {
 			client := newApp(t, quick(withDevices).TimezoneUsing(func(context.Context, *user) string { return blank }))
@@ -163,12 +179,16 @@ func TestABlankTimezoneSuchAsAnEmptyColumnIsNone(t *testing.T) {
 }
 
 func TestANoticeWithNoMomentShowsTheTextItWasGiven(t *testing.T) {
+	parallel(t)
+
 	if got := (keyring.SecurityNotice{Type: "new_device", When: "Monday"}).WhenShown(); got != "Monday" {
 		t.Errorf("WhenShown() is %q", got)
 	}
 }
 
 func TestTheEmailsKeyringSendsShowTheMomentOfTheEvent(t *testing.T) {
+	parallel(t)
+
 	var given keyring.SecurityNotice
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Notifications.Mail = func(_ context.Context, notice keyring.SecurityNotice) mail.Mailable {

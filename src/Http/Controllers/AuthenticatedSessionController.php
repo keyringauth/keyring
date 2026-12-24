@@ -92,6 +92,12 @@ class AuthenticatedSessionController
 
         abort_unless($factor instanceof DiscoverableFactor && $factor->startsLogin(), 404);
 
+        // Prevent Laravel's StartSession::storeCurrentUrl() from recording this
+        // JSON options endpoint as _previous.url when called via plain fetch().
+        if (! $request->ajax()) {
+            $request->headers->set('X-Requested-With', 'XMLHttpRequest');
+        }
+
         return new JsonResponse(['options' => $factor->loginOptions($request)]);
     }
 

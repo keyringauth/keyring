@@ -45,6 +45,8 @@ func failingSessions(failing *atomic.Bool) []laraveltest.Option {
 }
 
 func TestASignInWhoseSessionCantBeSavedEndsItsRecord(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	var failing atomic.Bool
 	client := newApp(t, quick(), append(failingSessions(&failing), announcements(&announced))...)
@@ -68,6 +70,8 @@ func TestASignInWhoseSessionCantBeSavedEndsItsRecord(t *testing.T) {
 }
 
 func TestASessionMovedByARequestWhoseSessionCantBeSavedEndsItsNewRecord(t *testing.T) {
+	parallel(t)
+
 	var failing atomic.Bool
 	client := newApp(t, quick(), failingSessions(&failing)...)
 	createUser(t, client, "taylor@example.test")
@@ -89,6 +93,8 @@ func TestASessionMovedByARequestWhoseSessionCantBeSavedEndsItsNewRecord(t *testi
 // the record it moved to: Laravel for Go saves the session whatever the
 // handler answered.
 func TestASignInWhoseRequestFailsOnceItsSessionIsSavedKeepsItsRecord(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Middleware = func(m *laravel.Middleware, _ *config.Config) {
 			m.Web.Append(web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
@@ -115,6 +121,8 @@ func TestASignInWhoseRequestFailsOnceItsSessionIsSavedKeepsItsRecord(t *testing.
 }
 
 func TestARequestWhoseSessionCantBeSavedWithoutASignInEndsNothing(t *testing.T) {
+	parallel(t)
+
 	var failing atomic.Bool
 	client := newApp(t, quick(), failingSessions(&failing)...)
 	createUser(t, client, "taylor@example.test")
@@ -152,6 +160,8 @@ func signingInThen(path string, then func(r *web.Request) *web.Response) laravel
 // browser stays on the record it signed in on. Once the session can't be
 // saved, the record is ended, as for any other failure.
 func TestASignInWhoseRequestPanicsIsTreatedAsAnyOther5xx(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	var failing atomic.Bool
 	client := newApp(t, quick(), append(failingSessions(&failing), announcements(&announced),
@@ -190,6 +200,8 @@ type hangUpKey struct{}
 // A client that hung up has cancelled the request's context by the time
 // its session fails to save: the record is ended all the same.
 func TestAnUnsavedSignInEndsItsRecordThoughTheClientHungUp(t *testing.T) {
+	parallel(t)
+
 	var failing atomic.Bool
 	client := newApp(t, quick(), append(failingSessions(&failing),
 		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {

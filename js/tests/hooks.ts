@@ -44,6 +44,7 @@ export function fakeBrowser(globals: Record<string, unknown> = {}) {
     refused: 0,
     restore() {
       timers.forEach(clearTimeout)
+      prompts.forEach(prompt => prompt.reject(new DOMException('Aborted', 'AbortError')))
       post.mockRestore()
       get.mockRestore()
       restoreGlobals()

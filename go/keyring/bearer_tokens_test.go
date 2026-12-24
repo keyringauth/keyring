@@ -97,6 +97,8 @@ func assertNoSessionCookies(t testing.TB, client *laraveltest.Client, res *webte
 }
 
 func TestBearerTokenIsIssuedOnTheFirstRequestAndNotAgainWhileTheIDStays(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	b := newBearer(t, client, "App")
 
@@ -115,6 +117,8 @@ func TestBearerTokenIsIssuedOnTheFirstRequestAndNotAgainWhileTheIDStays(t *testi
 }
 
 func TestBearerTokenIsIssuedOnSignInAndSignsTheRequestIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	b := newBearer(t, client, "App")
@@ -132,6 +136,8 @@ func TestBearerTokenIsIssuedOnSignInAndSignsTheRequestIn(t *testing.T) {
 }
 
 func TestBearerTokenInTheQueryStringIsIgnored(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	b := newBearer(t, client, "App")
@@ -145,6 +151,8 @@ func TestBearerTokenInTheQueryStringIsIgnored(t *testing.T) {
 }
 
 func TestBearerTokenThatIsntOneStartsAFreshSession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	signedIn := newBearer(t, client, "App")
@@ -222,6 +230,8 @@ var withOriginOnly = laraveltest.OptionFunc(func(_ testing.TB, options *laravel.
 })
 
 func TestForeignAuthorizationHeaderLeavesTheRequestToItsCookies(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	cookies := browser(client, "Browser")
@@ -238,7 +248,7 @@ func TestForeignAuthorizationHeaderLeavesTheRequestToItsCookies(t *testing.T) {
 			}
 
 			// The CSRF check is a cookie request's.
-			cookies.WithToken(token).WithHeader("Sec-Fetch-Site", "cross-site").PostJSON("/logout", map[string]any{}).AssertStatus(419)
+			assertCSRFMismatch(cookies.WithToken(token).WithHeader("Sec-Fetch-Site", "cross-site").PostJSON("/logout", map[string]any{}))
 			if !signedIn(t, cookies) {
 				t.Error("the cookie's session was signed out")
 			}
@@ -247,6 +257,8 @@ func TestForeignAuthorizationHeaderLeavesTheRequestToItsCookies(t *testing.T) {
 }
 
 func TestForeignTokenThatAsksForOneGetsANewSessionNotTheCookies(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	cookies := browser(client, "Browser")
@@ -267,6 +279,8 @@ func TestForeignTokenThatAsksForOneGetsANewSessionNotTheCookies(t *testing.T) {
 }
 
 func TestEndedBearerTokenIsSignedOutWhateverCookieComesWithIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	createUser(t, client, "other@example.test")
@@ -290,6 +304,8 @@ func TestEndedBearerTokenIsSignedOutWhateverCookieComesWithIt(t *testing.T) {
 }
 
 func TestOriginOnlyCSRFLetsBearerRequestsThrough(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing(), withOriginOnly)
 	createUser(t, client, "taylor@example.test")
 
@@ -302,6 +318,8 @@ func TestOriginOnlyCSRFLetsBearerRequestsThrough(t *testing.T) {
 }
 
 func TestOriginOnlyCSRFStillRefusesCookieRequests(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing(), withOriginOnly)
 	createUser(t, client, "taylor@example.test")
 	cookies := browser(client, "Browser")
@@ -350,6 +368,8 @@ func mustIssue(t testing.TB, encrypter *crypt.Encrypter, id string) string {
 }
 
 func TestBearerTokenIsTheSignedIDAndKeepsWorkingAfterTheKeyRotates(t *testing.T) {
+	parallel(t)
+
 	old := crypt.GenerateKey(crypt.AES256CBC)
 	before, err := crypt.New(old, crypt.AES256CBC)
 	if err != nil {
@@ -381,6 +401,8 @@ func TestBearerTokenIsTheSignedIDAndKeepsWorkingAfterTheKeyRotates(t *testing.T)
 }
 
 func TestBearerRequestIsntSignedInByRememberMeCookies(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser")
@@ -402,6 +424,8 @@ func TestBearerRequestIsntSignedInByRememberMeCookies(t *testing.T) {
 }
 
 func TestBearerTokenWinsOverTheSessionCookie(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	cookies := browser(client, "Browser")
@@ -424,6 +448,8 @@ func TestBearerTokenWinsOverTheSessionCookie(t *testing.T) {
 }
 
 func TestBearerRequestsNeedNoCSRFToken(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 
@@ -436,10 +462,12 @@ func TestBearerRequestsNeedNoCSRFToken(t *testing.T) {
 	// A cookie session's still does.
 	cookies := browser(client, "Browser").WithHeader("Sec-Fetch-Site", "cross-site")
 	cookies.GetJSON("/user/sessions")
-	signIn(cookies, "taylor@example.test", password).AssertStatus(419)
+	assertCSRFMismatch(signIn(cookies, "taylor@example.test", password))
 }
 
 func TestBearerAnswersSetNoSessionCookiesEvenRemembered(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing(func(cfg *keyring.Config) { cfg.Features.Devices = true }))
 	createUser(t, client, "taylor@example.test")
 	b := newBearer(t, client, "App")
@@ -456,6 +484,8 @@ func TestBearerAnswersSetNoSessionCookiesEvenRemembered(t *testing.T) {
 }
 
 func TestBearerSignOutKillsTheOldToken(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	b := newBearer(t, client, "App")
@@ -474,6 +504,8 @@ func TestBearerSignOutKillsTheOldToken(t *testing.T) {
 }
 
 func TestBearerSessionIsEndedBySigningOutEverywhereElse(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	phone := newBearer(t, client, "Phone")
@@ -522,6 +554,8 @@ func TestBearerSessionTakesTheSessionLockOnItsID(t *testing.T) {
 }
 
 func TestBearerRequestsCantStartImpersonating(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) { cfg.Features.BearerTokens = true }))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -539,6 +573,8 @@ func TestBearerRequestsCantStartImpersonating(t *testing.T) {
 }
 
 func TestBearerRequestsAreRefusedBeforeAnyStepUp(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) { cfg.Features.BearerTokens = true }))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -566,6 +602,8 @@ func TestBearerRequestsAreRefusedBeforeAnyStepUp(t *testing.T) {
 }
 
 func TestBearerRequestsAreRefusedBeforeASecondFactorIsAskedFor(t *testing.T) {
+	parallel(t)
+
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) { cfg.Features.BearerTokens = true }))
 	admin := createUser(t, client, "admin@example.test")
 	named(t, client, admin, "Admin Ada")
@@ -582,6 +620,8 @@ func TestBearerRequestsAreRefusedBeforeASecondFactorIsAskedFor(t *testing.T) {
 }
 
 func TestBearerTokensRefuseTheCookieSessionDriver(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 
 	res := newBearer(t, client, "App").get("/user/sessions").AssertStatus(500)
@@ -591,6 +631,8 @@ func TestBearerTokensRefuseTheCookieSessionDriver(t *testing.T) {
 }
 
 func TestBearerTokensRefuseTheCookieSessionDriverForATokenOfTheApps(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 	token := mustIssue(t, encrypterOf(t, client), session.NewID())
 
@@ -601,6 +643,8 @@ func TestBearerTokensRefuseTheCookieSessionDriverForATokenOfTheApps(t *testing.T
 }
 
 func TestBearerTokensLeaveAForeignTokenOnTheCookieSessionDriverToTheCookies(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
 
 	for name, token := range foreignTokens(t, client) {
@@ -617,6 +661,8 @@ func TestBearerTokensLeaveAForeignTokenOnTheCookieSessionDriverToTheCookies(t *t
 }
 
 func TestBearerHeadersAreIgnoredWithTheFeatureOff(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	b := newBearer(t, client, "App")
 
@@ -630,6 +676,8 @@ func TestBearerHeadersAreIgnoredWithTheFeatureOff(t *testing.T) {
 }
 
 func TestBearerRequestIgnoresTheSessionCookieUnderAnotherSpellingOrTwice(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, bearing())
 	createUser(t, client, "taylor@example.test")
 	createUser(t, client, "admin@example.test")
@@ -661,4 +709,28 @@ func TestBearerRequestIgnoresTheSessionCookieUnderAnotherSpellingOrTwice(t *test
 	if issued := res.Header.Get("Keyring-Session-Token"); issued != "" {
 		t.Error("the bearer request left the token's session")
 	}
+}
+
+func TestBearerTokenWhoseSessionIsGoneFromTheStoreIsGivenANewOne(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, bearing())
+	b := newBearer(t, client, "App")
+	// A token of the app's for a session the store doesn't have, as one
+	// that expired or was flushed.
+	id := session.NewID()
+	b.token = mustIssue(t, encrypterOf(t, client), id)
+
+	res := b.get("/login").AssertOK()
+
+	// Laravel for Go starts a new session under a new ID, so the client is
+	// given its token.
+	issued := res.Header.Get("Keyring-Session-Token")
+	if issued == "" {
+		t.Fatal("the client was given no token for its new session")
+	}
+	if got := keyring.BearerSessionIDForTest(encrypterOf(t, client), issued); got == "" || got == id {
+		t.Errorf("the new token names %q, want a new session's ID", got)
+	}
+	assertNoSessionCookies(t, client, res)
 }

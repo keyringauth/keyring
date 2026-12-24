@@ -24,11 +24,13 @@ mod primary;
 mod reasons;
 mod register;
 mod respond;
-mod session;
+pub(crate) mod session;
 mod sessions;
 mod sign_in_link;
 mod sso;
 mod verification;
+
+pub(crate) use lock::BETWEEN_ATTEMPTS;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
@@ -45,7 +47,8 @@ pub(crate) use self::bearer::carries as carries_bearer;
 pub use self::bearer::{BearerCsrf, BearerSession, BearerTokens};
 pub(crate) use self::detours::forget as forget_detours;
 pub use self::enrolled::RequireEnrollment;
-pub use self::fresh::RequireFreshVerification;
+use self::fresh::ConfirmChange;
+pub use self::fresh::{RequireFreshVerification, RequireOwner};
 pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
 pub(crate) use self::impersonation::IMPERSONATING;
@@ -161,6 +164,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::DELETE, "/user/devices"),
     (Method::POST, "/user/authenticators/{factor}"),
     (Method::POST, "/user/authenticators/{factor}/confirm"),
+    (Method::POST, "/user/authenticators/{factor}/proof-options"),
     (Method::PATCH, "/user/authenticators/{factor}"),
     (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
@@ -287,7 +291,9 @@ where
             route.post("/login/email-code", email_sign_in::store::<P>);
         }
         route.get("/login/{factor}/options", primary::options::<P::User>);
-        route.post("/login/{factor}", primary::store::<P>);
+        route
+            .post("/login/{factor}", primary::store::<P>)
+            .middleware(answers);
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
         route
             .post("/login/challenge/{factor}", challenge::verify::<P>)
@@ -316,19 +322,13 @@ where
             route.get("/user/devices", devices::index::<P::User>);
         }
 
-        // Changing how someone is signed in needs a recent verification,
+        // Changing how someone signs in needs a recent verification,
         // as long as `changes_fresh_for` asks for one, and is refused to a
         // browser impersonating them, whatever `changes_fresh_for` says.
         route
             .middleware(RefuseWhileImpersonating)
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
-                route.delete("/user/sessions", sessions::destroy_others::<P>);
-
-                if features.devices {
-                    route.delete("/user/devices", devices::destroy_others::<P>);
-                    route.delete("/user/devices/{device}", devices::destroy::<P>);
-                }
                 // Adding, renaming and removing authenticators, the PHP
                 // package's `keyring.authenticators.*` routes, with
                 // `Features::manageAuthenticators()`. Renaming and removing
@@ -348,15 +348,6 @@ where
                         authenticators::proof_options::<P>,
                     );
                     route.patch("/user/authenticators/{factor}", authenticators::update::<P>);
-                    route.delete(
-                        "/user/authenticators/{factor}",
-                        authenticators::destroy::<P>,
-                    );
-                }
-
-                if features.update_passwords && passwords {
-                    route.put("/user/password", passwords::change::<P>);
-                    route.delete("/user/password", passwords::destroy::<P>);
                 }
 
                 // Asking to change the address, the PHP package's
@@ -366,13 +357,49 @@ where
                 }
             });
 
+        // What only ends something takes the owner's verification
+        // (`ConfirmChange::ending`), so an owner can act whatever somebody
+        // else may have added.
+        route
+            .middleware(RefuseWhileImpersonating)
+            .middleware(ConfirmChange::<P>::ending())
+            .group(|route| {
+                route.delete("/user/sessions", sessions::destroy_others::<P>);
+
+                if features.devices {
+                    route.delete("/user/devices", devices::destroy_others::<P>);
+                    route.delete("/user/devices/{device}", devices::destroy::<P>);
+                }
+
+                if features.email_changes {
+                    route.delete("/user/email", email::destroy::<P::User>);
+                }
+            });
+
+        // Routes where the check depends on whether the target is something
+        // the account counts on or something new.
+        route.middleware(RefuseWhileImpersonating).group(|route| {
+            if features.manage_authenticators {
+                route
+                    .delete(
+                        "/user/authenticators/{factor}",
+                        authenticators::destroy::<P>,
+                    )
+                    .middleware(ConfirmChange::<P>::authenticator());
+            }
+
+            if features.update_passwords && passwords {
+                route
+                    .middleware(ConfirmChange::<P>::password())
+                    .group(|route| {
+                        route.put("/user/password", passwords::change::<P>);
+                        route.delete("/user/password", passwords::destroy::<P>);
+                    });
+            }
+        });
+
         if features.email_changes {
             route.get("/user/email", email::show::<P::User>);
-            // Cancelling the user's change is theirs to do, as asking for
-            // one is: refused while impersonating.
-            route
-                .delete("/user/email", email::destroy::<P::User>)
-                .middleware(RefuseWhileImpersonating);
 
             // The emailed links, for whoever opens them. The `GET` only
             // shows a page with a button; the button's `POST` acts.
@@ -400,7 +427,7 @@ where
         route
             .middleware(sessions::OnlyHandles)
             .middleware(RefuseWhileImpersonating)
-            .middleware(RequireFreshVerification::<P>::for_changes())
+            .middleware(ConfirmChange::<P>::ending())
             .group(|route| {
                 route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
             });
@@ -474,7 +501,9 @@ where
 /// ```
 ///
 /// Its route, `/email/verify/{id}/{hash}`, is there while
-/// `features.email_verification` is on.
+/// `features.email_verification` is on. Call [`auth_pages`] instead to also
+/// mark Keyring's login and verification notice pages for Laravel for Rust's
+/// `Authenticate` and `RequireVerifiedEmail` middleware.
 pub fn verification_page<U>(auth: &mut laravel::auth::AuthConfig)
 where
     U: Authenticatable,
@@ -487,8 +516,53 @@ where
     );
 }
 
+/// Mark Keyring's pages for Laravel for Rust's authentication middleware:
+/// `/login` for `Authenticate`, and, while `features.email_verification` is
+/// on, `/email/verify` for `RequireVerifiedEmail` and
+/// `/email/verify/{id}/{hash}` for `MustVerifyEmail`. A service provider
+/// can't mark pages, so the application calls this in `with_auth`, beside
+/// the session guard:
+///
+/// ```no_run
+/// # #[derive(Clone, laravel::auth::MustVerifyEmail)]
+/// # struct User { id: i64, email: String, email_verified_at: Option<laravel::time::Timestamp> }
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { self.id }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # fn configure(builder: laravel::foundation::ApplicationBuilder) -> laravel::foundation::ApplicationBuilder {
+/// use laravel_keyring::KeyringConfig;
+///
+/// builder.with_auth(|auth, config| {
+///     laravel_keyring::http::auth_pages::<User>(auth, config.section::<KeyringConfig>());
+/// })
+/// # }
+/// ```
+pub fn auth_pages<U>(auth: &mut laravel::auth::AuthConfig, config: &KeyringConfig)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    auth.__page(
+        laravel::auth::__PageKind::Login,
+        create::<U>,
+        concat!(file!(), ":", line!()),
+    );
+
+    if config.features.email_verification {
+        auth.__page(
+            laravel::auth::__PageKind::VerificationNotice,
+            verification::notice::<U>,
+            concat!(file!(), ":", line!()),
+        );
+        verification_page::<U>(auth);
+    }
+}
+
 pub(crate) fn config() -> KeyringConfig {
-    laravel::config().section::<KeyringConfig>().clone()
+    crate::config::current()
 }
 
 /// One of Keyring's pages, as [`respond::render`] renders it.
@@ -644,7 +718,7 @@ async fn sign_out_if_ended<U: Authenticatable>(
         .is_none_or(|record| record.revoked_at.is_some());
 
     if ended && auth.check().await? {
-        login::sign_out(auth, session, reason).await?;
+        login::sign_out_current_device(auth, session, reason).await?;
     }
 
     Ok(())
@@ -903,8 +977,8 @@ where
         // left alone, as the cookies are the impersonator's.
         let ended = crate::impersonation::signed_out::<U>(&session, &request).await;
         let signed_out = crate::impersonation::sign_out_browser(
+            &auth,
             &session,
-            &request,
             EndReason::LoggedOut,
             login::unix_now(),
         )
@@ -1115,6 +1189,7 @@ mod tests {
                 "/user/devices",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}/confirm",
+                "/user/authenticators/{factor}/proof-options",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}",
                 "/user/password",

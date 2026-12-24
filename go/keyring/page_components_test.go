@@ -12,6 +12,8 @@ import (
 )
 
 func TestAPageGivenAnotherComponentRendersAsItAndKeepsItsNameForJSON(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.Page("login", "Auth/Login")
 		cfg.Page("forgot-password", "Auth/ForgotPassword")
@@ -26,6 +28,8 @@ func TestAPageGivenAnotherComponentRendersAsItAndKeepsItsNameForJSON(t *testing.
 }
 
 func TestAPageGivenAnotherComponentIsStillA404WithPagesOff(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Pages = false
 		cfg.Page("login", "Auth/Login")
@@ -36,6 +40,8 @@ func TestAPageGivenAnotherComponentIsStillA404WithPagesOff(t *testing.T) {
 }
 
 func TestAPageTheApplicationRendersItselfAnswersEveryRequestWithItsProps(t *testing.T) {
+	parallel(t)
+
 	var given map[string]any
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.Pages = false
@@ -59,6 +65,8 @@ func TestAPageTheApplicationRendersItselfAnswersEveryRequestWithItsProps(t *test
 }
 
 func TestAPageTheApplicationRendersItselfIsWhereItsFailedFormGoesBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
 		cfg.RenderPage("forgot-password", func(*web.Request, map[string]any) *web.Response {
 			return web.JSON(map[string]any{"own": "forgot-password"})
@@ -78,6 +86,8 @@ func TestAPageTheApplicationRendersItselfIsWhereItsFailedFormGoesBack(t *testing
 }
 
 func TestAPageThatIsntKeyringsOrAnEmptyComponentStopsTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name, want string
 		change     func(cfg *keyring.Config)
@@ -99,6 +109,8 @@ func TestAPageThatIsntKeyringsOrAnEmptyComponentStopsTheApplicationStarting(t *t
 }
 
 func TestEveryOneOfKeyringsPagesCanBeGivenAComponent(t *testing.T) {
+	parallel(t)
+
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		for _, name := range []string{
 			"login", "challenge", "confirm", "register", "forgot-password", "reset-password",

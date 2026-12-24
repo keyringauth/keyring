@@ -43,6 +43,10 @@ type SSO struct {
 	// URI to register with the provider. With none, those routes aren't
 	// there, so an application keeps any /auth/... routes of its own.
 	Providers []SSOProvider
+	// ProvidersFor, when non-nil, returns the identity providers for the
+	// request's context in place of Providers: for tests that swap a
+	// provider per request without mutating shared config.
+	ProvidersFor func(ctx context.Context) []SSOProvider
 	// RequestFor is how long a user sent to a provider has to come back,
 	// ten minutes.
 	RequestFor time.Duration
@@ -540,6 +544,18 @@ type ssoProvider struct {
 	applications bool
 }
 
+// forContext returns the SSO settings for ctx, reading ProvidersFor when
+// configured so per-request provider overrides stay race-free.
+func (s SSO) forContext(ctx context.Context) SSO {
+	if s.ProvidersFor == nil || ctx == nil {
+		return s
+	}
+	scoped := s
+	scoped.Providers = s.ProvidersFor(ctx)
+
+	return scoped
+}
+
 // configured is the provider's entry, by name.
 func (s SSO) configured(name string) (SSOProvider, bool) {
 	for _, provider := range s.Providers {
@@ -566,6 +582,87 @@ func (s SSO) names() []string {
 	}
 
 	return names
+}
+
+// nameOf is the name a link's provider is configured under, as the PHP
+// package's Sso::nameOf(): the one it was made with, unless that's another
+// provider's by now, or else the one with its issuer, for a provider that
+// was renamed. "" when the app has none. Nothing is built, so one that
+// can't be just now is still named.
+//
+// With maybe, one that might be it will do, where nothing else is: a
+// Microsoft provider whose tenant is named by its domain, and then
+// whatever has the name now. That's only for what an account counts on.
+func (s SSO) nameOf(name string, issuer *string, maybe bool) string {
+	named := ""
+	if name != "" && s.has(name) {
+		named = name
+	}
+
+	if issuer == nil {
+		return named
+	}
+	if named != "" {
+		if matches := s.isIssuer(named, *issuer); matches == nil || *matches {
+			return named
+		}
+	}
+
+	for _, configured := range s.names() {
+		if matches := s.isIssuer(configured, *issuer); matches != nil && *matches {
+			return configured
+		}
+	}
+
+	if !maybe {
+		return ""
+	}
+	for _, configured := range s.names() {
+		if s.driverOf(configured) == "microsoft" && s.isIssuer(configured, *issuer) == nil {
+			return configured
+		}
+	}
+
+	return named
+}
+
+// isIssuer reports whether the provider configured under name is the
+// issuer, or nil when its config can't say.
+func (s SSO) isIssuer(name, issuer string) *bool {
+	configured, ok := s.configured(name)
+	if !ok {
+		return nil
+	}
+	boolPtr := func(v bool) *bool { return &v }
+
+	switch s.driverOf(name) {
+	case "google":
+		return boolPtr(issuer == googleIssuer)
+	case "github":
+		return boolPtr(issuer == githubIssuer)
+	case "microsoft":
+		return microsoftIssues(configured.Tenant, issuer)
+	default:
+		if configured.Issuer != "" {
+			return boolPtr(issuer == configured.Issuer)
+		}
+
+		return nil
+	}
+}
+
+// driverOf is the driver of Keyring's own that the provider has, or "" for
+// one of the application's own (registered with Extend).
+func (s SSO) driverOf(name string) string {
+	configured, ok := s.configured(name)
+	if !ok {
+		return ""
+	}
+	if _, custom := s.drivers[configured.Driver]; custom {
+		return ""
+	}
+
+	return configured.Driver
 }
 
 // provider builds the provider configured under the name: a driver the

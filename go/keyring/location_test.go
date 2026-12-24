@@ -24,6 +24,8 @@ import (
 // HeaderLocator and Location have them.
 
 func TestADeviceKeepsWhereTheLocatorPlacesTheSignInAsThePHPPackageWritesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, locating))
 	createUser(t, client, "taylor@example.test")
 	b := from(browser(client, "Browser 1"), london)
@@ -31,7 +33,7 @@ func TestADeviceKeepsWhereTheLocatorPlacesTheSignInAsThePHPPackageWritesIt(t *te
 	signIn(b, "taylor@example.test", password).AssertOK()
 
 	stored, err := db.Table("keyring_devices").Pluck[string](client.Context(), "location")
-	if err != nil || len(stored) != 1 || stored[0] != `{"country":"GB","city":"London","latitude":51.5072,"longitude":-0.1276}` {
+	if err != nil || len(stored) != 1 || !sameJSON(client.Context(), stored[0], `{"country":"GB","city":"London","latitude":51.5072,"longitude":-0.1276}`) {
 		t.Fatalf("%q, %v", stored, err)
 	}
 	b.GetJSON("/user/devices").AssertOK().
@@ -46,6 +48,8 @@ func TestADeviceKeepsWhereTheLocatorPlacesTheSignInAsThePHPPackageWritesIt(t *te
 }
 
 func TestASignInTheLocatorCantPlaceKeepsTheLastPlaceItKnew(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, locating))
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -75,6 +79,8 @@ func (l failingLocator) Locate(*web.Request) (keyring.Location, error) {
 }
 
 func TestALocatorThatFailsIsReportedAndPlacesNothing(t *testing.T) {
+	parallel(t)
+
 	for _, panics := range []bool{false, true} {
 		t.Run(fmt.Sprint("panics ", panics), func(t *testing.T) {
 			client := newApp(t, quick(withDevices, func(cfg *keyring.Config) { cfg.Devices.Locator = failingLocator{panics} }))
@@ -94,6 +100,8 @@ func TestALocatorThatFailsIsReportedAndPlacesNothing(t *testing.T) {
 }
 
 func TestALocationJSONCantHoldIsUnknown(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, locating))
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -117,6 +125,8 @@ func (l countingLocator) Locate(r *web.Request) (keyring.Location, error) {
 }
 
 func TestTheLocatorIsAskedOncePerRequest(t *testing.T) {
+	parallel(t)
+
 	var asked atomic.Int32
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) { cfg.Devices.Locator = countingLocator{&asked} }).
 		RiskSignals(keyring.NewCountry{}, keyring.ImpossibleTravel{}))
@@ -131,6 +141,8 @@ func TestTheLocatorIsAskedOncePerRequest(t *testing.T) {
 }
 
 func TestHeaderLocatorsReadTheHeadersTheyreGiven(t *testing.T) {
+	parallel(t)
+
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("X-Forwarded-For", "203.0.113.9")
 	req.Header.Set("X-Country-Code", "NZ")
@@ -158,6 +170,8 @@ func TestHeaderLocatorsReadTheHeadersTheyreGiven(t *testing.T) {
 }
 
 func TestCoordinatesAreNumbersOrTextPHPTakesForThem(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		location keyring.Location
 		ok       bool
@@ -182,6 +196,8 @@ func TestCoordinatesAreNumbersOrTextPHPTakesForThem(t *testing.T) {
 }
 
 func TestTheSecurityLogCountsAUsersEntries(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	taylor := createUser(t, client, "taylor@example.test")
@@ -221,6 +237,8 @@ func accountsFromHere(route *routing.Router) {
 }
 
 func TestTheSecurityLogCountsTheAccountsThatFailedFromAnAddress(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(accountsFromHere))
 	taylor := createUser(t, client, "taylor@example.test")
 	createUser(t, client, "other@example.test")
@@ -271,6 +289,8 @@ func mustFakeLocator(t *testing.T) func(*keyring.FakeLocator, error) *keyring.Fa
 }
 
 func TestAFakeLocatorPlacesEveryRequestWhereItSaysInTurnOrAtRandom(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	leeds := keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}, {Key: "latitude", Value: 53.8}, {Key: "longitude", Value: -1.55}}
 	brazil := keyring.Location{{Key: "country", Value: "BR"}}
@@ -296,6 +316,8 @@ func TestAFakeLocatorPlacesEveryRequestWhereItSaysInTurnOrAtRandom(t *testing.T)
 }
 
 func TestAFakeLocatorReadsItsLocationsFromText(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	locator := mustFakeLocator(t)(keyring.FakeLocatorFromString(" city = Leeds , country=GB, latitude=53.8,longitude=-1.55 ;; country=BR; "))
@@ -311,6 +333,8 @@ func TestAFakeLocatorReadsItsLocationsFromText(t *testing.T) {
 }
 
 func TestAFakeLocatorSaysWhatIsWrongWithItsLocations(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name    string
 		make    func() (*keyring.FakeLocator, error)
@@ -349,6 +373,8 @@ func fakeLocations(t *testing.T) func(cfg *keyring.Config) {
 }
 
 func TestAFakeLocatorPlacesEachLocatedRequestInTurn(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices, fakeLocations(t)).RiskSignals(keyring.NewCountry{}, keyring.ImpossibleTravel{}).RespondToRisk(seen.respond))
 	client.FreezeSecond()
@@ -368,6 +394,8 @@ func TestAFakeLocatorPlacesEachLocatedRequestInTurn(t *testing.T) {
 }
 
 func TestAFakeLocatorInProductionIsReportedAndPlacesNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Devices.Locator = mustFakeLocator(t)(keyring.NewFakeLocator(keyring.Location{{Key: "country", Value: "GB"}}))
 	}), laraveltest.Env(map[string]string{"APP_ENV": "production", "APP_URL": "http://example.com"}))
@@ -381,6 +409,8 @@ func TestAFakeLocatorInProductionIsReportedAndPlacesNothing(t *testing.T) {
 }
 
 func TestAHeaderLocatorOnlyTrustsHeadersThatCameThroughATrustedProxy(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, locating))
 	createUser(t, client, "taylor@example.test")
 
@@ -408,6 +438,8 @@ func TestAHeaderLocatorOnlyTrustsHeadersThatCameThroughATrustedProxy(t *testing.
 }
 
 func TestAHeaderLocatorPlacesNothingWithoutAForwardedFor(t *testing.T) {
+	parallel(t)
+
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("CF-IPCountry", "GB")
 
@@ -418,6 +450,8 @@ func TestAHeaderLocatorPlacesNothingWithoutAForwardedFor(t *testing.T) {
 }
 
 func TestAFakeLocatorOnlyPlacesRequestsInLocalAndTesting(t *testing.T) {
+	parallel(t)
+
 	locator := mustFakeLocator(t)(keyring.NewFakeLocator(keyring.Location{{Key: "country", Value: "GB"}}))
 
 	for env, places := range map[string]bool{

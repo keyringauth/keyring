@@ -155,17 +155,32 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
 
     /**
      * Options for a usernameless sign in (including conditional UI autofill).
+     *
+     * Kept in a bounded per-session window keyed by challenge so multiple open
+     * login tabs, React StrictMode double-mounts, or an autofill prompt beside
+     * an explicit click do not overwrite each other. Top-level "options" and
+     * "expires_at" keep the newest entry for rolling upgrades.
      */
     public function loginOptions(Request $request): array
     {
         $options = $this->ceremonies()->requestOptions([], AuthenticatorSelectionCriteria::USER_VERIFICATION_REQUIREMENT_REQUIRED);
+        $browser = $this->ceremonies()->toBrowser($options);
+        $kept = $this->ceremonies()->toJson($options);
+        $now = now()->getTimestamp();
+        $expiresAt = $now + $this->loginOptionsLifetime();
+        $key = static::LOGIN_OPTIONS.'.'.$this->key();
 
-        $request->session()->put(static::LOGIN_OPTIONS.'.'.$this->key(), [
-            'options' => $this->ceremonies()->toJson($options),
-            'expires_at' => now()->getTimestamp() + $this->loginOptionsLifetime(),
+        $challenges = $this->storedLoginOptions($request->session()->get($key), $now);
+        $challenges[] = ['options' => $kept, 'expires_at' => $expiresAt];
+        $challenges = array_slice($challenges, -5);
+
+        $request->session()->put($key, [
+            'options' => $kept,
+            'expires_at' => $expiresAt,
+            'challenges' => $challenges,
         ]);
 
-        return $this->ceremonies()->toBrowser($options);
+        return $browser;
     }
 
     /**
@@ -193,13 +208,62 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
      */
     protected function pullLoginOptions(Request $request): ?string
     {
-        $issued = $request->session()->pull(static::LOGIN_OPTIONS.'.'.$this->key());
+        $key = static::LOGIN_OPTIONS.'.'.$this->key();
+        $challenges = $this->storedLoginOptions($request->session()->get($key), now()->getTimestamp());
 
-        if (! is_array($issued) || ! is_string($issued['options'] ?? null) || ! is_int($issued['expires_at'] ?? null) || $issued['expires_at'] < now()->getTimestamp()) {
+        if ($challenges === []) {
+            $request->session()->forget($key);
+
             return null;
         }
 
-        return $this->once($issued['options'], $issued['expires_at']);
+        $incoming = $this->ceremonies()->credentialChallenge($this->credential($request));
+        $index = $incoming === null
+            ? array_key_last($challenges)
+            : array_find_key($challenges, fn (array $item): bool => (json_decode($item['options'], true)['challenge'] ?? null) === $incoming);
+
+        if ($index === null) {
+            return null;
+        }
+
+        [$entry] = array_splice($challenges, $index, 1);
+
+        if ($challenges === []) {
+            $request->session()->forget($key);
+        } else {
+            $latest = end($challenges);
+            $request->session()->put($key, [
+                'options' => $latest['options'],
+                'expires_at' => $latest['expires_at'],
+                'challenges' => $challenges,
+            ]);
+        }
+
+        return $this->once($entry['options'], $entry['expires_at']);
+    }
+
+    /**
+     * Unexpired login options held by the session in FIFO insertion order.
+     * Reads both the bounded window list and the legacy single-slot format.
+     *
+     * @return list<array{options: string, expires_at: int}>
+     */
+    protected function storedLoginOptions(mixed $stored, int $now): array
+    {
+        if (! is_array($stored)) {
+            return [];
+        }
+
+        $source = is_array($stored['challenges'] ?? null) ? $stored['challenges'] : [$stored];
+        $entries = [];
+
+        foreach ($source as $entry) {
+            if (is_array($entry) && is_string($entry['options'] ?? null) && is_int($entry['expires_at'] ?? null) && $entry['expires_at'] >= $now) {
+                $entries[] = ['options' => $entry['options'], 'expires_at' => $entry['expires_at']];
+            }
+        }
+
+        return $entries;
     }
 
     /**

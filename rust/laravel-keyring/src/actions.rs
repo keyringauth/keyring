@@ -6,7 +6,7 @@
 //! Give them to [`KeyringServiceProvider`](crate::KeyringServiceProvider),
 //! as the PHP package's `Keyring::createUsersUsing()` and the rest:
 //!
-//! ```no_run
+//! ```no_run,standalone_crate
 //! # use laravel_keyring::{CreatesNewUsers, Input, KeyringServiceProvider};
 //! # #[derive(Clone)] struct User;
 //! # impl laravel::auth::Authenticatable for User {

@@ -20,7 +20,7 @@ const header = "X-Keyring-Test-Clock"
 
 // MoveClock moves the application's clock for a request that asks, and
 // puts it back once the request is done, the work after its response
-// included, whether in r.OnFinish or r.Background.
+// included, whether in r.AfterResponse or r.Background.
 //
 // Laravel keeps one clock per application, not one per request, so this
 // moves the clock for the whole application while the request runs. A
@@ -130,7 +130,7 @@ func (m *MoveClock) Handle(r *web.Request, next web.Next) *web.Response {
 
 	// Registered last, deferred, so it runs after the handler's own
 	// callbacks, and a handler that panics still registers it.
-	defer r.OnFinish(done)
+	defer r.AfterResponse(done)
 
 	// If a callback ahead of it panics, Laravel never gets to it, but the
 	// request's context is done by then.

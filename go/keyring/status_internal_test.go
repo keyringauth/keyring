@@ -11,6 +11,8 @@ import (
 )
 
 func TestAStatusOfKeyringsHasItsMessageAndAnyOtherNone(t *testing.T) {
+	t.Parallel()
+
 	if message, ok := StatusMessage("authenticator-added"); !ok || message != "Sign-in method added." {
 		t.Errorf("authenticator-added is %q (%v)", message, ok)
 	}
@@ -20,6 +22,8 @@ func TestAStatusOfKeyringsHasItsMessageAndAnyOtherNone(t *testing.T) {
 }
 
 func TestTheResultFlashedWithAStatusIsReadBackOnceDecrypted(t *testing.T) {
+	t.Parallel()
+
 	client := laraveltest.New(t, laravel.Options{
 		Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
 			route.Get("/flash", func(r *web.Request) *web.Response {

@@ -63,6 +63,8 @@ func endReasonOf(t testing.TB, client *laraveltest.Client, id string) string {
 }
 
 func TestAGuestAtASignedInRouteGetsA401NamingNoPage(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	browser(client, "Browser 1").GetJSON("/user/sessions").
@@ -74,6 +76,8 @@ func TestAGuestAtASignedInRouteGetsA401NamingNoPage(t *testing.T) {
 }
 
 func TestARevokedSessionIsSignedOutAtOnceAndTheOthersStay(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -96,6 +100,8 @@ func TestARevokedSessionIsSignedOutAtOnceAndTheOthersStay(t *testing.T) {
 }
 
 func TestAPageVisitSignedOutComesBackToThePageOnceSignedInAgain(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -111,6 +117,8 @@ func TestAPageVisitSignedOutComesBackToThePageOnceSignedInAgain(t *testing.T) {
 }
 
 func TestASessionUnusedForTheIdleLimitIsSignedOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = 10 * time.Minute
 	}))
@@ -131,6 +139,8 @@ func TestASessionUnusedForTheIdleLimitIsSignedOut(t *testing.T) {
 }
 
 func TestUsingASessionKeepsItFromIdlingOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = 10 * time.Minute
 	}))
@@ -149,6 +159,8 @@ func TestUsingASessionKeepsItFromIdlingOut(t *testing.T) {
 }
 
 func TestAnExpiredSessionIsSignedOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Absolute = time.Hour
 	}))
@@ -171,6 +183,8 @@ func TestAnExpiredSessionIsSignedOut(t *testing.T) {
 }
 
 func TestASessionWhoseRecordIsGoneIsSignedOutNotStartedOver(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -186,6 +200,8 @@ func TestASessionWhoseRecordIsGoneIsSignedOutNotStartedOver(t *testing.T) {
 }
 
 func TestAnotherUsersRecordIsSignedOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	other := createUser(t, client, "other@example.test")
@@ -203,6 +219,8 @@ func TestAnotherUsersRecordIsSignedOut(t *testing.T) {
 }
 
 func TestARecordThatMovedOnIsSignedOutAsReused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -228,6 +246,8 @@ func TestARecordThatMovedOnIsSignedOutAsReused(t *testing.T) {
 }
 
 func TestAStaleRecordDoesntComeBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -250,6 +270,8 @@ func TestAStaleRecordDoesntComeBack(t *testing.T) {
 }
 
 func TestTheSessionsListShowsTheUsersOwnSessionsAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	createUser(t, client, "other@example.test")
@@ -279,6 +301,8 @@ func TestTheSessionsListShowsTheUsersOwnSessionsAlone(t *testing.T) {
 }
 
 func TestTheSessionLimitEndsTheOneUnusedLongest(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Max = 2
 	}))
@@ -312,6 +336,8 @@ func TestTheSessionLimitEndsTheOneUnusedLongest(t *testing.T) {
 }
 
 func TestTheApplicationsOwnSignOutEndsTheRecordAsLoggedOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/own-logout", func(r *web.Request) *web.Response {
 			if err := auth.Logout(r); err != nil {
@@ -402,6 +428,8 @@ func announcements(announced *[]keyring.RegisteredSessionEnded) laraveltest.Opti
 }
 
 func TestARecordTheGuardLetsGoOfEndsAndIsAnnounced(t *testing.T) {
+	parallel(t)
+
 	for name, change := range map[string]func(ctx context.Context, id int64) error{
 		"a changed password": func(ctx context.Context, id int64) error {
 			_, err := db.Table("users").Where("id", "=", id).Update(ctx, db.Values{"password": "$2y$04$someoneelsesnewpasswordhashxxxxxxxxxxxxxxxxxxxxxxxxxx"})
@@ -470,6 +498,8 @@ func ownRememberedSignIn(route *routing.Router) {
 }
 
 func TestTheGuardsRememberCookieWithoutKeyringsIsSignedOutRatherThanRecordedAfresh(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(ownRememberedSignIn))
 	createUser(t, client, "taylor@example.test")
 	b := rememberedBrowser(t, client)
@@ -510,6 +540,8 @@ func rememberUser(t testing.TB, client *laraveltest.Client, id int64) {
 }
 
 func TestSigningOutEndsTheRecordAndTheSessionEvenWhenTheGuardFails(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), withBrokenRememberTokens())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -527,6 +559,8 @@ func TestSigningOutEndsTheRecordAndTheSessionEvenWhenTheGuardFails(t *testing.T)
 }
 
 func TestARememberCookiesSignInIsSignedOutWithoutTheGuardsSignOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), withBrokenRememberTokens(), webRoutes(ownRememberedSignIn))
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
@@ -592,6 +626,8 @@ func TestSignInsAtOnceKeepTheAccountToTheSessionLimit(t *testing.T) {
 }
 
 func TestASessionThatIdledOutIsntListedFoundOrCountedThoughItsRecordIsOpen(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = 10 * time.Minute
 	}))
@@ -619,6 +655,8 @@ func TestASessionThatIdledOutIsntListedFoundOrCountedThoughItsRecordIsOpen(t *te
 }
 
 func TestASignInPastTheMaxEndsASessionThatIdledOutBeforeOneMoreRecentlyUsed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Max = 2
 		cfg.Sessions.Idle = 10 * time.Minute

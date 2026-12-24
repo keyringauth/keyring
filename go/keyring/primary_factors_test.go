@@ -119,6 +119,8 @@ func signedInFactors(t testing.TB, client *laraveltest.Client) string {
 }
 
 func TestAPrimaryFactorOfTheAppsOwnSignsInAtItsRoute(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens())
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -139,6 +141,8 @@ func TestAPrimaryFactorOfTheAppsOwnSignsInAtItsRoute(t *testing.T) {
 }
 
 func TestAWrongTokenIsRefusedOnItsFieldAndATokenSignsInOnce(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens())
 	id := createUser(t, client, "taylor@example.test")
 
@@ -166,6 +170,8 @@ func TestAWrongTokenIsRefusedOnItsFieldAndATokenSignsInOnce(t *testing.T) {
 }
 
 func TestAPrimaryFactorsFieldsAreCheckedBeforeItsLimits(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens(func(cfg *keyring.Config) { cfg.Limits.PerIP = 1 }))
 	b := browser(client, "Browser 1")
 
@@ -178,6 +184,8 @@ func TestAPrimaryFactorsFieldsAreCheckedBeforeItsLimits(t *testing.T) {
 }
 
 func TestAPrimaryFactorStillAsksForTheSecondFactor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -197,6 +205,8 @@ func TestAPrimaryFactorStillAsksForTheSecondFactor(t *testing.T) {
 }
 
 func TestOnlyAFactorThatStartsASignInHasTheRoutes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens(func(cfg *keyring.Config) { cfg.Factors.Passkeys = false }))
 	b := browser(client, "Browser 1")
 
@@ -209,6 +219,8 @@ func TestOnlyAFactorThatStartsASignInHasTheRoutes(t *testing.T) {
 }
 
 func TestTheLoginFormsOwnFactorsSignInAtTheirKeys(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	createUser(t, client, "taylor@example.test")
 
@@ -222,6 +234,8 @@ func TestTheLoginFormsOwnFactorsSignInAtTheirKeys(t *testing.T) {
 }
 
 func TestAFactorThatNamesItsOwnUserGivesItsOptions(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().AddPrimaryFactor(tokenFactor(discovering{})))
 
 	browser(client, "Browser 1").GetJSON("/login/token/options").AssertOK().
@@ -229,6 +243,8 @@ func TestAFactorThatNamesItsOwnUserGivesItsOptions(t *testing.T) {
 }
 
 func TestARowThatIsntTheUsersOfTheFactorNamesNobody(t *testing.T) {
+	parallel(t)
+
 	stalls := &atomic.Int32{}
 	client := newApp(t, quick().AddPrimaryFactor(tokenFactor(tokens{stalls: stalls})))
 	id := createUser(t, client, "taylor@example.test")
@@ -250,6 +266,8 @@ func TestARowThatIsntTheUsersOfTheFactorNamesNobody(t *testing.T) {
 }
 
 func TestARowOfTheFactorIsCheckedWithItsSecretAndMarkedUsed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -274,6 +292,8 @@ func TestARowOfTheFactorIsCheckedWithItsSecretAndMarkedUsed(t *testing.T) {
 // password's, as the Rust crate's audit has it: one that stayed refused
 // would lock its owner out of it for good.
 func TestAResetClearsAPrimaryFactorsFailuresInARow(t *testing.T) {
+	parallel(t)
+
 	named := tokenFactor(tokens{})
 	named.IdentifiedBy = []string{"token", "email"}
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Limits.Consecutive = 10 }).AddPrimaryFactor(named))
@@ -302,6 +322,8 @@ func TestAResetClearsAPrimaryFactorsFailuresInARow(t *testing.T) {
 }
 
 func TestRegisterRefusesAPrimaryFactorThatCantWork(t *testing.T) {
+	parallel(t)
+
 	good := tokenFactor(tokens{})
 	cases := map[string]func(f *keyring.PrimaryFactor[user]){
 		"lowercase letters, digits and dashes": func(f *keyring.PrimaryFactor[user]) { f.Key = "Token" },
@@ -332,6 +354,8 @@ func TestRegisterRefusesAPrimaryFactorThatCantWork(t *testing.T) {
 // application's primary factor and another's code factor can't share it,
 // though two applications can have the same primary factor.
 func TestAPrimaryFactorsKeyIsTheProcesss(t *testing.T) {
+	parallel(t)
+
 	primary := tokenFactor(tokens{})
 	primary.Key = "process-primary"
 	code := keyring.CodeFactor[user]{Key: "process-code", DefaultName: "Text", Sender: &texts{}}
@@ -354,6 +378,8 @@ func TestAPrimaryFactorsKeyIsTheProcesss(t *testing.T) {
 }
 
 func TestARouteOfTheAppsOwnSignsInWithAPrimaryFactor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens(), webRoutes(attempting))
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -434,6 +460,8 @@ func magicFactor(stalls *atomic.Int32) keyring.PrimaryFactor[user] {
 }
 
 func TestTheAppsOwnStepsRunAfterAPrimaryFactorsProof(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens().Pipeline(func(steps keyring.Steps[user]) keyring.Steps[user] {
 		return steps.After(keyring.StepResolveDevice, refuseBlocked{})
 	}))
@@ -454,6 +482,8 @@ func TestTheAppsOwnStepsRunAfterAPrimaryFactorsProof(t *testing.T) {
 }
 
 func TestAFactorNamedByTheUsernameHasTheNamesLimits(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().AddPrimaryFactor(magicFactor(nil)))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -474,6 +504,8 @@ func TestAFactorNamedByTheUsernameHasTheNamesLimits(t *testing.T) {
 }
 
 func TestFailuresInARowLockAPrimaryFactorForTheAccountItFound(t *testing.T) {
+	parallel(t)
+
 	var locked []keyring.AccountLocked[user]
 	listening := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e keyring.AccountLocked[user]) error {
@@ -517,6 +549,8 @@ func TestFailuresInARowLockAPrimaryFactorForTheAccountItFound(t *testing.T) {
 // missing field is answered by the factor's own validation first, alike
 // for that account and anyone else.
 func TestAMissingFieldIsAnsweredAlikeWhetherOrNotTheAccountIsRefused(t *testing.T) {
+	parallel(t)
+
 	stalls := &atomic.Int32{}
 	client := newApp(t, quick().AddPrimaryFactor(magicFactor(stalls)))
 	client.FreezeSecond()
@@ -550,6 +584,8 @@ func TestAMissingFieldIsAnsweredAlikeWhetherOrNotTheAccountIsRefused(t *testing.
 // Someone the application keeps out is nobody, after the time checking
 // their proof would have taken.
 func TestAUserKeptOutIsNobodyAfterAStall(t *testing.T) {
+	parallel(t)
+
 	stalls := &atomic.Int32{}
 	client := newApp(t, quick().AllowSignInWhen(notBanned).AddPrimaryFactor(tokenFactor(tokens{stalls: stalls})))
 	id := createUser(t, client, "taylor@example.test")
@@ -567,6 +603,8 @@ func TestAUserKeptOutIsNobodyAfterAStall(t *testing.T) {
 }
 
 func TestAPartnersLinkIsNeverOfferedOnTheChallengePage(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, withTokens())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -605,12 +643,16 @@ func (nothingToOffer) LoginOptions(*web.Request) (any, error) {
 }
 
 func TestAFactorWithNoOptionsToGiveAnswers404(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().AddPrimaryFactor(tokenFactor(nothingToOffer{})))
 
 	browser(client, "Browser 1").GetJSON("/login/token/options").AssertStatus(404)
 }
 
 func TestAFactorsOptionsAreLimitedAsThePasskeysAre(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Limits.LoginOptions = 2 }).AddPrimaryFactor(tokenFactor(discovering{})))
 	client.FreezeSecond()
 	b := browser(client, "Browser 1")
@@ -623,6 +665,8 @@ func TestAFactorsOptionsAreLimitedAsThePasskeysAre(t *testing.T) {
 // A factor that says its proofs are phishing resistant and bound to their
 // device has them count so, from its route and from SignInAs alike.
 func TestAPrimaryFactorsPhishingResistanceAndDeviceBindingReachItsProof(t *testing.T) {
+	parallel(t)
+
 	for _, bound := range []bool{true, false} {
 		t.Run(fmt.Sprintf("bound %v", bound), func(t *testing.T) {
 			factor := tokenFactor(tokens{})
@@ -655,6 +699,8 @@ func TestAPrimaryFactorsPhishingResistanceAndDeviceBindingReachItsProof(t *testi
 }
 
 func TestAPrimaryAuthenticatorKeepsItsSecretsOutOfItsFormatting(t *testing.T) {
+	parallel(t)
+
 	secret, meta := "s3cret", `{"pin":"1234"}`
 	shown := keyring.PrimaryAuthenticator{ID: "a", Name: "Token", Secret: &secret, Meta: &meta}
 

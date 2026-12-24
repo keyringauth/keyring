@@ -6,6 +6,7 @@ namespace Keyring\Changes;
 
 use ArgumentCountError;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
@@ -71,11 +72,15 @@ class AuthenticatorChanges
      * nothing for them to recover. Nor does a factor that only starts a sign
      * in, like an identity provider, which is never the default either.
      *
-     * Replacing recovery codes or a factor the account has had for a while
-     * is refused while the account is frozen(), unless $ignoreFreeze says
-     * otherwise, and freezes it in turn. That's for an app's own support
-     * tools, and for a request that proved an established method for this
-     * change (see FreezeSkips), never a user's say-so.
+     * Replacing recovery codes or a factor the account counts on is refused
+     * while the account is frozen(), unless $ignoreFreeze says otherwise.
+     * That's for an app's own support tools, never a user's say-so. So is
+     * $proved, for a request that proved an established method for this
+     * change (see FreezeSkips), but not where the account would rest on the
+     * new one alone after it (UserKeyring::wouldRestOnNew()). Replacing a
+     * factor freezes it in turn. New recovery codes don't: the account has
+     * all that it had, and someone who lost a device makes those first, to
+     * take it off after.
      *
      * A factor added to an account that has no established second factor
      * needs the password, typed for this enrollment, and so does a step to
@@ -98,7 +103,7 @@ class AuthenticatorChanges
      * @throws PasswordRequired
      * @throws SignInChangesFrozen
      */
-    public function add(Authenticatable&Model $user, Enrollable $factor, Authenticator $authenticator, ?Request $request = null, bool $ignoreFreeze = false, bool $passwordConfirmed = false): ?array
+    public function add(Authenticatable&Model $user, Enrollable $factor, Authenticator $authenticator, ?Request $request = null, bool $ignoreFreeze = false, bool $passwordConfirmed = false, bool $proved = false): ?array
     {
         $isRecovery = $factor->key() === RecoveryCodes::KEY;
         // One that can only start a sign in, like an identity provider, is
@@ -110,7 +115,7 @@ class AuthenticatorChanges
 
         // One change to a user's sign-in methods at a time, so two can't each
         // find the account unfrozen or generate competing recovery code sets.
-        $save = fn (): ?array => $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed): ?array {
+        $save = fn (): ?array => $authenticator->getConnection()->transaction(function () use ($factor, $user, $authenticator, $isRecovery, $challengeable, $recoverable, $ignoreFreeze, $passwordConfirmed, $proved): ?array {
             $keyring = $this->keyring->for($user);
 
             // Checked again here, where no other change can come between: a
@@ -124,7 +129,9 @@ class AuthenticatorChanges
             $replaced = $factor->multiple() ? collect() : $keyring->of($factor->key());
             $lost = $recovery === null ? $replaced : $replaced->merge($keyring->of(RecoveryCodes::KEY));
 
-            $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze);
+            $destructive = $this->ensureMayLose($user, $keyring, $lost, $ignoreFreeze, $proved, fn () => ! $isRecovery && $keyring->wouldRestOnNew($keyring->without(...$replaced->all()), replaced: true))
+                && ! $isRecovery
+                && ! $keyring->restsOnWhatItBeganWith(...$replaced->all());
 
             $replaced->each->delete();
 
@@ -199,7 +206,7 @@ class AuthenticatorChanges
     {
         $keyring = $this->keyring->for($user);
 
-        if (! $factor->multiple() && $keyring->of($factor->key())->contains(fn (Authenticator $old) => $this->countedOn($keyring, $old))) {
+        if (! $factor->multiple() && $keyring->of($factor->key())->contains($keyring->countsOn(...))) {
             $freeze = $this->frozen($user);
 
             if ($freeze !== null) {
@@ -311,13 +318,14 @@ class AuthenticatorChanges
      * Why the user's established sign-in methods and recovery codes can't be
      * removed, replaced or renamed just now, and until when, or null when
      * they can. An account is frozen for "authenticator_changes.established_after"
-     * after a factor is added, or a first password is set from a session
-     * (see PasswordChanges::change()), as for any new sign-in method, and
-     * after one it counted on is removed or replaced, so whoever got into a
-     * session can't add a factor of their own and then take away the
-     * owner's. Factors and recovery codes that
-     * aren't established yet can always be removed or replaced, and new
-     * recovery codes don't freeze anything on their own.
+     * after a factor is added, or a password is set from a session without
+     * typing the one before it (see PasswordChanges::change()), as for any
+     * new sign-in method, and after one it counted on is removed or
+     * replaced, so whoever got into a session can't add a factor of their
+     * own and then take away the owner's. What the account doesn't count on
+     * (UserKeyring::countsOn()) can always be removed or replaced, and new
+     * recovery codes don't freeze anything. What a younger account began
+     * with is kept as anything established is.
      */
     public function frozen(Authenticatable&Model $user): ?Freeze
     {
@@ -337,7 +345,7 @@ class AuthenticatorChanges
             ->reject(fn (Authenticator $authenticator) => $authenticator->factor === RecoveryCodes::KEY || $keyring->isEstablished($authenticator))
             ->concat($unregisteredAdded)
             ->max(fn (Authenticator $authenticator) => $authenticator->created_at?->getTimestamp());
-        $changed = SignInChange::query()->ownedBy($user)->first()?->changed_at;
+        $changed = $keyring->signInChange()?->changed_at;
 
         return collect([
             $added === null ? null : new Freeze(FreezeReason::NewAuthenticator, CarbonImmutable::createFromTimestamp($added, now()->getTimezone())->addSeconds($for)),
@@ -350,42 +358,33 @@ class AuthenticatorChanges
 
     /**
      * Whether losing these takes something the account counts on, refused
-     * while it's frozen.
+     * while it's frozen. $proved lets it past, unless $restsOnNew says that
+     * the account would rest on something new after it.
      *
      * @param  iterable<Authenticator>  $lost
+     * @param  (Closure(): bool)|null  $restsOnNew
      *
      * @throws SignInChangesFrozen
      */
-    protected function ensureMayLose(Authenticatable&Model $user, UserKeyring $keyring, iterable $lost, bool $ignoreFreeze): bool
+    protected function ensureMayLose(Authenticatable&Model $user, UserKeyring $keyring, iterable $lost, bool $ignoreFreeze, bool $proved = false, ?Closure $restsOnNew = null, string $key = 'authenticator'): bool
     {
-        $destructive = collect($lost)->contains(fn (Authenticator $authenticator) => $this->countedOn($keyring, $authenticator));
+        $destructive = collect($lost)->contains($keyring->countsOn(...));
 
         if ($destructive && ! $ignoreFreeze && ($freeze = $this->frozen($user)) !== null) {
-            throw new SignInChangesFrozen($freeze);
+            $provable = $restsOnNew === null || ! $restsOnNew();
+
+            if (! $proved || ! $provable) {
+                throw new SignInChangesFrozen($freeze, $key, $provable);
+            }
         }
 
         return $destructive;
     }
 
     /**
-     * Whether the account counts on it: a factor, or recovery codes with
-     * some left, that it has had for "authenticator_changes.established_after",
-     * or a step to an address of its own it has had that long
-     * (AddressStep::bringsItsOwnAddress()), which the owner's sign ins go
-     * through as they would a factor. Not an emailed code, which isn't a
-     * factor and goes to the account's own address.
-     */
-    protected function countedOn(UserKeyring $keyring, Authenticator $authenticator): bool
-    {
-        $factor = $authenticator->factor();
-
-        return $keyring->isEstablished($authenticator)
-            && (array_any($factor->categories($authenticator), fn (Category $category) => $category->authenticates())
-                || AddressStep::bringsItsOwnAddress($factor, $authenticator));
-    }
-
-    /**
      * Start the freeze over: the account just lost something it counted on.
+     * What else was there by now was beside it, and stays new if it was
+     * (UserKeyring::counted()).
      */
     protected function recordChange(Authenticatable&Model $user): void
     {
@@ -450,17 +449,19 @@ class AuthenticatorChanges
      * time, so two at once can't each count on the other's authenticator
      * still being there.
      *
-     * Removing a factor the account has had for a while, or its recovery
-     * codes, is refused while the account is frozen(), unless $ignoreFreeze
-     * says otherwise, and freezes it in turn. That's for an app's own
-     * support tools, and for a request that proved an established method
-     * for this removal (see FreezeSkips), never a user's say-so. A factor that isn't established
-     * yet can always go, so the owner can remove one someone else added.
+     * Removing a factor the account counts on, or its recovery codes, is
+     * refused while the account is frozen(), unless $ignoreFreeze says
+     * otherwise, and freezes it in turn. That's for an app's own support
+     * tools, never a user's say-so. So is $proved, for a request that
+     * proved an established method for this removal (see FreezeSkips), but
+     * not where the account would rest on something new after it
+     * (UserKeyring::wouldRestOnNew()). A factor the account doesn't count
+     * on can always go, so the owner can remove one someone else added.
      *
      * @throws ValidationException
      * @throws SignInChangesFrozen
      */
-    public function remove(Authenticatable&Model $user, string $id, #[\SensitiveParameter] ?string $password = null, bool $ignoreFreeze = false): Authenticator
+    public function remove(Authenticatable&Model $user, string $id, #[\SensitiveParameter] ?string $password = null, bool $ignoreFreeze = false, bool $proved = false): Authenticator
     {
         // A password given is checked before the lock, so a wrong one stays
         // counted whatever happens to the removal: the lock's transaction
@@ -468,12 +469,12 @@ class AuthenticatorChanges
         // for once the removal is otherwise allowed.
         $checkedHash = $password !== null && $password !== ''
             && ($owned = $this->owned($user, $id)) !== null
-            && $this->leavesNoSecondFactor($this->keyring->for($user), $owned)
-            && $this->ensurePasswordStandsAlone($user, $password)
+            && $this->takesPasswordToLose($keyring = $this->keyring->for($user), $owned)
+            && $this->ensurePasswordStandsAlone($user, $password, $keyring->counts($owned))
                 ? (string) $user->getAuthPassword()
                 : null;
 
-        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $checkedHash) {
+        [$authenticator, $removed, $frozen] = RowLock::hold($user, function (?Model $stored) use ($user, $id, $ignoreFreeze, $proved, $checkedHash) {
             if (! $stored instanceof Authenticatable) {
                 throw new AuthenticationException;
             }
@@ -489,14 +490,13 @@ class AuthenticatorChanges
             }
 
             $keyring = $this->keyring->for($user);
+            [$left, $cascade] = $this->leftAfter($keyring, $authenticator);
 
             try {
-                $destructive = $this->ensureMayLose($user, $keyring, [$authenticator], $ignoreFreeze);
+                $destructive = $this->ensureMayLose($user, $keyring, [$authenticator], $ignoreFreeze, $proved, fn () => $keyring->wouldRestOnNew($left));
             } catch (SignInChangesFrozen $e) {
                 return [$authenticator, false, $e];
             }
-
-            [$left, $cascade] = $this->leftAfter($keyring, $authenticator);
 
             $policy = $this->keyring->policy($user, Attempt::start(Purpose::Login, $user));
 
@@ -508,11 +508,11 @@ class AuthenticatorChanges
             // now, removing what's now the last second factor asks for one.
             $passwordStillChecked = $checkedHash !== null && hash_equals($checkedHash, (string) $stored->getAuthPassword());
 
-            if (! $passwordStillChecked && $this->leavesNoSecondFactor($keyring, $authenticator) && $this->hasPassword($user)) {
+            if (! $passwordStillChecked && $this->takesPasswordToLose($keyring, $authenticator)) {
                 throw $this->passwordToRemove();
             }
 
-            $this->take($user, [$authenticator, ...$cascade], $destructive);
+            $this->take($user, $keyring, [$authenticator, ...$cascade], $destructive);
 
             return [$authenticator, true, null];
         });
@@ -543,17 +543,17 @@ class AuthenticatorChanges
     /**
      * Whether the user's password may go, asked under the user's lock by
      * PasswordChanges::remove(), with the rules a removal goes by: refused
-     * while the account is frozen when the account counts on the password
-     * (an established one), and when what's left couldn't sign in and meet
-     * the policy ("last_factor"). Returns whether losing it is destructive,
-     * so the freeze starts over once it's gone.
+     * while the account is frozen when the account counts on the password,
+     * unless it's $proved, as remove() has it, and when what's left couldn't
+     * sign in and meet the policy ("last_factor"). Returns whether losing it
+     * is destructive, so the freeze starts over once it's gone.
      *
      * @internal
      *
      * @throws SignInChangesFrozen
      * @throws ValidationException
      */
-    public function ensurePasswordMayGo(Authenticatable&Model $user): bool
+    public function ensurePasswordMayGo(Authenticatable&Model $user, bool $proved = false): bool
     {
         $keyring = $this->keyring->for($user);
         $password = $keyring->of(Password::KEY)->first();
@@ -563,13 +563,8 @@ class AuthenticatorChanges
             return false; // @codeCoverageIgnore
         }
 
-        $destructive = $this->countedOn($keyring, $password);
-
-        if ($destructive && ($freeze = $this->frozen($user)) !== null) {
-            throw new SignInChangesFrozen($freeze, 'password');
-        }
-
         $left = $keyring->withoutPassword();
+        $destructive = $this->ensureMayLose($user, $keyring, [$password], ignoreFreeze: false, proved: $proved, restsOnNew: fn () => $keyring->wouldRestOnNew($left), key: 'password');
         $policy = $this->keyring->policy($user, Attempt::start(Purpose::Login, $user));
 
         if (! $left->canSignIn() || (! $policy->onlyIfEnrolled && ! $left->canMeet($policy))) {
@@ -630,7 +625,7 @@ class AuthenticatorChanges
                 || $this->ensureMayLose($user, $keyring, [$authenticator], ignoreFreeze: true);
             [, $cascade] = $this->leftAfter($keyring, $authenticator);
 
-            return $this->take($user, [$authenticator, ...$cascade], $destructive);
+            return $this->take($user, $keyring, [$authenticator, ...$cascade], $destructive);
         });
 
         // Announced once, as any removal is: the recovery codes that went
@@ -708,14 +703,17 @@ class AuthenticatorChanges
 
     /**
      * Delete what's lost, stop trusting the user's devices, and start the
-     * freeze over when the account counted on any of it. Under the user's
-     * row lock.
+     * freeze over when the account counted on any of it. Not where it goes
+     * on resting on what it began with: that would be new then too
+     * (UserKeyring::restsOnWhatItBeganWith()). Under the user's row lock.
      *
      * @param  list<Authenticator>  $gone
      * @return list<Authenticator>
      */
-    protected function take(Authenticatable&Model $user, array $gone, bool $destructive): array
+    protected function take(Authenticatable&Model $user, UserKeyring $keyring, array $gone, bool $destructive): array
     {
+        $destructive = $destructive && ! $keyring->restsOnWhatItBeganWith(...$gone);
+
         collect($gone)->each->delete();
         $this->sessions->distrustDevices($user);
 
@@ -744,28 +742,31 @@ class AuthenticatorChanges
         return [$remaining->without(...$cascade), $cascade];
     }
 
-    protected function leavesNoSecondFactor(UserKeyring $keyring, Authenticator $authenticator): bool
+    /**
+     * Whether losing it leaves the password on its own, which has to be
+     * typed for that. Not one the account doesn't count on yet: its owner
+     * may not be who set it.
+     */
+    protected function takesPasswordToLose(UserKeyring $keyring, Authenticator $authenticator): bool
     {
-        return $keyring->hasSecondFactor() && ! $this->leftAfter($keyring, $authenticator)[0]->hasSecondFactor();
+        return $keyring->takesCurrentPassword()
+            && $keyring->hasSecondFactor()
+            && ! $this->leftAfter($keyring, $authenticator)[0]->hasSecondFactor();
     }
 
     /**
      * The password may have been as short as min_with_mfa while it had a
      * second factor beside it. On its own it needs min_without_mfa, and only
      * the user can say how long it is, so removing the last second factor
-     * takes it, typed again. It's checked under the password's rate limits,
+     * takes it, typed again. Beside one the account doesn't count on it was
+     * alone already, so then its length is no reason to keep that. It's checked under the password's rate limits,
      * and a wrong one counts as a failed password, as one would at a
-     * step-up. True once it's checked, false when the user has none to
-     * sign in with.
+     * step-up.
      *
      * @throws ValidationException
      */
-    protected function ensurePasswordStandsAlone(Authenticatable&Model $user, #[\SensitiveParameter] string $password): bool
+    protected function ensurePasswordStandsAlone(Authenticatable&Model $user, #[\SensitiveParameter] string $password, bool $counted = true): bool
     {
-        if (! $this->hasPassword($user)) {
-            return false;
-        }
-
         $passwords = $this->keyring->factor(Password::KEY);
 
         $checked = $this->checks->check(
@@ -783,20 +784,11 @@ class AuthenticatorChanges
 
         $min = PasswordRules::min();
 
-        if (mb_strlen(PasswordRules::normalize($password)) < $min) {
+        if ($counted && mb_strlen(PasswordRules::normalize($password)) < $min) {
             throw ValidationException::withMessages(['password' => __('keyring::keyring.password_too_short_alone', ['min' => $min])]);
         }
 
         return true;
-    }
-
-    /**
-     * Whether the user has a password to sign in with: one is set, and the
-     * app registers the password factor.
-     */
-    protected function hasPassword(Authenticatable&Model $user): bool
-    {
-        return $this->keyring->hasPassword($user);
     }
 
     protected function passwordToRemove(): ValidationException

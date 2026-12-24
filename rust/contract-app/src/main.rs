@@ -27,6 +27,7 @@ mod mail;
 mod pages;
 mod partner;
 mod policies;
+mod provider;
 mod risk;
 mod sign_out;
 mod sign_up;
@@ -171,11 +172,15 @@ fn main() -> ExitCode {
             );
         })
         .with_config(move |config, _| {
-            // Every request comes from 127.0.0.1, so the limit on one address
-            // would otherwise be reached by the suite as a whole. The limit
-            // on one account still applies.
+            // Every request comes from 127.0.0.1, so the limits on one address
+            // would otherwise be reached by the suite as a whole. Off rather
+            // than raised: Laravel for Rust's limiter is a token bucket, which
+            // a request on a browser whose clock was moved on
+            // (X-Keyring-Test-Clock) would leave empty for every request after
+            // it on the real clock. The limits on one account still apply.
             let keyring = config.section_mut::<KeyringConfig>();
-            keyring.limits.per_ip = Some(10_000);
+            keyring.limits.per_ip = None;
+            keyring.limits.pages = None;
             // The PHP contract app's user model, so the two write the same
             // rows.
             keyring.authenticatable_type = "Workbench\\App\\Models\\User".to_owned();
@@ -190,10 +195,9 @@ fn main() -> ExitCode {
             keyring.features.impersonation = true;
             keyring.features.bearer_tokens = true;
             keyring.features.last_login_method = true;
-            // The forms' limit on one address, out of the way for the same
-            // reason, as the PHP app raises it. The limit on one signed-in
-            // user still applies.
-            keyring.limits.guest_forms = Some(10_000);
+            // The forms' limit on one address, off for the same reason as
+            // per_ip above. The limit on one signed-in user still applies.
+            keyring.limits.guest_forms = None;
             // Where a held user changes their password, as in the PHP app.
             keyring.password_change_url = Some("/settings/password".to_owned());
             // A page that also serves guests, as the PHP app lists its
@@ -241,10 +245,8 @@ fn main() -> ExitCode {
             // leave empty for every request after it on the real clock.
             keyring.limits.login_options = None;
             // Every signature a passkey may use, the post-quantum ML-DSA
-            // levels after ES256, as the PHP app lists them. EdDSA, which the
-            // PHP and Go apps list second, is left out: this crate can't
-            // check it, so it's never offered anyway.
-            keyring.webauthn.algorithms = ["ES256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+            // levels after ES256 and EdDSA, as the PHP and Go apps list them.
+            keyring.webauthn.algorithms = ["ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
                 .map(str::to_owned)
                 .to_vec();
             // The partner's callback takes the session lock, as the PHP
@@ -291,6 +293,7 @@ fn main() -> ExitCode {
             // and the locator only believes them from a trusted proxy.
             middleware.trust_proxies(["127.0.0.1", "::1"]);
             middleware.prepend(MoveClock::default());
+            middleware.prepend(provider::OtherProvider);
             // The last login method's cookie, left unencrypted, as the PHP
             // package leaves it.
             middleware.replace(EncryptCookies::except(

@@ -203,7 +203,7 @@ pub(crate) async fn reload(id: &str) -> laravel::Result<Option<Link>> {
     )
 }
 
-fn find(rows: Vec<db::AnyRow>) -> laravel::Result<Option<Link>> {
+fn find(rows: Vec<db::Row>) -> laravel::Result<Option<Link>> {
     let Some(row) = rows.first() else {
         return Ok(None);
     };
@@ -248,9 +248,13 @@ pub(crate) fn freshness(
     link: &Authenticator,
     identity: &Identity,
 ) -> SsoFreshness {
+    let link_name = super::provider_name_of(config, link);
+
     SsoFreshness::strictest(&[
         super::freshness_of(config, Some(&identity.provider)),
-        super::freshness_of(config, link.link_provider()),
+        (link_name.as_deref() == link.link_provider())
+            .then(|| super::freshness_of(config, link.link_provider()))
+            .flatten(),
     ])
 }
 
@@ -363,15 +367,7 @@ pub(crate) async fn bring_up_to_date(
         identity.email.clone().map_or(Value::Null, Value::String),
     );
 
-    let configured = link.link_provider().is_some_and(|name| {
-        config
-            .sso
-            .providers
-            .iter()
-            .any(|provider| provider.name == name)
-    });
-
-    if !configured {
+    if super::provider_name_of(config, link).as_deref() != link.link_provider() {
         meta.insert(
             "provider".to_owned(),
             Value::String(identity.provider.clone()),

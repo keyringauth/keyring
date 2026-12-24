@@ -39,7 +39,7 @@
     },
     "beginEnrollment": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<Enrollment>"
     },
     "ChallengeProps": {
       "kind": "interface",
@@ -63,7 +63,7 @@
     },
     "confirmEnrollment": {
       "kind": "function",
-      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
     },
     "confirmWithProvider": {
       "kind": "function",
@@ -71,7 +71,11 @@
     },
     "createCredential": {
       "kind": "function",
-      "type": "(options: Json) => Promise<Json>"
+      "type": "(options: Json, { signal }?: { signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "CSRF_ERROR_HEADER": {
+      "kind": "value",
+      "type": "\"X-CSRF-Error\""
     },
     "EmailSignIn": {
       "kind": "interface",
@@ -91,7 +95,7 @@
     },
     "enroll": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
     },
     "Enrollment": {
       "kind": "interface",
@@ -163,6 +167,10 @@
       "kind": "function",
       "type": "(error: unknown) => boolean"
     },
+    "isCsrfMismatch": {
+      "kind": "function",
+      "type": "(response: { status: number; headers?: ResponseHeaders | null | undefined; } | null | undefined) => boolean"
+    },
     "isLastLoginMethod": {
       "kind": "function",
       "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
@@ -177,14 +185,12 @@
     },
     "KeyringRequestError": {
       "kind": "class",
+      "constructor": "(status: number, message: string, errors: Record<string, string[]>, data: any, headers?: Headers | undefined): KeyringRequestError",
       "members": {
-        "cause?": "unknown",
         "data": "any",
         "errors": "Record<string, string[]>",
-        "message": "string",
-        "name": "string",
+        "headers": "Headers",
         "reason": "RefusalReason | null",
-        "stack?": "string | undefined",
         "status": "number"
       }
     },
@@ -228,11 +234,11 @@
     },
     "ProvableChange": {
       "kind": "type",
-      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+      "type": "{ action: \"remove\" | \"replace\" | \"email\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
     },
     "proveWithKey": {
       "kind": "function",
-      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+      "type": "(factor: string, change: ProvableChange, options?: { signal?: AbortSignal | undefined; }) => Promise<FreezeProof>"
     },
     "Purpose": {
       "kind": "type",
@@ -264,6 +270,10 @@
     "requestSignInCode": {
       "kind": "function",
       "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "ResponseHeaders": {
+      "kind": "type",
+      "type": "Headers | Record<string, string | string[] | null | undefined>"
     },
     "routes": {
       "kind": "value",
@@ -357,7 +367,7 @@
     },
     "toBase64Url": {
       "kind": "function",
-      "type": "(buffer: ArrayBuffer) => string"
+      "type": "(buffer: BufferSource) => string"
     }
   },
   "./headless": {
@@ -472,11 +482,11 @@
     },
     "loadChallenge": {
       "kind": "function",
-      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined) => Promise<ChallengeProps>"
+      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined, options?: { signal?: AbortSignal | undefined; }) => Promise<ChallengeProps>"
     },
     "loadPage": {
       "kind": "function",
-      "type": "<P = Record<string, any>>(url: string) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
+      "type": "<P = Record<string, any>>(url: string, options?: { signal?: AbortSignal | undefined; }) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
     },
     "Navigate": {
       "kind": "type",
@@ -519,7 +529,7 @@
     },
     "signInWith": {
       "kind": "function",
-      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null, retry?: boolean | undefined) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
     },
     "submitForm": {
       "kind": "function",
@@ -605,7 +615,7 @@
     },
     "signInWith": {
       "kind": "function",
-      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void; onFinish: () => void; }) => void"
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null, retry?: boolean | undefined) => void; onFinish: () => void; }) => void"
     },
     "switchTo": {
       "kind": "function",
@@ -652,7 +662,7 @@
     },
     "beginEnrollment": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<Enrollment>"
     },
     "Challenge": {
       "kind": "type",
@@ -684,7 +694,7 @@
     },
     "confirmEnrollment": {
       "kind": "function",
-      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
     },
     "confirmWithProvider": {
       "kind": "function",
@@ -692,7 +702,11 @@
     },
     "createCredential": {
       "kind": "function",
-      "type": "(options: Json) => Promise<Json>"
+      "type": "(options: Json, { signal }?: { signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "CSRF_ERROR_HEADER": {
+      "kind": "value",
+      "type": "\"X-CSRF-Error\""
     },
     "EmailSignIn": {
       "kind": "interface",
@@ -712,7 +726,7 @@
     },
     "enroll": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
     },
     "Enrollment": {
       "kind": "interface",
@@ -792,6 +806,10 @@
       "kind": "function",
       "type": "(error: unknown) => boolean"
     },
+    "isCsrfMismatch": {
+      "kind": "function",
+      "type": "(response: { status: number; headers?: ResponseHeaders | null | undefined; } | null | undefined) => boolean"
+    },
     "isLastLoginMethod": {
       "kind": "function",
       "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
@@ -814,14 +832,12 @@
     },
     "KeyringRequestError": {
       "kind": "class",
+      "constructor": "(status: number, message: string, errors: Record<string, string[]>, data: any, headers?: Headers | undefined): KeyringRequestError",
       "members": {
-        "cause?": "unknown",
         "data": "any",
         "errors": "Record<string, string[]>",
-        "message": "string",
-        "name": "string",
+        "headers": "Headers",
         "reason": "RefusalReason | null",
-        "stack?": "string | undefined",
         "status": "number"
       }
     },
@@ -884,11 +900,11 @@
     },
     "ProvableChange": {
       "kind": "type",
-      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+      "type": "{ action: \"remove\" | \"replace\" | \"email\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
     },
     "proveWithKey": {
       "kind": "function",
-      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+      "type": "(factor: string, change: ProvableChange, options?: { signal?: AbortSignal | undefined; }) => Promise<FreezeProof>"
     },
     "Purpose": {
       "kind": "type",
@@ -920,6 +936,10 @@
     "requestSignInCode": {
       "kind": "function",
       "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "ResponseHeaders": {
+      "kind": "type",
+      "type": "Headers | Record<string, string | string[] | null | undefined>"
     },
     "routes": {
       "kind": "value",
@@ -965,7 +985,7 @@
     },
     "signInWith": {
       "kind": "function",
-      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void; onFinish: () => void; }) => void"
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null, retry?: boolean | undefined) => void; onFinish: () => void; }) => void"
     },
     "signInWithCode": {
       "kind": "function",
@@ -1025,7 +1045,7 @@
     },
     "toBase64Url": {
       "kind": "function",
-      "type": "(buffer: ArrayBuffer) => string"
+      "type": "(buffer: BufferSource) => string"
     },
     "useChallenge": {
       "kind": "function",
@@ -1088,7 +1108,7 @@
     },
     "beginEnrollment": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<Enrollment>"
     },
     "Challenge": {
       "kind": "interface",
@@ -1159,7 +1179,7 @@
     },
     "confirmEnrollment": {
       "kind": "function",
-      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
     },
     "confirmWithProvider": {
       "kind": "function",
@@ -1167,7 +1187,11 @@
     },
     "createCredential": {
       "kind": "function",
-      "type": "(options: Json) => Promise<Json>"
+      "type": "(options: Json, { signal }?: { signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "CSRF_ERROR_HEADER": {
+      "kind": "value",
+      "type": "\"X-CSRF-Error\""
     },
     "destination": {
       "kind": "function",
@@ -1201,7 +1225,7 @@
     },
     "enroll": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
     },
     "Enrollment": {
       "kind": "interface",
@@ -1306,6 +1330,10 @@
       "kind": "function",
       "type": "(error: unknown) => boolean"
     },
+    "isCsrfMismatch": {
+      "kind": "function",
+      "type": "(response: { status: number; headers?: ResponseHeaders | null | undefined; } | null | undefined) => boolean"
+    },
     "isLastLoginMethod": {
       "kind": "function",
       "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
@@ -1328,14 +1356,12 @@
     },
     "KeyringRequestError": {
       "kind": "class",
+      "constructor": "(status: number, message: string, errors: Record<string, string[]>, data: any, headers?: Headers | undefined): KeyringRequestError",
       "members": {
-        "cause?": "unknown",
         "data": "any",
         "errors": "Record<string, string[]>",
-        "message": "string",
-        "name": "string",
+        "headers": "Headers",
         "reason": "RefusalReason | null",
-        "stack?": "string | undefined",
         "status": "number"
       }
     },
@@ -1359,11 +1385,11 @@
     },
     "loadChallenge": {
       "kind": "function",
-      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined) => Promise<ChallengeProps>"
+      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined, options?: { signal?: AbortSignal | undefined; }) => Promise<ChallengeProps>"
     },
     "loadPage": {
       "kind": "function",
-      "type": "<P = Record<string, any>>(url: string) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
+      "type": "<P = Record<string, any>>(url: string, options?: { signal?: AbortSignal | undefined; }) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
     },
     "LoginProps": {
       "kind": "interface",
@@ -1414,11 +1440,11 @@
     },
     "ProvableChange": {
       "kind": "type",
-      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+      "type": "{ action: \"remove\" | \"replace\" | \"email\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
     },
     "proveWithKey": {
       "kind": "function",
-      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+      "type": "(factor: string, change: ProvableChange, options?: { signal?: AbortSignal | undefined; }) => Promise<FreezeProof>"
     },
     "Purpose": {
       "kind": "type",
@@ -1454,6 +1480,10 @@
     "requestSignInCode": {
       "kind": "function",
       "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "ResponseHeaders": {
+      "kind": "type",
+      "type": "Headers | Record<string, string | string[] | null | undefined>"
     },
     "routes": {
       "kind": "value",
@@ -1499,7 +1529,7 @@
     },
     "signInWith": {
       "kind": "function",
-      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null, retry?: boolean | undefined) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
     },
     "signInWithCode": {
       "kind": "function",
@@ -1574,7 +1604,7 @@
     },
     "toBase64Url": {
       "kind": "function",
-      "type": "(buffer: ArrayBuffer) => string"
+      "type": "(buffer: BufferSource) => string"
     },
     "useChallenge": {
       "kind": "function",
@@ -1629,7 +1659,7 @@
     },
     "beginEnrollment": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<Enrollment>"
     },
     "Challenge": {
       "kind": "type",
@@ -1661,7 +1691,7 @@
     },
     "confirmEnrollment": {
       "kind": "function",
-      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
     },
     "confirmWithProvider": {
       "kind": "function",
@@ -1669,7 +1699,11 @@
     },
     "createCredential": {
       "kind": "function",
-      "type": "(options: Json) => Promise<Json>"
+      "type": "(options: Json, { signal }?: { signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "CSRF_ERROR_HEADER": {
+      "kind": "value",
+      "type": "\"X-CSRF-Error\""
     },
     "EmailSignIn": {
       "kind": "interface",
@@ -1689,7 +1723,7 @@
     },
     "enroll": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
     },
     "Enrollment": {
       "kind": "interface",
@@ -1765,6 +1799,10 @@
       "kind": "function",
       "type": "(error: unknown) => boolean"
     },
+    "isCsrfMismatch": {
+      "kind": "function",
+      "type": "(response: { status: number; headers?: ResponseHeaders | null | undefined; } | null | undefined) => boolean"
+    },
     "isLastLoginMethod": {
       "kind": "function",
       "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
@@ -1787,14 +1825,12 @@
     },
     "KeyringRequestError": {
       "kind": "class",
+      "constructor": "(status: number, message: string, errors: Record<string, string[]>, data: any, headers?: Headers | undefined): KeyringRequestError",
       "members": {
-        "cause?": "unknown",
         "data": "any",
         "errors": "Record<string, string[]>",
-        "message": "string",
-        "name": "string",
+        "headers": "Headers",
         "reason": "RefusalReason | null",
-        "stack?": "string | undefined",
         "status": "number"
       }
     },
@@ -1857,11 +1893,11 @@
     },
     "ProvableChange": {
       "kind": "type",
-      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+      "type": "{ action: \"remove\" | \"replace\" | \"email\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
     },
     "proveWithKey": {
       "kind": "function",
-      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+      "type": "(factor: string, change: ProvableChange, options?: { signal?: AbortSignal | undefined; }) => Promise<FreezeProof>"
     },
     "Purpose": {
       "kind": "type",
@@ -1893,6 +1929,10 @@
     "requestSignInCode": {
       "kind": "function",
       "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "ResponseHeaders": {
+      "kind": "type",
+      "type": "Headers | Record<string, string | string[] | null | undefined>"
     },
     "routes": {
       "kind": "value",
@@ -1938,7 +1978,7 @@
     },
     "signInWith": {
       "kind": "function",
-      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null) => void; onFinish: () => void; }) => void"
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, callbacks: { onError: (message: string | null, retry?: boolean | undefined) => void; onFinish: () => void; }) => void"
     },
     "signInWithCode": {
       "kind": "function",
@@ -1998,7 +2038,7 @@
     },
     "toBase64Url": {
       "kind": "function",
-      "type": "(buffer: ArrayBuffer) => string"
+      "type": "(buffer: BufferSource) => string"
     },
     "useChallenge": {
       "kind": "function",
@@ -2061,7 +2101,7 @@
     },
     "beginEnrollment": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<Enrollment>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<Enrollment>"
     },
     "Challenge": {
       "kind": "interface",
@@ -2132,7 +2172,7 @@
     },
     "confirmEnrollment": {
       "kind": "function",
-      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
+      "type": "(factor: string, enrollment: Record<string, any>, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; }>"
     },
     "confirmWithProvider": {
       "kind": "function",
@@ -2140,7 +2180,11 @@
     },
     "createCredential": {
       "kind": "function",
-      "type": "(options: Json) => Promise<Json>"
+      "type": "(options: Json, { signal }?: { signal?: AbortSignal | undefined; }) => Promise<Json>"
+    },
+    "CSRF_ERROR_HEADER": {
+      "kind": "value",
+      "type": "\"X-CSRF-Error\""
     },
     "destination": {
       "kind": "function",
@@ -2174,7 +2218,7 @@
     },
     "enroll": {
       "kind": "function",
-      "type": "(factor: string, data?: Record<string, unknown>) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
+      "type": "(factor: string, data?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined; }) => Promise<{ authenticator: Authenticator; recoveryCodes?: string[] | undefined; continue?: string | undefined; enrollment: Record<string, any>; }>"
     },
     "Enrollment": {
       "kind": "interface",
@@ -2294,6 +2338,10 @@
       "kind": "function",
       "type": "(error: unknown) => boolean"
     },
+    "isCsrfMismatch": {
+      "kind": "function",
+      "type": "(response: { status: number; headers?: ResponseHeaders | null | undefined; } | null | undefined) => boolean"
+    },
     "isLastLoginMethod": {
       "kind": "function",
       "type": "(method: string, options?: LastLoginMethodOptions) => boolean"
@@ -2316,14 +2364,12 @@
     },
     "KeyringRequestError": {
       "kind": "class",
+      "constructor": "(status: number, message: string, errors: Record<string, string[]>, data: any, headers?: Headers | undefined): KeyringRequestError",
       "members": {
-        "cause?": "unknown",
         "data": "any",
         "errors": "Record<string, string[]>",
-        "message": "string",
-        "name": "string",
+        "headers": "Headers",
         "reason": "RefusalReason | null",
-        "stack?": "string | undefined",
         "status": "number"
       }
     },
@@ -2347,11 +2393,11 @@
     },
     "loadChallenge": {
       "kind": "function",
-      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined) => Promise<ChallengeProps>"
+      "type": "(purpose: Purpose, option?: Pick<AuthenticatorSummary, \"factor\" | \"id\"> | undefined, options?: { signal?: AbortSignal | undefined; }) => Promise<ChallengeProps>"
     },
     "loadPage": {
       "kind": "function",
-      "type": "<P = Record<string, any>>(url: string) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
+      "type": "<P = Record<string, any>>(url: string, options?: { signal?: AbortSignal | undefined; }) => Promise<{ page?: string | undefined; props?: P | undefined; } & Record<string, any>>"
     },
     "LoginProps": {
       "kind": "interface",
@@ -2402,11 +2448,11 @@
     },
     "ProvableChange": {
       "kind": "type",
-      "type": "{ action: \"remove\" | \"replace\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
+      "type": "{ action: \"remove\" | \"replace\" | \"email\"; target: string; } | { action: \"rename\"; target: string; name: string; }"
     },
     "proveWithKey": {
       "kind": "function",
-      "type": "(factor: string, change: ProvableChange) => Promise<FreezeProof>"
+      "type": "(factor: string, change: ProvableChange, options?: { signal?: AbortSignal | undefined; }) => Promise<FreezeProof>"
     },
     "Purpose": {
       "kind": "type",
@@ -2442,6 +2488,10 @@
     "requestSignInCode": {
       "kind": "function",
       "type": "(address: string, options?: { field?: string | undefined; }) => Promise<{ status: \"code-sent\"; message: string; }>"
+    },
+    "ResponseHeaders": {
+      "kind": "type",
+      "type": "Headers | Record<string, string | string[] | null | undefined>"
     },
     "routes": {
       "kind": "value",
@@ -2487,7 +2537,7 @@
     },
     "signInWith": {
       "kind": "function",
-      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
+      "type": "(factor: string, credential: Record<string, any>, remember: boolean, { onError, onFinish, navigate }: { onError: (message: string | null, retry?: boolean | undefined) => void; onFinish: () => void; navigate?: Navigate | undefined; }) => Promise<void>"
     },
     "signInWithCode": {
       "kind": "function",
@@ -2562,7 +2612,7 @@
     },
     "toBase64Url": {
       "kind": "function",
-      "type": "(buffer: ArrayBuffer) => string"
+      "type": "(buffer: BufferSource) => string"
     },
     "useChallenge": {
       "kind": "function",

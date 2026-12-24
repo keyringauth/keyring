@@ -13,6 +13,8 @@ func sweepingEvery(every time.Duration) Config {
 }
 
 func TestTheSweepRunsEveryMinuteToEveryTwelveHours(t *testing.T) {
+	t.Parallel()
+
 	for every, want := range map[time.Duration]int64{
 		0:                0,
 		10 * time.Second: 1,
@@ -27,6 +29,8 @@ func TestTheSweepRunsEveryMinuteToEveryTwelveHours(t *testing.T) {
 }
 
 func TestASweepEveryThatCantWorkIsSaid(t *testing.T) {
+	t.Parallel()
+
 	for every, said := range map[time.Duration]bool{
 		0:                false,
 		5 * time.Minute:  false,
@@ -43,6 +47,8 @@ func TestASweepEveryThatCantWorkIsSaid(t *testing.T) {
 }
 
 func TestTheScheduleAndItsLockAreThePHPPackages(t *testing.T) {
+	t.Parallel()
+
 	if got := sweepCron(5); got != "*/5 * * * *" {
 		t.Errorf("every 5 minutes is %q", got)
 	}
@@ -57,6 +63,8 @@ func TestTheScheduleAndItsLockAreThePHPPackages(t *testing.T) {
 }
 
 func TestTheSweepLimitIsKeptWithinBounds(t *testing.T) {
+	t.Parallel()
+
 	cfg := Config{}
 	for limit, want := range map[int]int{0: 1000, 50: 50, 1000: 1000, 50_000: 10_000} {
 		cfg.Sessions.SweepLimit = limit
@@ -67,6 +75,8 @@ func TestTheSweepLimitIsKeptWithinBounds(t *testing.T) {
 }
 
 func TestAFailedAnnouncementWaitsLongerEachTimeUntilTheDayIsOut(t *testing.T) {
+	t.Parallel()
+
 	for attempts, want := range map[int64]int64{0: 300, 1: 300, 2: 600, 3: 1200, 9: 76_800, 10: 86_400, 255: 86_400} {
 		if got := announceRetryAfter(attempts); got != want {
 			t.Errorf("after %d tries the next waits %d seconds, want %d", attempts, got, want)
@@ -75,6 +85,8 @@ func TestAFailedAnnouncementWaitsLongerEachTimeUntilTheDayIsOut(t *testing.T) {
 }
 
 func TestATimeOfDayIsTwentyFourHourHoursAndMinutes(t *testing.T) {
+	t.Parallel()
+
 	for at, want := range map[string]bool{
 		"03:00": true, "3:00": true, "23:59": true, "00:00": true,
 		"24:00": false, "12:60": false, "3am": false, "03": false, "03:0": false, "": false, "+3:00": false, "03:+1": false,

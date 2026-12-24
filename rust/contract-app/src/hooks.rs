@@ -23,6 +23,7 @@ pub fn routes(route: &mut Router) {
         route.post("/session-records", session_records);
         route.post("/mail", mail);
         route.post("/password-hold", password_hold);
+        route.post("/support", support);
         route.post("/name", rename);
         route.post("/partner-token", crate::partner::issue);
     });
@@ -81,6 +82,54 @@ async fn password_hold(request: Request) -> laravel::Result<Response> {
     let held = laravel_keyring::require_password_change(&user, input.reason.as_deref()).await?;
 
     Ok(Response::new(Json(json!({ "held": held }))).with_status(StatusCode::CREATED))
+}
+
+#[laravel::input]
+struct Support {
+    removes: Option<String>,
+    #[serde(rename = "setsPassword")]
+    sets_password: Option<bool>,
+}
+
+/// `POST /_keyring-test/support`: what a support tool does to an account:
+/// force-remove all authenticators or one factor, and/or set a password
+/// without knowing the current one, matching PHP's `TestHooksController::support`.
+async fn support(request: Request) -> laravel::Result<Response> {
+    let input: Support = request.parse()?;
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(missing) => return Ok(missing),
+    };
+    let Some(user) = laravel::auth::UserProvider::find(&crate::users::Users, &id).await? else {
+        return Ok(
+            Response::new(Json(json!({ "message": "No user has that address." })))
+                .with_status(StatusCode::NOT_FOUND),
+        );
+    };
+
+    match input.removes.as_deref() {
+        None | Some("") => {}
+        Some("all") => {
+            laravel_keyring::force_remove_all_authenticators(&user).await?;
+        }
+        Some(factor) => {
+            laravel_keyring::force_remove_authenticators(&user, factor).await?;
+        }
+    }
+
+    let password = if input.sets_password == Some(true) {
+        let password = format!(
+            "support-{} orchard",
+            laravel::str::random(10).to_lowercase()
+        );
+        laravel_keyring::set_password_without_current(&crate::users::Users, &user, &password)
+            .await?;
+        Some(password)
+    } else {
+        None
+    };
+
+    Ok(Response::new(Json(json!({ "password": password }))).with_status(StatusCode::CREATED))
 }
 
 #[laravel::input]

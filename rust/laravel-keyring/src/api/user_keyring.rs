@@ -37,6 +37,7 @@ pub struct KeyringAuthenticator {
 #[derive(Debug, Clone)]
 pub struct UserKeyring {
     authenticators: Vec<Authenticator>,
+    changed_at: Option<i64>,
     config: KeyringConfig,
 }
 
@@ -52,16 +53,15 @@ impl UserKeyring {
         U: Authenticatable,
         U::Id: IntegerId,
     {
-        let config = laravel::config().section::<KeyringConfig>().clone();
-        let authenticators = authenticators::load(
-            &config,
-            user.auth_id().to_i64()?,
-            crate::passwords::has_password(user),
-        )
-        .await?;
+        let config = crate::config::current();
+        let user_id = user.auth_id().to_i64()?;
+        let authenticators =
+            authenticators::load(&config, user_id, crate::passwords::has_password(user)).await?;
+        let changed_at = authenticators::changed_at(&config, user_id).await?;
 
         Ok(Self {
             authenticators,
+            changed_at,
             config,
         })
     }
@@ -69,6 +69,7 @@ impl UserKeyring {
     fn with(&self, authenticators: Vec<Authenticator>) -> Self {
         Self {
             authenticators,
+            changed_at: self.changed_at,
             config: self.config.clone(),
         }
     }
@@ -209,6 +210,49 @@ impl UserKeyring {
         self.with(keyring::established(&self.authenticators, &self.config))
     }
 
+    /// Only what the account counts on, as `counted()`.
+    #[must_use]
+    pub fn counted(&self) -> Self {
+        self.with(keyring::counted(
+            &self.authenticators,
+            self.changed_at,
+            &self.config,
+        ))
+    }
+
+    /// Whether the account counts on the authenticator with `id` (or the
+    /// factor's key for a virtual one like `"password"`), as `counts()`.
+    pub fn counts(&self, id: &str) -> bool {
+        self.authenticators
+            .iter()
+            .find(|authenticator| authenticator.id == id)
+            .is_some_and(|authenticator| {
+                keyring::counts(
+                    authenticator,
+                    &self.authenticators,
+                    self.changed_at,
+                    &self.config,
+                )
+            })
+    }
+
+    /// Whether changing or removing the password takes typing the current
+    /// one, as `takesCurrentPassword()`.
+    pub fn takes_current_password(&self) -> bool {
+        keyring::takes_current_password(&self.authenticators, self.changed_at, &self.config)
+    }
+
+    /// The keyring without recovery codes that aren't established yet, as
+    /// `withoutNewRecoveryCodes()`.
+    #[must_use]
+    pub fn without_new_recovery_codes(&self) -> Self {
+        self.with(keyring::without_new_recovery_codes(
+            &self.authenticators,
+            &self.config,
+            None,
+        ))
+    }
+
     /// The keyring without what can never count toward a fresh
     /// verification, such as a single sign-on link whose sign ins are never
     /// fresh, as `freshlyProvable()`.
@@ -256,6 +300,6 @@ impl UserKeyring {
 
     /// Whether anything can start a sign in on its own, as `canSignIn()`.
     pub fn can_sign_in(&self) -> bool {
-        keyring::can_sign_in(&self.authenticators)
+        keyring::can_sign_in(&self.authenticators, &self.config)
     }
 }

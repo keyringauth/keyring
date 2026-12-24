@@ -1,4 +1,4 @@
-import { Form, Head } from '@inertiajs/react'
+import { Form, Head, usePage } from '@inertiajs/react'
 import InputError from '@/components/input-error'
 import PasswordInput from '@/components/password-input'
 import TextLink from '@/components/text-link'
@@ -11,9 +11,12 @@ import { Spinner } from '@/components/ui/spinner'
  * Keyring's `register` page, posting to `POST /register`. By default Keyring
  * never says whether an address already has an account: everyone goes back
  * to the login page, and the new account's verification link arrives by
- * email.
+ * email. Without passwords (PASSWORD_SIGN_IN=false), it asks for a name and
+ * an address, and the new account signs in with an emailed code.
  */
 export default function Register() {
+  const { passwords } = usePage().props
+
   return (
     <>
       <Head title="Register" />
@@ -41,24 +44,27 @@ export default function Register() {
                 <InputError message={errors.email} />
               </div>
 
-              <div className="grid gap-2">
-                <Label htmlFor="password">Password</Label>
-                <PasswordInput id="password" required autoComplete="new-password" name="password" placeholder="Password" />
-                <InputError message={errors.password} />
-              </div>
+              {passwords && (
+                <>
+                  <div className="grid gap-2">
+                    <Label htmlFor="password">Password</Label>
+                    <PasswordInput id="password" required autoComplete="new-password" name="password" placeholder="Password" />
+                    <InputError message={errors.password} />
+                  </div>
 
-              <div className="grid gap-2">
-                <Label htmlFor="password_confirmation">Confirm password</Label>
-                <PasswordInput
-                  id="password_confirmation"
-                  required
-                 
-                  autoComplete="new-password"
-                  name="password_confirmation"
-                  placeholder="Confirm password"
-                />
-                <InputError message={errors.password_confirmation} />
-              </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="password_confirmation">Confirm password</Label>
+                    <PasswordInput
+                      id="password_confirmation"
+                      required
+                      autoComplete="new-password"
+                      name="password_confirmation"
+                      placeholder="Confirm password"
+                    />
+                    <InputError message={errors.password_confirmation} />
+                  </div>
+                </>
+              )}
 
               <Button type="submit" className="mt-2 w-full">
                 {processing && <Spinner />}

@@ -8,7 +8,7 @@
 //! An application adds [`KeyringServiceProvider`] for its user provider,
 //! and registers that provider's session guard itself:
 //!
-//! ```no_run
+//! ```no_run,standalone_crate
 //! # #[derive(Clone)] struct User;
 //! # impl laravel::auth::Authenticatable for User {
 //! #     type Id = i64;
@@ -48,6 +48,7 @@ pub mod actions;
 mod announce;
 mod api;
 mod assurance;
+mod auth_events;
 mod changes;
 pub mod codes;
 pub mod config;
@@ -107,6 +108,9 @@ pub use self::changes::{
 };
 pub use self::codes::Category;
 pub use self::config::KeyringConfig;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use self::config::with_config_override;
 pub use self::deletion::{user_deleted, user_soft_deleted};
 pub use self::devices::prune as prune_devices;
 pub use self::email_changes::{
@@ -123,9 +127,12 @@ pub use self::login::clear_account;
 pub use self::login::normalize_username;
 pub use self::login::requirement::Proved;
 pub use self::passwords::rules::PasswordRules;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use self::passwords::set_password_without_current;
 pub use self::passwords::{
-    allows_password, cancel_password_change, force_remove_password, has_password,
-    password_change_reason, require_password_change, requires_password_change,
+    allows_password, cancel_password_change, force_remove_password, force_set_password,
+    has_password, password_change_reason, require_password_change, requires_password_change,
 };
 pub use self::provider::KeyringServiceProvider;
 pub use self::registry::SessionEndReason;

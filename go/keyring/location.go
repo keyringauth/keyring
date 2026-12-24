@@ -221,7 +221,7 @@ func (k *Keyring[U]) locationOf(ctx context.Context) Location {
 		return k.locationOfRequest(r)
 	}
 	if memo, _ := ctx.Value(locatedKey{}).(*located); memo != nil && memo.request != nil {
-		return k.locationOfRequest(memo.request)
+		return k.locationOfRequest(memo.request.WithContext(ctx))
 	}
 
 	return nil
@@ -255,14 +255,14 @@ var errLocatorPanicked = errors.New("keyring: Devices.Locator panicked")
 func locate(r *web.Request, locator LocatesIPs) (location Location) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			laravel.Report(r, fmt.Errorf("%w: %v", errLocatorPanicked, recovered))
+			laravel.Report(r.Context(), fmt.Errorf("%w: %v", errLocatorPanicked, recovered))
 			location = nil
 		}
 	}()
 
 	found, err := locator.Locate(r)
 	if err != nil {
-		laravel.Report(r, err)
+		laravel.Report(r.Context(), err)
 
 		return nil
 	}

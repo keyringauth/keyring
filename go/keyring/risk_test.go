@@ -149,6 +149,8 @@ func lockOut(t testing.TB, client *laraveltest.Client, id int64) {
 }
 
 func TestRiskReachesTheLevelItsScoreDoesAndStopsAt100(t *testing.T) {
+	parallel(t)
+
 	levels := keyring.RiskLevels{Medium: 30, High: 60, Critical: 90}
 	finding := func(signal string, score int) keyring.Finding {
 		return keyring.Finding{Signal: signal, Score: score, Reason: signal + " found"}
@@ -182,6 +184,8 @@ func TestRiskReachesTheLevelItsScoreDoesAndStopsAt100(t *testing.T) {
 }
 
 func TestKeyringsOwnAnswerGoesByLevelAndSomeFindingsWhateverTheyScored(t *testing.T) {
+	parallel(t)
+
 	levels := keyring.RiskLevels{Medium: 30, High: 60, Critical: 90}
 	answer := func(signal string, score int) keyring.Action {
 		return keyring.DefaultRiskResponse(keyring.NewRisk([]keyring.Finding{{Signal: signal, Score: score}}, levels))
@@ -208,6 +212,8 @@ func TestKeyringsOwnAnswerGoesByLevelAndSomeFindingsWhateverTheyScored(t *testin
 }
 
 func TestAnActionIsNamedByItsStrongestPart(t *testing.T) {
+	parallel(t)
+
 	for want, action := range map[string]keyring.Action{
 		"denied":           {Deny: true, Notify: true},
 		"reauthenticate":   {Reauthenticate: true},
@@ -228,6 +234,8 @@ func TestAnActionIsNamedByItsStrongestPart(t *testing.T) {
 }
 
 func TestARiskLockIsKeyedAsThePHPPackageKeysIt(t *testing.T) {
+	parallel(t)
+
 	// sha1('App\Models\User|7'), as PHP makes it.
 	if got := keyring.RiskLockKeyForTest(`App\Models\User`, 7); got != "keyring:risk-lock:d8fab8715298cd6ae9306d07a6b40a7a1168d077" {
 		t.Errorf("%s", got)
@@ -235,6 +243,8 @@ func TestARiskLockIsKeyedAsThePHPPackageKeysIt(t *testing.T) {
 }
 
 func TestWithoutSignalsASignInLogsNoRisk(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 
@@ -249,6 +259,8 @@ func TestWithoutSignalsASignInLogsNoRisk(t *testing.T) {
 }
 
 func TestTheSignalsAtACheckpointAreListedInTheirOrder(t *testing.T) {
+	parallel(t)
+
 	k := quick().RiskSignals(found{signal: "a"}, keyring.SessionFingerprintChanged{}, found{signal: "b", at: []keyring.Checkpoint{keyring.CheckpointLogin, keyring.CheckpointRequest}})
 	newApp(t, k)
 
@@ -261,6 +273,8 @@ func TestTheSignalsAtACheckpointAreListedInTheirOrder(t *testing.T) {
 }
 
 func TestAMediumRiskIsLoggedAndAsksForTheSecondFactorATrustedDeviceWouldSkip(t *testing.T) {
+	parallel(t)
+
 	// A policy that asks everyone for the password alone.
 	alone := func(context.Context, *user, keyring.Attempt) keyring.Requirement { return keyring.AAL1.Requirement() }
 	client := newApp(t, quick(withDevices).Require(alone).RiskSignals(found{signal: "medium", score: 30, asked: true}))
@@ -273,12 +287,14 @@ func TestAMediumRiskIsLoggedAndAsksForTheSecondFactorATrustedDeviceWouldSkip(t *
 
 	entries := riskEntries(t, client)
 	if len(entries) != 1 || entries[0].Type != "risk_step_up" || entries[0].Severity != "notice" ||
-		text(entries[0].Meta) != `{"checkpoint":"login","score":30,"reasons":["medium found."]}` {
+		!sameJSON(client.Context(), text(entries[0].Meta), `{"checkpoint":"login","score":30,"reasons":["medium found."]}`) {
 		t.Fatalf("%+v", entries)
 	}
 }
 
 func TestAMediumRiskLetsAUserWithOnlyAPasswordIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().RiskSignals(found{signal: "medium", score: 30}))
 	createUser(t, client, "taylor@example.test")
 
@@ -287,6 +303,8 @@ func TestAMediumRiskLetsAUserWithOnlyAPasswordIn(t *testing.T) {
 }
 
 func TestAHighRiskEmailsTheOwnerTheReasons(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().RiskSignals(found{signal: "high", score: 60}))
 	fake := mailtest.New(client)
 	createUser(t, client, "taylor@example.test")
@@ -301,6 +319,8 @@ func TestAHighRiskEmailsTheOwnerTheReasons(t *testing.T) {
 }
 
 func TestACriticalRiskRefusesTheSignInAsAWrongPasswordAndSignsNobodyOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().RiskSignals(found{signal: "critical", score: 90, asked: true}))
 	createUser(t, client, "taylor@example.test")
 	first := browser(client, "Browser 1")
@@ -318,12 +338,14 @@ func TestACriticalRiskRefusesTheSignInAsAWrongPasswordAndSignsNobodyOut(t *testi
 		t.Errorf("%q", logged)
 	}
 	entries := riskEntries(t, client)
-	if entries[0].Severity != "warning" || text(entries[0].Meta) != `{"checkpoint":"login","score":90,"reasons":["critical found."]}` {
+	if entries[0].Severity != "warning" || !sameJSON(client.Context(), text(entries[0].Meta), `{"checkpoint":"login","score":90,"reasons":["critical found."]}`) {
 		t.Errorf("%+v", entries[0])
 	}
 }
 
 func TestARefusedSignInCountsAgainstTheAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().RiskSignals(found{signal: "critical", score: 90, asked: true}))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -339,6 +361,8 @@ func TestARefusedSignInCountsAgainstTheAccount(t *testing.T) {
 }
 
 func TestASignInNeverSignsAnyoneOutWhateverTheAnswer(t *testing.T) {
+	parallel(t)
+
 	everywhere := func(context.Context, *keyring.Risk, keyring.Checkpoint) keyring.Action {
 		return keyring.Action{StepUp: true, RevokeSessions: true}
 	}
@@ -356,6 +380,8 @@ func TestASignInNeverSignsAnyoneOutWhateverTheAnswer(t *testing.T) {
 }
 
 func TestALockRefusesEverySignInUntilItRunsOutOrIsLifted(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, passwords(passwordAction{}))
 	id := createUser(t, client, "taylor@example.test")
 	lockOut(t, client, id)
@@ -388,6 +414,8 @@ func TestALockRefusesEverySignInUntilItRunsOutOrIsLifted(t *testing.T) {
 }
 
 func TestALockPlacedDuringASignInRefusesItsSecondFactor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id, _ := userWithApp(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -402,6 +430,8 @@ func TestALockPlacedDuringASignInRefusesItsSecondFactor(t *testing.T) {
 }
 
 func TestALockDoesntStopAConfirm(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -415,6 +445,8 @@ func TestALockDoesntStopAConfirm(t *testing.T) {
 }
 
 func TestALockSignsOutABrowserRememberMeWouldBringBack(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
@@ -436,6 +468,8 @@ func TestALockSignsOutABrowserRememberMeWouldBringBack(t *testing.T) {
 }
 
 func TestALockPlacedAtSignInKeepsTrustedDevicesAndOneOnARequestDoesnt(t *testing.T) {
+	parallel(t)
+
 	lock := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
 		return keyring.Action{LockFor: time.Hour * time.Duration(len(risk.Findings))}
 	}
@@ -466,6 +500,8 @@ func TestALockPlacedAtSignInKeepsTrustedDevicesAndOneOnARequestDoesnt(t *testing
 }
 
 func TestNewDeviceFindsABrowserTheAccountHasntUsed(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices).RiskSignals(keyring.NewDevice{}).RespondToRisk(seen.respond))
 	createUser(t, client, "taylor@example.test")
@@ -484,6 +520,8 @@ func TestNewDeviceFindsABrowserTheAccountHasntUsed(t *testing.T) {
 }
 
 func TestNewDeviceSaysNothingWithoutDevices(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick().RiskSignals(keyring.NewDevice{}).RespondToRisk(seen.respond))
 	createUser(t, client, "taylor@example.test")
@@ -495,6 +533,8 @@ func TestNewDeviceSaysNothingWithoutDevices(t *testing.T) {
 }
 
 func TestNewCountryAndImpossibleTravelFindASignInAnOceanAway(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices, locating).RiskSignals(keyring.NewCountry{}, keyring.ImpossibleTravel{}).RespondToRisk(seen.respond))
 	client.FreezeSecond()
@@ -515,6 +555,8 @@ func TestNewCountryAndImpossibleTravelFindASignInAnOceanAway(t *testing.T) {
 }
 
 func TestTravelThatCouldBeMadeInTimeIsNothing(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices, locating).RiskSignals(keyring.ImpossibleTravel{}).RespondToRisk(seen.respond))
 	client.FreezeSecond()
@@ -531,6 +573,8 @@ func TestTravelThatCouldBeMadeInTimeIsNothing(t *testing.T) {
 }
 
 func TestNewCountryLeavesOutDevicesSignedOutAndPlacesNobodyFirst(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices, locating).RiskSignals(keyring.NewCountry{}).RespondToRisk(seen.respond))
 	createUser(t, client, "taylor@example.test")
@@ -563,6 +607,8 @@ func logFor(t testing.TB, client *laraveltest.Client, id int64, entryType string
 }
 
 func TestRepeatedFactorFailuresCountFailedSecondFactors(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick().RiskSignals(keyring.RepeatedFactorFailures{}).RespondToRisk(seen.respond))
 	id := createUser(t, client, "taylor@example.test")
@@ -594,6 +640,8 @@ func TestRepeatedFactorFailuresCountFailedSecondFactors(t *testing.T) {
 }
 
 func TestSuccessAfterFailuresCountsSinceTheLastSignIn(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick().RiskSignals(keyring.SuccessAfterFailures{}).RespondToRisk(seen.respond))
 	fake := mailtest.New(client)
@@ -622,6 +670,8 @@ func TestSuccessAfterFailuresCountsSinceTheLastSignIn(t *testing.T) {
 }
 
 func TestCredentialStuffingCountsOtherAccountsThatFailedFromTheAddress(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick().RiskSignals(keyring.CredentialStuffing{}).RespondToRisk(seen.respond))
 	createUser(t, client, "taylor@example.test")
@@ -660,6 +710,8 @@ func TestCredentialStuffingCountsOtherAccountsThatFailedFromTheAddress(t *testin
 }
 
 func TestInactiveAccountFindsTheFirstSignInForALongWhile(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices).RiskSignals(keyring.InactiveAccount{}).RespondToRisk(seen.respond))
 	createUser(t, client, "taylor@example.test")
@@ -704,6 +756,8 @@ func openSession(t testing.TB, client *laraveltest.Client, id int64, lastActivit
 }
 
 func TestInactiveAccountSaysNothingWhileOneOfTheUsersOwnSessionsIsInUse(t *testing.T) {
+	parallel(t)
+
 	for _, impersonated := range []bool{false, true} {
 		t.Run(fmt.Sprint("impersonated ", impersonated), func(t *testing.T) {
 			seen := &seenRisks{}
@@ -739,6 +793,8 @@ func changedAddress(t testing.TB, client *laraveltest.Client, id int64, ago time
 }
 
 func TestRecentlyChangedRecoveryFindsAnAddressChangedThisWeek(t *testing.T) {
+	parallel(t)
+
 	for ago, finds := range map[time.Duration]bool{2 * 24 * time.Hour: true, 8 * 24 * time.Hour: false} {
 		t.Run(ago.String(), func(t *testing.T) {
 			seen := &seenRisks{}
@@ -756,6 +812,8 @@ func TestRecentlyChangedRecoveryFindsAnAddressChangedThisWeek(t *testing.T) {
 }
 
 func TestBreachedPasswordHoldsAUserWhosePasswordIsInABreach(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().RiskSignals(keyring.BreachedPassword{}))
 	fake := httpclienttest.New(client).PreventStrayRequests()
 	_, suffix := rangeOf(password)
@@ -775,6 +833,8 @@ func TestBreachedPasswordHoldsAUserWhosePasswordIsInABreach(t *testing.T) {
 }
 
 func TestBreachedPasswordTakesPaddingAndNoAnswerAsNotBreached(t *testing.T) {
+	parallel(t)
+
 	for name, answer := range map[string]httpclienttest.Answer{
 		"padding":  httpclienttest.Text(padded()),
 		"an error": httpclienttest.Status(500),
@@ -807,6 +867,8 @@ func fingerprinted(t testing.TB, configure ...func(cfg *keyring.Config)) (*larav
 }
 
 func TestASessionInAnotherBrowserForgetsWhatItProvedOnANewRecord(t *testing.T) {
+	parallel(t)
+
 	client, _, res := fingerprinted(t)
 	fake := mailtest.New(client)
 	stolen := copyOf(t, client, res.Cookie(sessionCookie(client)), firefoxOnWindows)
@@ -820,7 +882,7 @@ func TestASessionInAnotherBrowserForgetsWhatItProvedOnANewRecord(t *testing.T) {
 	// Once: the record now has the browser it moved to.
 	entries := riskEntries(t, client)
 	if len(entries) != 1 || entries[0].Type != "risk_step_up" ||
-		text(entries[0].Meta) != `{"checkpoint":"request","score":60,"reasons":["The session moved from Safari on macOS to Firefox on Windows."]}` {
+		!sameJSON(client.Context(), text(entries[0].Meta), `{"checkpoint":"request","score":60,"reasons":["The session moved from Safari on macOS to Firefox on Windows."]}`) {
 		t.Fatalf("%+v", entries)
 	}
 	rows := sessionRows(t, client)
@@ -836,6 +898,8 @@ func TestASessionInAnotherBrowserForgetsWhatItProvedOnANewRecord(t *testing.T) {
 }
 
 func TestASessionThatKeepsItsBrowserCarriesOn(t *testing.T) {
+	parallel(t)
+
 	client, b, _ := fingerprinted(t)
 
 	b.DeleteJSON("/user/sessions", nil).AssertOK()
@@ -846,6 +910,8 @@ func TestASessionThatKeepsItsBrowserCarriesOn(t *testing.T) {
 }
 
 func TestARequestStepUpSignsOutWhereASessionEndsWithItsLevel(t *testing.T) {
+	parallel(t)
+
 	client, _, res := fingerprinted(t, func(cfg *keyring.Config) { cfg.Sessions.EndOnLapse = true })
 	stolen := copyOf(t, client, res.Cookie(sessionCookie(client)), firefoxOnWindows)
 
@@ -858,6 +924,8 @@ func TestARequestStepUpSignsOutWhereASessionEndsWithItsLevel(t *testing.T) {
 }
 
 func TestARequestStepUpKeepsASessionSignedInAtNoLevel(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.EndOnLapse = true }).
 		RiskSignals(found{signal: "request", score: 30, at: []keyring.Checkpoint{keyring.CheckpointRequest}, asked: true}),
 		webRoutes(ownRememberedSignIn))
@@ -872,6 +940,8 @@ func TestARequestStepUpKeepsASessionSignedInAtNoLevel(t *testing.T) {
 }
 
 func TestACriticalRiskOnARequestSignsOutEverySession(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().RiskSignals(found{signal: "request", score: 90, asked: true, at: []keyring.Checkpoint{keyring.CheckpointRequest}}))
 	createUser(t, client, "taylor@example.test")
 	other := browser(client, "Browser 1")
@@ -896,6 +966,8 @@ func TestACriticalRiskOnARequestSignsOutEverySession(t *testing.T) {
 }
 
 func TestAnApplicationCanSignOutJustTheSessionThatMoved(t *testing.T) {
+	parallel(t)
+
 	reauthenticate := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
 		return keyring.Action{Reauthenticate: risk.IsElevated()}
 	}
@@ -915,6 +987,8 @@ func TestAnApplicationCanSignOutJustTheSessionThatMoved(t *testing.T) {
 }
 
 func TestRequestsSteppingUpTogetherJoinTheRecordTheFirstMovedTo(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := fingerprinted(t)
 	row := sessionRows(t, client)[0]
 	record := row.ID
@@ -939,6 +1013,8 @@ func TestRequestsSteppingUpTogetherJoinTheRecordTheFirstMovedTo(t *testing.T) {
 }
 
 func TestARecordARotationMovedToIsntJoined(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := fingerprinted(t)
 	row := sessionRows(t, client)[0]
 	record := row.ID
@@ -1028,6 +1104,8 @@ func TestWhatAStepFoundIsStillThereForThePolicyAtTheNextAnswer(t *testing.T) {
 }
 
 func TestWhatTheSignalsFoundIsAssessedOncePerSignIn(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick().RiskSignals(found{signal: "once", score: 1}).RespondToRisk(seen.respond))
 	userWithApp(t, client, "taylor@example.test")
@@ -1043,6 +1121,8 @@ func TestWhatTheSignalsFoundIsAssessedOncePerSignIn(t *testing.T) {
 }
 
 func TestALockAndACriticalRiskRefuseAPasskeySignIn(t *testing.T) {
+	parallel(t)
+
 	for _, locked := range []bool{true, false} {
 		t.Run(fmt.Sprint("locked ", locked), func(t *testing.T) {
 			k := quick()
@@ -1071,6 +1151,8 @@ func TestALockAndACriticalRiskRefuseAPasskeySignIn(t *testing.T) {
 }
 
 func TestASessionSteppedUpNearItsIdleLimitCarriesOnFromTheStepUp(t *testing.T) {
+	parallel(t)
+
 	client, _, res := fingerprinted(t, func(cfg *keyring.Config) { cfg.Sessions.Idle = 10 * time.Minute })
 	client.FreezeSecond()
 	stolen := copyOf(t, client, res.Cookie(sessionCookie(client)), firefoxOnWindows)
@@ -1085,6 +1167,8 @@ func TestASessionSteppedUpNearItsIdleLimitCarriesOnFromTheStepUp(t *testing.T) {
 }
 
 func TestASessionThatIdledOutIsSignedOutRatherThanSteppedUp(t *testing.T) {
+	parallel(t)
+
 	client, _, res := fingerprinted(t, func(cfg *keyring.Config) { cfg.Sessions.Idle = 10 * time.Minute })
 	client.FreezeSecond()
 	record := sessionRows(t, client)[0].ID
@@ -1107,6 +1191,8 @@ func TestASessionThatIdledOutIsSignedOutRatherThanSteppedUp(t *testing.T) {
 }
 
 func TestARotationKeepsWhenTheSessionWasLastUsed(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := fingerprinted(t, func(cfg *keyring.Config) { cfg.Sessions.Idle = 10 * time.Minute })
 	client.FreezeSecond()
 	record, _, taylor := fingerprintedRecord(t, client)
@@ -1128,6 +1214,8 @@ func TestARotationKeepsWhenTheSessionWasLastUsed(t *testing.T) {
 }
 
 func TestTravelToAPointWhoseDistanceIsntANumberIsNothing(t *testing.T) {
+	parallel(t)
+
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices, locating).RiskSignals(keyring.ImpossibleTravel{}).RespondToRisk(seen.respond))
 	client.FreezeSecond()
@@ -1146,6 +1234,8 @@ func TestTravelToAPointWhoseDistanceIsntANumberIsNothing(t *testing.T) {
 }
 
 func TestAddingSignalsOrAnAnswerAfterRegisterPanics(t *testing.T) {
+	parallel(t)
+
 	for name, change := range map[string]func(k *keyring.Keyring[user]){
 		"signals": func(k *keyring.Keyring[user]) { k.RiskSignals(keyring.NewDevice{}) },
 		"answer":  func(k *keyring.Keyring[user]) { k.RespondToRisk((&seenRisks{}).respond) },
@@ -1165,6 +1255,8 @@ func TestAddingSignalsOrAnAnswerAfterRegisterPanics(t *testing.T) {
 }
 
 func TestEnforcingNoRiskTakesItAsNothingFound(t *testing.T) {
+	parallel(t)
+
 	var seen []*keyring.Risk
 	client := newApp(t, quick().RespondToRisk(func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
 		seen = append(seen, risk)
@@ -1187,6 +1279,8 @@ func TestEnforcingNoRiskTakesItAsNothingFound(t *testing.T) {
 }
 
 func TestAConfirmStartedBeforeTheSessionMovedBrowserKeepsNoProofs(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick().RiskSignals(keyring.SessionFingerprintChanged{}))
 	id := createUser(t, client, "taylor@example.test")
 	b := browser(client, safariOnMac)
@@ -1216,6 +1310,8 @@ func fingerprintedRecord(t testing.TB, client *laraveltest.Client) (string, stri
 }
 
 func TestARecordARotationMovedToIsntJoinedAfterTheOldOnesBrowserChangedUnderIt(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := fingerprinted(t)
 	record, ip, taylor := fingerprintedRecord(t, client)
 	if _, err := keyring.MoveRecordForTest(client.Context(), taylor, record); err != nil {
@@ -1236,6 +1332,8 @@ func TestARecordARotationMovedToIsntJoinedAfterTheOldOnesBrowserChangedUnderIt(t
 }
 
 func TestARecordAStepUpMovedToWithTheSameBrowserIsntJoined(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := fingerprinted(t)
 	record, ip, taylor := fingerprintedRecord(t, client)
 	// A signal of the application's own that fires on the same address and
@@ -1254,6 +1352,8 @@ func TestARecordAStepUpMovedToWithTheSameBrowserIsntJoined(t *testing.T) {
 }
 
 func TestARecordMovedToFromOneStillOpenIsntJoined(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := fingerprinted(t)
 	record, ip, taylor := fingerprintedRecord(t, client)
 	first, err := keyring.MoveRecordQuietlyForTest(client.Context(), taylor, record, ip, firefoxOnWindows)
@@ -1273,6 +1373,8 @@ func TestARecordMovedToFromOneStillOpenIsntJoined(t *testing.T) {
 }
 
 func TestAnAnswerThatDoesntStepUpNotesTheNewBrowserSoItIsntAnsweredTwice(t *testing.T) {
+	parallel(t)
+
 	notify := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
 		return keyring.Action{Notify: risk.IsElevated()}
 	}
@@ -1291,6 +1393,8 @@ func TestAnAnswerThatDoesntStepUpNotesTheNewBrowserSoItIsntAnsweredTwice(t *test
 }
 
 func TestSigningOutEverywhereOnARequestSignsThisBrowserOutToo(t *testing.T) {
+	parallel(t)
+
 	revoke := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
 		return keyring.Action{RevokeSessions: risk.IsElevated()}
 	}
@@ -1311,6 +1415,8 @@ func TestSigningOutEverywhereOnARequestSignsThisBrowserOutToo(t *testing.T) {
 // The session keeps only the first 500 characters of its user agent, so
 // it's what the request's first 500 name that counts, not a longer tail.
 func TestTheFingerprintComparesTheRequestsUserAgentTrimmedAsTheSessionKeepsIt(t *testing.T) {
+	parallel(t)
+
 	reauthenticate := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
 		return keyring.Action{Reauthenticate: risk.IsElevated()}
 	}
@@ -1325,6 +1431,8 @@ func TestTheFingerprintComparesTheRequestsUserAgentTrimmedAsTheSessionKeepsIt(t 
 }
 
 func TestBreachedPasswordOnlyAsksWhenAPasswordWasProved(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick().RiskSignals(keyring.BreachedPassword{}))
 	fake := httpclienttest.New(client).PreventStrayRequests()
 	_, suffix := rangeOf(password)
@@ -1344,11 +1452,13 @@ func TestBreachedPasswordOnlyAsksWhenAPasswordWasProved(t *testing.T) {
 }
 
 func TestARiskLockIsKeptInTheStoreRiskStoreNames(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Risk.Store = "database" }).
 		RiskSignals(found{signal: "lock", score: 1}).
 		RespondToRisk(func(context.Context, *keyring.Risk, keyring.Checkpoint) keyring.Action {
 			return keyring.Action{LockFor: time.Hour}
-		}))
+		}), withDDL)
 	if err := cache.CreateTables(client.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -1360,7 +1470,7 @@ func TestARiskLockIsKeptInTheStoreRiskStoreNames(t *testing.T) {
 	if held, _ := cache.Has(client.Context(), key); held {
 		t.Error("the lock is in the default store")
 	}
-	if held, err := cache.Named(client.Context(), "database").Has(client.Context(), key); err != nil || !held {
+	if held, err := cache.Use("database").Has(client.Context(), key); err != nil || !held {
 		t.Fatalf("the named store holds no lock: %v", err)
 	}
 	signIn(browser(client, "Browser 2"), "taylor@example.test", password).AssertUnprocessable()
@@ -1368,7 +1478,7 @@ func TestARiskLockIsKeptInTheStoreRiskStoreNames(t *testing.T) {
 	if err := keyring.From[user](client.Context()).Unlock(client.Context(), taylor(t, client)); err != nil {
 		t.Fatal(err)
 	}
-	if held, err := cache.Named(client.Context(), "database").Has(client.Context(), key); err != nil || held {
+	if held, err := cache.Use("database").Has(client.Context(), key); err != nil || held {
 		t.Errorf("the lock is still there: %v", err)
 	}
 }
@@ -1417,6 +1527,8 @@ func (s ownRiskAssessment) Handle(r *web.Request, c *keyring.StepContext[user]) 
 }
 
 func TestStepsOfTheApplicationsOwnCanLockAndAssessAsKeyringsDo(t *testing.T) {
+	parallel(t)
+
 	ran := 0
 	seen := &seenRisks{}
 	client := newApp(t, quick().
@@ -1445,6 +1557,8 @@ func TestStepsOfTheApplicationsOwnCanLockAndAssessAsKeyringsDo(t *testing.T) {
 }
 
 func TestAnApplicationCanAssessARequestOfItsOwn(t *testing.T) {
+	parallel(t)
+
 	// A checkpoint of the application's own, which Keyring never runs.
 	const export keyring.Checkpoint = "export"
 	client := newApp(t, quick().RiskSignals(found{signal: "mine", score: 40, at: []keyring.Checkpoint{export}}), webRoutes(func(route *routing.Router) {

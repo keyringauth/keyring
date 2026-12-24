@@ -44,14 +44,37 @@ createdb keyring_rust_test
 cd rust && KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/keyring_rust_test cargo test
 ```
 
-The Go port's tests (`go test ./...` in `go/keyring`, `go/contract-app` and `go/starter-kit`) run on SQLite in memory too. Set `KEYRING_TEST_DATABASE_URL` to run `go/keyring`'s on PostgreSQL, where its row-lock tests make schemas of their own in that database and drop them after. MySQL isn't checked for the Go port yet. `contract/bin/run-go` runs the contract files the port passes. CI runs all of it, `go/keyring`'s SQLite run under the race detector (`go test -race ./...`), checks each module with `go mod tidy -diff`, and runs `TestMLDSAOnThisBuild` in `go/keyring/webauthn` again with `GOFIPS140=v1.0.0`, whose FIPS module has no ML-DSA, and `KEYRING_EXPECT_NO_MLDSA=1`, which makes it fail if the build has ML-DSA after all (the rest of the suite makes ML-DSA keys, so it fails there); `bin/ci go go-databases` does the same here.
+The Go port's tests (`go test ./...` in `go/keyring`, `go/contract-app` and `go/starter-kit`) run on SQLite in memory too. Set `KEYRING_TEST_DATABASE_URL` to run `go/keyring`'s on PostgreSQL, MySQL or MariaDB, where its row-lock tests make schemas or temporary databases of their own and drop them after. `contract/bin/run-go` runs the contract files the port passes. CI runs all of it, `go/keyring`'s SQLite run under the race detector (`go test -race ./...`, with `-gcflags='modernc.org/...=-d=checkptr=0'`, which leaves the race detector's pointer checks out of the SQLite driver, SQLite's C translated to Go, where they took a third of the run), checks each module with `go mod tidy -diff`, and runs `TestMLDSAOnThisBuild` in `go/keyring/webauthn` again with `GOFIPS140=v1.0.0`, whose FIPS module has no ML-DSA, and `KEYRING_EXPECT_NO_MLDSA=1`, which makes it fail if the build has ML-DSA after all (the rest of the suite makes ML-DSA keys, so it fails there); `bin/ci go-checks go go-contract go-databases` does the same here, without MariaDB, which only CI runs.
+
+On SQLite, `go/keyring`'s tests run in parallel (`parallel(t)` in `helpers_test.go`, which leaves them serial on PostgreSQL and MySQL, where they share one database), and each one's SQLite database loads a schema dump of what the migrations leave, made once per run, rather than running them again (`newMigratedApp` runs them, for the tests of the migrations). A test that sets one of the package's hooks (the `...ForTest(t.Cleanup, ...)` functions in `export_test.go`), changes `slog.Default()`, or times real waits, such as two requests racing for a lock, stays serial: Go runs the serial tests first, so none of them overlaps a parallel one. The race detector fails a parallel test that writes a hook the others read, but not one that calls `slog.SetDefault`, which is an atomic store: that test would only take the others' log lines, so keep it serial by hand.
 
 ```bash
 createdb keyring_go_test
 cd go/keyring && KEYRING_TEST_DATABASE_URL='postgres://postgres@127.0.0.1/keyring_go_test?sslmode=disable' go test ./...
 ```
 
-On a pull request, CI runs the Rust jobs only when it changes `rust/`, `contract/`, `.github/actions/` or `.github/workflows/tests.yml`, and the Go jobs only when it changes `go/`, `contract/` or the workflow. The PHP, JavaScript and contract jobs run on every pull request, and everything runs on pushes to `main`. To run all of it on a pull request that wouldn't, add the `ci: full` label, then push or re-run all jobs (re-running only the failed ones doesn't see the label). `rust-ok` and `go-ok` pass when none of their port's jobs failed, skipped ones included. The ports keep copies of the package's migrations and common passwords, which `tests/Unit/PortsTest.php` checks from the PHP suite, so a new migration or a rebuilt password list fails there until it's ported or copied.
+The browser suites in `e2e/` drive a real Chromium through Playwright, with a virtual authenticator standing in for a passkey or security key. There are two:
+
+- `e2e/bin/run-e2e go`, `rust` or `php` serves that port's contract app on a free port and runs `e2e/tests/webauthn.e2e.test.ts` against it. It bundles `@keyringjs/keyring` from `js/src` into a test page and checks passkey enrollment and sign in, second factors, autofill, and password managers' quirks. A WebKit test runs too when Playwright's WebKit is installed, and passes without checking anything otherwise.
+- `e2e/bin/run-e2e-ui go` or `rust` builds that starter kit and serves it, then runs `e2e/tests/starter-kit.e2e.test.ts` through its pages. It registers, verifies the address from the logged email, adds passkeys and an authenticator app, and signs in every way the kit offers. `go` is the default for both scripts.
+
+You need Bun, Go for `go`, cargo for `rust` and PHP for `php`. Install the packages and Chromium once. The starter kits copy `js/` when they install, so build it first:
+
+```bash
+(cd js && bun install && bun run build)
+(cd go/starter-kit && bun install)
+(cd rust/starter-kit && bun install)
+cd e2e && bun install && bunx playwright-core install chromium
+```
+
+`run-e2e-ui` builds `js/` and the kit's frontend itself on every run. Anything after the port goes to `bun test`, and `-t` runs only the tests whose names match. For `run-e2e`, name the test file too, since the arguments replace it:
+
+```bash
+e2e/bin/run-e2e rust tests/webauthn.e2e.test.ts -t 'stale passkey'
+e2e/bin/run-e2e-ui rust -t 'Remember me'
+```
+
+On a pull request, CI runs the Rust jobs only when it changes `rust/`, `contract/`, `.github/actions/` or `.github/workflows/tests.yml`, and the Go jobs only when it changes `go/`, `contract/` or the workflow. The PHP, JavaScript, contract and `e2e` jobs run on every pull request, and everything runs on pushes to `main`. `e2e` runs the browser suites against PHP and Go. `e2e-rust` runs them against Rust, on a pull request that changes `rust/`, `contract/`, `js/`, `e2e/`, `.github/actions/` or the workflow. To run all of it on a pull request that wouldn't, add the `ci: full` label, then push or re-run all jobs (re-running only the failed ones doesn't see the label). `rust-ok` and `go-ok` pass when none of their port's jobs failed, skipped ones included. The ports keep copies of the package's migrations and common passwords, which `tests/Unit/PortsTest.php` checks from the PHP suite, so a new migration or a rebuilt password list fails there until it's ported or copied.
 
 ## Writing Docs
 

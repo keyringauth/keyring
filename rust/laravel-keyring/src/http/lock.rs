@@ -16,13 +16,21 @@ use crate::sessions::{self, EndReason};
 
 /// How long the lock is held at most, and how long a request waits for it:
 /// Laravel's `block()` defaults, `session.block_lock_seconds` and
-/// `session.block_wait_seconds`.
+/// `session.block_wait_seconds`, but for a second and one more attempt
+/// longer. The `database` cache store rounds a lock's expiry up to
+/// `DB_TIME_PRECISION`, a whole second at its coarsest, and the last attempt
+/// comes up to [`BETWEEN_ATTEMPTS`] before the wait runs out, so a lock
+/// nobody let go of (its process died) could outlive a 10 second wait, and
+/// the request after it would fail where waiting a moment longer finds it
+/// free.
 const LOCK_FOR: Duration = Duration::from_secs(10);
-const WAIT_FOR: Duration = Duration::from_secs(10);
+const WAIT_FOR: Duration = LOCK_FOR
+    .saturating_add(Duration::from_secs(1))
+    .saturating_add(BETWEEN_ATTEMPTS);
 
 /// How often a waiting request tries the lock again, as Laravel's
-/// `StartSession` does.
-const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
+/// `StartSession` does. The lock on a user's sessions tries as often.
+pub(crate) const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 
 /// The PHP package's `->block()`: the routes Keyring lists, and the
 /// application's own in `sessions.block`, take a lock on
@@ -45,7 +53,7 @@ const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 /// doesn't see what the first wrote: the record each moves to is what stops
 /// a copy carrying on.
 ///
-/// A request that can't take the lock within 10 seconds fails with a server
+/// A request that can't take the lock within 11 seconds fails with a server
 /// error, as the PHP package's does unless the app renders Laravel's
 /// `LockTimeoutException` itself. Laravel for Rust would answer its own
 /// `LockTimeout` with a `423`, which a Keyring client reads as a step-up

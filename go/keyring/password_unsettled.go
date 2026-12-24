@@ -175,11 +175,11 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 		via := mark.Via
 		var failures firstFailure
 		if via == viaReset {
-			failures.note(ctx, k.unlinkIdentityProviders(ctx, stored))
+			failures.note(ctx, k.removeAfterReset(ctx, stored))
 		}
 		failures.note(ctx, k.takeFromOldPassword(ctx, "", stored, true, via.reason()))
 		if via == viaReset {
-			failures.note(ctx, k.unlinkIdentityProviders(ctx, stored))
+			failures.note(ctx, k.removeAfterReset(ctx, stored))
 		}
 		if failures.err != nil {
 			laravel.Report(ctx, failures.err)

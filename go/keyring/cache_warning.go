@@ -22,7 +22,7 @@ const perProcessCacheMessage = "Keyring keeps its rate limits, its locks (the se
 // Laravel for Go's memory store, which only this process sees, or its discard
 // store, which keeps nothing, so its locks hold nothing back.
 func cacheIsProcessLocal(ctx context.Context) bool {
-	switch cache.Named(ctx, config.From(ctx).Cache.Store).Store().(type) {
+	switch cache.Use(config.From(ctx).Cache.Store).Resolve(ctx).Store().(type) {
 	case *cache.MemoryStore, cache.DiscardStore, *cache.DiscardStore:
 		return true
 	}

@@ -172,7 +172,21 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 Laravel for Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 
-Keyring for Go has no public API yet to list or end sessions from your own code, as the PHP package's `Sessions` and `SessionRegistry` do. See [Differences From PHP](differences.md#not-available-yet).
+From your own code, `keyring.From[models.User](ctx)` wraps the same session registry:
+
+```go
+k := keyring.From[models.User](r)
+
+ended, err := k.SignOutEverywhere(r, user, nil) // every session, returns how many ended
+ended, err = k.SignOutOthers(r, user)           // all but this browser's
+
+sessions, err := k.ActiveSessions(r, user)
+if found, err := k.FindSession(r, user, handle); err == nil && found != nil {
+	_, err = k.RevokeSession(r, user, found)
+}
+```
+
+`ListSessions(r, user)` returns the route's `[]ListedSession`, and `CurrentSession(r)` returns the browser's own `*RegisteredSession`. `SignOutEverywhere` ends sessions as `revoked`, without dispatching `SessionsRevoked`. `RevokeSession` returns whether a session ended, and refuses one that isn't the user's. `SignOut(r, onlyThisBrowser)` signs the current browser out for `logged_out`, leaving the remember token alone when `onlyThisBrowser` is true.
 
 ### Bearer Sessions
 
@@ -180,7 +194,13 @@ With `Features.BearerTokens` on, a client can carry its session in an `Authoriza
 
 ### Is It Still Signed In?
 
-Not available yet. The PHP package's `Sessions::stillSignedIn()` has no Go counterpart. See [Differences From PHP](differences.md#not-available-yet).
+`StillSignedIn` reports whether the session a handle names is still active, following it to whatever record it has moved to:
+
+```go
+active, err := keyring.From[models.User](ctx).StillSignedIn(ctx, user, handle)
+```
+
+Asking changes nothing and doesn't count as activity. It takes no request or session, so an unverified user who followed their verification link answers `false` where registration hides taken addresses.
 
 ### Hearing About Ended Sessions
 
@@ -204,9 +224,9 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. The swee
 
 `"remember": true` with the password (or a passkey) signs in with Laravel for Go's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. The guard's cookie is cut to `Sessions.Absolute`, as the PHP package does, from Laravel for Go's 400 days. When the guard's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`Sessions.RememberIdle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
 
-Laravel for Go doesn't say when its guard signed a browser in from its cookie, so Keyring tells by the session ID changing. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered once the request is done.
+Keyring asks `auth.ViaRemember` whether the guard signed the browser in from its cookie. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered at once, when `auth.LoggedIn` is dispatched.
 
-Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout` uses `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
+Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout`, and a `DELETE /user/devices/{device}` that ends the browser's own session with the device, use `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
 
 Over a [bearer token](headless.md#bearer-tokens), `"remember": true` still marks the record remembered, which gives it the longer idle limit, but sets no cookie, so nothing brings the session back once it ends.
 
@@ -267,16 +287,19 @@ The command is the PHP package's, with its names, options and exit codes: one us
 
 As with any sign-out that isn't the browser's own, it takes effect on a session's next request, where `AuthenticateSession` runs.
 
-From your own code, such as a support tool, `Unlock` lets a locked-out user try again, and `ClearAccount` clears the account's sign-in limits alone:
+From your own code, such as a support tool:
 
 ```go
 k := keyring.From[models.User](r)
 
-err := k.Unlock(r, user) // lifts a risk lock, and clears the limits as a password reset does
-err = k.ClearAccount(r, user) // the sign-in limits alone
+_, err := k.SignOutEverywhere(r, user, nil) // one user
+err = k.SignOutEveryone(r)                  // everyone
+err = k.Unlock(r, user)                     // lifts a risk lock and clears primary limits
+err = k.UnlockFactor(r, user, "totp")       // clears one factor's limits alone
+err = k.ClearAccount(r, user)               // primary sign-in limits alone
 ```
 
-Neither checks who asked: check that first. There's no public way yet to sign a user out everywhere from your own code, only `keyring:sign-out`. See [Differences From PHP](differences.md#not-available-yet).
+None of these checks who asked, so check authorization first. As with any sign-out that isn't the browser's own, ending sessions takes effect on each session's next request.
 
 ## Pruning
 
@@ -313,7 +336,7 @@ Middleware: func(m *laravel.Middleware, _ *config.Config) {
 
 Every route that runs `auth.Session` (or any other guard) has to run it inside `AuthenticateSession`. One before it would sign the session in or out before Keyring checks its record, so `AuthenticateSession` answers every request it finds one on with a `500`. One on routes `AuthenticateSession` doesn't run on at all, in a group beside its own, can't be caught: its remember cookie signs the browser in on a session with no record, which Keyring then records as a new sign in. Keep signed-in routes in the `web` group. Laravel for Go's test client's `ActingAs` is fine.
 
-On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in (`AllowSignInWhen`), with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `auth.Login`, once the request is done, and ends the record of one it signs out itself with `auth.Logout` (`logged_out`). A session `auth.Session` lets go of because the user is gone or their password changed is ended as `logged_out` too. It runs [risk signals](risk.md#checkpoints) that check every request.
+On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in (`AllowSignInWhen`), with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `auth.Login` or `auth.Attempt` at once, when `auth.LoggedIn` is dispatched, and ends the record of one it signs out itself with `auth.Logout` or `auth.LogoutCurrentDevice` the same way (`logged_out`). A sign in of your own that can't be recorded is signed out again, and the request fails with the error. Your own `auth.LoggedIn` and `auth.UserAuthenticated` listeners don't run for it. A session `auth.Session` lets go of because the user is gone or their password changed is ended as `logged_out` too. It runs [risk signals](risk.md#checkpoints) that check every request.
 
 ### Your Own StartSession
 
@@ -355,7 +378,7 @@ Every change to a user's sessions runs under a cache lock keyed on the user, as 
 
 As in the PHP package, with `Sessions.OverlappingRequests` on (the default): a request sent before a sign in, step-up or sign-out gave the session a new ID doesn't save the old session again or send its cookies, so the browser keeps the new one, and one sent with the old ID after a few seconds more starts on a fresh, empty session. A double click no longer signs a browser out. Laravel for Go has no hook around `StartSession`, so Keyring wraps the web group's session store, and takes the cookies off such a request's answer. See [Differences From PHP](differences.md#sessions-and-the-registry) and [Your Own StartSession](#your-own-startsession).
 
-The session lock (`BlockSession`) makes Keyring's own routes that spend session state take turns: `POST /login`, `POST /login/{factor}` and the login options routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT` and `DELETE /user/password`, `POST /login/email-code/send` and `POST /login/email-code`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, the impersonation routes, and the authenticator routes but the proof options. It's a cache lock keyed on the session's ID, taken ahead of the web group's `StartSession`, so the second request reads the session only once the first has saved it. A request that can't take it within 10 seconds fails with a `500`. List it on routes of your own:
+The session lock (`BlockSession`) makes Keyring's own routes that spend session state take turns: `POST /login`, `POST /login/{factor}` and the login options routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT` and `DELETE /user/password`, `POST /login/email-code/send` and `POST /login/email-code`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, the impersonation routes, and the authenticator routes but the proof options. It's a cache lock keyed on the session's ID, taken ahead of the web group's `StartSession`, so the second request reads the session only once the first has saved it. A request that can't take it within 11 seconds (a second past the lock's 10, which the database cache store's expiry, rounded up to `DB_TIME_PRECISION`, can run over) fails with a `500`. List it on routes of your own:
 
 ```go
 route.Post("/settings/email", settings.UpdateEmail).Middleware(keyring.BlockSession{})

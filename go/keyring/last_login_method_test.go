@@ -12,8 +12,6 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
-	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
 	"go.laravel.com/middleware"
@@ -54,7 +52,7 @@ func lastMethodApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.O
 	}, with...)
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Drivers:  testDrivers,
 		Packages: []laravel.Package{k},
 		Migrations: []db.Migration{
 			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
@@ -140,6 +138,8 @@ func loginProps(t testing.TB, client *laraveltest.Client, cookies map[string]str
 const taylorEmail = "taylor@example.test"
 
 func TestAPasswordSignInIsRememberedInACookieThePageCanRead(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	createUser(t, client, taylorEmail)
 
@@ -155,6 +155,8 @@ func TestAPasswordSignInIsRememberedInACookieThePageCanRead(t *testing.T) {
 }
 
 func TestHTTPOnlyKeepsTheLastLoginMethodFromScripts(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(func(cfg *keyring.Config) { cfg.LastLoginMethod.HTTPOnly = true }))
 	createUser(t, client, taylorEmail)
 
@@ -166,6 +168,8 @@ func TestHTTPOnlyKeepsTheLastLoginMethodFromScripts(t *testing.T) {
 }
 
 func TestTheLastLoginMethodIsKeptForCookieLifetime(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(func(cfg *keyring.Config) { cfg.LastLoginMethod.CookieLifetime = 7 * 24 * time.Hour }))
 	createUser(t, client, taylorEmail)
 
@@ -180,6 +184,8 @@ func TestTheLastLoginMethodIsKeptForCookieLifetime(t *testing.T) {
 var overHTTPS = laraveltest.Env(map[string]string{"APP_URL": "https://app.example.com"})
 
 func TestOverHTTPSTheLastLoginMethodIsNamedWithTheHostPrefix(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(), overHTTPS)
 	createUser(t, client, taylorEmail)
 
@@ -194,6 +200,8 @@ func TestOverHTTPSTheLastLoginMethodIsNamedWithTheHostPrefix(t *testing.T) {
 }
 
 func TestACookieTheAppNamedItselfIsLeftUnencryptedToo(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(func(cfg *keyring.Config) { cfg.LastLoginMethod.Cookie = "signed_in_with" }))
 	createUser(t, client, taylorEmail)
 
@@ -208,6 +216,8 @@ func TestACookieTheAppNamedItselfIsLeftUnencryptedToo(t *testing.T) {
 }
 
 func TestAPasskeySignInIsRememberedByItsFactorKey(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	id := createUser(t, client, taylorEmail)
 	key := newPasskey(t)
@@ -222,6 +232,8 @@ func TestAPasskeySignInIsRememberedByItsFactorKey(t *testing.T) {
 }
 
 func TestASingleSignOnIsRememberedByItsProvider(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(ssoOn))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, taylorEmail, account{subject: "sub-1"})
@@ -235,6 +247,8 @@ func TestASingleSignOnIsRememberedByItsProvider(t *testing.T) {
 }
 
 func TestASingleSignOnIsRememberedOnceTheSecondFactorIsProvedARequestLater(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(ssoOn))
 	p := newIdP(t, client)
 	id, _ := linkedUser(t, client, p, taylorEmail, account{subject: "sub-1"})
@@ -253,6 +267,8 @@ func TestASingleSignOnIsRememberedOnceTheSecondFactorIsProvedARequestLater(t *te
 }
 
 func TestTheFirstFactorIsRememberedOnceTheSecondIsProvedToo(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	userWithApp(t, client, taylorEmail)
 	b := browser(client, "Browser 1")
@@ -269,6 +285,8 @@ func TestTheFirstFactorIsRememberedOnceTheSecondIsProvedToo(t *testing.T) {
 }
 
 func TestNothingIsRememberedForAWrongPassword(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	createUser(t, client, taylorEmail)
 
@@ -280,6 +298,8 @@ func TestNothingIsRememberedForAWrongPassword(t *testing.T) {
 }
 
 func TestNothingIsRememberedForAStepUp(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	createUser(t, client, taylorEmail)
 	b := browser(client, "Browser 1")
@@ -294,6 +314,8 @@ func TestNothingIsRememberedForAStepUp(t *testing.T) {
 }
 
 func TestNothingIsRememberedForLinkingAnAccountAtAProvider(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(ssoOn))
 	p := newIdP(t, client)
 	createUser(t, client, taylorEmail)
@@ -308,6 +330,8 @@ func TestNothingIsRememberedForLinkingAnAccountAtAProvider(t *testing.T) {
 }
 
 func TestNothingIsRememberedForImpersonatingSomeone(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(func(cfg *keyring.Config) {
 		cfg.Features.Impersonation = true
 	}).AllowImpersonationWhen(func(_ context.Context, impersonator, _ *user) bool {
@@ -327,6 +351,8 @@ func TestNothingIsRememberedForImpersonatingSomeone(t *testing.T) {
 }
 
 func TestNothingIsRememberedWhenRememberMeSignsSomeoneBackIn(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	createUser(t, client, taylorEmail)
 	b := browser(client, "Browser 1")
@@ -340,6 +366,8 @@ func TestNothingIsRememberedWhenRememberMeSignsSomeoneBackIn(t *testing.T) {
 }
 
 func TestThePasswordANewUserChoseIsRememberedWhenRegistrationSignsThemIn(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, registering(registrar{}, revealing, func(cfg *keyring.Config) {
 		cfg.Features.LastLoginMethod = true
 	}))
@@ -353,6 +381,8 @@ func TestThePasswordANewUserChoseIsRememberedWhenRegistrationSignsThemIn(t *test
 }
 
 func TestASignInStillCompletesWhenTheCookieCantBeSetAndSaysWhy(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(func(cfg *keyring.Config) { cfg.LastLoginMethod.Cookie = "signed in with" }))
 	createUser(t, client, taylorEmail)
 	b := browser(client, "Browser 1")
@@ -368,6 +398,8 @@ func TestASignInStillCompletesWhenTheCookieCantBeSetAndSaysWhy(t *testing.T) {
 }
 
 func TestNothingIsRememberedForASignInThatProvedNothing(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	createUser(t, client, taylorEmail)
 
@@ -382,6 +414,8 @@ func TestNothingIsRememberedForASignInThatProvedNothing(t *testing.T) {
 }
 
 func TestNothingIsRememberedWithTheFeatureOff(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, quick())
 	createUser(t, client, taylorEmail)
 
@@ -393,6 +427,8 @@ func TestNothingIsRememberedWithTheFeatureOff(t *testing.T) {
 }
 
 func TestTheAppIsAskedWithTheRequestTheUserAndTheMethod(t *testing.T) {
+	parallel(t)
+
 	var asked []string
 	client := lastMethodApp(t, lastMethod().RememberLastLoginMethodWhen(func(r *web.Request, u *user, method string) bool {
 		asked = append(asked, r.URL.Path, u.Email, method)
@@ -412,6 +448,8 @@ func TestTheAppIsAskedWithTheRequestTheUserAndTheMethod(t *testing.T) {
 }
 
 func TestNothingIsSetWhenTheAppSaysNoAndTheBrowsersCookieIsTakenBack(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod().RememberLastLoginMethodWhen(func(*web.Request, *user, string) bool { return false }))
 	createUser(t, client, taylorEmail)
 	b := browser(client, "Browser 1").WithCookie("last_login_method", "passkey")
@@ -424,6 +462,8 @@ func TestNothingIsSetWhenTheAppSaysNoAndTheBrowsersCookieIsTakenBack(t *testing.
 }
 
 func TestACallbackThatPanicsCountsAsANoIsReportedAndStillSignsIn(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod().RememberLastLoginMethodWhen(func(*web.Request, *user, string) bool { panic("no consent store") }))
 	createUser(t, client, taylorEmail)
 	b := browser(client, "Browser 1")
@@ -442,6 +482,8 @@ func TestACallbackThatPanicsCountsAsANoIsReportedAndStillSignsIn(t *testing.T) {
 }
 
 func TestTheLoginPageGetsTheMethodTheBrowserLastUsed(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 
 	if got := loginProps(t, client, map[string]string{"last_login_method": "passkey"})["lastLoginMethod"]; got != "passkey" {
@@ -450,6 +492,8 @@ func TestTheLoginPageGetsTheMethodTheBrowserLastUsed(t *testing.T) {
 }
 
 func TestOverHTTPSOnlyThePrefixedCookieIsRead(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(), overHTTPS)
 
 	if got := loginProps(t, client, map[string]string{"last_login_method": "passkey"})["lastLoginMethod"]; got != nil {
@@ -461,6 +505,8 @@ func TestOverHTTPSOnlyThePrefixedCookieIsRead(t *testing.T) {
 }
 
 func TestTheLoginPageGetsNullWhenTheBrowserHasNone(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 
 	props := loginProps(t, client, nil)
@@ -471,6 +517,8 @@ func TestTheLoginPageGetsNullWhenTheBrowserHasNone(t *testing.T) {
 }
 
 func TestTheLoginPageGetsNullForAMethodItDoesntOffer(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 
 	for _, value := range []string{"nope", "totp", "sso:gone", "sso:", "sso", "<script>alert(1)</script>"} {
@@ -481,6 +529,8 @@ func TestTheLoginPageGetsNullForAMethodItDoesntOffer(t *testing.T) {
 }
 
 func TestTheLoginPageGetsNullForAProviderItLeavesOffBecauseItCantBeBuilt(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(ssoOn, func(cfg *keyring.Config) {
 		cfg.SSO.Providers = append(cfg.SSO.Providers, keyring.OIDCProvider("broken", "http://idp.example.test", "client", ""))
 	}))
@@ -496,6 +546,8 @@ func TestTheLoginPageGetsNullForAProviderItLeavesOffBecauseItCantBeBuilt(t *test
 }
 
 func TestTheLoginPageGetsAProviderThatIsStillConfigured(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(ssoOn))
 
 	if got := loginProps(t, client, map[string]string{"last_login_method": "sso:idp"})["lastLoginMethod"]; got != "sso:idp" {
@@ -504,6 +556,8 @@ func TestTheLoginPageGetsAProviderThatIsStillConfigured(t *testing.T) {
 }
 
 func TestThePropIsLeftOutWithTheFeatureOff(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, quick())
 
 	if props := loginProps(t, client, map[string]string{"last_login_method": "passkey"}); props["lastLoginMethod"] != nil || len(props) != 6 {
@@ -515,6 +569,8 @@ func TestThePropIsLeftOutWithTheFeatureOff(t *testing.T) {
 }
 
 func TestTheAppsOwnCodeReadsNothingWithTheFeatureOff(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, quick())
 
 	browser(client, "Browser 1").WithCookie("last_login_method", "password").GetJSON("/last-method").
@@ -522,6 +578,8 @@ func TestTheAppsOwnCodeReadsNothingWithTheFeatureOff(t *testing.T) {
 }
 
 func TestTheAppsOwnCodeReadsAndForgetsIt(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	b := browser(client, "Browser 1").WithCookie("last_login_method", "password")
 
@@ -534,6 +592,8 @@ func TestTheAppsOwnCodeReadsAndForgetsIt(t *testing.T) {
 }
 
 func TestUnencryptedCookiesNameTheCookieOnlyWithTheFeatureOn(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		k    *keyring.Keyring[user]
 		want string
@@ -551,6 +611,8 @@ func TestUnencryptedCookiesNameTheCookieOnlyWithTheFeatureOn(t *testing.T) {
 }
 
 func TestAnEmailSignInIsRememberedAsEmailCode(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod(func(cfg *keyring.Config) { cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn() }))
 	fake := mailtest.New(client)
 	createUser(t, client, taylorEmail)
@@ -568,6 +630,8 @@ func TestAnEmailSignInIsRememberedAsEmailCode(t *testing.T) {
 }
 
 func TestTheLoginPageGetsNullForThePasswordOrAnEmailedCodeWhileItDoesntSignIn(t *testing.T) {
+	parallel(t)
+
 	client := lastMethodApp(t, lastMethod())
 	if got := loginProps(t, client, map[string]string{"last_login_method": "email-code"})["lastLoginMethod"]; got != nil {
 		t.Errorf("email-code gave %v while emailed codes don't sign in", got)

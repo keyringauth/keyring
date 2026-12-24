@@ -93,7 +93,7 @@ class Ceremonies
             user: PublicKeyCredentialUserEntity::create(
                 name: (string) $user->getAttribute($this->keyring->username()),
                 id: $this->userHandle($user),
-                displayName: (string) ($user->getAttribute('name') ?? $user->getAttribute($this->keyring->username())),
+                displayName: filled($name = $user->getAttribute('name')) ? (string) $name : (string) $user->getAttribute($this->keyring->username()),
             ),
             challenge: random_bytes(32),
             pubKeyCredParams: array_map(
@@ -245,6 +245,28 @@ class Ceremonies
     public function credentialId(string $credential): ?string
     {
         return rescue(fn () => Base64UrlSafe::encodeUnpadded($this->fromJson($credential, PublicKeyCredential::class)->rawId), report: false);
+    }
+
+    /**
+     * The challenge named in an assertion's clientDataJSON, without validating
+     * the signature. Used to pick the matching issued challenge from a browser
+     * session that holds several (multiple login tabs or React StrictMode).
+     */
+    public function credentialChallenge(string $credential): ?string
+    {
+        return rescue(function () use ($credential): ?string {
+            $decoded = json_decode($credential, true, flags: JSON_THROW_ON_ERROR);
+            $raw = is_array($decoded) ? ($decoded['response']['clientDataJSON'] ?? null) : null;
+
+            if (! is_string($raw) || $raw === '') {
+                return null;
+            }
+
+            $clientData = json_decode(Base64UrlSafe::decodeNoPadding($raw), true, flags: JSON_THROW_ON_ERROR);
+            $challenge = is_array($clientData) ? ($clientData['challenge'] ?? null) : null;
+
+            return is_string($challenge) && $challenge !== '' ? $challenge : null;
+        }, report: false);
     }
 
     /**
@@ -654,6 +676,7 @@ class Ceremonies
         return $e instanceof WebauthnException
             || $e instanceof ExceptionInterface
             || $e instanceof \InvalidArgumentException
-            || $e instanceof \JsonException;
+            || $e instanceof \JsonException
+            || $e instanceof \TypeError;
     }
 }

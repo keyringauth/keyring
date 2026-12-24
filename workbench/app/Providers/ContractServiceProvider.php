@@ -51,6 +51,7 @@ use Workbench\App\Http\Controllers\SignUpController;
 use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\HandleInertiaRequests;
 use Workbench\App\Http\Middleware\MoveClock;
+use Workbench\App\Http\Middleware\OtherProvider;
 use Workbench\App\Models\User;
 use Workbench\App\Pipeline\RefuseBlocked;
 use Workbench\App\Risk\OnlyWhenAsked;
@@ -226,7 +227,7 @@ class ContractServiceProvider extends ServiceProvider
         // user who signed up with a provider can do without.
         $this->loadMigrationsFrom([dirname(__DIR__, 3).'/database/migrations', default_migration_path(), dirname(__DIR__, 2).'/database/migrations']);
 
-        $this->app->make(Kernel::class)->prependMiddleware(MoveClock::class);
+        $this->app->make(Kernel::class)->prependMiddleware(OtherProvider::class)->prependMiddleware(MoveClock::class);
 
         // Inertia, so an Inertia visit gets Keyring's pages as page objects.
         $this->app->make(Router::class)->pushMiddlewareToGroup('web', HandleInertiaRequests::class);
@@ -264,6 +265,7 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
+            Route::post('/support', [TestHooksController::class, 'support']);
             Route::post('/name', [TestHooksController::class, 'name']);
             Route::post('/partner-token', [TestHooksController::class, 'partnerToken']);
         });
@@ -333,6 +335,11 @@ class ContractServiceProvider extends ServiceProvider
             $limiter->for('keyring-login-options', fn (Request $request) => Limit::perMinute(10000)
                 ->by((string) $request->ip())
                 ->response(new TooManyAttempts('keyring-login-options')));
+
+            // And the pages emailed links open, sixty a minute too.
+            $limiter->for('keyring-pages', fn (Request $request) => Limit::perMinute(10000)
+                ->by((string) $request->ip())
+                ->response(new TooManyAttempts('keyring-pages')));
         });
     }
 

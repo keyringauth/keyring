@@ -82,7 +82,7 @@ where
 }
 
 fn config() -> KeyringConfig {
-    laravel::config().section::<KeyringConfig>().clone()
+    crate::config::current()
 }
 
 /// The application's say on which users may have a password, from
@@ -326,6 +326,16 @@ where
             ));
         }
 
+        // One that the account counted on is gone then. What was new beside
+        // it mustn't become what the account began with.
+        let is_lost = if change.current.is_none() && !checked.is_empty() {
+            let all = crate::changes::load(&stored, &config).await?;
+            let changed = crate::changes::changed_at(&account).await?;
+            crate::login::keyring::takes_current_password(&all, changed, &config)
+        } else {
+            false
+        };
+
         // A flow that may change the password and nothing else, done before
         // the lock lapses.
         let wrote = sessions::before_lock_lapses(
@@ -338,16 +348,32 @@ where
         if wrote
             .as_ref()
             .is_err_and(|error| error.is::<sessions::OutOfTime>())
-        {
-            if let Err(also) =
+            && let Err(also) =
                 unsettled::mark(&account, &checked, unsettled::Via::Change, None).await
+        {
+            laravel::report(also);
+        }
+
+        // Under the same lock as the password, so the two go together: a
+        // password set from a session without typing the old one isn't
+        // established until it's had a while, as the PHP package's
+        // `datePassword()` notes. Dated whenever one was saved, by an action
+        // that failed after its write too, and one stopped early may still.
+        if change.current.is_none() {
+            let saved = match &wrote {
+                Err(error) if error.is::<sessions::OutOfTime>() => true,
+                _ => match users.find(&user.auth_id()).await {
+                    Ok(saved) => saved.is_some_and(|saved| hash_of(&saved) != checked),
+                    Err(_) => wrote.is_ok(),
+                },
+            };
+
+            if saved && let Err(also) = crate::changes::date_password(&account, true, is_lost).await
             {
-                laravel::report(also);
-            }
-            // A first password it may still set is dated as one that was.
-            if checked.is_empty()
-                && let Err(also) = crate::changes::date_password(&account, true).await
-            {
+                if wrote.is_ok() {
+                    return Err(also);
+                }
+                // The action's failure is the one returned.
                 laravel::report(also);
             }
         }
@@ -362,13 +388,6 @@ where
                 unsettled::settled_by(&account, &hash_of(&saved), unsettled::Via::Change).await
         {
             laravel::report(also);
-        }
-
-        // Under the same lock as the password, so the two go together: a
-        // first password set from a session isn't established until it's
-        // had a while, as the PHP package's `datePassword()` notes.
-        if checked.is_empty() {
-            crate::changes::date_password(&account, true).await?;
         }
 
         Ok(())
@@ -437,7 +456,7 @@ where
     // password it was sent: the password the session holds is gone either
     // way, so it carries on under the new hash before it's refused.
     if !checked.is_empty() && matches(change.current, Some(&after_hash)).await {
-        failures.note(auth.login(&saved).await);
+        failures.note(crate::auth_events::in_own_login(auth.login(&saved)).await);
         failures.note(sessions::rotate(&account, session, unix_now()).await);
         failures.into_result()?;
 
@@ -507,7 +526,7 @@ async fn changed_over<P>(
     // Laravel for Rust's guard keeps a fingerprint of the password hash in the
     // session, and signs out every session whose fingerprint is of another:
     // this one carries on under the new one.
-    failures.note(auth.login(saved).await);
+    failures.note(crate::auth_events::in_own_login(auth.login(saved)).await);
 
     // The session moves on from the record the sign-out kept, so a copy of
     // its cookie doesn't stay signed in there.
@@ -546,7 +565,6 @@ async fn take_from_old_password<P>(
     P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    forget_links(user, failures).await;
     failures.note(crate::email_changes::cancel_holding(account, &config()).await);
     failures.note(devices::distrust(account, None).await);
 
@@ -581,26 +599,12 @@ async fn take_from_old_password<P>(
 /// How a removal of the password went, under the lock.
 enum Removal {
     Removed,
-    Frozen(crate::changes::Freeze),
+    Frozen(crate::changes::Freeze, bool),
     LastFactor,
 }
 
 /// The signed-in user removed their password, as the PHP package's
-/// `PasswordChanges::remove()`: `current` is the password they typed, which
-/// the caller checked against the hash `user` was loaded with.
-///
-/// Under the lock on the user, while this session is still signed in and
-/// the password is still that one, it's refused while the account is frozen
-/// (an established password only), or when what's left couldn't sign in or
-/// meet the policy (`last_factor`), with
-/// [`PasswordRemovalRefused`](events::PasswordRemovalRefused). Otherwise the
-/// hash is saved empty with the provider's `update_password()`, the date a
-/// first password was set is forgotten, and losing an established one starts
-/// the freeze over. Then, as after a change, reset links are forgotten, an
-/// email change waiting for confirmation is cancelled, a hold is lifted,
-/// devices stop being trusted, the other sessions end (`password_removed`)
-/// and this one moves to a new ID, before
-/// [`PasswordRemoved`](events::PasswordRemoved).
+/// `PasswordChanges::remove()`.
 pub(crate) async fn remove<P>(
     auth: &laravel::auth::Auth<P::User>,
     users: &P,
@@ -608,6 +612,7 @@ pub(crate) async fn remove<P>(
     session: &Session,
     request: &Request,
     sign_out_others: bool,
+    proved: bool,
 ) -> Result<(), crate::changes::Refused>
 where
     P: UserProvider,
@@ -651,18 +656,36 @@ where
         }
 
         let all = crate::changes::load(&stored, &config).await?;
-        let established = crate::changes::password_established(&account, &config).await?;
-
-        // No skip for the password: it's frozen as any established method.
-        if established && let Some(freeze) = crate::changes::frozen(&account, &all, &config).await?
-        {
-            return Ok(Removal::Frozen(freeze));
-        }
-
+        let changed = crate::changes::changed_at(&account).await?;
+        let password = all
+            .iter()
+            .find(|authenticator| authenticator.factor == crate::login::Factor::Password)
+            .cloned();
         let left: Vec<_> = all
-            .into_iter()
+            .iter()
             .filter(|authenticator| authenticator.factor != crate::login::Factor::Password)
+            .cloned()
             .collect();
+
+        let destructive = match password {
+            Some(ref password) => match crate::changes::ensure_may_lose(
+                &account,
+                &all,
+                changed,
+                &[password],
+                false,
+                proved,
+                || crate::login::keyring::would_rest_on_new(&all, &left, changed, false, &config),
+                &config,
+            )
+            .await?
+            {
+                Ok(destructive) => destructive,
+                Err((freeze, provable)) => return Ok(Removal::Frozen(freeze, provable)),
+            },
+            None => false,
+        };
+
         // As the PHP package asks it, about a sign in Keyring knows nothing
         // of: no device and no risk.
         let policy = crate::policy::ask(
@@ -670,16 +693,16 @@ where
             &crate::policy::Attempt::unknown(crate::events::Purpose::Login),
         );
 
-        if !crate::login::keyring::can_sign_in(&left)
+        if !crate::login::keyring::can_sign_in(&left, &config)
             || (!policy.if_enrolled && !crate::login::keyring::can_meet(&left, &policy, &config))
         {
             return Ok(Removal::LastFactor);
         }
 
         sessions::before_lock_lapses(taken, save_none(users, &stored)).await?;
-        crate::changes::date_password(&account, false).await?;
+        crate::changes::date_password(&account, false, false).await?;
 
-        if established {
+        if destructive {
             crate::changes::record_change(&account).await?;
         }
 
@@ -689,10 +712,10 @@ where
 
     match removal {
         Removal::Removed => {}
-        Removal::Frozen(freeze) => {
+        Removal::Frozen(freeze, provable) => {
             refuse_removal(user, "frozen").await?;
 
-            return Err(crate::changes::Refused::Frozen(freeze));
+            return Err(crate::changes::Refused::Frozen(freeze, provable));
         }
         Removal::LastFactor => {
             refuse_removal(user, "last_factor").await?;
@@ -775,7 +798,7 @@ where
 {
     let remove = laravel::config()
         .get::<ForceRemove<U>>()
-        .map(|remove| std::sync::Arc::clone(&remove.0))
+        .map(|support| std::sync::Arc::clone(&support.remove))
         .ok_or_else(|| {
             laravel::Error::msg(
                 "force_remove_password() needs KeyringServiceProvider added for this user type",
@@ -788,8 +811,27 @@ where
 type Boxed<T> = std::pin::Pin<Box<dyn std::future::Future<Output = laravel::Result<T>> + Send>>;
 
 /// [`force_remove_password`] for the users one provider finds, set as the
-/// provider is added, so the function needs only the user.
-pub(crate) struct ForceRemove<U>(pub(crate) std::sync::Arc<dyn Fn(U) -> Boxed<bool> + Send + Sync>);
+/// provider is added, so the function needs only the user. With it, how that
+/// provider finds the user again ([`stored`]).
+pub(crate) struct ForceRemove<U> {
+    remove: std::sync::Arc<dyn Fn(U) -> Boxed<bool> + Send + Sync>,
+    find: std::sync::Arc<dyn Fn(U) -> Boxed<Option<U>> + Send + Sync>,
+}
+
+/// The user as they're stored now, for a function that's given only the
+/// user: the one it's given may be from before another password was saved.
+/// That one, where it's gone, or Keyring's provider wasn't added for it.
+pub(crate) async fn stored<U: Authenticatable>(user: &U) -> laravel::Result<U> {
+    let find = laravel::config()
+        .get::<ForceRemove<U>>()
+        .map(|support| std::sync::Arc::clone(&support.find));
+
+    Ok(match find {
+        Some(find) => find(user.clone()).await?,
+        None => None,
+    }
+    .unwrap_or_else(|| user.clone()))
+}
 
 impl<U> ForceRemove<U> {
     pub(crate) fn of<P>() -> Self
@@ -798,13 +840,22 @@ impl<U> ForceRemove<U> {
         U: Authenticatable + ReceivesMail,
         U::Id: IntegerId,
     {
-        Self(std::sync::Arc::new(|user: U| {
-            Box::pin(async move {
-                let users = laravel::container::resolve::<P>().await?;
+        Self {
+            remove: std::sync::Arc::new(|user: U| {
+                Box::pin(async move {
+                    let users = laravel::container::resolve::<P>().await?;
 
-                force_remove::<P>(&*users, &user).await
-            })
-        }))
+                    force_remove::<P>(&*users, &user).await
+                })
+            }),
+            find: std::sync::Arc::new(|user: U| {
+                Box::pin(async move {
+                    let users = laravel::container::resolve::<P>().await?;
+
+                    users.find(&user.auth_id()).await
+                })
+            }),
+        }
     }
 }
 
@@ -828,13 +879,21 @@ where
         }
 
         // A password the account didn't count on (`allow_passwords_when()`
-        // says no) starts no freeze: nothing it stood for is gone.
-        let established = allows_password(&stored)
-            && crate::changes::password_established(&account, &config).await?;
+        // says no, or not counted on) starts no freeze: nothing it stood for
+        // is gone.
+        let all = crate::changes::load(&stored, &config).await?;
+        let changed = crate::changes::changed_at(&account).await?;
+        let counts = allows_password(&stored)
+            && all
+                .iter()
+                .find(|a| a.factor == crate::login::Factor::Password)
+                .is_some_and(|password| {
+                    crate::login::keyring::counts_on(password, &all, changed, &config)
+                });
         save_none(users, &stored).await?;
-        crate::changes::date_password(&account, false).await?;
+        crate::changes::date_password(&account, false, false).await?;
 
-        if established {
+        if counts {
             crate::changes::record_change(&account).await?;
         }
 
@@ -868,16 +927,100 @@ where
     Ok(true)
 }
 
-/// Forget the reset links sent to the user's address.
-async fn forget_links<U>(user: &U, failures: &mut Failures)
+/// Set a user's password without proving the previous one (as PHP's
+/// `PasswordChanges::change($user, $save, null)` for support tooling):
+/// validates that the password is non-empty, not unchanged, and not held,
+/// hashes and saves it under the user's lock, dates `password_set_at = now`
+/// (and sets `changed_at = now` when replacing a counted password), cancels
+/// pending email changes, lifts holds, distrusts devices, clears account
+/// throttle, signs out every session, and dispatches `PasswordChanged`.
+pub async fn force_set_password<P>(users: &P, user: &P::User, new: &str) -> laravel::Result<()>
 where
-    U: Authenticatable + ReceivesMail,
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
 {
-    match address_of(user).await {
-        Ok(Some(address)) => failures.note(tokens::forget(&address).await),
-        Ok(None) => {}
-        Err(error) => failures.note(Err::<(), _>(error)),
+    let config = config();
+    let account = Account::of(user, &config)?;
+    let normalized = rules::normalize(new);
+    if normalized.is_empty() {
+        return Err(invalid("password", "The password field is required."));
     }
+    let held = holds::held_password(&account).await?;
+    if matches(Some(&normalized), held.as_deref()).await {
+        return Err(invalid("password", HELD));
+    }
+
+    let hashed = laravel::hash::make(&normalized).await?;
+
+    let before = crate::changes::holding(&account, || async {
+        let Some(stored) = users.find(&user.auth_id()).await? else {
+            return Err(unauthenticated());
+        };
+        let before = hash_of(&stored);
+        if !before.is_empty() && matches(Some(&normalized), Some(&before)).await {
+            return Err(invalid("password", UNCHANGED));
+        }
+
+        let is_lost = if !before.is_empty() {
+            let all = crate::changes::load(&stored, &config).await?;
+            let changed = crate::changes::changed_at(&account).await?;
+            crate::login::keyring::takes_current_password(&all, changed, &config)
+        } else {
+            false
+        };
+
+        // Both or neither: without its date, the password would count at once.
+        laravel::db::transaction(async |_| {
+            crate::protection::changing(
+                Some(&["password"]),
+                users.update_password(&stored, &hashed),
+            )
+            .await?;
+
+            crate::changes::date_password(&account, true, is_lost).await
+        })
+        .await?;
+
+        Ok(before)
+    })
+    .await?;
+
+    let saved = users
+        .find(&user.auth_id())
+        .await?
+        .ok_or_else(unauthenticated)?;
+    let mut failures = Failures::default();
+    take_from_old_password(
+        users,
+        &saved,
+        &account,
+        None,
+        true,
+        EndReason::PasswordChanged,
+        &mut failures,
+    )
+    .await;
+    failures.note(holds::lift(&account, Some(&before)).await);
+    failures.note(crate::login::clear_account(&saved).await);
+    failures.into_result()?;
+
+    events::dispatch(events::PasswordChanged { user: saved }).await
+}
+
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub async fn set_password_without_current<P>(
+    users: &P,
+    user: &P::User,
+    new: &str,
+) -> laravel::Result<()>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    force_set_password(users, user, new).await
 }
 
 /// Whether a reset was made, or its link refused.
@@ -943,6 +1086,7 @@ where
         let Some(stored) = users.find(&user.auth_id()).await? else {
             return Ok(None);
         };
+        ensure_long_enough_alone(&stored, new, &config).await?;
         let before = hash_of(&stored);
         let held = holds::held_password(&account).await?;
 
@@ -1030,7 +1174,7 @@ where
     // Whoever chose it proved the address: it's the owner's, and
     // established, whoever set the one before it. Only noted: an account
     // left with the date stays not established, the safer of the two.
-    if let Err(error) = crate::changes::date_password(&account, false).await {
+    if let Err(error) = crate::changes::date_password(&account, false, false).await {
         laravel::report(error);
     }
 
@@ -1083,10 +1227,10 @@ fn first_failure(action: laravel::Result<()>, then: laravel::Result<()>) -> lara
 }
 
 /// What a reset takes away once the password is saved, as the PHP
-/// package's `signOutAfterReset()`: the accounts at identity providers
-/// linked to it, then every session (which cancels an email change waiting
-/// for confirmation), then the links once more, for one added while the
-/// first look ran.
+/// package's `signOutAfterReset()`: identity provider links and new
+/// authenticators that go with a reset, then every session (which cancels an
+/// email change waiting for confirmation), then once more for anything added
+/// while the first pass ran.
 async fn sign_out_after_reset<P>(
     users: &P,
     saved: &P::User,
@@ -1097,7 +1241,8 @@ async fn sign_out_after_reset<P>(
     P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    failures.note(unlink_identity_providers(saved, account).await);
+    let config = config();
+    failures.note(remove_after_reset(saved, account, &config).await);
     failures.note(
         crate::http::sign_out_everywhere(
             users,
@@ -1109,29 +1254,87 @@ async fn sign_out_after_reset<P>(
         )
         .await,
     );
-    failures.note(unlink_identity_providers(saved, account).await);
+    failures.note(remove_after_reset(saved, account, &config).await);
 }
 
-/// Remove the user's links to identity providers (`sso` authenticators),
-/// one by one, so each is announced like any other removal
-/// ([`AuthenticatorRemoved`](events::AuthenticatorRemoved)): each stands
-/// in for the password, so one an intruder linked would let them in after
-/// the reset.
-async fn unlink_identity_providers<U>(user: &U, account: &Account) -> laravel::Result<()>
+/// Confirm the new password is long enough to stand alone when the reset
+/// removes every possession factor the account had, as the PHP package's
+/// `PasswordChanges::ensureLongEnoughAlone()`.
+async fn ensure_long_enough_alone<U>(
+    user: &U,
+    new: &str,
+    config: &KeyringConfig,
+) -> laravel::Result<()>
 where
     U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let all = crate::changes::load(user, config).await?;
+    let stored: Vec<_> = all.iter().filter(|a| !a.is_virtual()).cloned().collect();
+    let ago = i64::try_from(config.passwords.expire.as_secs()).unwrap_or(i64::MAX);
+    let goes = crate::login::keyring::goes_with_reset(&stored, config, ago);
+
+    if goes.is_empty() {
+        return Ok(());
+    }
+
+    let left = crate::login::keyring::without(&all, &goes);
+
+    if crate::login::keyring::possessions(&left, config).is_empty() {
+        let min = config.passwords.min_without_mfa;
+        if unicode_normalization::UnicodeNormalization::nfc(new).count() < min {
+            return Err(invalid(
+                "password",
+                &format!("The password field must be at least {min} characters."),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Remove every link to an identity provider (`sso`) and every authenticator
+/// that goes with a reset (`keyring::goes_with_reset`), one by one, so each
+/// is logged and announced like any other removal, as the PHP package's
+/// `PasswordChanges::removeAfterReset()`.
+pub(super) async fn remove_after_reset<U>(
+    user: &U,
+    account: &Account,
+    config: &KeyringConfig,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
 {
     let (kind, id) = (&account.kind, account.id);
+    let all = crate::changes::load(user, config).await?;
+    let stored: Vec<_> = all.iter().filter(|a| !a.is_virtual()).cloned().collect();
+    let ago = i64::try_from(config.passwords.expire.as_secs()).unwrap_or(i64::MAX);
+    let goes: Vec<String> = crate::login::keyring::goes_with_reset(&stored, config, ago)
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
 
-    let rows = laravel::db::query!(
-        "SELECT id, name FROM keyring_authenticators
-        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor = 'sso'"
-    )
-    .select()
-    .await?;
+    let rows = if goes.is_empty() {
+        laravel::db::query!(
+            "SELECT id, factor, name FROM keyring_authenticators
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor = 'sso'"
+        )
+        .select()
+        .await?
+    } else {
+        laravel::db::query!(
+            "SELECT id, factor, name FROM keyring_authenticators
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND (factor = 'sso' OR id IN ({...goes}))"
+        )
+        .select()
+        .await?
+    };
 
     for row in rows {
         let row_id: String = row.try_get("id")?;
+        let factor: String = row.try_get("factor").unwrap_or_default();
         let name: String = row.try_get("name").unwrap_or_default();
 
         let removed = laravel::db::query!("DELETE FROM keyring_authenticators WHERE id = {row_id}")
@@ -1152,7 +1355,7 @@ where
                 user: user.clone(),
                 authenticator: events::Authenticator {
                     id: Some(row_id),
-                    factor: "sso".to_owned(),
+                    factor,
                     name,
                 },
             })

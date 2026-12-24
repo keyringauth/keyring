@@ -129,6 +129,10 @@ package keyringauth.com/go
   Config.Username string
   Config.VerificationLinkFor time.Duration
   Config.WebAuthn WebAuthn
+  ConfiguredProvider.Freshness SSOFreshness
+  ConfiguredProvider.Label string
+  ConfiguredProvider.Name string
+  ConfiguredProvider.SupportsReauthentication bool
   Confirmed.Factors []string
   Confirmed.User *U
   CreatesNewUsers.Create func(ctx context.Context, input map[string]any) (*U, error)
@@ -277,6 +281,11 @@ package keyringauth.com/go
   ImpossibleTravel.Score int
   InactiveAccount.After time.Duration
   InactiveAccount.Score int
+  KeyFactor.Key string
+  KeyFactor.Profile KeyProfile
+  KeyProfile.AAGUIDs []string
+  KeyProfile.RequireAttestation bool
+  KeyProfile.RequireUserVerification bool
   LastLoginMethod.Cookie string
   LastLoginMethod.CookieLifetime time.Duration
   LastLoginMethod.HTTPOnly bool
@@ -305,6 +314,17 @@ package keyringauth.com/go
   LinkRefused.Link string
   LinkRefused.Reason string
   LinkRefused.User *U
+  ListedSession.Current bool
+  ListedSession.Device *string
+  ListedSession.ExpiresAt string
+  ListedSession.ID string
+  ListedSession.IP *string
+  ListedSession.Impersonated bool
+  ListedSession.Impersonator *SessionImpersonator
+  ListedSession.LastActiveAt string
+  ListedSession.Name *string
+  ListedSession.Remembered bool
+  ListedSession.SignedInAt string
   LocatesIPs.Locate func(r *web.Request) (Location, error)
   LocationHeader.Field string
   LocationHeader.Header string
@@ -326,12 +346,16 @@ package keyringauth.com/go
   Notifications.AccountMail func(ctx context.Context, email AccountEmail) mail.Mailable
   Notifications.Mail func(ctx context.Context, notice SecurityNotice) mail.Mailable
   Notifications.Off []string
+  Notifications.On []string
+  PasskeyRecord.AAGUID string
+  PasskeyRecord.AttestationType string
   PasskeyRecord.BackedUp bool
   PasskeyRecord.BackupEligible bool
   PasskeyRecord.Counter uint32
   PasskeyRecord.CredentialID []byte
   PasskeyRecord.PublicKey []byte
   PasskeyRecord.Transports []string
+  PasskeyRecord.TrustPath []string
   PasskeyRecord.UserHandle []byte
   PasskeyRecord.UserVerified bool
   PasswordChangeRequired.Reason string
@@ -390,6 +414,17 @@ package keyringauth.com/go
   RecoveryCodesGenerated.ID string
   RecoveryCodesGenerated.User *U
   Registered.User *U
+  RegisteredSession.Assurance Level
+  RegisteredSession.AuthenticatedAt time.Time
+  RegisteredSession.DeviceID *string
+  RegisteredSession.ExpiresAt time.Time
+  RegisteredSession.Handle string
+  RegisteredSession.IP *string
+  RegisteredSession.Impersonated bool
+  RegisteredSession.LastActivityAt time.Time
+  RegisteredSession.Remembered bool
+  RegisteredSession.RevokedAt *time.Time
+  RegisteredSession.UserAgent *string
   RegisteredSessionEnded.DeviceID *string
   RegisteredSessionEnded.EndedAt int64
   RegisteredSessionEnded.Guard string
@@ -414,6 +449,7 @@ package keyringauth.com/go
   RequireEnrollment.Level Level
   RequireEnrollment.PhishingResistant bool
   RequireFreshVerification.Within time.Duration
+  RequireOwner.Within time.Duration
   ReservedAddressError.Attribute string
   ResetsUserPasswords.Reset func(ctx context.Context, user *U, input map[string]any) error
   Risk.Findings []Finding
@@ -431,6 +467,7 @@ package keyringauth.com/go
   RiskSettings.Store string
   SSO.CacheFor time.Duration
   SSO.Providers []SSOProvider
+  SSO.ProvidersFor func(ctx context.Context) []SSOProvider
   SSO.RequestFor time.Duration
   SSO.ResolveHosts func(ctx context.Context, host string) []string
   SSO.Store string
@@ -472,6 +509,7 @@ package keyringauth.com/go
   SecurityLog.KeepFor time.Duration
   SecurityLog.Refusals int
   SecurityLog.RefusalsPer time.Duration
+  SecurityLog.Unlisted []string
   SecurityNotice.At time.Time
   SecurityNotice.Contact string
   SecurityNotice.Device string
@@ -480,6 +518,7 @@ package keyringauth.com/go
   SecurityNotice.Location Location
   SecurityNotice.Name string
   SecurityNotice.Reasons string
+  SecurityNotice.Remaining int
   SecurityNotice.Timezone *time.Location
   SecurityNotice.Type string
   SecurityNotice.URL string
@@ -494,6 +533,7 @@ package keyringauth.com/go
   SessionEnded.Reason string
   SessionEnded.User *U
   SessionFingerprintChanged.Score int
+  SessionImpersonator.Name *string
   SessionResumed.DeviceID *string
   SessionResumed.Handle string
   SessionResumed.Handles []string
@@ -545,6 +585,7 @@ package keyringauth.com/go
   SuccessAfterFailures.Threshold int
   SuccessAfterFailures.Within time.Duration
   TakenAddresses.Taken func(ctx context.Context, email string) (bool, error)
+  TrustsAuthenticators.Roots func(ctx context.Context, aaguid string) ([]string, error)
   UnrecordedDeviceSignedIn.DeviceName string
   UnrecordedDeviceSignedIn.Handle string
   UnrecordedDeviceSignedIn.User *U
@@ -575,13 +616,19 @@ package keyringauth.com/go
   VerificationRefused.Skipped []string
   VerificationRefused.User *U
   Verified.User *U
+  WebAuthn.AAGUIDs []string
   WebAuthn.Algorithms []string
+  WebAuthn.AttestationRoots []string
+  WebAuthn.Keys []KeyFactor
   WebAuthn.LoginOptionsFor time.Duration
   WebAuthn.MinimumRSABits int
   WebAuthn.Origins []string
   WebAuthn.RelyingPartyID string
+  WebAuthn.RequireAttestation bool
   WebAuthn.RequireUserVerification bool
+  WebAuthn.SecurityKeys *KeyProfile
   WebAuthn.Timeout time.Duration
+  WebAuthn.Trusts TrustsAuthenticators
 const AAL1 Level = 1
 const AAL2 Level = 2
 const AAL3 Level = 3
@@ -602,6 +649,7 @@ const ImpersonationEndedStopped ImpersonationEndReason = "stopped"
 const Inherence = inherence
 const Knowledge = knowledge
 const LastLoginMethodCookie = "last_login_method"
+const LevelNone Level = 0
 const LongestCodeLife = 10 * time.Minute
 const Possession = possession
 const PurposeConfirm = purposeConfirm
@@ -649,6 +697,7 @@ const StepDetermineRequirement = "DetermineRequirement"
 const StepEnsureNotRiskLocked = "EnsureNotRiskLocked"
 const StepEnsureNotThrottled = "EnsureNotThrottled"
 const StepResolveDevice = "ResolveDevice"
+const StepUpClockLeeway = 5 * time.Second
 const StepVerifyFactor = "VerifyFactor"
 func (BlockSession) Handle(r *web.Request, next web.Next) *web.Response
 func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response
@@ -661,6 +710,13 @@ func (SessionFingerprintChanged) Checkpoints() []Checkpoint
 func (a *Assessment) IsNewDevice() bool
 func (a *Assessment) Location() Location
 func (a *Attempt) ResolveDevice(device *Device)
+func (a *SessionAssurance) All() ([]Verification, error)
+func (a *SessionAssurance) CountingToward(level Level, since *time.Time) ([]Verification, error)
+func (a *SessionAssurance) Level(since *time.Time) (Level, error)
+func (a *SessionAssurance) ProvedOrCameBackSince(since time.Time) ([]Verification, error)
+func (a *SessionAssurance) ProvedSince(since time.Time) ([]Verification, error)
+func (a *SessionAssurance) SignedInLevel() Level
+func (a *SessionAssurance) Since(since time.Time) ([]Verification, error)
 func (a Action) DoesSomething() bool
 func (a Action) Name() string
 func (a Attempt) Device() *Device
@@ -697,8 +753,11 @@ func (e FactorFailed[U]) AfterFirstFactor() bool
 func (e FactorFailed[U]) AfterPassword() bool
 func (f *FakeLocator) Locate(r *web.Request) (Location, error)
 func (f *FakeLocator) Randomly() *FakeLocator
+func (f TrustsAuthenticatorsFunc) Roots(ctx context.Context, aaguid string) ([]string, error)
 func (h HeaderLocator) Locate(r *web.Request) (Location, error)
 func (k *Keyring[U]) AccountsFrom(r *web.Request, entryType string, within time.Duration, except *U) int
+func (k *Keyring[U]) ActiveSessions(ctx context.Context, user *U) ([]RegisteredSession, error)
+func (k *Keyring[U]) Activity(ctx context.Context, user *U, limit int) ([]SecurityEvent, error)
 func (k *Keyring[U]) AddCodeFactor(factor CodeFactor[U]) *Keyring[U]
 func (k *Keyring[U]) AddPrimaryFactor(factor PrimaryFactor[U]) *Keyring[U]
 func (k *Keyring[U]) AddressReserved(ctx context.Context, address string, except *U) (bool, error)
@@ -721,14 +780,17 @@ func (k *Keyring[U]) CompleteSSO(r *web.Request, provider string) (*Identity, er
 func (k *Keyring[U]) Config() Config
 func (k *Keyring[U]) CountEntries(ctx context.Context, user *U, entryType string, within time.Duration, since string) int
 func (k *Keyring[U]) CreateUsersWith(creator CreatesNewUsers[U]) *Keyring[U]
+func (k *Keyring[U]) CurrentSession(r *web.Request) (*RegisteredSession, error)
 func (k *Keyring[U]) DangerouslyChangedSteps() []string
 func (k *Keyring[U]) Enforce(ctx context.Context, user *U, risk *Risk, checkpoint Checkpoint) (Action, error)
 func (k *Keyring[U]) FindDevice(r *web.Request, user *U) (*Device, error)
+func (k *Keyring[U]) FindSession(ctx context.Context, user *U, handle string) (*RegisteredSession, error)
 func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U]
 func (k *Keyring[U]) ForceRemoveAllAuthenticators(ctx context.Context, user *U) ([]AuthenticatorRemoved[U], error)
 func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id string) ([]AuthenticatorRemoved[U], error)
 func (k *Keyring[U]) ForceRemoveAuthenticators(ctx context.Context, user *U, factor string) ([]AuthenticatorRemoved[U], error)
 func (k *Keyring[U]) ForceRemovePassword(ctx context.Context, user *U) (bool, error)
+func (k *Keyring[U]) ForceSetPassword(ctx context.Context, user *U, password string) error
 func (k *Keyring[U]) ForgetLastLoginMethod(r *web.Request) error
 func (k *Keyring[U]) GenerateRecoveryCodes(ctx context.Context) (RecoveryCodes, error)
 func (k *Keyring[U]) GreetUsing(greet func(ctx context.Context, user *U, address string) string) *Keyring[U]
@@ -743,6 +805,7 @@ func (k *Keyring[U]) IsRiskLocked(ctx context.Context, user *U) (bool, error)
 func (k *Keyring[U]) LastLoginMethod(r *web.Request) string
 func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Identity) (string, error)
 func (k *Keyring[U]) LinkedSSO(ctx context.Context, identity *Identity) (string, error)
+func (k *Keyring[U]) ListSessions(r *web.Request, user *U) ([]ListedSession, error)
 func (k *Keyring[U]) NewAssessment(r *web.Request, user *U, checkpoint Checkpoint) *Assessment
 func (k *Keyring[U]) PasswordChangeReason(ctx context.Context, user *U) (string, error)
 func (k *Keyring[U]) PasswordRules(ctx context.Context, user *U) (PasswordRules, error)
@@ -752,8 +815,10 @@ func (k *Keyring[U]) Policy(ctx context.Context, user *U, attempt Attempt) Requi
 func (k *Keyring[U]) ProtectedAttributes() []string
 func (k *Keyring[U]) PullAlerts(ctx context.Context, user *U, since *time.Time) (alerts []SecurityEvent)
 func (k *Keyring[U]) Record(ctx context.Context, entry Entry[U]) (event *SecurityEvent)
+func (k *Keyring[U]) RecordIPsUsing(record func(r *web.Request) string) *Keyring[U]
 func (k *Keyring[U]) RecordOrFail(ctx context.Context, entry Entry[U]) (*SecurityEvent, error)
 func (k *Keyring[U]) RecordRefusal(ctx context.Context, entry Entry[U], once string, wait time.Duration) (event *SecurityEvent)
+func (k *Keyring[U]) RecordedIP(r *web.Request) string
 func (k *Keyring[U]) Register(app *laravel.Registrar) error
 func (k *Keyring[U]) RememberLastLoginMethodWhen(remember func(r *web.Request, user *U, method string) bool) *Keyring[U]
 func (k *Keyring[U]) Require(policy func(ctx context.Context, user *U, attempt Attempt) Requirement) *Keyring[U]
@@ -762,22 +827,38 @@ func (k *Keyring[U]) RequirementFor(ctx context.Context, user *U, attempt Attemp
 func (k *Keyring[U]) RequiresPasswordChange(ctx context.Context, user *U) (bool, error)
 func (k *Keyring[U]) ResetPasswordsWith(resetter ResetsUserPasswords[U]) *Keyring[U]
 func (k *Keyring[U]) RespondToRisk(respond func(ctx context.Context, risk *Risk, at Checkpoint) Action) *Keyring[U]
+func (k *Keyring[U]) RevokeSession(ctx context.Context, user *U, session *RegisteredSession) (bool, error)
 func (k *Keyring[U]) RiskSignals(signals ...Signal) *Keyring[U]
 func (k *Keyring[U]) Routes(route *routing.Router)
+func (k *Keyring[U]) SSOProviders(ctx context.Context) []ConfiguredProvider
+func (k *Keyring[U]) SessionAssurance(r *web.Request) *SessionAssurance
 func (k *Keyring[U]) SignInAs(r *web.Request, user *U, verified []Proved, remember bool) ([]Alert, error)
 func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods, error)
+func (k *Keyring[U]) SignOut(r *web.Request, onlyThisBrowser bool) (*U, error)
+func (k *Keyring[U]) SignOutEveryone(ctx context.Context) error
+func (k *Keyring[U]) SignOutEverywhere(ctx context.Context, user *U, except *RegisteredSession) (int, error)
+func (k *Keyring[U]) SignOutOthers(r *web.Request, user *U) (int, error)
 func (k *Keyring[U]) SignalsAt(checkpoint Checkpoint) []Signal
 func (k *Keyring[U]) StartSSO(r *web.Request, provider, purpose, redirectURI string, start SSOStart) (string, error)
 func (k *Keyring[U]) StepNames() []string
+func (k *Keyring[U]) StepUp() *StepUp[U]
+func (k *Keyring[U]) StillSignedIn(ctx context.Context, user *U, handle string) (bool, error)
 func (k *Keyring[U]) StopImpersonating(r *web.Request) (*U, error)
+func (k *Keyring[U]) TakesCurrentPassword(ctx context.Context, user *U) (bool, error)
 func (k *Keyring[U]) TimezoneUsing(timezone func(ctx context.Context, user *U) string) *Keyring[U]
 func (k *Keyring[U]) UnencryptedCookies() []string
+func (k *Keyring[U]) UnlistedActivityTypes() []string
 func (k *Keyring[U]) Unlock(ctx context.Context, user *U) error
+func (k *Keyring[U]) UnlockFactor(ctx context.Context, user *U, factor string) error
 func (k *Keyring[U]) UpdatePasswordsWith(updater UpdatesUserPasswords[U]) *Keyring[U]
+func (k *Keyring[U]) UserDeleted(ctx context.Context, user *U) error
 func (k *Keyring[U]) UserHandle(ctx context.Context, user *U) ([]byte, error)
+func (k *Keyring[U]) UserSoftDeleted(ctx context.Context, user *U) error
 func (k *Keyring[U]) ValidateEmailChangesWith(validator ValidatesEmailChanges[U]) *Keyring[U]
 func (k *Keyring[U]) WithoutProtection(ctx context.Context, reason string, change func(ctx context.Context) error) error
+func (l Level) AtLeast(other Level) bool
 func (l Level) Requirement() Requirement
+func (l Level) String() string
 func (l Location) Coordinates() (latitude, longitude float64, ok bool)
 func (l Location) Get(field string) (any, bool)
 func (l RiskLevel) String() string
@@ -786,6 +867,7 @@ func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Respo
 func (m RequireAssurance[U]) Handle(r *web.Request, next web.Next) *web.Response
 func (m RequireEnrollment[U]) Handle(r *web.Request, next web.Next) *web.Response
 func (m RequireFreshVerification[U]) Handle(r *web.Request, next web.Next) *web.Response
+func (m RequireOwner[U]) Handle(r *web.Request, next web.Next) *web.Response
 func (n SecurityNotice) Action() string
 func (n SecurityNotice) Build() mail.Message
 func (n SecurityNotice) IfNotYou() string
@@ -793,6 +875,9 @@ func (n SecurityNotice) Intro() string
 func (n SecurityNotice) Place() string
 func (n SecurityNotice) Subject() string
 func (n SecurityNotice) WhenShown() string
+func (p *KeyProfile) AllowOnly(aaguids ...string) *KeyProfile
+func (p *KeyProfile) WithAttestation() *KeyProfile
+func (p *KeyProfile) WithUserVerification(required bool) *KeyProfile
 func (p PasskeyRecord) JSON() (string, error)
 func (p PasswordRules) AtLeast(n int) PasswordRules
 func (p PasswordRules) AtMost(n int) PasswordRules
@@ -816,6 +901,8 @@ func (risk *Risk) Has(signal string) bool
 func (risk *Risk) IsElevated() bool
 func (risk *Risk) Reasons() []string
 func (s *SSO) Extend(driver string, resolve func(provider SSOProvider) (IdentityProvider, error))
+func (s *StepUp[U]) Meets(r *web.Request, level *Level, since *time.Time) (bool, error)
+func (s *StepUp[U]) UnlessMet(r *web.Request, level *Level, since *time.Time) (*web.Response, error)
 func (s BreachedPassword) Assess(a *Assessment) (*Finding, error)
 func (s CredentialStuffing) Assess(a *Assessment) (*Finding, error)
 func (s ImpossibleTravel) Assess(a *Assessment) (*Finding, error)
@@ -823,6 +910,7 @@ func (s InactiveAccount) Assess(a *Assessment) (*Finding, error)
 func (s NewCountry) Assess(a *Assessment) (*Finding, error)
 func (s NewDevice) Assess(a *Assessment) (*Finding, error)
 func (s RecentlyChangedRecovery) Assess(a *Assessment) (*Finding, error)
+func (s RegisteredSession) IsActive(at time.Time) bool
 func (s RepeatedFactorFailures) Assess(a *Assessment) (*Finding, error)
 func (s SessionFingerprintChanged) Assess(a *Assessment) (*Finding, error)
 func (s Steps[U]) After(existing string, steps ...Step[U]) Steps[U]
@@ -835,148 +923,158 @@ func (s Steps[U]) Remove(existing string) Steps[U]
 func (s Steps[U]) Replace(existing string, step Step[U]) Steps[U]
 func (s SuccessAfterFailures) Assess(a *Assessment) (*Finding, error)
 func (v Proved) String() string
+func (v Verification) ProvedAt() time.Time
 func CloudflareLocator() HeaderLocator
 func DefaultRiskResponse(risk *Risk) Action
 func EmailCodesAsExtraStep() *EmailCodes
 func EmailCodesAsSignIn() *EmailCodes
 func FakeLocatorFromString(text string) (*FakeLocator, error)
 func FlashedResult(r *web.Request) any
-func From[U any](ctx context.Context) *Keyring[U]
+func From[U auth.Authenticatable](ctx context.Context) *Keyring[U]
 func GitHubProvider(name, clientID, clientSecret string) SSOProvider
 func GoogleProvider(name, clientID, clientSecret string) SSOProvider
+func LevelFromName(name string) (Level, error)
+func LevelOf(verifications []Verification) Level
 func MicrosoftProvider(name, tenant, clientID, clientSecret string) SSOProvider
 func NewFakeLocator(locations ...Location) (*FakeLocator, error)
 func NewRisk(findings []Finding, levels RiskLevels) *Risk
 func NewSSOFailed(reason SSOFailure, detail string) *SSOFailed
-func New[U any](configure ...func(cfg *Config)) *Keyring[U]
+func New[U auth.Authenticatable](configure ...func(cfg *Config)) *Keyring[U]
 func OIDCProvider(name, issuer, clientID, clientSecret string) SSOProvider
 func ProvedAuthenticator(id string) Proved
 func ProvedPassword() Proved
 func RefusalReasonOf(err error) RefusalReason
 func RequireFactors(count int) Requirement
 func RequireSteps(count int) Requirement
+func SecurityKeys() *KeyProfile
 func SeverityOf(entryType string) Severity
 func StatusMessage(status string) (string, bool)
-type AccessRefused struct
+type AccessRefused[U any] struct
 type AccountEmail struct
-type AccountLocked struct
+type AccountLocked[U any] struct
 type Action struct
 type Alert struct
 type Assessment struct
 type Attempt struct
 type Attempting struct
-type AuthenticateSession struct
-type Authenticated struct
-type AuthenticatorAdded struct
-type AuthenticatorRemovalRefused struct
-type AuthenticatorRemoved struct
+type AuthenticateSession[U auth.Authenticatable] struct
+type Authenticated[U any] struct
+type AuthenticatorAdded[U any] struct
+type AuthenticatorRemovalRefused[U any] struct
+type AuthenticatorRemoved[U any] struct
 type AuthorizationRequest struct
 type BlockSession struct
 type BreachedPassword struct
 type CallbackQuery map[string]any
 type Checkpoint string
-type CloneSuspected struct
+type CloneSuspected[U any] struct
 type CodeAttempt struct
-type CodeFactor struct
+type CodeFactor[U any] struct
 type CodeRecipient struct
 type Config struct
-type Confirmed struct
-type CreatesNewUsers interface
+type ConfiguredProvider struct
+type Confirmed[U any] struct
+type CreatesNewUsers[U any] interface
 type CredentialStuffing struct
 type Device struct
-type DeviceRevoked struct
+type DeviceRevoked[U any] struct
 type Devices struct
 type DiscoversUsers interface
 type EmailChange struct
-type EmailChangeRequested struct
-type EmailChangeReverted struct
-type EmailChanged struct
+type EmailChangeRequested[U any] struct
+type EmailChangeReverted[U any] struct
+type EmailChanged[U any] struct
 type EmailChanges struct
 type EmailCodes struct
-type EnrollmentRefused struct
-type Entry struct
+type EnrollmentRefused[U any] struct
+type Entry[U any] struct
 type EveryoneSignedOut struct
-type FactorChallenged struct
-type FactorFailed struct
-type FactorVerified struct
+type FactorChallenged[U any] struct
+type FactorFailed[U any] struct
+type FactorVerified[U any] struct
 type Factors struct
 type FakeLocator struct
 type Features struct
 type Finding struct
 type Frozen struct
-type Guest struct
+type Guest[U any] struct
 type HeaderLocator struct
-type Identified struct
-type IdentifiesUsers interface
+type Identified[U any] struct
+type IdentifiesUsers[U any] interface
 type Identity struct
 type IdentityProvider interface
 type Impersonation struct
 type ImpersonationBanner struct
 type ImpersonationEndReason string
-type ImpersonationEnded struct
+type ImpersonationEnded[U any] struct
 type ImpersonationRefusal string
 type ImpersonationRefusedError struct
-type ImpersonationStarted struct
+type ImpersonationStarted[U any] struct
 type ImpossibleTravel struct
 type InactiveAccount struct
-type Keyring struct
+type KeyFactor struct
+type KeyProfile struct
+type Keyring[U auth.Authenticatable] struct
 type LastLoginMethod struct
 type Level int
 type LevelLimits struct
 type Levels struct
 type Limits struct
-type LinkRefused struct
+type LinkRefused[U any] struct
+type ListedSession struct
 type LocatesIPs interface
 type Location []MetaField
 type LocationHeader struct
 type Lockout struct
-type LoggedOut struct
-type MakesCodeAuthenticators interface
+type LoggedOut[U any] struct
+type MakesCodeAuthenticators[U any] interface
 type Meta []MetaField
 type MetaField struct
 type NewCodeAuthenticator struct
 type NewCountry struct
 type NewDevice struct
-type NewDeviceSignedIn struct
+type NewDeviceSignedIn[U any] struct
 type Notifications struct
 type PasskeyRecord struct
-type PasswordChangeRequired struct
-type PasswordChanged struct
-type PasswordOutcomeUnknown struct
-type PasswordRemovalRefused struct
-type PasswordRemoved struct
-type PasswordReset struct
+type PasswordChangeRequired[U any] struct
+type PasswordChanged[U any] struct
+type PasswordOutcomeUnknown[U any] struct
+type PasswordRemovalRefused[U any] struct
+type PasswordRemoved[U any] struct
+type PasswordReset[U any] struct
 type PasswordRules struct
 type Passwords struct
 type PrimaryAuthenticator struct
-type PrimaryFactor struct
+type PrimaryFactor[U any] struct
 type ProtectedAttributeError struct
-type ProtectionBypassed struct
+type ProtectionBypassed[U any] struct
 type Proved struct
-type ProviderIdentityAccepted struct
-type RateLimited struct
+type ProviderIdentityAccepted[U any] struct
+type RateLimited[U any] struct
 type RecentlyChangedRecovery struct
 type RecordedSession struct
-type RecoveryCodeUsed struct
+type RecoveryCodeUsed[U any] struct
 type RecoveryCodes struct
-type RecoveryCodesGenerated struct
+type RecoveryCodesGenerated[U any] struct
 type RefusalReason string
 type RefuseWhileImpersonating struct
-type Registered struct
+type RegisteredSession struct
 type RegisteredSessionEnded struct
+type Registered[U any] struct
 type Registration struct
-type RememberMeReused struct
+type RememberMeReused[U any] struct
 type RenderPageFunc func(r *web.Request, props map[string]any) *web.Response
 type RepeatedFactorFailures struct
-type RequireAssurance struct
-type RequireEnrollment struct
-type RequireFreshVerification struct
-type RequirePasswordChange struct
+type RequireAssurance[U auth.Authenticatable] struct
+type RequireEnrollment[U auth.Authenticatable] struct
+type RequireFreshVerification[U auth.Authenticatable] struct
+type RequireOwner[U auth.Authenticatable] struct
+type RequirePasswordChange[U auth.Authenticatable] struct
 type Requirement struct
 type ReservedAddressError struct
-type ResetsUserPasswords interface
+type ResetsUserPasswords[U any] interface
 type Risk struct
-type RiskAssessed struct
+type RiskAssessed[U any] struct
 type RiskLevel int
 type RiskLevels struct
 type RiskSettings struct
@@ -987,37 +1085,42 @@ type SSOFreshness string
 type SSOParameter struct
 type SSOProvider struct
 type SSOStart struct
-type SavesEmails interface
+type SavesEmails[U any] interface
 type SecurityEvent struct
 type SecurityHeaders struct
 type SecurityLog struct
 type SecurityNotice struct
-type SendsCodes interface
-type SendsCodesFor interface
-type SessionContested struct
-type SessionEnded struct
+type SendsCodesFor[U any] interface
+type SendsCodes[U any] interface
+type SessionAssurance struct
+type SessionContested[U any] struct
+type SessionEnded[U any] struct
 type SessionFingerprintChanged struct
-type SessionResumed struct
+type SessionImpersonator struct
+type SessionResumed[U any] struct
 type Sessions struct
-type SessionsRevoked struct
+type SessionsRevoked[U any] struct
 type Severity string
 type SignInMethod struct
 type SignInMethods struct
 type Signal interface
 type Stalls interface
-type Step interface
-type StepContext struct
-type Steps struct
+type StepContext[U any] struct
+type StepUp[U auth.Authenticatable] struct
+type Step[U any] interface
+type Steps[U any] struct
 type SuccessAfterFailures struct
 type TakenAddresses interface
-type UnrecordedDeviceSignedIn struct
-type UpdatesUserPasswords interface
-type ValidatesEmailChanges interface
+type TrustsAuthenticators interface
+type TrustsAuthenticatorsFunc func(ctx context.Context, aaguid string) ([]string, error)
+type UnrecordedDeviceSignedIn[U any] struct
+type UpdatesUserPasswords[U any] interface
+type ValidatesEmailChanges[U any] interface
 type ValidatesSignIns interface
 type Verification struct
 type VerificationCode struct
-type VerificationRefused struct
-type Verified struct
+type VerificationRefused[U any] struct
+type Verified[U any] struct
 type WebAuthn struct
 var ErrFakeLocatorInProduction
 var ErrInvalidFakeLocation
@@ -1077,6 +1180,7 @@ package keyringauth.com/go/keyringtest
   FakeIdentityProvider.TenantID string
   Outcome.Message string
   Outcome.Status Status
+  VirtualAuthenticator.AAGUID [16]byte
   VirtualAuthenticator.Algorithm string
   VirtualAuthenticator.CorruptSignature bool
   VirtualAuthenticator.Counts bool
@@ -1085,7 +1189,10 @@ package keyringauth.com/go/keyringtest
   VirtualAuthenticator.Synced bool
   VirtualAuthenticator.Transports []string
   VirtualAuthenticator.UserVerification bool
+  VirtualManufacturer.Root string
 const AnnouncesEachSessionThatEnds = "announces_each_session_that_ends"
+const AttestationFidoU2F AttestationFormat = "fido-u2f"
+const AttestationPacked AttestationFormat = "packed"
 const CanNoteWhichEndedSessionsWereAnnounced = "can_note_which_ended_sessions_were_announced"
 const ChecksTheSessionOnEverySignedInRoute = "checks_the_session_on_every_signed_in_route"
 const ClientID = "keyring-test-client"
@@ -1100,13 +1207,16 @@ const Passed Status = iota
 const ProtectsEmailAndPassword = "protects_email_and_password"
 const RegistersATakenAddressLikeAFreeOne = "registers_a_taken_address_like_a_free_one"
 const RequiresAFreshVerificationToChangeSignInMethods = "requires_a_fresh_verification_to_change_sign_in_methods"
+const RequiresARecentVerificationToEndOtherSessions = "requires_a_recent_verification_to_end_other_sessions"
 const RevokesTheSessionOnSignOut = "revokes_the_session_on_sign_out"
 const SignsInWithAPasswordOrAsksForMore = "signs_in_with_a_password_or_asks_for_more"
 const Skipped Status
 const TakesPasswordsOf64Characters = "takes_passwords_of_64_characters"
 func (a Authenticators) Algorithm(algorithm totp.Algorithm) Authenticators
+func (a Authenticators) Attested(aaguid string, kind ...string) Authenticators
 func (a Authenticators) Default() Authenticators
 func (a Authenticators) Established() Authenticators
+func (a Authenticators) ForFactor(factor string) Authenticators
 func (a Authenticators) Named(name string) Authenticators
 func (a Authenticators) Unconfirmed() Authenticators
 func (c Conformance[U]) Check(t testing.TB, name string) Outcome
@@ -1132,6 +1242,9 @@ func (k *Keyring[U]) Keyring() *keyring.Keyring[U]
 func (k *Keyring[U]) Session(proofs Proofs) map[string]any
 func (k *Keyring[U]) TOTPCode(a Authenticator, step int64) string
 func (k *Keyring[U]) WithProofs(client *laraveltest.Client, proofs Proofs) *laraveltest.Client
+func (m *VirtualManufacturer) Certify(aaguid [16]byte) (*ecdsa.PrivateKey, [][]byte)
+func (m *VirtualManufacturer) Key(aaguid string) *VirtualAuthenticator
+func (m *VirtualManufacturer) U2FKey() *VirtualAuthenticator
 func (p *FakeIdentityProvider) Answer(t testing.TB, client *laraveltest.Client, fake *httpclienttest.Fake) *httpclienttest.Fake
 func (p *FakeIdentityProvider) Approve(authorizationURL string) string
 func (p *FakeIdentityProvider) AuthMethods(methods ...string) *FakeIdentityProvider
@@ -1163,44 +1276,56 @@ func (p *FakeIdentityProvider) WithEmails(emails ...map[string]any) *FakeIdentit
 func (p *FakeIdentityProvider) WithHeader(header map[string]any) *FakeIdentityProvider
 func (p *FakeIdentityProvider) WithKeyIssuer(issuer *string) *FakeIdentityProvider
 func (p Proofs) FreshAt(at time.Time) Proofs
-func (v *VirtualAuthenticator) AddTo[U any](k *Keyring[U], user *U) Authenticator
+func (v *VirtualAuthenticator) AddToAs[U auth.Authenticatable](k *Keyring[U], user *U, factor string) Authenticator
+func (v *VirtualAuthenticator) AddTo[U auth.Authenticatable](k *Keyring[U], user *U) Authenticator
 func (v *VirtualAuthenticator) Assert(t testing.TB, options map[string]any) map[string]any
+func (v *VirtualAuthenticator) AttestedBy(maker *VirtualManufacturer, format AttestationFormat) *VirtualAuthenticator
 func (v *VirtualAuthenticator) CredentialID() string
 func (v *VirtualAuthenticator) PublicKey() []byte
 func (v *VirtualAuthenticator) Register(t testing.TB, options map[string]any) map[string]any
 func (v *VirtualAuthenticator) RewindCounter() *VirtualAuthenticator
+func (v *VirtualAuthenticator) SelfAttested() *VirtualAuthenticator
+func (v *VirtualAuthenticator) WithAAGUID(aaguid string) *VirtualAuthenticator
 func Assurance(level keyring.Level) Proofs
 func EmailCode() Authenticators
 func ErrorsOf(res *webtest.Response) Errors
 func GitHubIdentityProvider() *FakeIdentityProvider
 func GoogleIdentityProvider(algorithm string) *FakeIdentityProvider
+func IssuedAt(at time.Time) ManufacturerOption
 func MicrosoftIdentityProvider(tenant, tenantID string) *FakeIdentityProvider
 func NewEdDSAVirtualAuthenticator() *VirtualAuthenticator
 func NewFakeIdentityProvider(issuer, algorithm string) *FakeIdentityProvider
 func NewMLDSAVirtualAuthenticator(level int) *VirtualAuthenticator
 func NewRSAVirtualAuthenticator(bits int) *VirtualAuthenticator
 func NewVirtualAuthenticator() *VirtualAuthenticator
-func New[U any](t testing.TB, client *laraveltest.Client) *Keyring[U]
+func NewVirtualManufacturer(opts ...ManufacturerOption) *VirtualManufacturer
+func New[U auth.Authenticatable](t testing.TB, client *laraveltest.Client) *Keyring[U]
 func Passkey(synced bool) Authenticators
 func RecoveryCodes() Authenticators
 func SSO(provider, subject, issuer, email string) Authenticators
 func SSODefault() Authenticators
+func SecurityKey(userVerified bool) Authenticators
 func TOTP() Authenticators
 func TOTPCodeFor(secret string, algorithm totp.Algorithm, now time.Time, step int64) (string, bool)
 func TOTPWithSecret(secret string) Authenticators
+func ValidFor(days int) ManufacturerOption
 func VerifiedWith(authenticators ...Authenticator) Proofs
+func WithIntermediate() ManufacturerOption
+type AttestationFormat string
 type Authenticator struct
 type Authenticators struct
 type Check struct
-type Conformance struct
+type Conformance[U auth.Authenticatable] struct
 type Errors map[string][]string
 type Fake struct
 type FakeIdentityProvider struct
-type Keyring struct
+type Keyring[U auth.Authenticatable] struct
+type ManufacturerOption func(*manufacturerOptions)
 type Outcome struct
 type Proofs struct
 type Status int
 type VirtualAuthenticator struct
+type VirtualManufacturer struct
 var Checks
 
 package keyringauth.com/go/migrations
@@ -1228,9 +1353,13 @@ func Describe(userAgent string) string
 
 package keyringauth.com/go/webauthn
   Assertion.RawID []byte
+  Creation.AAGUIDs []string
   Creation.Algorithms []int64
+  Creation.Attestation bool
   Creation.Challenge string
+  Creation.Now time.Time
   Creation.RPID string
+  Creation.Roots func(aaguid string) ([]string, error)
   Creation.UserVerification string
   Credential.BackupEligible *bool
   Credential.Counter int64
@@ -1242,12 +1371,14 @@ package keyringauth.com/go/webauthn
   Descriptor.Type string
   PublicKey.Algorithm int64
   Registered.AAGUID []byte
+  Registered.AttestationType string
   Registered.BackedUp bool
   Registered.BackupEligible bool
   Registered.ID []byte
   Registered.PublicKey []byte
   Registered.SignCount uint32
   Registered.Transports []string
+  Registered.TrustPath []string
   Registered.UserVerified bool
   RelyingParty.Algorithms []int64
   RelyingParty.ID string
@@ -1283,11 +1414,14 @@ func DecodeAny(encoded string) ([]byte, bool)
 func DecodeNoPadding(encoded string) ([]byte, bool)
 func ES256Key(x, y []byte) []byte
 func Encode(raw []byte) string
+func FormatAAGUID(raw []byte) string
+func FormatPEM(der []byte) string
 func IsMLDSA(algorithm int64) bool
 func MLDSAAvailable() bool
 func NormalizeOrigin(origin string, lower bool) (string, bool)
 func ParseAssertion(credential any) (*Assertion, error)
 func ParsePublicKey(cose []byte) (PublicKey, error)
+func ParseRootCertificates(raw string) ([]*x509.Certificate, error)
 type Assertion struct
 type Creation struct
 type Credential struct
@@ -1296,5 +1430,6 @@ type PublicKey struct
 type Registered struct
 type RelyingParty struct
 type RequestOptions struct
+var ErrAttestationRoot
 var ErrCounter
 var ErrInvalid

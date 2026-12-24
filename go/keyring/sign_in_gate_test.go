@@ -37,6 +37,8 @@ func ban(t testing.TB, client *laraveltest.Client) {
 }
 
 func TestAnAccountKeptOutIsAnsweredAsAWrongPasswordIs(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated())
 	createUser(t, client, "taylor@example.test")
 	signIn(browser(client, "Browser 0"), "taylor@example.test", password).AssertOK()
@@ -57,6 +59,8 @@ func TestAnAccountKeptOutIsAnsweredAsAWrongPasswordIs(t *testing.T) {
 }
 
 func TestAPasskeyAloneOfAnAccountKeptOutIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -74,6 +78,8 @@ func TestAPasskeyAloneOfAnAccountKeptOutIsRefused(t *testing.T) {
 }
 
 func TestASignInWaitingForItsSecondFactorEndsOnceTheAccountIsKeptOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -89,6 +95,8 @@ func TestASignInWaitingForItsSecondFactorEndsOnceTheAccountIsKeptOut(t *testing.
 }
 
 func TestASignedInAccountThatIsKeptOutIsSignedOutEverywhereByItsFirstRequest(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated(withDevices))
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
@@ -138,6 +146,8 @@ func TestASignedInAccountThatIsKeptOutIsSignedOutEverywhereByItsFirstRequest(t *
 }
 
 func TestARememberMeCookieOfAnAccountKeptOutBringsNothingBackEvenOnceLetIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated())
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
@@ -163,6 +173,8 @@ func TestARememberMeCookieOfAnAccountKeptOutBringsNothingBackEvenOnceLetIn(t *te
 }
 
 func TestASignInTheApplicationStartedItselfIsSignedOutWhenKeptOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated(), webRoutes(func(route *routing.Router) {
 		route.Post("/own-sign-in", ownSignIn)
 	}))
@@ -175,6 +187,8 @@ func TestASignInTheApplicationStartedItselfIsSignedOutWhenKeptOut(t *testing.T) 
 }
 
 func TestRegisteringNeverSignsInSomeoneKeptOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing).AllowSignInWhen(func(context.Context, *user) bool { return false }))
 	b := browser(client, "Browser 1")
 
@@ -185,6 +199,8 @@ func TestRegisteringNeverSignsInSomeoneKeptOut(t *testing.T) {
 }
 
 func TestEveryoneElseSignsIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated())
 	createUser(t, client, "taylor@example.test")
 
@@ -193,6 +209,8 @@ func TestEveryoneElseSignsIn(t *testing.T) {
 }
 
 func TestAKeptOutAccountsIdleSessionsStillEndEverywhere(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, gated(withDevices))
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
@@ -228,7 +246,9 @@ func TestAKeptOutAccountsIdleSessionsStillEndEverywhere(t *testing.T) {
 }
 
 func TestABrowserKeptOutIsSignedOutWhenItsSessionsCantAllEnd(t *testing.T) {
-	client := newApp(t, gated())
+	parallel(t)
+
+	client := newApp(t, gated(), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
 	rememberMe(t, browser(client, "Laptop"))
@@ -251,7 +271,9 @@ func TestABrowserKeptOutIsSignedOutWhenItsSessionsCantAllEnd(t *testing.T) {
 }
 
 func TestARememberedBrowserKeptOutEndsItsRememberedSessionWhenTheRestCantEnd(t *testing.T) {
-	client := newApp(t, gated())
+	parallel(t)
+
+	client := newApp(t, gated(), withDDL)
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
 	held := heldAfter(rememberMe(t, browser(client, "Laptop")))
@@ -275,6 +297,8 @@ func TestARememberedBrowserKeptOutEndsItsRememberedSessionWhenTheRestCantEnd(t *
 }
 
 func TestAllowsSignInAnswersARequestWithoutASession(t *testing.T) {
+	parallel(t)
+
 	var unverified, banned, allowed bool
 	client := newApp(t, registering(registrar{}).AllowSignInWhen(notBanned), apiRoutes(func(route *routing.Router) {
 		route.Get("/allowed", func(r *web.Request) *web.Response {

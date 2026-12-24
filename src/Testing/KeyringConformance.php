@@ -288,6 +288,13 @@ trait KeyringConformance
             ->assertStatus(423);
     }
 
+    public function test_keyring_requires_a_recent_verification_to_end_other_sessions(): void
+    {
+        $this->actingAs($this->keyringUser())->withAssurance(Assurance::AAL1)->freshAt(now()->subDay())
+            ->deleteJson(route('keyring.sessions.destroy-others'))
+            ->assertStatus(423);
+    }
+
     public function test_keyring_lets_every_enrollable_factor_begin_enrolling(): void
     {
         $user = $this->keyringUser();

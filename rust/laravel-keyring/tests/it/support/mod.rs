@@ -456,7 +456,7 @@ pub struct HeaderKeys;
 impl RequestGuard for HeaderKeys {
     type User = User;
 
-    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+    async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
         let Some(id) = request
             .header("x-test-key")
             .and_then(|key| key.parse::<i64>().ok())
@@ -793,7 +793,7 @@ pub async fn accept(table: &str, name: &str) -> laravel::Result<()> {
 async fn ddl(statement: String) -> laravel::Result<()> {
     let connection = db::default_connection()?;
     connection
-        .query(db::sqlx::AssertSqlSafe(statement))
+        .query(db::AssertSqlSafe(statement))
         .unprepared()
         .await?;
 
@@ -802,6 +802,19 @@ async fn ddl(statement: String) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// A lowercase Crockford-base32 ULID from its millisecond timestamp and 80-bit payload.
+pub fn ulid_from_parts(millisecond: u64, random: u128) -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let value = (u128::from(millisecond) << 80) | (random & ((1 << 80) - 1));
+    let mut out = [0_u8; 26];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let shift = (25 - index) * 5;
+        *slot = ALPHABET[((value >> shift) & 0x1f) as usize];
+    }
+
+    String::from_utf8(out.to_vec()).expect("Crockford base32 is ASCII")
 }
 
 /// One browser: it keeps the cookies each answer sets, and sends a user

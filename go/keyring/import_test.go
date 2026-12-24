@@ -34,7 +34,7 @@ import (
 func fortifyApp(t testing.TB, k *keyring.Keyring[user]) *laraveltest.Client {
 	t.Helper()
 
-	client := newApp(t, k)
+	client := newApp(t, k, withDDL)
 	ctx := client.Context()
 	err := schema.Alter(ctx, "users", func(table *schema.Blueprint) {
 		table.Text("two_factor_secret").Nullable()
@@ -148,6 +148,8 @@ func countOf(output, label string) int {
 }
 
 func TestFortifysTwoFactorColumnsComeAcrossAndSignIn(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	client.FreezeSecond()
 	id := fortifyUser(t, client, consoleEmail, true, fortifyCodes)
@@ -190,6 +192,8 @@ func TestFortifysTwoFactorColumnsComeAcrossAndSignIn(t *testing.T) {
 }
 
 func TestADryRunWritesNothing(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, true, nil)
 
@@ -202,6 +206,8 @@ func TestADryRunWritesNothing(t *testing.T) {
 }
 
 func TestASecretNeverConfirmedNeedsFortifysConfirmOption(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, false, nil)
 
@@ -224,6 +230,8 @@ func TestASecretNeverConfirmedNeedsFortifysConfirmOption(t *testing.T) {
 }
 
 func TestASecretThatCantBeReadKeepsTheUserChallenged(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, true, nil)
 	unreadable, err := crypt.EncryptString(client.Context(), appSecret)
@@ -257,6 +265,8 @@ func TestASecretThatCantBeReadKeepsTheUserChallenged(t *testing.T) {
 }
 
 func TestAUserWithSignInMethodsAlreadyKeepsThem(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, true, nil)
 	addApp(t, client, id, otherSecret, "sha1")
@@ -269,6 +279,8 @@ func TestAUserWithSignInMethodsAlreadyKeepsThem(t *testing.T) {
 }
 
 func TestRecoveryCodesTooShortToKeepStayBehind(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, true, []string{"12345678"})
 
@@ -282,6 +294,8 @@ func TestRecoveryCodesTooShortToKeepStayBehind(t *testing.T) {
 // Recovery codes that aren't a list of strings fail the user, as in the
 // PHP package and the Rust crate, rather than come across as no codes.
 func TestRecoveryCodesThatArentAListFailTheUser(t *testing.T) {
+	parallel(t)
+
 	for _, codes := range []string{"null", `{"a":"abcdefghij-KLMNOPQRST"}`, `"abcdefghij-KLMNOPQRST"`, `[1]`, "not json"} {
 		t.Run(codes, func(t *testing.T) {
 			client := fortifyApp(t, quick())
@@ -303,7 +317,9 @@ func TestRecoveryCodesThatArentAListFailTheUser(t *testing.T) {
 // reads it as null, as the PHP package's getAttribute() does: the secret
 // was never confirmed.
 func TestATableWithoutFortifysOtherColumnsReadsThemAsNull(t *testing.T) {
-	client := newApp(t, quick())
+	parallel(t)
+
+	client := newApp(t, quick(), withDDL)
 	if err := schema.Alter(client.Context(), "users", func(table *schema.Blueprint) {
 		table.Text("two_factor_secret").Nullable()
 	}); err != nil {
@@ -326,6 +342,8 @@ func TestATableWithoutFortifysOtherColumnsReadsThemAsNull(t *testing.T) {
 // Rust's audit (79999b00): the import reads the provider's table, and says
 // so, unless told otherwise.
 func TestImportingReadsTheProvidersTableUnlessToldOtherwise(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	fortifyUser(t, client, consoleEmail, true, nil)
 
@@ -341,6 +359,8 @@ func TestImportingReadsTheProvidersTableUnlessToldOtherwise(t *testing.T) {
 }
 
 func TestOnlyFortifyCanBeImported(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	client.Command("keyring:import breeze").AssertExitCode(1).
@@ -348,6 +368,8 @@ func TestOnlyFortifyCanBeImported(t *testing.T) {
 }
 
 func TestUnserializingReadsAStringAsPHPWritesIt(t *testing.T) {
+	parallel(t)
+
 	for serialized, want := range map[string]string{`s:5:"hello";`: "hello", `s:0:"";`: "", `s:2:"é";`: "é"} {
 		if got, ok := keyring.UnserializeStringForTest(serialized); !ok || got != want {
 			t.Errorf("%s read as %q, %t", serialized, got, ok)
@@ -404,6 +426,8 @@ func (p *virtualPasskey) recordFor(t testing.TB, client *laraveltest.Client, id 
 }
 
 func TestLaravelPasskeysComeAcrossAndSignIn(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, consoleEmail)
@@ -417,7 +441,7 @@ func TestLaravelPasskeysComeAcrossAndSignIn(t *testing.T) {
 	}
 
 	rows := importedFactors(t, client, id)
-	if len(rows) != 1 || rows[0].Factor != "passkey" || orNil(rows[0].Name) != "MacBook" || orNil(rows[0].PublicKey) != stored {
+	if len(rows) != 1 || rows[0].Factor != "passkey" || orNil(rows[0].Name) != "MacBook" || !sameJSON(client.Context(), orNil(rows[0].PublicKey), stored) {
 		t.Fatalf("the import stored %+v", rows)
 	}
 	meta := importedMeta(t, rows[0])
@@ -450,6 +474,8 @@ const (
 )
 
 func TestARowLaravelPasskeysWroteComesAcrossAndSignsIn(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	laravelPasskey(t, client, 1, id, "iPhone", laravelPasskeysCredentialID, laravelPasskeysRow)
@@ -463,8 +489,9 @@ func TestARowLaravelPasskeysWroteComesAcrossAndSignsIn(t *testing.T) {
 	if len(rows) != 1 || orNil(rows[0].Name) != "iPhone" {
 		t.Fatalf("the import stored %+v", rows)
 	}
-	// As the PHP package's json_encode() of it: the same bytes.
-	if got := orNil(rows[0].PublicKey); got != laravelPasskeysRow {
+	// As the PHP package's json_encode() of it: the same bytes (semantically
+	// equal on MySQL, where passkeys.credential's JSON column sorts keys).
+	if got := orNil(rows[0].PublicKey); !sameJSON(client.Context(), got, laravelPasskeysRow) {
 		t.Errorf("the record is stored as %s", got)
 	}
 	var transports []string
@@ -497,6 +524,8 @@ func TestARowLaravelPasskeysWroteComesAcrossAndSignsIn(t *testing.T) {
 }
 
 func TestPasskeysItCantImportFailTheRun(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	laravelPasskey(t, client, 1, id, "MacBook", "not base64url!", `{"publicKeyCredentialId":"x"}`)
@@ -511,6 +540,8 @@ func TestPasskeysItCantImportFailTheRun(t *testing.T) {
 }
 
 func TestAPasskeyWhoseAlgorithmIsntTakenComesAcrossAndIsSaidToBeRefused(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"EdDSA"} }))
 	id := createUser(t, client, consoleEmail)
 	key := newPasskey(t)
@@ -527,6 +558,8 @@ func TestAPasskeyWhoseAlgorithmIsntTakenComesAcrossAndIsSaidToBeRefused(t *testi
 }
 
 func TestAFIDOU2FPasskeyComesAcrossAndIsSaidToNeedTheAppIDExtension(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	key := newPasskey(t)
@@ -549,6 +582,8 @@ func TestAFIDOU2FPasskeyComesAcrossAndIsSaidToNeedTheAppIDExtension(t *testing.T
 }
 
 func TestNothingComesAcrossWhileTheApplicationHasNoPasskeys(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.Passkeys = false }))
 	id := createUser(t, client, consoleEmail)
 	laravelPasskey(t, client, 1, id, "MacBook", "bGFyYXZlbC1wYXNza2V5cw", `{}`)
@@ -561,6 +596,8 @@ func TestNothingComesAcrossWhileTheApplicationHasNoPasskeys(t *testing.T) {
 }
 
 func TestAUserWithAPasskeyAndFortifyGetsThemAll(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, true, fortifyCodes)
 	key := newPasskey(t)
@@ -628,6 +665,8 @@ func rs256Key(t testing.TB, bits int) []byte {
 }
 
 func TestADryRunCountsPasskeysAndWritesNothing(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	madeByLaravelPasskeys(t, client, 1, id, nil)
@@ -643,6 +682,8 @@ func TestADryRunCountsPasskeysAndWritesNothing(t *testing.T) {
 }
 
 func TestAFailedTwoFactorImportIsFinishedThoughThePasskeyCameAcross(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, true, nil)
 	// Not what Fortify writes, so it can't be read.
@@ -675,6 +716,8 @@ func TestAFailedTwoFactorImportIsFinishedThoughThePasskeyCameAcross(t *testing.T
 }
 
 func TestAPasskeyAnEarlierRunLeftOutStaysOut(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := fortifyUser(t, client, consoleEmail, true, nil)
 	laravelPasskey(t, client, 1, id, "MacBook", "YWJjZGVmZ2g", `{}`)
@@ -696,6 +739,8 @@ func TestAPasskeyAnEarlierRunLeftOutStaysOut(t *testing.T) {
 }
 
 func TestAUserWithSignInMethodsAlreadyKeepsThemOverAPasskey(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	addApp(t, client, id, otherSecret, "sha1")
@@ -709,6 +754,8 @@ func TestAUserWithSignInMethodsAlreadyKeepsThemOverAPasskey(t *testing.T) {
 }
 
 func TestAnRSAKeyShorterThanTheAppAllowsIsSaidToBeRefused(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick(func(cfg *keyring.Config) {
 		cfg.WebAuthn.Algorithms = []string{"ES256", "RS256"}
 		cfg.WebAuthn.MinimumRSABits = 3072
@@ -739,6 +786,8 @@ func mldsaKey(t testing.TB, params mldsa.Parameters) []byte {
 }
 
 func TestAnMLDSAKeyComesAcrossAndIsSaidToBeRefusedUnlessItsLevelIsListed(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick(func(cfg *keyring.Config) {
 		cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "ML-DSA-65"}
 	}))
@@ -772,6 +821,8 @@ func TestAnMLDSAKeyIsSaidToBeRefusedEvenListedWhereThisBuildHasNoMLDSA(t *testin
 }
 
 func TestAnAKPKeyOfAnotherAlgorithmComesAcrossAndIsSaidToBeRefusedByItsAlgorithm(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	// kty 7 (AKP) with algorithm -35, which nothing here checks.
@@ -785,6 +836,8 @@ func TestAnAKPKeyOfAnotherAlgorithmComesAcrossAndIsSaidToBeRefusedByItsAlgorithm
 }
 
 func TestAPasskeyWhoseKeyCantBeReadComesAcrossAndIsSaidToBeRefused(t *testing.T) {
+	parallel(t)
+
 	client := fortifyApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	// Not CBOR, CBOR that isn't a key, and a key that names no algorithm.
@@ -800,6 +853,8 @@ func TestAPasskeyWhoseKeyCantBeReadComesAcrossAndIsSaidToBeRefused(t *testing.T)
 }
 
 func TestANameThatIsntValidTextComesAcrossAsWhatCanBeRead(t *testing.T) {
+	parallel(t)
+
 	// PostgreSQL refuses to store text that isn't UTF-8.
 	if os.Getenv("KEYRING_TEST_DATABASE_URL") != "" {
 		t.Skip("only SQLite keeps text that isn't UTF-8")

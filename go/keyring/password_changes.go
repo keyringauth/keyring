@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -124,9 +125,16 @@ func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
 		signOutOthers = chosen || !ok
 	}
 
+	u, err := k.keyringOf(r, user)
+	if err != nil {
+		return web.Fail(err)
+	}
+	takesCurrent := k.hasPassword(r, user) && u.takesCurrentPassword()
+
 	var current *string
 	wrongCurrent := false
-	if hashed := passwordOf(user); hashed != "" {
+	if takesCurrent {
+		hashed := passwordOf(user)
 		switch typed := input["current_password"].(type) {
 		case nil:
 			errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field is required."}})
@@ -270,6 +278,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 	// under the hold, or why they couldn't be.
 	var stored, latest *U
 	var unreadable error
+	isLost := false
 	written := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		taken := time.Now()
 
@@ -298,6 +307,16 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 
 			if passwordOf(stored) != checked {
 				return refusedBecause(ReasonInvalidProof, "current_password", wrongCurrentMessage)
+			}
+			// One that the account counted on is gone when replaced without
+			// proving it: what was new beside it mustn't become what the
+			// account began with.
+			if current == nil && checked != "" {
+				u, err := loadKeyring(ctx, k.config, owner, k.hasPassword(ctx, stored))
+				if err != nil {
+					return err
+				}
+				isLost = u.takesCurrentPassword()
 			}
 			transactional = holdsUserRow(ctx)
 
@@ -334,12 +353,12 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			}
 
 			// Under the same hold as the password, so the two go together:
-			// a first password set from a session isn't established until
-			// it's had a while. Dated whenever one was saved, the action
-			// failing after its write too.
-			if checked == "" && (unreadable == nil && latest != nil && passwordOf(latest) != "" || unreadable != nil && wrote) {
+			// a password set without typing the one before it isn't
+			// established until it's had a while. Dated whenever one was
+			// saved, the action failing after its write too.
+			if current == nil && (unreadable == nil && latest != nil && passwordOf(latest) != checked || unreadable != nil && wrote) {
 				now := storedNow(ctx)
-				if err := datePassword(ctx, owner, &now); failed == nil {
+				if err := datePassword(ctx, owner, &now, isLost); failed == nil {
 					failed = err
 				} else if err != nil {
 					// The action's failure is the one returned, as PHP's
@@ -351,14 +370,14 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			return failed
 		})
 
-		// A first password a change stopped early may still set is dated
-		// as one that was, still under the lock on the user but after the
-		// transaction its failure rolls back.
-		if stopped && checked == "" {
+		// A password a change stopped early may still set without typing
+		// the one before it is dated as one that was, still under the lock
+		// on the user but after the transaction its failure rolls back.
+		if stopped && current == nil {
 			ctx, cancel := detached(ctx)
 			defer cancel()
 			now := storedNow(ctx)
-			if err := datePassword(ctx, owner, &now); err != nil {
+			if err := datePassword(ctx, owner, &now, isLost); err != nil {
 				laravel.Report(ctx, err)
 			}
 		}
@@ -485,15 +504,16 @@ func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOu
 }
 
 // takeFromOldPassword ends what whoever knew the old password started with
-// it: an email change waiting for confirmation, the reset links it could
-// have asked for, the devices it trusted, and the other sessions it signed
-// in, all but current, each tried whatever happened to the one before.
+// it: an email change waiting for confirmation, the devices it trusted, and
+// the other sessions it signed in, all but current, each tried whatever
+// happened to the one before. Outstanding reset links keep working: they go
+// with the address, so whoever knows the password can't keep the owner from
+// using one by changing it.
 func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, user *U, signOutOthers bool, reason endReason) error {
 	owner := accountOf(k.config, user)
 	var failures firstFailure
 
 	failures.note(ctx, cancelEmailChanges(ctx, k.config, owner))
-	failures.note(ctx, k.forgetResetLinks(ctx, user))
 	failures.note(ctx, k.distrustDevices(ctx, owner, nil))
 
 	if signOutOthers {
@@ -505,6 +525,100 @@ func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, us
 	}
 
 	return failures.err
+}
+
+// TakesCurrentPassword reports whether changing or removing user's password
+// asks for their current password: true when the user has a password that the
+// account counts on (as the PHP package's UserKeyring::takesCurrentPassword()).
+func (k *Keyring[U]) TakesCurrentPassword(ctx context.Context, user *U) (bool, error) {
+	if !k.hasPassword(ctx, user) {
+		return false, nil
+	}
+	u, err := loadKeyring(ctx, k.config, accountOf(k.config, user), true)
+	if err != nil {
+		return false, err
+	}
+
+	return u.takesCurrentPassword(), nil
+}
+
+// ForceSetPassword sets a new password for user without checking the
+// previous one, as a support tool does through the PHP package's
+// PasswordChanges::change($user, $save, null): validates that the password is
+// non-empty, not unchanged, and not held, saves it under the user's lock,
+// dates it as unestablished, records a sign-in change when the account counted
+// on the previous password, cancels pending email changes, lifts any hold,
+// distrusts devices, clears account throttle, signs out every session, and
+// dispatches PasswordChanged.
+func (k *Keyring[U]) ForceSetPassword(ctx context.Context, user *U, password string) error {
+	owner := accountOf(k.config, user)
+	normalized := normalizePassword(password)
+	if normalized == "" {
+		return invalidOn("password", "The password field is required.")
+	}
+	held, err := heldPassword(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if matches(normalized, held) {
+		return invalidOn("password", passwordHeldMessage)
+	}
+
+	hashed, err := hash.Make(ctx, normalized)
+	if err != nil {
+		return err
+	}
+
+	var saved *U
+	before := ""
+	err = changing(ctx, owner, func(ctx context.Context) error {
+		stored, err := k.findUser(ctx, owner.id)
+		if err != nil {
+			return err
+		}
+		if stored == nil {
+			return auth.ErrUnauthenticated
+		}
+		before = passwordOf(stored)
+		if before != "" && matches(normalized, before) {
+			return invalidOn("password", passwordUnchangedMessage)
+		}
+		isLost := false
+		if before != "" {
+			u, err := loadKeyring(ctx, k.config, owner, k.hasPassword(ctx, stored))
+			if err != nil {
+				return err
+			}
+			isLost = u.takesCurrentPassword()
+		}
+
+		if err := k.users.UpdatePassword(changingProtected(ctx, passwordAttribute), stored, hashed); err != nil {
+			return err
+		}
+		now := storedNow(ctx)
+		if err := datePassword(ctx, owner, &now, isLost); err != nil {
+			return err
+		}
+		saved, err = k.findUser(ctx, owner.id)
+		if err != nil || saved == nil {
+			saved = stored
+		}
+
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	var failures firstFailure
+	failures.note(ctx, k.takeFromOldPassword(ctx, "", saved, true, reasonPasswordChanged))
+	failures.note(ctx, liftHold(ctx, owner, before))
+	failures.note(ctx, k.ClearAccount(ctx, saved))
+	if failures.err != nil {
+		return failures.err
+	}
+
+	return event.Dispatch(ctx, PasswordChanged[U]{User: saved})
 }
 
 // carryOnAs keeps this session signed in under the user's new password:
@@ -520,8 +634,11 @@ func (k *Keyring[U]) takeFromOldPassword(ctx context.Context, current string, us
 // it back, as with the PHP package, whose guard cookie still holds the old
 // password's hash (and, the others signed out, the old remember token).
 func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
+	if err := checkIdentifier(saved); err != nil {
+		return err
+	}
 	replaceSession(r)
-	if err := auth.Login(r, saved, false); err != nil {
+	if err := inOwnLogin(r, func() error { return auth.Login(r, saved, false) }); err != nil {
 		return err
 	}
 
@@ -575,12 +692,13 @@ func (k *Keyring[U]) findUser(ctx context.Context, id int64) (*U, error) {
 	return k.users.Find(ctx, strconv.FormatInt(id, 10))
 }
 
-// datePassword notes when the owner's first password was set from a
-// session, which isn't established until it's had EstablishedAfter, or
-// forgets it (nil) once a reset proves whoever chose it has the address,
-// in keyring_sign_in_changes' password_set_at, as the PHP package's
-// PasswordChanges::datePassword(), whose updates touch updated_at too.
-func datePassword(ctx context.Context, owner account, at *time.Time) error {
+// datePassword notes when a password was set without proving the one before
+// it, which isn't established until it's had EstablishedAfter, or forgets
+// it (nil) once a reset proves whoever chose it has the address, in
+// keyring_sign_in_changes, as the PHP package's
+// PasswordChanges::datePassword(). When isLost is true, changed_at is also
+// set to *at.
+func datePassword(ctx context.Context, owner account, at *time.Time, isLost bool) error {
 	now := storedNow(ctx)
 	if at == nil {
 		_, err := signInChangesOf(owner).Update(ctx, db.Values{"password_set_at": nil, "updated_at": now})
@@ -593,19 +711,28 @@ func datePassword(ctx context.Context, owner account, at *time.Time) error {
 		return err
 	}
 	if exists {
-		_, err := signInChangesOf(owner).Update(ctx, db.Values{"password_set_at": *at, "updated_at": now})
+		values := db.Values{"password_set_at": *at, "updated_at": now}
+		if isLost {
+			values["changed_at"] = *at
+		}
+		_, err := signInChangesOf(owner).Update(ctx, values)
 
 		return err
 	}
 
-	return db.Table("keyring_sign_in_changes").Insert(ctx, db.Values{
+	values := db.Values{
 		"id":                   newULID(),
 		"authenticatable_type": owner.kind,
 		"authenticatable_id":   owner.id,
 		"password_set_at":      *at,
 		"created_at":           now,
 		"updated_at":           now,
-	})
+	}
+	if isLost {
+		values["changed_at"] = *at
+	}
+
+	return db.Table("keyring_sign_in_changes").Insert(ctx, values)
 }
 
 // signInChangesOf is a query for the owner's keyring_sign_in_changes row.
@@ -615,33 +742,43 @@ func signInChangesOf(owner account) *db.Query {
 		Where("authenticatable_id", "=", owner.id)
 }
 
-// unlinkIdentityProviders removes the user's links to identity providers
-// (sso authenticators), one by one, as the PHP package's
-// PasswordChanges::unlinkIdentityProviders(): each stands in for the
-// password, so one an intruder linked would still let them in after a
-// reset. Each one's failures in a row go with it, as the PHP package's
-// model forgets them, and AuthenticatorRemoved announces it like any
-// other removal. They go even with single sign-on turned off: a link left
-// behind would come back when it's turned on again.
-func (k *Keyring[U]) unlinkIdentityProviders(ctx context.Context, user *U) error {
+// removeAfterReset removes every link to an identity provider and every
+// authenticator that goes with a password reset (userKeyring.goesWithReset),
+// one by one, dispatching AuthenticatorRemoved for each, as the PHP
+// package's PasswordChanges::removeAfterReset().
+func (k *Keyring[U]) removeAfterReset(ctx context.Context, user *U) error {
 	owner := accountOf(k.config, user)
-	type link struct {
-		ID   string `db:"id"`
-		Name string `db:"name"`
+	u, err := loadKeyring(ctx, k.config, owner, k.hasPassword(ctx, user))
+	if err != nil {
+		return err
+	}
+	goes := u.goesWithReset(k.config.Passwords.ResetLinkFor)
+	goIDs := make([]string, 0, len(goes))
+	for _, a := range goes {
+		if !a.virtual {
+			goIDs = append(goIDs, a.ID)
+		}
 	}
 
-	links, err := db.Table("keyring_authenticators").
-		Select("id", "name").
+	type row struct {
+		ID     string `db:"id"`
+		Factor string `db:"factor"`
+		Name   string `db:"name"`
+	}
+	allRows, err := db.Table("keyring_authenticators").
+		Select("id", "factor", "name").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
-		Where("factor", "=", "sso").
 		OrderBy("id").
-		Get[link](ctx)
+		Get[row](ctx)
 	if err != nil {
 		return err
 	}
 
-	for _, found := range links {
+	for _, found := range allRows {
+		if found.Factor != "sso" && !slices.Contains(goIDs, found.ID) {
+			continue
+		}
 		removed, err := db.Table("keyring_authenticators").Where("id", "=", found.ID).Delete(ctx)
 		if err != nil {
 			return err
@@ -655,7 +792,7 @@ func (k *Keyring[U]) unlinkIdentityProviders(ctx context.Context, user *U) error
 			return err
 		}
 		if removed > 0 {
-			if err := event.Dispatch(ctx, AuthenticatorRemoved[U]{User: user, ID: found.ID, Factor: "sso", Name: found.Name}); err != nil {
+			if err := event.Dispatch(ctx, AuthenticatorRemoved[U]{User: user, ID: found.ID, Factor: found.Factor, Name: found.Name}); err != nil {
 				return err
 			}
 		}

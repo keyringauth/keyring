@@ -87,7 +87,7 @@ The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()
 As in the PHP package, with these differences, each down to Laravel for Rust:
 
 - Ending another session ends its record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires, and a request it has in flight still finishes.
-- Every sign-out gives the user a new remember token, so it also stops "remember me" in their other browsers.
+- Signing out on purpose (`POST /logout`, ending this browser's own session or signing its device out, and `Sessions::sign_out(.., false)`) gives the user a new remember token, so it also stops "remember me" in their other browsers. A sign-out Keyring does itself, such as for a session that ran out or was revoked, leaves the token alone, unless the session's record couldn't be ended.
 - A new password signs out every other session, whatever `sign_out_others` says.
 - Requests that overlap a sign in, step-up or sign-out aren't kept from saving the old session again, as `sessions.overlapping_requests` isn't there. Keyring's own routes that spend session state take the session lock, and a copy of a session that moved on is signed out by its record.
 
@@ -215,6 +215,7 @@ Use the PHP side's `APP_KEY` when the two share a database.
 | SHA-256 | Device tokens, `sso` credential IDs. |
 | bcrypt, through Laravel for Rust | Passwords, reset tokens. |
 | ES256, RS256 (webauthn-rs-core) | Passkeys and security keys. |
+| EdDSA / Ed25519 (`ed25519-dalek`) | Passkeys and security keys, on by default. |
 | ML-DSA-44, ML-DSA-65, ML-DSA-87 (`ml-dsa`, off by default) | Passkeys and security keys, when [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum) lists them. |
 | RS256, PS256, ES256, EdDSA (`rsa`, `p256`, `ed25519-dalek`) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
@@ -229,7 +230,7 @@ As the [PHP docs](../security.md#post-quantum) say: turn on a hybrid key exchang
 
 ### Changing an Algorithm
 
-Not available: there's no hasher to swap, as Laravel for Rust only hashes passwords with bcrypt. Ed25519 passkeys can't be added. See [Signature Algorithms](passkeys.md#signature-algorithms).
+Not available: there's no hasher to swap, as Laravel for Rust only hashes passwords with bcrypt. See [Signature Algorithms](passkeys.md#signature-algorithms) for passkey algorithms.
 
 ### Peppering Passwords
 
@@ -259,7 +260,6 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 - **Overlapping requests.** A request that overlapped a sign in, step-up or sign-out can save the old session again, as `sessions.overlapping_requests` isn't there.
 - **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Rust can't destroy another browser's session.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
-- **Ed25519 passkeys** can't be verified, so a user with only one can't sign in here.
-- **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
+- **Lock timeouts.** A request that waits the full 11 seconds for the session lock gets a `500`, not a `423`.
 
 See [Differences From PHP](differences.md) for everything else.

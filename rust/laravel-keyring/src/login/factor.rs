@@ -17,9 +17,11 @@ pub enum Factor {
     /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
     /// second factor only, registered when `webauthn.security_keys` is set.
     SecurityKey,
-    /// Another WebAuthn factor that only comes second, under a key of its
-    /// own, as the PHP package's `WebAuthn::securityKeys()->as('backup-key')`:
-    /// one of [`webauthn.keys`](crate::config::WebAuthn::keys).
+    /// Another WebAuthn factor under a key of its own: a second-factor
+    /// security key in [`webauthn.keys`](crate::config::WebAuthn::keys) (as
+    /// `WebAuthn::securityKeys()->as('backup-key')`), or a standalone passkey
+    /// factor in [`webauthn.passkeys`](crate::config::WebAuthn::passkeys) (as
+    /// `WebAuthn::passkeys()->as('work-passkey')`).
     Key(String),
     /// A code emailed to the user's address, the PHP package's
     /// `EmailCode`: a step at sign in, never a factor, registered when
@@ -99,8 +101,19 @@ impl Factor {
     pub fn starts_sign_in(&self) -> bool {
         match self {
             Self::Password | Self::Passkey | Self::Sso | Self::Primary(_) => true,
+            Self::Key(key) => super::key_factors::is_passkey(key),
             // While the codes sign in on their own.
             Self::EmailCode => crate::config::EmailCodes::signs_in_now(),
+            _ => false,
+        }
+    }
+
+    /// Whether this factor is a discoverable passkey factor (`passkey` or one
+    /// of `webauthn.passkeys`).
+    pub(crate) fn is_passkey(&self) -> bool {
+        match self {
+            Self::Passkey => true,
+            Self::Key(key) => super::key_factors::is_passkey(key),
             _ => false,
         }
     }
@@ -194,6 +207,7 @@ impl Factor {
     pub fn priority(&self) -> i32 {
         match self {
             Self::Passkey => 100,
+            Self::Key(key) if super::key_factors::is_passkey(key) => 100,
             Self::SecurityKey | Self::Key(_) => 90,
             Self::Totp => 60,
             Self::Password => 40,
@@ -319,6 +333,13 @@ pub struct Proof {
     /// password the inbox could reset, and for nothing more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub signs_in: bool,
+    /// Whether this recovery code proof came from an established set that
+    /// this session has since replaced with a new one, as the PHP package's
+    /// `Verification::$ofReplacedCodes`. Kept for [`Proof::REPLACED_FOR`]
+    /// seconds so the owner can finish taking off a lost phone right after
+    /// generating new recovery codes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_replaced_codes: bool,
 }
 
 impl Proof {
@@ -326,6 +347,11 @@ impl Proof {
     /// when the user proved it and didn't, as the PHP package's
     /// `Verification::UNKNOWN`.
     pub const UNKNOWN: i64 = 0;
+
+    /// How long a proof of a replaced recovery-code set keeps counting in
+    /// the session that replaced it, in seconds, as the PHP package's
+    /// `Verification::REPLACED_FOR`.
+    pub const REPLACED_FOR: i64 = 900;
 
     pub fn new(factor: Factor) -> Self {
         let factor_signs_in =
@@ -344,6 +370,16 @@ impl Proof {
             provider_acr: None,
             recorded: None,
             signs_in: factor_signs_in,
+            of_replaced_codes: false,
+        }
+    }
+
+    /// Whether this proof is of `authenticator`: by its ID, or by its factor
+    /// for one that names none, as the PHP package's `Verification::isOf()`.
+    pub(crate) fn is_of(&self, authenticator: &super::authenticators::Authenticator) -> bool {
+        match self.authenticator.as_deref() {
+            None => self.factor == authenticator.factor,
+            Some(id) => id == authenticator.id,
         }
     }
 

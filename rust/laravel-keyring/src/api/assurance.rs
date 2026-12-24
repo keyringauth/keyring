@@ -219,5 +219,5 @@ impl SessionAssurance {
 }
 
 fn config() -> KeyringConfig {
-    laravel::config().section::<KeyringConfig>().clone()
+    crate::config::current()
 }

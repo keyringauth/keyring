@@ -22,7 +22,7 @@
 //! An application adds a code factor of its own by giving the provider a
 //! [`CodeFactor`] with something that [`SendsCodes`]:
 //!
-//! ```no_run
+//! ```no_run,standalone_crate
 //! # #[derive(Clone)] struct User;
 //! # impl laravel::auth::Authenticatable for User {
 //! #     type Id = i64;

@@ -1,10 +1,10 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 // Email changes waiting for confirmation, and the record that lets one be
 // undone afterwards, as the PHP package's `PendingChange` keeps them: the
 // addresses encrypted, the previous one's keyed hash beside it so it can be
 // found while it's reserved, and the tokens as SHA-256 hashes.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("keyring_pending_changes", |table| {
             table.ulid("id").primary();
