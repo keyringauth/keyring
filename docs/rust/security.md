@@ -123,7 +123,7 @@ The routes that take a passkey or security key's answer read a body of up to 64 
 
 ### Storage
 
-As in the PHP package: secrets are encrypted with the application key, recovery codes, sent codes and session handles are keyed hashes, device tokens are kept as their SHA-256, and reset tokens as their bcrypt hash.
+As in the PHP package: secrets are encrypted with the application key, recovery codes, sent codes and session handles are keyed hashes, device tokens are kept as their SHA-256, and reset tokens as their bcrypt hash. [Imported recovery codes](factors.md#recovery-codes) keep the bcrypt hash they came with.
 
 ### Logging
 

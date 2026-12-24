@@ -146,8 +146,16 @@ it('imports every hash password_hash() makes, and bcrypt as other languages writ
     'bcrypt' => fn () => bcryptOf(IMPORTED[0]),
     'bcrypt as $2a$' => fn () => '$2a$'.substr(bcryptOf(IMPORTED[0]), 4),
     'bcrypt as $2b$' => fn () => '$2b$'.substr(bcryptOf(IMPORTED[0]), 4),
+    'argon2i' => fn () => password_hash(IMPORTED[0], PASSWORD_ARGON2I, ['memory_cost' => 1024, 'time_cost' => 1]),
     'argon2id' => fn () => password_hash(IMPORTED[0], PASSWORD_ARGON2ID, ['memory_cost' => 1024, 'time_cost' => 1]),
 ]);
+
+it('keeps a hash that is there twice once, and makes a list of what array_filter() left', function () {
+    [$first, $second] = [bcryptOf(IMPORTED[0]), bcryptOf(IMPORTED[1])];
+
+    expect(Keyring::factor('recovery')->secretForHashes([1 => $first, 3 => $second, 4 => $first]))
+        ->toBe(json_encode([$first, $second]));
+});
 
 it('refuses to import anything but a password hash', function (string $hash) {
     Keyring::factor('recovery')->secretForHashes([bcryptOf(IMPORTED[0]), $hash]);
@@ -156,6 +164,8 @@ it('refuses to import anything but a password hash', function (string $hash) {
     'a fast hash' => fn () => hash('sha256', IMPORTED[0]),
     'a hash crypt() makes with MD5' => ['$1$rasmusle$rISCgZzpwk3UhDidwXvin0'],
     'a bcrypt hash cut short' => fn () => substr(bcryptOf(IMPORTED[0]), 0, 59),
+    'an Argon2id hash cut short' => fn () => substr(password_hash(IMPORTED[0], PASSWORD_ARGON2ID, ['memory_cost' => 1024, 'time_cost' => 1]), 0, -1),
+    'an Argon2 hash in name only' => ['$argon2id$garbage'],
     'a bcrypt hash with a line after it' => fn () => bcryptOf(IMPORTED[0])."\n",
     'a bcrypt hash with a cost it has no such thing as' => fn () => '$2y$99$'.substr(bcryptOf(IMPORTED[0]), 7),
     'nothing' => [''],

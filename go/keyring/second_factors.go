@@ -309,16 +309,21 @@ var bcryptHash = regexp.MustCompile(`\A\$2[aby]\$(0[4-9]|[12]\d|3[01])\$[./A-Za-
 // as the PHP package's RecoveryCodes::secretForHashes(). Encrypt it with
 // crypt.EncryptString, as [RecoveryCodes.Secret]. Each code has to be typed
 // as it was shown, dashes and case included, and works once, as any other.
-// New codes the user makes replace the set. It fails when one isn't a
-// bcrypt hash, the only kind Laravel for Go checks.
+// New codes the user makes replace the set. A hash that's there twice is
+// kept once, or its code would work twice. It fails when one isn't a bcrypt
+// hash, the only kind Laravel for Go checks.
 func RecoverySecretForHashes(hashes []string) (string, error) {
+	unique := []string{}
 	for _, hashed := range hashes {
 		if !bcryptHash.MatchString(hashed) {
 			return "", errors.New("keyring: only recovery codes hashed with bcrypt can be imported")
 		}
+		if !slices.Contains(unique, hashed) {
+			unique = append(unique, hashed)
+		}
 	}
 
-	return phpJSON(append([]string{}, hashes...))
+	return phpJSON(unique)
 }
 
 // canonicalRecoveryCode is a recovery code as it's hashed, without the

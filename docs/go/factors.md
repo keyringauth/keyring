@@ -209,7 +209,7 @@ A user has at most one set, and generating a new one replaces it. Users get a se
 
 When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing codes keep working. A set is encrypted again under the current key when one of its codes is used.
 
-If your users have recovery codes another package kept as bcrypt hashes, import the hashes. `keyring.RecoverySecretForHashes(hashes)` makes the secret for a set, and fails on anything that isn't a bcrypt hash. Encrypt it with `crypt.EncryptString`, and store it as the `secret` of a `recovery` authenticator. Your users type an imported code as it was shown, with its capitals and dashes. Each works once. See [the PHP docs](../factors.md#importing-codes-kept-as-password-hashes) for the dates to give a set.
+If your users have recovery codes another package kept as bcrypt hashes, import the hashes. `keyring.RecoverySecretForHashes(hashes)` makes the secret for a set, and fails on anything that isn't a bcrypt hash. Encrypt it with `crypt.EncryptString`, and store it as the `secret` of a `recovery` authenticator. Your users type an imported code as it was shown, with its capitals and dashes. Each works once. See [the PHP docs](../factors.md#importing-codes-kept-as-password-hashes) for the dates to give a set. Import a user's authenticator app first, since `keyring:import` skips a user who already has a sign-in method.
 
 ### Passkeys and Security Keys
 

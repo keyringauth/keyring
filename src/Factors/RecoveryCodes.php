@@ -215,9 +215,10 @@ class RecoveryCodes extends Factor implements Enrollable
      * where nobody has the plain codes anymore: bcrypt, or another that
      * password_hash() makes. Each is checked with password_verify(), so it
      * has to be typed as it was shown, dashes and case included, and works
-     * once, as any other. New codes the user makes replace the set.
+     * once, as any other. New codes the user makes replace the set. A hash
+     * that's there twice is kept once, or its code would work twice.
      *
-     * @param  list<string>  $hashes
+     * @param  array<string>  $hashes
      *
      * @throws InvalidArgumentException when one isn't a password hash
      */
@@ -227,7 +228,7 @@ class RecoveryCodes extends Factor implements Enrollable
             throw new InvalidArgumentException('Keyring only imports recovery codes hashed with password_hash(), such as bcrypt. Codes you have in plain text go through secretFor().');
         }
 
-        return json_encode($hashes, JSON_THROW_ON_ERROR);
+        return json_encode(array_values(array_unique($hashes)), JSON_THROW_ON_ERROR);
     }
 
     /**
@@ -255,13 +256,15 @@ class RecoveryCodes extends Factor implements Enrollable
     }
 
     /**
-     * password_get_info() only knows bcrypt as PHP writes it, $2y$. Other
-     * languages write $2a$ or $2b$, which password_verify() checks as well.
+     * Whether it's a whole hash, which password_get_info() doesn't say: it
+     * goes by the prefix, so one cut short passes. It also only knows bcrypt
+     * as PHP writes it, $2y$. Other languages write $2a$ or $2b$, which
+     * password_verify() checks as well.
      */
     protected function isPasswordHash(#[\SensitiveParameter] string $hash): bool
     {
         return preg_match('/^\$2[aby]\$(0[4-9]|[12]\d|3[01])\$[.\/A-Za-z0-9]{53}$/D', $hash) === 1
-            || str_starts_with((string) password_get_info($hash)['algo'], 'argon2');
+            || preg_match('/^\$argon2id?\$v=\d+\$m=\d+,t=\d+,p=\d+\$[+\/A-Za-z0-9]{22}\$[+\/A-Za-z0-9]{43}$/D', $hash) === 1;
     }
 
     /**

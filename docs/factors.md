@@ -217,14 +217,16 @@ new Authenticator([
     'factor' => RecoveryCodes::KEY,
     'name' => 'Recovery codes',
     'secret' => app(RecoveryCodes::class)->secretForHashes($hashes),
-    'confirmed_at' => $since,
-    'created_at' => $since,
+    'confirmed_at' => now(),
+    'created_at' => $since ?? now(),
 ])->authenticatable()->associate($user)->save();
 ```
 
-`$hashes` is a list of the user's unused codes, each hashed with bcrypt or another algorithm of `password_hash()`. Anything else throws an `InvalidArgumentException`. Leave out users with an empty list. `$since` is when the user got the codes. Without it, the set isn't [established](authenticators.md#established-authenticators) for its first 7 days.
+`$hashes` is a list of the user's unused codes, each hashed with bcrypt or another algorithm of `password_hash()`. Anything else throws an `InvalidArgumentException`. Leave out users with an empty list. A hash that's there twice is kept once. `$since` is when the user got the codes, if you know. Without it, the set isn't [established](authenticators.md#established-authenticators) for its first 7 days. Always set `confirmed_at`: Keyring ignores an authenticator without it.
 
-Your users type an imported code as it was shown, with its capitals and dashes. It can be up to 64 characters long. Each code works once, under the same limits, events and emails as Keyring's own. Making new codes replaces the whole set.
+Import a user's authenticator app before their codes. `keyring:import` skips a user who already has a sign-in method in Keyring, so with the codes first, their app stays behind and they sign in with a password alone.
+
+Your users type an imported code as it was shown, with its capitals and dashes. It can be up to 64 characters long. Each code works once, under the same limits, events and emails as Keyring's own. A wrong code is checked against every hash left, so with eight bcrypt hashes it can take [longer than `timebox`](security.md#what-a-request-costs). Making new codes replaces the whole set.
 
 Give a user one set, and run your import once. Running it again would bring back codes they've used.
 

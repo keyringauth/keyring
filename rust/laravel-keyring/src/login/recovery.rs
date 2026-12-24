@@ -115,18 +115,25 @@ impl RecoveryCodes {
     /// `RecoveryCodes::secretForHashes()`. Encrypt it as you store it, like
     /// [`secret`](Self::secret). Each code has to be typed as it was shown,
     /// dashes and case included, and works once, as any other. New codes the
-    /// user makes replace the set. It fails when one isn't a bcrypt hash,
+    /// user makes replace the set. A hash that's there twice is kept once,
+    /// or its code would work twice. It fails when one isn't a bcrypt hash,
     /// the only kind Laravel for Rust checks.
     pub fn secret_for_hashes<S: AsRef<str>>(hashes: &[S]) -> laravel::Result<String> {
-        let hashes: Vec<&str> = hashes.iter().map(AsRef::as_ref).collect();
+        let mut unique: Vec<&str> = Vec::with_capacity(hashes.len());
 
-        if !hashes.iter().all(|hash| BCRYPT.is_match(hash)) {
-            return Err(laravel::Error::msg(
-                "only recovery codes hashed with bcrypt can be imported",
-            ));
+        for hash in hashes.iter().map(AsRef::as_ref) {
+            if !BCRYPT.is_match(hash) {
+                return Err(laravel::Error::msg(
+                    "only recovery codes hashed with bcrypt can be imported",
+                ));
+            }
+
+            if !unique.contains(&hash) {
+                unique.push(hash);
+            }
         }
 
-        Ok(serde_json::to_string(&hashes)?)
+        Ok(serde_json::to_string(&unique)?)
     }
 }
 
@@ -324,7 +331,8 @@ mod tests {
         );
 
         assert_eq!(
-            RecoveryCodes::secret_for_hashes(&[hash, &other]).unwrap(),
+            // One that's there twice would make its code work twice.
+            RecoveryCodes::secret_for_hashes(&[hash, &other, hash]).unwrap(),
             format!(r#"["{hash}","{other}"]"#)
         );
         for refused in [
