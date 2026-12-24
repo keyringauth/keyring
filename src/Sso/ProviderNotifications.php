@@ -96,9 +96,8 @@ class ProviderNotifications
     }
 
     /**
-     * Its changes to the link and the event together, so a listener that
-     * throws leaves the link as it was for the next try. The sessions it
-     * ends stay ended, which the next try does again anyway.
+     * Change the link and dispatch the event together so a listener that
+     * throws leaves the link as it was for the next try.
      */
     protected function act(ProviderNotification $notification): void
     {
@@ -113,20 +112,18 @@ class ProviderNotifications
             ->where('credential_id', SingleSignOn::credentialId($notification->issuer, $notification->subject))
             ->confirmed();
 
-        $query->getConnection()->transaction(function () use ($query, $notification) {
+        $userWithNewerGrant = $query->getConnection()->transaction(function () use ($query, $notification): ?Authenticatable {
             // A sign-in can renew the grant while the notification is on its way.
             $link = $query->lockForUpdate()->first();
 
             if (! $link instanceof Authenticator || $link->authenticatable === null) {
-                return;
+                return null;
             }
 
             $user = $link->user();
 
             if ($notification->signsOut() && $this->predates($notification, $link)) {
-                $this->signOutEarlier($user, $notification);
-
-                return;
+                return $user;
             }
 
             match (true) {
@@ -141,7 +138,16 @@ class ProviderNotifications
             }
 
             ProviderNotified::dispatch($user, $link, $notification);
+
+            return null;
         });
+
+        // A late event leaves the grant alone. Release its lock and the
+        // snapshot taken when loading the user before listing sessions:
+        // a remembered session may have moved to a new record since then.
+        if ($userWithNewerGrant !== null) {
+            $this->signOutEarlier($userWithNewerGrant, $notification);
+        }
     }
 
     /**
