@@ -29,7 +29,7 @@ It runs on [Laravel for Go](docs/go/README.md) too: the early `keyringauth.com/g
 ## Features
 
 - **Many authenticators per user.** Authenticator apps, passkeys, security keys, email codes, and recovery codes, with "try another way" built in. [Factors](docs/factors.md)
-- **Single sign-on.** Sign in with Google, Microsoft, GitHub, or any OpenID Connect provider, through the same pipeline as the login form, with no extra package. [Single Sign-On](docs/sso.md)
+- **Single sign-on.** Sign in with Google, Microsoft, GitHub, Apple, or any OpenID Connect provider, through the same pipeline as the login form, with no extra package. [Single Sign-On](docs/sso.md)
 - **Your own factors.** Add SMS, push notifications, or anything else without new routes, controllers, or tables. [Extending Keyring](docs/extending.md)
 - **Devices and sessions.** A list of each user's sessions and "sign out everywhere else" on any session driver, plus trusted devices and new device emails. [Devices & Sessions](docs/devices-and-sessions.md)
 - **Step-up authentication.** The `keyring:aal2` and `keyring.fresh:15m` middleware accept a passkey or code, not just a password. [Step-Up](docs/step-up.md)

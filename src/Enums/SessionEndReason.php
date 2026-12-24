@@ -44,6 +44,13 @@ enum SessionEndReason: string
     /** The user was deleted, soft deleted or for good. */
     case AccountDeleted = 'account_deleted';
 
+    /**
+     * An identity provider told the app the user stopped using it with the
+     * app, or deleted their account there (Apple's consent-revoked and
+     * account-delete), and every session of theirs ended.
+     */
+    case ProviderSignedOut = 'provider_signed_out';
+
     /** The password was changed, and the other sessions signed out. */
     case PasswordChanged = 'password_changed';
 

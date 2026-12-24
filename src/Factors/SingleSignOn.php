@@ -26,6 +26,7 @@ use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\Identity;
+use Keyring\Sso\TokenRevocations;
 use Keyring\Support\Input;
 use Keyring\Support\Url;
 use Throwable;
@@ -322,6 +323,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
     public function bringUpToDate(Authenticator $authenticator, Identity $identity): Authenticator
     {
         $authenticator->withMeta('email', $identity->email);
+        app(TokenRevocations::class)->keep($authenticator, $identity);
 
         if ($this->providerOf($authenticator) !== $authenticator->meta('provider')) {
             $authenticator->withMeta('provider', $identity->provider);
@@ -458,7 +460,7 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
 
         $label = Keyring::sso()->provider($identity->provider)->label();
 
-        return $this->makeAuthenticator([
+        $authenticator = $this->makeAuthenticator([
             'name' => str($identity->email === null ? $label : "{$label} ({$identity->email})")->limit(64, '')->value(),
             'credential_id' => self::credentialId($identity->issuer, $identity->subject),
             'meta' => [
@@ -468,6 +470,10 @@ class SingleSignOn extends Factor implements Enrollable, PrimaryFactor
                 'email' => $identity->email,
             ],
         ]);
+
+        app(TokenRevocations::class)->keep($authenticator, $identity);
+
+        return $authenticator;
     }
 
     /**

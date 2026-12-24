@@ -552,6 +552,17 @@ pub struct ProviderIdentityAccepted<U> {
     pub purpose: String,
 }
 
+/// Keyring handled a provider notification for this link. A revocation
+/// of consent signs the user out and clears the refresh token, keeping the
+/// link. Account deletion signs the user out and removes the link after
+/// listeners succeed. Relay changes update `email_forwarding` on the link.
+#[derive(Clone)]
+pub struct ProviderNotified<U> {
+    pub user: U,
+    pub authenticator: Authenticator,
+    pub notification: crate::sso::ProviderNotification,
+}
+
 /// The user added a sign-in method: confirmed an enrollment of anything but
 /// recovery codes.
 #[derive(Clone)]

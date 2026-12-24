@@ -439,15 +439,14 @@ func deleteAuthenticators(ctx context.Context, owner account, gone []authenticat
 		return nil
 	}
 
-	_, err := db.Table("keyring_authenticators").
+	rows := db.Table("keyring_authenticators").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
-		WhereIn("id", ids).
-		Delete(ctx)
-	if err != nil {
+		WhereIn("id", ids)
+	if _, err := deleteAuthenticatorRows(ctx, rows); err != nil {
 		return err
 	}
-	_, err = db.Table("keyring_failure_counts").
+	_, err := db.Table("keyring_failure_counts").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
 		WhereIn("authenticator", ids).

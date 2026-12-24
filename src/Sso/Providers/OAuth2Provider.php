@@ -23,11 +23,12 @@ use Throwable;
  * they are.
  *
  * Every request carries a PKCE challenge (RFC 7636, S256), as OAuth 2.1 and
- * RFC 9700 ask of every client, secret or not. The callback is only read
- * from the query string. A provider posting it back (response_mode
- * form_post) would come from another site, a cross-site POST the session
- * cookie isn't sent with under SameSite=Lax, and the state could then
- * never be found.
+ * RFC 9700 ask of every client, secret or not, unless the driver says the
+ * provider takes none (usesPkce()). The callback is read from the query
+ * string. A driver whose provider posts it back (postsBack(), as Apple's
+ * does, with response_mode=form_post) gets it through a POST route that holds it
+ * for the browser that started the sign in (CallbackBindings), since a
+ * cross-site POST comes without the SameSite=Lax session cookie.
  */
 abstract class OAuth2Provider implements IdentityProvider
 {
@@ -144,6 +145,15 @@ abstract class OAuth2Provider implements IdentityProvider
         return SsoFreshness::Never;
     }
 
+    /**
+     * Whether the provider sends the user back with a POST from its own
+     * site (response_mode=form_post), rather than in the query string.
+     */
+    public function postsBack(): bool
+    {
+        return false;
+    }
+
     public function authorizationUrl(AuthorizationRequest $request): string
     {
         $endpoint = $this->authorizationEndpoint();
@@ -205,9 +215,31 @@ abstract class OAuth2Provider implements IdentityProvider
             'redirect_uri' => $request->redirectUri,
             'scope' => implode(' ', $this->scopes()),
             'state' => $request->state,
-            'code_challenge' => $request->codeChallenge(),
-            'code_challenge_method' => 'S256',
+            ...($this->usesPkce() ? ['code_challenge' => $request->codeChallenge(), 'code_challenge_method' => 'S256'] : []),
+            ...($this->postsBack() ? ['response_mode' => 'form_post'] : []),
         ];
+    }
+
+    /**
+     * Whether the provider takes a PKCE challenge, and its verifier with
+     * the code. Every provider should. One that doesn't document it (Apple)
+     * is sent neither, and the nonce is what ties the code to this sign in.
+     */
+    protected function usesPkce(): bool
+    {
+        return true;
+    }
+
+    /**
+     * The secret the client proves itself with at the token endpoint: the
+     * config's "client_secret", or one the driver makes, as Apple's signs
+     * a fresh one for each request. Null for a public client.
+     */
+    protected function clientSecret(): ?string
+    {
+        $secret = $this->config['client_secret'] ?? null;
+
+        return is_string($secret) && $secret !== '' ? $secret : null;
     }
 
     /**
@@ -246,13 +278,13 @@ abstract class OAuth2Provider implements IdentityProvider
             'grant_type' => 'authorization_code',
             'code' => $code,
             'redirect_uri' => $request->redirectUri,
-            'code_verifier' => $request->codeVerifier,
+            ...($this->usesPkce() ? ['code_verifier' => $request->codeVerifier] : []),
         ];
 
         $http = Metadata::http()->asForm();
-        $secret = $this->config['client_secret'] ?? null;
+        $secret = $this->clientSecret();
 
-        if (! is_string($secret) || $secret === '' || $this->authMethod() === 'none') {
+        if ($secret === null || $this->authMethod() === 'none') {
             $form['client_id'] = $this->clientId();
         } elseif ($this->authMethod() === 'client_secret_post') {
             $form['client_id'] = $this->clientId();

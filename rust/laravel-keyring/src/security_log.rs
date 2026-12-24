@@ -86,6 +86,7 @@ pub const TYPES: &[&str] = &[
     "impersonation_started",
     "impersonation_ended",
     "impersonation_refused",
+    "provider_unlinked",
 ];
 
 /// How much attention an entry wants, as the PHP package's `Severity`. The
@@ -121,7 +122,8 @@ impl Severity {
             | "risk_reauthenticate"
             | "risk_notified"
             | "risk_password_change"
-            | "impersonation_started" => Self::Notice,
+            | "impersonation_started"
+            | "provider_unlinked" => Self::Notice,
 
             "factor_failed"
             | "second_factor_failed"
@@ -1728,10 +1730,11 @@ mod tests {
         assert_eq!(Severity::of("password_removed"), Severity::Notice);
         assert_eq!(Severity::of("password_removal_refused"), Severity::Warning);
         assert_eq!(Severity::of("password_outcome_unknown"), Severity::Notice);
-        // The PHP package's 45, and `password_outcome_unknown`, which only
+        assert_eq!(Severity::of("provider_unlinked"), Severity::Notice);
+        // The PHP package's 46, and `password_outcome_unknown`, which only
         // the ports write: the PHP package has no deadline to stop a
         // password action at.
-        assert_eq!(TYPES.len(), 46);
+        assert_eq!(TYPES.len(), 47);
     }
 
     #[test]

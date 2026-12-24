@@ -79,8 +79,9 @@ func (k *Keyring[U]) UserSoftDeleted(ctx context.Context, user *U) error {
 // (keyring_authenticators), devices, pending changes, failure counts,
 // security log entries (which hold the IP addresses and browsers they
 // used), password holds and sign-in changes are deleted, so a passkey can
-// be registered again on a new account. A user who was only soft deleted
-// goes through [Keyring.UserSoftDeleted] instead.
+// be registered again on a new account. Removing provider links queues
+// revocation of the refresh tokens they kept. A user who was only soft
+// deleted goes through [Keyring.UserSoftDeleted] instead.
 //
 // It takes the lock on the user's sessions while ending them, so don't
 // call it from code Keyring runs under that lock.
@@ -108,10 +109,15 @@ func (k *Keyring[U]) UserDeleted(ctx context.Context, user *U) error {
 func forgetEverything(ctx context.Context, owner account) error {
 	var errs []error
 	for _, table := range ownedTables {
-		_, err := db.Table(table).
+		rows := db.Table(table).
 			Where("authenticatable_type", "=", owner.kind).
-			Where("authenticatable_id", "=", owner.id).
-			Delete(ctx)
+			Where("authenticatable_id", "=", owner.id)
+		var err error
+		if table == "keyring_authenticators" {
+			_, err = deleteAuthenticatorRows(ctx, rows)
+		} else {
+			_, err = rows.Delete(ctx)
+		}
 		if err != nil {
 			errs = append(errs, err)
 		}

@@ -11,6 +11,14 @@
 - **PHP dependencies** now exclude `laravel/serializable-closure` below 2.0.16 ([GHSA-m597-c24f-qfh7](https://github.com/laravel/serializable-closure/security/advisories/GHSA-m597-c24f-qfh7)) and require `spomky-labs/pki-framework` 1.6.5 or newer in the 1.x series ([GHSA-p4fv-3wh4-fgcj](https://github.com/Spomky-Labs/pki-framework/security/advisories/GHSA-p4fv-3wh4-fgcj)).
 - **`league/commonmark` 2.11.1 or newer (`PHP`):** Composer no longer installs a version affected by [GHSA-3jp3-hwvj-8g9p](https://github.com/thephpleague/commonmark/security/advisories/GHSA-3jp3-hwvj-8g9p) beside Keyring. Laravel requires the package, and Keyring's emails render with it.
 
+### Sign in with Apple
+
+- **Apple (`PHP`, `Rust`, `Go`)** supports sign-in, linking, encrypted refresh tokens and revocation. Configure a Services ID, team ID, key ID and `.p8` key. See [Sign in with Apple](docs/sso-providers.md#sign-in-with-apple).
+- Providers that post a callback use a separate binding cookie and a sessionless `POST /auth/{provider}/callback`. The browser returns to the usual callback with a `303`.
+- `POST /auth/{provider}/notifications` accepts signed account events. A late sign-out for an older Apple grant ends only sessions that predate it by more than a minute. It leaves the new grant intact.
+- Rust and Go dispatch `ProviderNotified` outside the link transaction so a listener can fail the request and Apple can retry. For account deletion they check for a newer grant again after listeners return. PHP dispatches the event inside the transaction.
+- Keyring remembers failed discovery and signing-key requests for 30 seconds to limit requests to an unavailable provider.
+
 ### Changed
 
 - **"Remember me" survives your own changes (`PHP`, `Rust`, `Go`):** Changing the password, signing out the other browsers or another device, and confirming an email change now keep "remember me" on the browser that asked for it. Before, that browser was silently forgotten and had to sign in again once its session ended. Every other browser is still signed out. A browser only gets the new cookie on a session "remember me" was ticked for, when it came with an old cookie that still worked. In Rust and Go this signs the browser in again, so your listeners on the framework's `LoggedIn` and `UserAuthenticated` hear it. See [UPGRADE.md](UPGRADE.md#logged-in-listeners-in-rust-and-go). `@keyringjs/keyring` needs no change.

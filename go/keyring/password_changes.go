@@ -779,7 +779,7 @@ func (k *Keyring[U]) removeAfterReset(ctx context.Context, user *U) error {
 		if found.Factor != "sso" && !slices.Contains(goIDs, found.ID) {
 			continue
 		}
-		removed, err := db.Table("keyring_authenticators").Where("id", "=", found.ID).Delete(ctx)
+		removed, err := deleteAuthenticatorRows(ctx, db.Table("keyring_authenticators").Where("id", "=", found.ID))
 		if err != nil {
 			return err
 		}

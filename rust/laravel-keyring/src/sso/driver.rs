@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use super::{AuthorizationRequest, Identity, SsoConfig, SsoFreshness, SsoProvider};
+use super::{
+    AuthorizationRequest, Identity, ProviderNotification, SsoConfig, SsoFreshness, SsoProvider,
+};
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
 
@@ -69,6 +71,59 @@ pub trait IdentityProvider: Send + Sync + 'static {
         SsoFreshness::Never
     }
 
+    /// Whether it sends the user back with a `POST` from its own site
+    /// (`response_mode=form_post`), as the PHP package's
+    /// `OAuth2Provider::postsBack()`: Keyring then gives the browser a cookie
+    /// that ties the `POST` to it when it [`start`](super::start)s, takes the
+    /// `POST` at the callback's URL, and sends the browser on to the
+    /// callback with a one-time key, where [`identify`](Self::identify) gets
+    /// what was posted as its query. It doesn't, unless it says so.
+    fn posts_back(&self) -> bool {
+        false
+    }
+
+    /// Whether it can be told to forget what the user authorized, with
+    /// [`revoke`](Self::revoke), as the PHP package's `RevokesTokens`:
+    /// Keyring then keeps the refresh token each sign in brings on the link
+    /// (the identity's `refresh_token`), encrypted, and revokes it when the
+    /// link goes. It can't, unless it says so.
+    fn revokes(&self) -> bool {
+        false
+    }
+
+    /// Revoke a refresh token it gave, and with it what the user
+    /// authorized. Fails with an [`SsoFailed`](super::SsoFailed) when the
+    /// provider can't be reached or refuses, and is retried from the queue.
+    fn revoke(&self, refresh_token: &str) -> impl Future<Output = laravel::Result<()>> + Send {
+        let _ = refresh_token;
+
+        std::future::ready(Ok(()))
+    }
+
+    /// Whether it sends the application server-to-server notifications
+    /// about its users, as the PHP package's `ReceivesNotifications`: Keyring
+    /// takes them at `POST /auth/{provider}/notifications`. It doesn't,
+    /// unless it says so.
+    fn receives_notifications(&self) -> bool {
+        false
+    }
+
+    /// The notification a request's body holds, once it's checked to come
+    /// from the provider, for this app, and recently. Fails with an
+    /// [`SsoFailed`](super::SsoFailed) for one that isn't.
+    fn notification(
+        &self,
+        body: &Map<String, Value>,
+    ) -> impl Future<Output = laravel::Result<ProviderNotification>> + Send {
+        let _ = body;
+
+        std::future::ready(Err(super::SsoFailed::because(
+            super::SsoFailure::InvalidToken,
+            format!("[{}] sends no notifications.", self.name()),
+        )
+        .into()))
+    }
+
     /// Where to send the user, with the request's state, PKCE challenge,
     /// its nonce and `login_hint` where the provider takes them, and for a
     /// request with a `max_age`, what asks the provider for a sign in that
@@ -95,6 +150,11 @@ pub(crate) trait ErasedProvider: Send + Sync {
     fn label(&self) -> String;
     fn supports_reauthentication(&self) -> bool;
     fn freshness(&self) -> SsoFreshness;
+    fn posts_back(&self) -> bool;
+    fn revokes(&self) -> bool;
+    fn revoke<'a>(&'a self, refresh_token: &'a str) -> Boxed<'a, ()>;
+    fn receives_notifications(&self) -> bool;
+    fn notification<'a>(&'a self, body: &'a Map<String, Value>) -> Boxed<'a, ProviderNotification>;
     fn authorization_url<'a>(&'a self, request: &'a AuthorizationRequest) -> Boxed<'a, String>;
     fn identify<'a>(
         &'a self,
@@ -118,6 +178,26 @@ impl<T: IdentityProvider> ErasedProvider for T {
 
     fn freshness(&self) -> SsoFreshness {
         IdentityProvider::freshness(self)
+    }
+
+    fn posts_back(&self) -> bool {
+        IdentityProvider::posts_back(self)
+    }
+
+    fn revokes(&self) -> bool {
+        IdentityProvider::revokes(self)
+    }
+
+    fn revoke<'a>(&'a self, refresh_token: &'a str) -> Boxed<'a, ()> {
+        Box::pin(IdentityProvider::revoke(self, refresh_token))
+    }
+
+    fn receives_notifications(&self) -> bool {
+        IdentityProvider::receives_notifications(self)
+    }
+
+    fn notification<'a>(&'a self, body: &'a Map<String, Value>) -> Boxed<'a, ProviderNotification> {
+        Box::pin(IdentityProvider::notification(self, body))
     }
 
     fn authorization_url<'a>(&'a self, request: &'a AuthorizationRequest) -> Boxed<'a, String> {
@@ -229,6 +309,34 @@ impl Provider {
     /// What counts: the config's `freshness`, else the driver's.
     pub(crate) fn freshness(&self) -> SsoFreshness {
         self.freshness
+    }
+
+    pub(crate) fn posts_back(&self) -> bool {
+        self.provider.posts_back()
+    }
+
+    pub(crate) fn revokes(&self) -> bool {
+        self.provider.revokes()
+    }
+
+    pub(crate) async fn revoke(&self, refresh_token: &str) -> laravel::Result<()> {
+        self.provider.revoke(refresh_token).await
+    }
+
+    pub(crate) fn receives_notifications(&self) -> bool {
+        self.provider.receives_notifications()
+    }
+
+    /// The notification, held to the provider it came to, as an identity
+    /// is.
+    pub(crate) async fn notification(
+        &self,
+        body: &Map<String, Value>,
+    ) -> laravel::Result<ProviderNotification> {
+        Ok(ProviderNotification {
+            provider: self.provider.name().to_owned(),
+            ..self.provider.notification(body).await?
+        })
     }
 
     pub(crate) async fn authorization_url(

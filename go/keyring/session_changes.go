@@ -124,6 +124,9 @@ const (
 	formsLimiter        = "keyring"
 	pagesLimiter        = "keyring-pages"
 	loginOptionsLimiter = "keyring-login-options"
+	// providerNotificationsLimiter is the PHP package's limiter on an
+	// identity provider's server-to-server notifications.
+	providerNotificationsLimiter = "keyring-provider-notifications"
 )
 
 // limitForms is the PHP package's keyring limiter, as its keyring.throttle

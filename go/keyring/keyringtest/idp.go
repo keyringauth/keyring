@@ -55,6 +55,15 @@ const (
 	googleIssuer       = "https://accounts.google.com"
 	githubIssuer       = "https://github.com"
 	githubAPI          = "https://api.github.com"
+	appleIssuer        = "https://appleid.apple.com"
+	appleSubject       = "001234.8f2b1c9e0d7a4b6c.0921"
+)
+
+// The fake Apple's team and key IDs, which its client secrets name, as the
+// PHP package's FakeIdentityProvider::TEAM_ID and KEY_ID.
+const (
+	AppleTeamID = "KEYRINGTM1"
+	AppleKeyID  = "KEYRINGKY1"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -90,6 +99,14 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 // leaves it out. As Google does, the fake Google only sends auth_time when
 // the claims parameter asks for it. As Microsoft does, the fake Microsoft
 // only sends it with the optional claim: WithAuthTimeClaim.
+//
+// The fake Apple ([AppleIdentityProvider]) is Apple's own way: Approve
+// gives back the callback URL with what Apple would post to it in the
+// query string, for the test to post, with the user's name ("user") only
+// the first time a user is approved. It takes no PKCE, never sends
+// auth_time, sends email_verified as a string, gives a refresh token, and
+// its token and revocation endpoints only take a client secret signed with
+// its PrivateKey for AppleTeamID and AppleKeyID.
 //
 // To test what Keyring refuses, change what the next tokens are:
 // WithClaims(map[string]any{"aud": "someone-else"}), Expired, Unsigned,
@@ -131,9 +148,21 @@ type FakeIdentityProvider struct {
 	keyIssuer                    *string
 	exchangeFailure              *exchangeFailure
 	down                         bool
+	// The fake Apple's: its Sign in with Apple key, the subjects that have
+	// signed in with the application before, the name and "user" it posts,
+	// the refresh tokens it gave and was asked to revoke, and the status
+	// its revocation endpoint answers with.
+	appleKey          *ecdsa.PrivateKey
+	authorized        map[string]bool
+	appleName         [2]string
+	postedUser        *string
+	refreshTokens     []string
+	revoked           []string
+	revocationFailure int
 }
 
-// grant is a code handed out and not yet swapped for tokens.
+// grant is a code handed out and not yet swapped for tokens. Its
+// challenge is "" for the fake Apple, which takes no PKCE.
 type grant struct {
 	clientID, redirectURI, challenge, nonce, scope string
 	authTime                                       *int64
@@ -191,6 +220,100 @@ func GitHubIdentityProvider() *FakeIdentityProvider {
 	return newFakeIdentityProvider(githubIssuer, "github", "ES256", microsoftTenantID)
 }
 
+// AppleIdentityProvider is Sign in with Apple, as the PHP package's
+// FakeIdentityProvider::apple(): its keys sign with RS256, and it has a
+// Sign in with Apple key of its own for the application's client secrets.
+func AppleIdentityProvider() *FakeIdentityProvider {
+	return newFakeIdentityProvider(appleIssuer, "apple", "RS256", microsoftTenantID)
+}
+
+// PrivateKey is the fake Apple's Sign in with Apple key, as the .p8 file
+// holds it.
+func (p *FakeIdentityProvider) PrivateKey() string {
+	if p.appleKey == nil {
+		panic("keyringtest: only the fake Apple has a Sign in with Apple key")
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(p.appleKey)
+	if err != nil {
+		panic(err)
+	}
+
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
+
+// Named is the name the fake Apple posts on a user's first sign in with
+// the application.
+func (p *FakeIdentityProvider) Named(firstName, lastName string) *FakeIdentityProvider {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.appleName = [2]string{firstName, lastName}
+
+	return p
+}
+
+// PostsUser has the fake Apple post exactly this as "user" on a user's
+// first sign in with the application, in place of the JSON Apple makes.
+func (p *FakeIdentityProvider) PostsUser(user string) *FakeIdentityProvider {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.postedUser = &user
+
+	return p
+}
+
+// RefreshTokens are the refresh tokens the fake Apple gave, in order.
+func (p *FakeIdentityProvider) RefreshTokens() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return slices.Clone(p.refreshTokens)
+}
+
+// Revoked are the tokens the fake Apple was asked to revoke, in order.
+func (p *FakeIdentityProvider) Revoked() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return slices.Clone(p.revoked)
+}
+
+// FailRevocation has the fake Apple's revocation endpoint answer with the
+// status, or with 0, revoke again.
+func (p *FakeIdentityProvider) FailRevocation(status int) *FakeIdentityProvider {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.revocationFailure = status
+
+	return p
+}
+
+// Notification is a server-to-server notification from the fake Apple, as
+// the body it posts: {"payload": "<JWT>"}, signed as its ID tokens are,
+// for the client, issued now, with the event of this type for the user
+// who signs in next. event adds to the event or replaces part of it, and
+// claims the JWT's claims (a nil value leaves one out). WithClaims and
+// WithHeader don't touch it, but how tokens are signed (Unsigned,
+// SignedWithUnpublishedKey) does.
+func (p *FakeIdentityProvider) Notification(kind string, event, claims map[string]any) map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	now := p.now()
+	happened := withoutNils(map[string]any{"type": kind, "sub": p.user["sub"], "event_time": now * 1000}, event)
+	encoded, err := json.Marshal(happened)
+	if err != nil {
+		panic(err)
+	}
+	kept := p.claims
+	p.claims = map[string]any{}
+	defer func() { p.claims = kept }()
+	payload := p.idToken(withoutNils(map[string]any{
+		"iss": p.TokenIssuer(), "aud": ClientID, "iat": now, "jti": str.Random(22), "events": string(encoded),
+	}, claims))
+
+	return map[string]any{"payload": payload}
+}
+
 func newFakeIdentityProvider(issuer, driver, algorithm, tenantID string) *FakeIdentityProvider {
 	if algorithm == "" {
 		algorithm = "ES256"
@@ -202,9 +325,20 @@ func newFakeIdentityProvider(issuer, driver, algorithm, tenantID string) *FakeId
 		signing: "key", authMethods: []string{"client_secret_basic", "client_secret_post"},
 		emails: []map[string]any{{"email": defaultEmail, "primary": true, "verified": true, "visibility": "private"}},
 	}
-	if driver == "github" {
+	switch driver {
+	case "github":
 		p.user = map[string]any{"id": 583231, "login": "taylor", "name": "Taylor Otwell", "email": nil}
-	} else {
+	case "apple":
+		p.user = map[string]any{"sub": appleSubject, "email": defaultEmail, "email_verified": "true"}
+		p.authMethods = []string{"client_secret_post"}
+		p.authorized = map[string]bool{}
+		p.appleName = [2]string{"Taylor", "Otwell"}
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			panic(err)
+		}
+		p.appleKey = key
+	default:
 		p.user = map[string]any{"sub": defaultSubject, "email": defaultEmail, "email_verified": true, "name": "Taylor Otwell"}
 	}
 	if driver == "microsoft" {
@@ -228,6 +362,8 @@ func (p *FakeIdentityProvider) Provider(name string) keyring.SSOProvider {
 		return keyring.MicrosoftProvider(name, tenant, ClientID, ClientSecret)
 	case "github":
 		return keyring.GitHubProvider(name, ClientID, ClientSecret)
+	case "apple":
+		return keyring.AppleProvider(name, ClientID, keyring.AppleKey{TeamID: AppleTeamID, KeyID: AppleKeyID, PrivateKey: p.PrivateKey()})
 	}
 
 	return keyring.OIDCProvider(name, p.Issuer, ClientID, ClientSecret)
@@ -282,6 +418,9 @@ func (p *FakeIdentityProvider) Answer(t testing.TB, client *laraveltest.Client, 
 
 	endpoints := p.endpoints()
 	fake.Respond(endpoints.token, httpclienttest.AnswerFunc(p.token))
+	if endpoints.revocation != "" {
+		fake.Respond(endpoints.revocation, httpclienttest.AnswerFunc(p.revoke))
+	}
 	if p.Driver == "github" {
 		return fake.Respond(githubAPI+"/user*", httpclienttest.AnswerFunc(p.api))
 	}
@@ -387,7 +526,41 @@ func (p *FakeIdentityProvider) Approve(authorizationURL string) string {
 	}
 	p.codes[code] = given
 
-	return p.callback(query, url.Values{"code": {code}})
+	answer := url.Values{"code": {code}}
+	if user := p.firstAuthorization(query); user != "" {
+		answer.Set("user", user)
+	}
+
+	return p.callback(query, answer)
+}
+
+// firstAuthorization is the "user" the fake Apple adds the first time a
+// user signs in with the application, with the name or email scope: their
+// name, and their address with the email scope. Never again after.
+func (p *FakeIdentityProvider) firstAuthorization(query url.Values) string {
+	subject, _ := p.user["sub"].(string)
+	scopes := strings.Fields(query.Get("scope"))
+	if p.Driver != "apple" || p.authorized[subject] || !slices.Contains(scopes, "name") && !slices.Contains(scopes, "email") {
+		return ""
+	}
+	p.authorized[subject] = true
+	if p.postedUser != nil {
+		return *p.postedUser
+	}
+
+	user := map[string]any{}
+	if slices.Contains(scopes, "name") {
+		user["name"] = map[string]any{"firstName": p.appleName[0], "lastName": p.appleName[1]}
+	}
+	if email, ok := p.user["email"]; ok && email != nil && slices.Contains(scopes, "email") {
+		user["email"] = email
+	}
+	encoded, err := json.Marshal(user)
+	if err != nil {
+		panic(err)
+	}
+
+	return string(encoded)
 }
 
 // sendsAuthTime reports whether the ID token for this request says when
@@ -406,19 +579,25 @@ func (p *FakeIdentityProvider) sendsAuthTime(query url.Values) bool {
 		return asked
 	case "microsoft":
 		return p.sendsAuthTimeClaim
+	case "apple":
+		return false
 	}
 
 	return true
 }
 
 // Deny is the callback URL for a user who said no (access_denied when
-// error is empty), or for another error.
+// error is empty, or Apple's user_cancelled_authorize), or for another
+// error.
 func (p *FakeIdentityProvider) Deny(authorizationURL, error string) string {
 	query := p.authorizationRequest(authorizationURL)
 	if query == nil {
 		return ""
 	}
-	if error == "" {
+	switch {
+	case error == "" && p.Driver == "apple":
+		error = "user_cancelled_authorize"
+	case error == "":
 		error = "access_denied"
 	}
 
@@ -693,11 +872,13 @@ func (p *FakeIdentityProvider) authorizationRequest(authorizationURL string) url
 		problem = "it has no redirect_uri"
 	case len(query.Get("state")) < 32:
 		problem = "it has no state"
-	case query.Get("code_challenge_method") != "S256" || !query.Has("code_challenge"):
+	case p.Driver != "apple" && (query.Get("code_challenge_method") != "S256" || !query.Has("code_challenge")):
 		problem = "it has no S256 code challenge"
 	case p.Driver != "github" && !query.Has("nonce"):
 		problem = "it has no nonce"
-	case query.Has("response_mode") && query.Get("response_mode") != "query":
+	case p.Driver == "apple" && query.Get("response_mode") != "form_post" && strings.TrimSpace(query.Get("scope")) != "":
+		problem = "Apple only sends the name and email back with response_mode=form_post"
+	case query.Has("response_mode") && query.Get("response_mode") != "query" && query.Get("response_mode") != "form_post":
 		problem = "it asks for another response_mode"
 	case query.Has("max_age") && !digitsOnly(query.Get("max_age")):
 		problem = "its max_age is not a number of seconds"
@@ -734,10 +915,13 @@ func (p *FakeIdentityProvider) callback(request url.Values, answer url.Values) s
 }
 
 type endpoints struct {
-	authorization, token, jwks string
+	authorization, token, jwks, revocation string
 }
 
 func (p *FakeIdentityProvider) endpoints() endpoints {
+	if p.Driver == "apple" {
+		return endpoints{authorization: appleIssuer + "/auth/authorize", token: appleIssuer + "/auth/token", jwks: appleIssuer + "/auth/keys", revocation: appleIssuer + "/auth/revoke"}
+	}
 	if p.Driver == "github" {
 		return endpoints{authorization: "https://github.com/login/oauth/authorize", token: "https://github.com/login/oauth/access_token"}
 	}
@@ -773,6 +957,11 @@ func (p *FakeIdentityProvider) discover() httpclienttest.Answer {
 		"id_token_signing_alg_values_supported": []string{p.Algorithm},
 		"token_endpoint_auth_methods_supported": p.authMethods,
 		"code_challenge_methods_supported":      []string{"S256"},
+	}
+	if p.Driver == "apple" {
+		delete(document, "code_challenge_methods_supported")
+		document["response_modes_supported"] = []string{"query", "fragment", "form_post"}
+		document["revocation_endpoint"] = endpoints.revocation
 	}
 	if p.sendsIssuer {
 		document["authorization_response_iss_parameter_supported"] = true
@@ -817,7 +1006,7 @@ func (p *FakeIdentityProvider) token(req *httpclienttest.Request) httpclienttest
 	switch {
 	case !ok || form.Get("grant_type") != "authorization_code",
 		form.Get("redirect_uri") != given.redirectURI,
-		!form.Has("code_verifier") || base64.RawURLEncoding.EncodeToString(sum[:]) != given.challenge:
+		given.challenge != "" && (!form.Has("code_verifier") || base64.RawURLEncoding.EncodeToString(sum[:]) != given.challenge):
 		return refuse("invalid_grant", 400)
 	case !p.authenticates(req, form, given.clientID):
 		return refuse("invalid_client", 401)
@@ -839,15 +1028,70 @@ func (p *FakeIdentityProvider) token(req *httpclienttest.Request) httpclienttest
 	}
 	maps.Copy(claims, p.user)
 
-	return httpclienttest.JSON(map[string]any{
+	answer := map[string]any{
 		"access_token": accessToken, "token_type": "Bearer", "expires_in": 3600,
 		"id_token": p.idToken(claims),
-	})
+	}
+	if p.Driver == "apple" {
+		refresh := "fake-refresh-" + str.Random(32)
+		p.refreshTokens = append(p.refreshTokens, refresh)
+		answer["refresh_token"] = refresh
+	}
+
+	return httpclienttest.JSON(answer)
+}
+
+// revoke answers the fake Apple's revocation endpoint: it takes a token,
+// for a client secret the team signed, and answers 200 even for one it
+// doesn't know, as Apple does.
+func (p *FakeIdentityProvider) revoke(req *httpclienttest.Request) httpclienttest.Answer {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.revocationFailure != 0 {
+		return httpclienttest.JSON(map[string]any{"error": "server_error"}).WithStatus(p.revocationFailure)
+	}
+	form, _ := url.ParseQuery(string(req.Body))
+	if form.Get("client_id") != ClientID || !p.signedByTeam(form.Get("client_secret"), ClientID) {
+		return httpclienttest.JSON(map[string]any{"error": "invalid_client"}).WithStatus(400)
+	}
+	p.revoked = append(p.revoked, form.Get("token"))
+
+	return httpclienttest.Status(200)
+}
+
+// signedByTeam reports whether an Apple client secret is one the team
+// signed with its key for this client, as Apple checks it: ES256 under
+// AppleKeyID, from AppleTeamID, for Apple, current, and lasting no more
+// than six months.
+func (p *FakeIdentityProvider) signedByTeam(secret, clientID string) bool {
+	parts := strings.Split(secret, ".")
+	if len(parts) != 3 || p.appleKey == nil {
+		return false
+	}
+	var header, claims map[string]any
+	headerJSON, _ := base64.RawURLEncoding.DecodeString(parts[0])
+	claimsJSON, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	signature, _ := base64.RawURLEncoding.DecodeString(parts[2])
+	if json.Unmarshal(headerJSON, &header) != nil || json.Unmarshal(claimsJSON, &claims) != nil || len(signature) != 64 {
+		return false
+	}
+	iat, iatOK := claims["iat"].(float64)
+	exp, expOK := claims["exp"].(float64)
+	now := float64(p.now())
+	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+
+	return header["alg"] == "ES256" && header["kid"] == AppleKeyID &&
+		claims["iss"] == AppleTeamID && claims["sub"] == clientID && claims["aud"] == appleIssuer &&
+		iatOK && expOK && iat <= now+60 && exp > now && exp-iat <= 15_777_000 &&
+		ecdsa.Verify(&p.appleKey.PublicKey, sum[:], new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:]))
 }
 
 // authenticates reports whether the client proved who it is in a way the
 // endpoint takes. A client sending no secret at all is a public one.
 func (p *FakeIdentityProvider) authenticates(req *httpclienttest.Request, form url.Values, clientID string) bool {
+	if p.Driver == "apple" {
+		return form.Get("client_id") == clientID && p.signedByTeam(form.Get("client_secret"), clientID)
+	}
 	if basic := req.Header.Get("Authorization"); basic != "" {
 		decoded, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(basic, "Basic "))
 		id, secret, _ := strings.Cut(string(decoded), ":")

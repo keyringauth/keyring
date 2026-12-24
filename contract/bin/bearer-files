@@ -19,6 +19,8 @@ tests/devices.test.ts
 tests/sign-in-link.test.ts
 tests/own-sign-in.test.ts
 tests/sso.test.ts
+tests/sso-form-post.test.ts
+tests/sso-apple.test.ts
 tests/risk.test.ts
 tests/password-hold-enrollment.test.ts
 tests/primary-factors.test.ts

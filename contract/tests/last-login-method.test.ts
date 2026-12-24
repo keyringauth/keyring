@@ -23,7 +23,7 @@ function remembered(answer: Answer): string | null {
 /** The login page's lastLoginMethod for a browser holding this cookie. */
 async function propFor(value: string): Promise<unknown> {
   const browser = new Browser()
-  browser.cookies.set(COOKIE, { name: COOKIE, value: encodeURIComponent(value), httpOnly: false, secure: false, sameSite: 'lax' })
+  browser.cookies.set(COOKIE, { name: COOKIE, value: encodeURIComponent(value), httpOnly: false, secure: false, sameSite: 'lax', path: '/', domain: null })
 
   const page = await browser.get('/login')
 
@@ -72,7 +72,7 @@ describe('remembering the method', () => {
   test('the app saying no sets nothing, and takes back the cookie the browser had', async () => {
     const user = await createUser({ name: 'Private Pat' })
     const browser = new Browser()
-    browser.cookies.set(COOKIE, { name: COOKIE, value: 'passkey', httpOnly: false, secure: false, sameSite: 'lax' })
+    browser.cookies.set(COOKIE, { name: COOKIE, value: 'passkey', httpOnly: false, secure: false, sameSite: 'lax', path: '/', domain: null })
 
     const answer = await signInWithPassword(browser, user)
 

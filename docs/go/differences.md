@@ -211,8 +211,13 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Single Sign-On
 
-- **All four of the PHP package's drivers** are there: `oidc`, `google`, `microsoft` and `github`, so links any of them made in PHP sign in here.
-- **Providers are a slice** of `SSOProvider` in `SSO.Providers`, built with `OIDCProvider`, `GoogleProvider`, `MicrosoftProvider` and `GitHubProvider`. A name given twice stops `Register`. Anything else wrong with one is found when it's built, reported and left off the login page.
+- **All five of the PHP package's drivers** are there: `oidc`, `google`, `microsoft`, `github` and `apple`, so links any of them made in PHP sign in here.
+- **Apple's binding cookie** holds a random value. Keyring stores only its hash. Laravel for Go would give a cookie without a domain the session cookie's domain, so Keyring writes its own host-only `Set-Cookie` header. PHP uses `EncryptCookies`.
+- **Apple notification listeners** run outside the link transaction so an error can fail the request and Apple can retry. For `account-delete`, Keyring dispatches `ProviderNotified[U]` before deleting the link and checks for a newer grant after listeners return. PHP dispatches the event in the transaction that deletes the link. A failed listener leaves the link for Apple's retry in both ports.
+- **A provider that posts back** is an `oidc` one with `PostsBack: true`, or a driver of your own implementing `PostsBack`, where the PHP package's drivers override `postsBack()`. Revoking and notifications are the `TokenRevoker` and `NotificationReceiver` interfaces, the PHP package's `RevokesTokens` and `ReceivesNotifications`.
+- **Token revocation** queues the encrypted refresh token when the link goes, including on permanent account deletion. PHP encrypts the whole job. For direct database deletes, follow the [account cleanup instructions](sso-providers.md#revoking-tokens).
+- **Custom callback routes** start the request with `StartSSO` and Keyring's session middleware. The `POST` route calls `HoldSSO` without `SessionlessMiddleware[U]()`. On the `GET` route, `CompleteSSO` reads the held fields itself. PHP uses `Sso::received()`.
+- **Providers** go in `SSO.Providers`. Build an `SSOProvider` with `OIDCProvider`, `GoogleProvider`, `MicrosoftProvider`, `GitHubProvider` or `AppleProvider`. A duplicate name stops `Register`. Keyring reports other configuration errors when building a provider and leaves it off the login page.
 - **A driver of your own** implements `IdentityProvider` and is registered with `SSO.Extend`. Its identity is held to the provider and request Keyring knows, and refused without an issuer or subject, where the PHP package takes what its driver says.
 - **ID tokens** are checked by Keyring's own `jose` package, and where a provider's URLs point by its own `hosts` package, each ported from the PHP package. Go's `crypto/rsa` refuses an RSA exponent over 2³¹−1, which OpenSSL takes. No provider publishes one.
 - **`::ffff:0:0/96` is inward**, and a URL with no host is never the same host as anything, as the Rust crate's fixes.

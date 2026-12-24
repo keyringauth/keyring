@@ -577,13 +577,15 @@ Either way, your server has to run Laravel's scheduler (`* * * * * php artisan s
 
 ## Keyring's Cookies
 
-Keyring sets cookies of its own. The device cookie identifies the browser. The "remember me" cookie ties a remembered browser to its session. With devices off, a finished sign-in gives the browser a third, the known-browser cookie: the account and when, encrypted with your app's key, which only decides which [count of codes](security.md#rate-limiting) a later sign-in's code goes in. Their names depend on how your app is served:
+Keyring sets cookies of its own. The device cookie identifies the browser. The "remember me" cookie ties a remembered browser to its session. With devices off, a finished sign-in gives the browser a third, the known-browser cookie: the account and when, encrypted with your app's key, which only decides which [count of codes](security.md#rate-limiting) a later sign-in's code goes in. A sign-in at a provider that posts the user back, such as Apple, gives the browser a fourth for as long as it lasts, the binding cookie, which [ties that `POST` to the browser](sso-providers.md#how-the-callback-comes-back). Their names depend on how your app is served:
 
-| Your App | Device Cookie | "Remember Me" Cookie | Known-Browser Cookie |
-|---|---|---|---|
-| Served over HTTPS | `__Host-known_device` | `__Host-remembered_session` | `__Host-known_browser` |
-| Served over HTTPS, with `session.domain` set or `session.path` other than `/` | `__Secure-known_device` | `__Secure-remembered_session` | `__Secure-known_browser` |
-| Served over plain HTTP, as on `http://localhost` | `known_device` | `remembered_session` | `known_browser` |
+| Your App | Device Cookie | "Remember Me" Cookie | Known-Browser Cookie | Binding Cookie |
+|---|---|---|---|---|
+| Served over HTTPS | `__Host-known_device` | `__Host-remembered_session` | `__Host-known_browser` | `__Secure-sso_binding_{hash}` |
+| Served over HTTPS, with `session.domain` set or `session.path` other than `/` | `__Secure-known_device` | `__Secure-remembered_session` | `__Secure-known_browser` | `__Secure-sso_binding_{hash}` |
+| Served over plain HTTP, as on `http://localhost` | `known_device` | `remembered_session` | `known_browser` | `sso_binding_{hash}` |
+
+`{hash}` is the first 16 hex digits of the SHA-256 of the sign-in's state. The binding cookie is kept to the callback's path, so it can never have the `__Host-` prefix, and to the host that set it, even with `session.domain` set. `sso.cookie` renames it, as `devices.cookie` and `sessions.remember_cookie` rename the first two.
 
 With [`Features::lastLoginMethod()`](last-login-method.md) on, a finished sign-in also gives the browser the last login method cookie, `last_login_method`, with the same prefixes. Unlike the others, JavaScript can read it unless you turn on `last_login_method.http_only`, and it isn't encrypted. It only holds the name of a sign-in method.
 

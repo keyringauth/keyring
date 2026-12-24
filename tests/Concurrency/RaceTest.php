@@ -22,9 +22,13 @@ use Keyring\Impersonation\Impersonation;
 use Keyring\Models\Authenticator;
 use Keyring\Models\FailureCount;
 use Keyring\Models\PendingChange;
+use Keyring\Sessions\DatabaseSessionRegistry;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
+use Keyring\Sso\ProviderNotification;
+use Keyring\Sso\ProviderNotifications;
+use Keyring\Sso\Providers\AppleProvider;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\User;
 use Keyring\WebAuthn\Ceremonies;
@@ -542,6 +546,34 @@ it('signs out a session that moved to a new record while everyone was being sign
 
     expect($registry->find('resumed')->revokedAt)->not->toBeNull()
         ->and($registry->find('remembered')->revokedAt)->not->toBeNull()
+        ->and($registry->forUser($user))->toBeEmpty();
+});
+
+it('ends a remembered session that moved while a late Apple sign-out looked up the user', function () {
+    useRaceFactors(SingleSignOn::class);
+    $user = taylor();
+    Authenticator::factory()->sso('apple', 'apple-account', AppleProvider::ISSUER)->for($user, 'authenticatable')->create();
+    $now = now()->getTimestamp();
+    $registry = app(SessionRegistry::class);
+    $session = new RegisteredSession('before', (string) $user->id, RegisteredSession::typeOf($user), 'web', null, Assurance::AAL1, null, null, $now - 3600, $now, $now + 3600, remembered: true);
+    $registry->save($session);
+
+    // Loading the owner takes a snapshot on MySQL. Another request then
+    // moves the old session before the sign-out takes the user's lock.
+    $peer = new DatabaseSessionRegistry(DB::build([...DB::connection()->getConfig(), 'name' => 'resume']));
+    $moved = false;
+    Event::listen('eloquent.retrieved: '.User::class, function () use ($peer, $session, &$moved) {
+        if (! $moved) {
+            $moved = $peer->replace('before', $session->with(['id' => 'resumed']), revoke: true);
+        }
+    });
+
+    app(ProviderNotifications::class)->handle(new ProviderNotification(
+        'apple', AppleProvider::ISSUER, 'apple-account', ProviderNotification::CONSENT_REVOKED, 'late-sign-out', time: $now - 600,
+    ));
+
+    expect($moved)->toBeTrue()
+        ->and($registry->find('resumed')->revokedAt)->not->toBeNull()
         ->and($registry->forUser($user))->toBeEmpty();
 });
 

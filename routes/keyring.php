@@ -2,7 +2,11 @@
 
 declare(strict_types=1);
 
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Session\Middleware\AuthenticateSession;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Keyring\Features;
 use Keyring\Http\Controllers\AuthenticatedSessionController;
 use Keyring\Http\Controllers\AuthenticatorController;
@@ -18,8 +22,10 @@ use Keyring\Http\Controllers\RegisteredUserController;
 use Keyring\Http\Controllers\SessionController;
 use Keyring\Http\Controllers\SignInLinkController;
 use Keyring\Http\Controllers\SingleSignOnController;
+use Keyring\Http\Middleware\AuthenticateSession as KeyringAuthenticateSession;
 use Keyring\Http\Middleware\ConfirmChange;
 use Keyring\Http\Middleware\RequireEmailSignIn;
+use Keyring\Http\Middleware\RequirePasswordChange;
 use Keyring\Http\Middleware\RequirePasswords;
 use Keyring\Http\Middleware\RequireSignInLinks;
 use Keyring\Http\Middleware\StepUpToImpersonate;
@@ -31,6 +37,12 @@ $guard = config('keyring.guard');
 // Single sign-on's routes are only there once a provider is configured, so
 // an app without one keeps any /auth/... routes of its own.
 $sso = is_array(config('keyring.sso.providers')) && config('keyring.sso.providers') !== [];
+
+// The POST routes only take the providers configured, by name, so a POST
+// route of the app's own under /auth/{name}/, such as one for a provider it
+// signs in with some other way, isn't caught by Keyring's first.
+$configured = $sso ? implode('|', array_filter(array_map(strval(...), array_keys(array_filter(config('keyring.sso.providers'), is_array(...)))), fn (string $name) => preg_match('/^[A-Za-z0-9_-]+$/D', $name) === 1)) : '';
+$configured = $configured === '' ? '(?!)' : $configured;
 
 // Routes that read and then write Keyring's session state (pending logins,
 // code guesses, WebAuthn challenges, and the challenge pages and passkey
@@ -236,6 +248,29 @@ if ($sso) {
         ->where('provider', '[A-Za-z0-9_-]+')
         ->block()
         ->name('keyring.sso.callback');
+
+    // Where a provider that posts back (Apple, with response_mode=form_post)
+    // sends the user. The POST comes from the provider's site, without the
+    // session cookie, so the session isn't started: a new session's cookie
+    // would replace the browser's. Nor is the CSRF token asked for, which
+    // only a page of the app's own could send. The cookie the sign in was
+    // started with ties the POST to the browser instead (CallbackBindings).
+    Route::post('/auth/{provider}/callback', [SingleSignOnController::class, 'hold'])
+        ->where('provider', $configured)
+        ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class, RequirePasswordChange::class])
+        ->middleware('throttle:keyring-login-options')
+        ->name('keyring.sso.hold');
+
+    // Where a provider sends its server-to-server notifications (Apple's,
+    // when a user stops using it with the app, deletes their account or
+    // turns their relay address off or on). They come from the provider's
+    // servers, so without the session or the CSRF token, and each is a
+    // JWT the provider signed.
+    Route::post('/auth/{provider}/notifications', [SingleSignOnController::class, 'notify'])
+        ->where('provider', $configured)
+        ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class, RequirePasswordChange::class])
+        ->middleware('throttle:keyring-provider-notifications')
+        ->name('keyring.sso.notifications');
 }
 
 // The link in a verification email, for whoever opens it. A browser that

@@ -18,12 +18,18 @@
     - [Facebook](#facebook)
     - [LinkedIn](#linkedin)
     - [Writing Your Own](#writing-your-own)
-- [Not Supported](#not-supported)
-    - [Sign in with Apple](#sign-in-with-apple)
+- [Sign in with Apple](#sign-in-with-apple)
+    - [Setting Up at Apple](#setting-up-at-apple)
+    - [The Config](#the-config)
+    - [How the Callback Comes Back](#how-the-callback-comes-back)
+    - [What Apple Sends](#what-apple-sends)
+    - [Private Relay Addresses](#private-relay-addresses)
+    - [Freshness](#freshness)
+    - [When a User Leaves](#when-a-user-leaves)
 
 ## Introduction
 
-[Single Sign-On](sso.md) covers Google, Microsoft, and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only the `oidc` driver and a few lines of config. A provider that only speaks OAuth 2.0 needs a small driver of your own, built on `OAuth2Provider`, as Keyring's GitHub driver is.
+[Single Sign-On](sso.md) covers Google, Microsoft, and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only the `oidc` driver and a few lines of config. A provider that only speaks OAuth 2.0 needs a small driver of your own, built on `OAuth2Provider`, as Keyring's GitHub driver is. Apple has a driver of Keyring's own, `apple`.
 
 The endpoints, scopes, and claims here were checked against each provider's documentation on 27 November 2026, and each example runs in Keyring's test suite against a fake of the provider. Nobody here has signed in at most of these providers for real, and providers change things, so check anything the section marks as unconfirmed against their current docs.
 
@@ -38,7 +44,7 @@ The endpoints, scopes, and claims here were checked against each provider's docu
 | [Amazon Cognito](#amazon-cognito) | `oidc` | `reauthenticate` with managed login, `never` with the classic hosted UI |
 | [Salesforce](#salesforce) | `oidc` | `never` |
 | [Discord](#discord), [Bitbucket](#bitbucket), [Facebook](#facebook), [LinkedIn](#linkedin) | a driver | `never` (the default for `OAuth2Provider`) |
-| [Apple](#sign-in-with-apple) | not supported | |
+| [Apple](#sign-in-with-apple) | `apple` | `never` (`round_trip` is taken too, `reauthenticate` isn't) |
 
 ## Picking a Freshness
 
@@ -652,15 +658,160 @@ Any other OAuth 2.0 provider follows the same shape. Extend `Keyring\Sso\Provide
 8. A refused code answered with a `200` and an `error` in the body, as GitHub and Slack do, is already read as a failed exchange by `OAuth2Provider`.
 9. Test it the way Keyring's tests for these examples do (`tests/Feature/Sso/DocsExamplesTest.php`): `Http::fake()` the token endpoint and the API with the bodies from the provider's docs, and check the subject, a verified, an unverified, and a missing address, and a missing scope.
 
-`OAuth2Provider` only reads the callback from the query string, so the provider has to send the user back with a `GET`.
+`OAuth2Provider` reads the callback from the query string. For a provider that posts it back (`response_mode=form_post`), override `postsBack()` to return `true`, as the Apple driver does, and Keyring [holds the `POST`](#how-the-callback-comes-back) for the browser that started the sign-in.
 
-## Not Supported
+## Sign in with Apple
 
-### Sign in with Apple
+Keyring's `apple` driver signs users in with their Apple Account. Apple speaks OpenID Connect, with a few differences that the driver handles:
 
-Keyring doesn't support Sign in with Apple, for two reasons:
+- When you ask for the user's name or address, Apple sends them back with a `POST` from `appleid.apple.com`. The browser doesn't send the session cookie with that `POST`, so Keyring ties it to the browser with a cookie of its own. See [How the Callback Comes Back](#how-the-callback-comes-back).
+- The client secret is a JWT signed with your Sign in with Apple key. Keyring signs a new one for each request, so there's no secret to renew.
+- Apple sends the user's name once, on their first sign-in with your app, and never again.
+- Apple asks apps to revoke a user's tokens when their account goes, and tells apps, server to server, when a user stops using Sign in with Apple with them. Keyring does both. See [When a User Leaves](#when-a-user-leaves).
 
-- When a request asks for the user's name or email, Apple requires `response_mode=form_post`, and sends the user back with a `POST` from `appleid.apple.com`. Keyring never uses `form_post`. The callback finds the request in the session, and the session cookie is `SameSite=Lax`, which a browser leaves off a cross-site `POST`. So the callback can't tell which browser started the sign in. Making the cookie `SameSite=None` for it would weaken every other request your app takes.
-- Apple's client secret is a JWT that your server signs with its Sign in with Apple key, and it lasts six months at most.
+The endpoints and claims here were checked against Apple's documentation and its discovery document on 5 December 2026. The driver runs in Keyring's test suite against a fake of Apple. Nobody has signed in at Apple with it for real yet, so try a sign-in before you rely on it.
 
-Without the name and email scopes, Apple sends the user back with a plain `GET` and an ID token holding only the subject. The `oidc` driver could take that, with a client secret your app signs and refreshes on a schedule. Nobody has tried it against Apple, and an app usually wants the address, so it's out of scope for now. An app that needs Apple today has to handle it outside Keyring's single sign-on, and tie Apple's `POST` to the browser that started the sign in some way other than the session.
+### Setting Up at Apple
+
+You need a paid Apple Developer Program membership. In the developer portal, under **Certificates, Identifiers & Profiles**:
+
+1. Under **Identifiers**, open your app's App ID, or register one, and turn on **Sign in with Apple**. A website needs an App ID too: it's what groups your Services IDs together.
+2. Under **Identifiers**, register a **Services ID**, such as `com.example.web`. This is your `client_id`. Turn on **Sign in with Apple** for it, and click **Configure**.
+3. In that dialog, pick the App ID from step 1 as the primary App ID. Under **Domains and Subdomains**, add your domain without a scheme, such as `example.com`. Under **Return URLs**, add the [callback URL](sso.md#the-callback-url), `https://example.com/auth/apple/callback`. Apple takes only HTTPS URLs, and no `localhost` or IP address, so you need a tunnel with a real hostname while developing.
+4. Under **Keys**, register a key with **Sign in with Apple** turned on, and configure it with the same primary App ID. Download the `.p8` file. Apple lets you download it only once. The key's ID is on its page.
+5. Your **Team ID** is under **Membership details** on your account page, and at the top right of the portal.
+6. In the App ID's **Sign in with Apple** settings, set the **Server-to-Server Notification Endpoint** to `https://example.com/auth/apple/notifications`. Apple sends the notifications for that primary App ID, so add its bundle ID, such as `com.example.app`, to `notification_audiences` in [the config](#the-config). See [When a User Leaves](#when-a-user-leaves).
+
+Apple used to ask you to host a domain verification file at `/.well-known/apple-developer-domain-association.txt`. Its current instructions don't, and the domain in step 3 is enough. If the portal asks for the file, follow its steps.
+
+### The Config
+
+Add the provider under `sso.providers`:
+
+```php
+'apple' => [
+    'driver' => 'apple',
+    'client_id' => env('APPLE_CLIENT_ID'),
+    'team_id' => env('APPLE_TEAM_ID'),
+    'key_id' => env('APPLE_KEY_ID'),
+    'private_key' => env('APPLE_PRIVATE_KEY'),
+    'notification_audiences' => [env('APPLE_APP_ID')],
+],
+```
+
+- `client_id` is the Services ID, such as `com.example.web`.
+- `team_id` is your 10-character Team ID.
+- `key_id` is the 10-character ID of the key.
+- `private_key` is the path to the `.p8` file, such as `storage_path('apple/AuthKey_ABC123DEFG.p8')`, or its contents. Contents in an environment variable may have their line breaks written as `\n`. Keep the file out of version control.
+
+`notification_audiences` lists the App IDs a [server-to-server notification](#when-a-user-leaves) may be for besides the Services ID: Apple's documentation shows a bundle ID as their `aud`, and you register the endpoint on the primary App ID, so put its bundle ID there. Without it, only notifications for the Services ID are taken.
+
+Leave out `issuer`: it's Apple's, `https://appleid.apple.com`. It's only there to point the driver at a stand-in for Apple in tests, as the contract suite does, since whoever answers at the issuer is trusted to say who signed in. Outside the `local` and `testing` environments, an `issuer` other than Apple's stops the provider being built.
+
+Leave `client_secret` unset. Keyring signs a new ES256 JWT for each request and sends it in the form. The issuer (`iss`) is your team, the subject (`sub`) is your Services ID and the audience (`aud`) is Apple. The secret expires in five minutes. Keyring checks the key when building the provider. A missing or unreadable key is reported and leaves Apple off the login page.
+
+Keyring asks for the `name` and `email` scopes. With `'scopes' => ['email']`, Apple doesn't ask the user for their name. `openid` isn't added, since Apple sends an ID token anyway.
+
+The subject is the user's ID for your team. It's the same across every Services ID and app your team has, and different at another team. If you transfer your app to another team, each user gets a new subject there, and Apple's transfer process says how to move your links over.
+
+### How the Callback Comes Back
+
+Apple sends the user back with a `POST` to the callback URL, from its own site. A browser leaves the `SameSite=Lax` session cookie off a cross-site `POST`, so Keyring can't find the sign-in in the session. Keyring handles it in steps:
+
+1. When it sends the user to Apple, Keyring gives the browser a second cookie, `sso_binding_` and part of the sign-in's state's hash (`__Secure-` in front on HTTPS; `sso.cookie` renames it). It holds a random value and lasts as long as the sign-in, `request_for`. It's `HttpOnly`, `Secure` and `SameSite=None`, so the browser sends it with Apple's `POST`. Its path is the callback's, so no other page of your app gets it, and it's kept to the host that set it, even with `session.domain` set. Keyring keeps only its hash, beside the state. Each sign-in has its own, so a browser can have several going at once.
+2. The `POST` callback runs without the session and without the CSRF check, under the `keyring-login-options` limiter. It takes the `POST` only with the cookie the state was started with, and each state's `POST` only once. It keeps what Apple posted in the cache for 60 seconds under a one-time key, and answers with a `303` to the callback URL with `?resume=` and that key.
+3. The browser follows it with a `GET`, which brings the session cookie. The key is redeemed there once, within the 60 seconds, and only with the same cookie, which is then taken back. What it held moves into the browser's session, encrypted. The callback then finishes as it does for any other provider: the state has to be in the session, and the ID token has to carry the sign-in's nonce.
+4. After a confirmation or a `429`, the same URL can finish the callback from the session. Only the original browser can do this, until the sign-in is used or `request_for` expires. Another sign-in clears the pending request.
+
+So someone who posts their own Apple code to your callback, from their own sign-in, can't sign a victim's browser in as them. Their state isn't in the victim's session, even if they managed to plant their cookie. Your session cookie stays `SameSite=Lax`. Keep `SESSION_SAME_SITE` at `lax`, as for every provider.
+
+> [!WARNING]
+> The state's binding and the one-time key are kept in the cache store `cache.limiter` names, whatever your session driver. With more than one server, that store has to be shared, such as Redis or the database, or Apple's `POST` and the `GET` after it may land on servers that don't see each other's.
+
+| Method | URI | Name | Does |
+|---|---|---|---|
+| `POST` | `/auth/{provider}/callback` | `keyring.sso.hold` | Takes a callback that a provider like Apple posts back, and sends the browser on to `keyring.sso.callback`. Uses the `keyring-login-options` rate limiter. |
+| `POST` | `/auth/{provider}/notifications` | `keyring.sso.notifications` | Takes the provider's [server-to-server notifications](#when-a-user-leaves). Uses the `keyring-provider-notifications` rate limiter, 600 a minute per IP address. |
+
+Both routes only match the providers in `sso.providers`, by name, so a `POST` route of your own under `/auth/{name}/`, for a name Keyring doesn't configure, keeps working. Register your own routes for a configured provider's name elsewhere. A `POST` without the right cookie is sent on to the callback with nothing, and fails there as an unknown state would. A `GET` to the callback with a `code` and `state`, which Apple never sends, fails too.
+
+Keyring doesn't send Apple a PKCE challenge, since Apple doesn't document one. The nonce in the ID token is what ties the code to the sign-in, as OpenID Connect provides, and the `POST` never puts the code in a URL.
+
+> [!NOTE]
+> The binding cookie belongs to the host that answered the redirect route and the callback path. A [frontend on another host](sso.md#frontends-laravel-doesnt-serve) won't receive Laravel's cookie with Apple's `POST`. Keep both routes on [one origin](headless.md#one-origin). Forward the callback's `POST` and subsequent `GET` to Laravel with their cookies. This proxy setup hasn't been tested with Keyring.
+
+### What Apple Sends
+
+| `Identity` | From Apple |
+|---|---|
+| `issuer` | `https://appleid.apple.com` |
+| `subject` | The `sub` claim, such as `001234.8f2b1c9e0d7a4b6c...0921`. |
+| `email` | The `email` claim, which may be a [private relay address](#private-relay-addresses). |
+| `emailVerified` | `email_verified`, which Apple sends as `true` or as the string `"true"`. Keyring takes both. |
+| `name` | The user's first and last name, on their first sign-in with your app only. `null` on every sign-in after. |
+| `authTime` | The `auth_time` claim, when the user last signed in to their Apple Account. Apple's ID tokens carry it, though its documentation and discovery document don't list it, so it's `null` if a token leaves it out. |
+| `claims` | The ID token's claims, with `email_verified` and `is_private_email` as booleans, and on the first sign-in, `user`, the JSON Apple posted: `['name' => ['firstName' => ..., 'lastName' => ...], 'email' => ...]`. |
+| `refreshToken` | Apple's refresh token, which Keyring keeps on the link to [revoke](#when-a-user-leaves). Never in an event that's queued. |
+
+> [!WARNING]
+> Apple posts `user` beside the code, not in the ID token, so nothing signs it, and whoever's browser posts it could have changed it. Treat its name like one the user typed, and never take the address in it: use `email` and `emailVerified`, from the ID token.
+
+The name comes with the first sign-in only, even if that sign-in fails at your app, such as for an account nobody linked. If you [sign people up](sso.md#signing-up-with-a-provider) with Apple, take the name from that first callback, or ask for it. Apple's own advice is to keep it as soon as it arrives. A user can make Apple ask again by removing your app under **Sign in with Apple** in their Apple Account settings. That sends your app a [`consent-revoked` notification](#when-a-user-leaves), which signs them out but keeps their link, so their next sign-in with Apple finds their account again and brings the name with it.
+
+### Private Relay Addresses
+
+A user can choose **Hide My Email**. Apple then gives your app an address like `x7kq2m9p4d@privaterelay.appleid.com`, unique to your team, which forwards to their real one. Keyring marks it verified, since Apple vouches for it, and sets `claims['is_private_email']` to `true`. Keyring also sets it for any address at `privaterelay.appleid.com` when Apple leaves the claim out.
+
+Apple only forwards mail to a relay address from the domains and addresses you register. In the developer portal, under **Services**, **Sign in with Apple for Email Communication**, add the domains or addresses your app sends mail from. Each domain needs an SPF record that passes, and Apple recommends DKIM too. Otherwise Keyring's emails, such as [new sign-in alerts](security-log-and-emails.md), never reach the user.
+
+The relay address is a real address, but nobody else can have it, and the user can turn forwarding off at any time. Don't treat it as their usual address, and don't match accounts on it. Keyring matches on the issuer and subject anyway.
+
+### Freshness
+
+Apple's `freshness` is `never` by default. Apple's ID tokens carry `auth_time`, but Apple doesn't document `prompt=login` or `max_age`, so it can't be asked for a new sign-in, and `reauthenticate` is refused. A user still signed in to their Apple Account goes straight through, so a sign-in with Apple is never fresh, and the confirm page only offers it toward a level. A user whose only way in is Apple has to [set a password or add a passkey](sso.md#users-whose-only-way-in-is-never-fresh) before changing how they sign in. `'freshness' => 'round_trip'` is taken too, after reading [what that gives away](sso.md#freshness).
+
+### When a User Leaves
+
+Apple asks apps to revoke a user's tokens when the user's account goes, and an app on the App Store has to. Keyring keeps the refresh token Apple gives at each sign-in on the link, as its `secret`, encrypted with your app's key, never shown, logged or put in an event that's queued. Whenever the link goes, Keyring revokes the token at Apple's `/auth/revoke`:
+
+- the user unlinks Apple from their settings,
+- the account is deleted for good (a soft delete keeps the link, since the account may come back),
+- or your app deletes the link, such as from an admin page. Deleting it through Eloquent is enough. A query that deletes links in bulk skips their events, so fetch those links first, and once the query has deleted them, revoke each with `app(TokenRevocations::class)->revoke($link)`. A revocation that runs while the link is still there is skipped, as for an account linked again.
+
+Keyring queues `Keyring\Sso\RevokeProviderToken` after the transaction that removed the link commits. A rollback keeps the link working. The token stays encrypted in the queue. The worker tries up to five times, waiting 1 minute, 5 minutes, 30 minutes and 2 hours between attempts. The `sync` queue tries once. Keyring reports failures to your exception handler. Revoking a token ends the user's entire grant to your app. Keyring skips the job if the user has linked the same Apple Account again, so the new grant survives. Custom drivers can implement `Keyring\Contracts\RevokesTokens`.
+
+Apple notifies your app when a user revokes consent, deletes their Apple Account or changes relay forwarding. Register `POST /auth/apple/notifications` in [step 6](#setting-up-at-apple). Keyring verifies Apple's signature and issuer, the client ID or configured `notification_audiences`, and the issue time within the last day. It handles each notification once. A concurrent copy receives a `503`. If handling fails, for example because a listener throws, the database changes roll back and Apple can retry.
+
+| Answer | When |
+|---|---|
+| `200`, with `{}` | Keyring acted on it, already had, or it's for an account nobody linked. |
+| `400` | It failed a check: it isn't Apple's, for your app, or recent. |
+| `503` | Apple's keys couldn't be read to check it, or it names a key Keyring already looked for in the last minute, or a copy of it is still being acted on, so Apple sends it again later. |
+
+| Apple's Event | What Keyring Does |
+|---|---|
+| `consent-revoked` | The user stopped using Sign in with Apple with your app, which Apple treats as signing out. Keyring [signs them out everywhere](devices-and-sessions.md#for-administrators), with `provider_signed_out`, and forgets the link's refresh token without revoking it, since Apple has already let go. The link stays, so they can sign in with Apple again, which asks them to share their name and address again. |
+| `account-delete` | The user deleted their Apple Account. Keyring signs them out everywhere and deletes the link, without revoking anything, even if it was their only way in, and logs `provider_unlinked`. Apple sends it as `account-delete` and documents it as `account-deleted`, and Keyring takes both. |
+| `email-disabled`, `email-enabled` | Sets the link's `meta('email_forwarding')` to `false` or `true`. |
+
+Signing out everywhere ends every session of the user's, whatever they signed in with, since Keyring doesn't note which sign-in method started a session. It also does what [`Sessions::signOutEverywhere()`](devices-and-sessions.md#for-administrators) always does: their "remember me" cookies stop working, no device stays trusted, and an email change waiting for confirmation is cancelled.
+
+A user whose only way in was Apple has no way to sign in once their Apple Account is deleted. They come back through a [password reset](protected-changes.md#resetting-the-password) to their address. Apple stops forwarding mail to a relay address when the account is deleted, so a user who hid their address can only come back through you: give support a way to change their address first.
+
+For `consent-revoked` and `account-delete`, Keyring compares `event_time` with the later of the link's creation and its last use. If the event has no timestamp, it uses the notification's issue time. An event more than a minute before that latest grant belongs to an earlier grant. Keyring keeps the link and its refresh token, and ends only sessions that started more than a minute before the event. It skips `ProviderNotified` in this case. The minute allows for clock differences.
+
+For a current, recognized event on a linked account, `Keyring\Events\ProviderNotified` carries the user, link and `ProviderNotification`. Its `signsOut()` covers both sign-out events. Its `unlinks()` covers only account deletion. Keyring ignores unlinked accounts and unknown event types. When forwarding is off, Keyring still sends mail to the user's address, but Apple drops it. Listen for `email-disabled` and ask the user for a reachable address.
+
+```php
+use Illuminate\Support\Facades\Event;
+use Keyring\Events\ProviderNotified;
+use Keyring\Sso\ProviderNotification;
+
+Event::listen(function (ProviderNotified $event) {
+    if ($event->notification->type === ProviderNotification::EMAIL_DISABLED) {
+        $event->user->notify(new AskForAnotherAddress);
+    }
+});
+```
+
+`AskForAnotherAddress` is yours, sent some way other than the relay address, such as on their next visit. A driver of your own can take notifications by implementing `Keyring\Contracts\ReceivesNotifications`.

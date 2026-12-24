@@ -931,6 +931,11 @@ pub enum EndReason {
     /// ([`user_deleted`](crate::user_deleted),
     /// [`user_soft_deleted`](crate::user_soft_deleted)).
     AccountDeleted,
+    /// An identity provider told the application the user stopped using it
+    /// with the application, or deleted their account there (Apple's
+    /// `consent-revoked` and `account-delete`), and every session of
+    /// theirs ended.
+    ProviderSignedOut,
     Idle,
     Expired,
     OtherUser,
@@ -972,6 +977,7 @@ impl EndReason {
             Self::DeviceLimit => "device_limit",
             Self::SessionLimit => "session_limit",
             Self::AccountDeleted => "account_deleted",
+            Self::ProviderSignedOut => "provider_signed_out",
             Self::Idle => "idle",
             Self::Expired => "expired",
             Self::OtherUser => "other_user",
@@ -1383,6 +1389,47 @@ pub(crate) async fn revoke_others(
                 .await
             }
         }
+    })
+    .await
+}
+
+/// End the owner's sessions that signed in before `before`, in seconds
+/// since the epoch, for `reason`, and keep the rest, as the PHP package's
+/// `Sessions::signOutStartedBefore()`. On the database, the ones written for
+/// the user under another `session_user_type` end too. Returns how many
+/// ended.
+pub(crate) async fn end_started_before(
+    account: &Account,
+    before: i64,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<u64> {
+    let owner = account.session_owner();
+    let registry = registry::current()?;
+
+    holding(account, || async {
+        end_while_found(
+            &registry,
+            || async {
+                let records = match &registry {
+                    Registry::Database(database) => {
+                        let mut records = database.active(&owner, now).await?;
+                        records.extend(strays(database, &owner).await?);
+                        records
+                    }
+                    Registry::Other(other) => other.for_user(&owner, now).await?,
+                };
+
+                Ok(records
+                    .into_iter()
+                    .filter(|record| record.is_active(now) && record.authenticated_at < before)
+                    .map(|record| record.id)
+                    .collect())
+            },
+            reason,
+            now,
+        )
+        .await
     })
     .await
 }
@@ -2299,6 +2346,32 @@ mod tests {
         db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
             .scalar::<String>()
             .await
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_late_provider_sign_out_leaves_expired_sessions_for_the_sweep(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let mut former = owner();
+        former.session_kind = "previous:users".to_owned();
+        let expired = started_for(&former, now - 3_600).await?;
+        let active = started_for(&former, now - 3_599).await?;
+
+        let count =
+            end_started_before(&owner(), now - 600, EndReason::ProviderSignedOut, now).await?;
+
+        assert_eq!(count, 1);
+        assert_eq!(
+            find(&expired).await?.expect("expired record").revoked_at,
+            None
+        );
+        assert_eq!(
+            end_reason(&active).await?.as_deref(),
+            Some("provider_signed_out")
+        );
+
+        Ok(())
     }
 
     // The request moving it is using it, and the use it notes goes on the

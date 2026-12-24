@@ -21,6 +21,7 @@ use Keyring\Contracts\Factor;
 use Keyring\Database\Factories\AuthenticatorFactory;
 use Keyring\Facades\Keyring;
 use Keyring\Models\Concerns\BelongsToUser;
+use Keyring\Sso\TokenRevocations;
 use Keyring\Support\FailureCounts;
 use LogicException;
 
@@ -57,11 +58,15 @@ class Authenticator extends Model
     /**
      * Failures in a row are counted against the authenticator, so they go
      * with it. One the cap got refused is set up again by removing it and
-     * adding it back, and the new one starts from nothing.
+     * adding it back, and the new one starts from nothing. A link at a
+     * provider that revokes has its refresh token revoked.
      */
     protected static function booted(): void
     {
-        static::deleted(fn (self $authenticator) => app(FailureCounts::class)->forget($authenticator));
+        static::deleted(function (self $authenticator) {
+            app(FailureCounts::class)->forget($authenticator);
+            app(TokenRevocations::class)->revoke($authenticator);
+        });
     }
 
     protected function casts(): array

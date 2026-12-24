@@ -36,7 +36,12 @@ pub const REQUIRED_ENDPOINTS: &[&str] = &["authorization_endpoint", "token_endpo
 /// The endpoints Keyring sends requests to itself, which have to stay out
 /// of the server's own network (see [`may_fetch`]). The authorization
 /// endpoint is only where the user's browser goes.
-pub const FETCHED_ENDPOINTS: &[&str] = &["token_endpoint", "jwks_uri", "userinfo_endpoint"];
+pub const FETCHED_ENDPOINTS: &[&str] = &[
+    "token_endpoint",
+    "jwks_uri",
+    "userinfo_endpoint",
+    "revocation_endpoint",
+];
 
 /// An OpenID Connect provider's entry in `sso.providers`, checked as the
 /// PHP package's `OidcProvider` constructor checks it, with its discovery
@@ -116,6 +121,31 @@ impl Oidc {
     pub fn default_freshness(mut self, freshness: SsoFreshness) -> Self {
         self.default_freshness = freshness;
         self
+    }
+
+    /// Send no PKCE challenge, as [`OAuth2::without_pkce`].
+    #[must_use]
+    pub fn without_pkce(mut self) -> Self {
+        self.oauth = self.oauth.without_pkce();
+        self
+    }
+
+    /// Have the provider post the callback back, as [`OAuth2::form_post`].
+    #[must_use]
+    pub fn form_post(mut self) -> Self {
+        self.oauth = self.oauth.form_post();
+        self
+    }
+
+    /// The same, with its discovery document if it was read, proving the
+    /// client with this secret at the token endpoint, as
+    /// [`OAuth2::with_client_secret`].
+    #[must_use]
+    pub fn with_client_secret(&self, secret: String) -> Self {
+        Self {
+            oauth: self.oauth.with_client_secret(secret),
+            ..self.clone()
+        }
     }
 
     /// The OAuth 2.0 pieces it signs in with.
@@ -438,6 +468,10 @@ impl<T: OpenIdConnect> IdentityProvider for T {
         self.oidc().freshness()
     }
 
+    fn posts_back(&self) -> bool {
+        self.oidc().oauth2().posts_back()
+    }
+
     fn authorization_url(
         &self,
         request: &AuthorizationRequest,
@@ -565,7 +599,7 @@ pub async fn endpoint<P: OpenIdConnect + ?Sized>(
 /// Keyring requests it with: one that connects only to the addresses
 /// [`may_fetch`] checked, unless the provider needn't be held to the public
 /// internet.
-async fn fetched_endpoint<P: OpenIdConnect + ?Sized>(
+pub(crate) async fn fetched_endpoint<P: OpenIdConnect + ?Sized>(
     provider: &P,
     key: &str,
 ) -> laravel::Result<(String, Client)> {
@@ -834,7 +868,14 @@ pub async fn identity_from<P: OpenIdConnect + ?Sized>(
         return Err(oidc.another_issuer().into());
     }
 
-    Ok(identity_from_claims(provider, request, claims))
+    Ok(Identity {
+        refresh_token: tokens
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned),
+        ..identity_from_claims(provider, request, claims)
+    })
 }
 
 /// Who the claims say signed in: the provider's name, the issuer and
@@ -871,7 +912,35 @@ pub fn identity_from_claims<P: OpenIdConnect + ?Sized>(
             .unwrap_or_default(),
         acr: string("acr"),
         claims,
+        refresh_token: None,
     }
+}
+
+/// The claims of a JWT the provider signed with one of its published keys,
+/// with an algorithm Keyring takes, and nothing else checked: for a
+/// notification the provider sends, whose own claims the driver checks.
+pub(crate) async fn signed_claims<P: OpenIdConnect + ?Sized>(
+    provider: &P,
+    jwt: &str,
+    what: &str,
+) -> laravel::Result<Map<String, Value>> {
+    let oidc = provider.oidc();
+    let token = SignedToken::parse(jwt)
+        .map_err(|why| oidc.refuse(&format!("The {what} is unreadable: {why}")))?;
+
+    if !token
+        .algorithm()
+        .is_some_and(|alg| ALGORITHMS.contains(&alg))
+        || !signed_by_provider(provider, &token).await?
+    {
+        return Err(oidc
+            .refuse(&format!(
+                "The {what} is not signed by any of the provider's keys."
+            ))
+            .into());
+    }
+
+    Ok(token.claims.clone())
 }
 
 /// The ID token's claims, once it has passed every check OpenID Connect
@@ -998,7 +1067,12 @@ pub async fn verify<P: OpenIdConnect + ?Sized>(
 /// Whether one of the provider's keys signed the token. A key ID that
 /// isn't among them may be a key the provider has only just started
 /// signing with, so the keys are read again, as often as
-/// [`REFETCH_EVERY`](metadata::REFETCH_EVERY) allows.
+/// [`REFETCH_EVERY`](metadata::REFETCH_EVERY) allows. When they were read
+/// again too recently, the token can't be checked yet, which fails as
+/// [`Unavailable`](SsoFailure::Unavailable) rather than as a token that's
+/// no good, as the PHP package's `OidcProvider::signedByProvider()`: a
+/// notification is sent again, and a sign in can be tried again, once the
+/// keys can be read.
 async fn signed_by_provider<P: OpenIdConnect + ?Sized>(
     provider: &P,
     token: &SignedToken,
@@ -1023,10 +1097,13 @@ async fn signed_by_provider<P: OpenIdConnect + ?Sized>(
         return Ok(false);
     }
 
-    Ok(match metadata.refresh_keys(&client, &url).await? {
-        Some(keys) => signed_by_one_of(provider, token, &keys, &discovered),
-        None => false,
-    })
+    match metadata.refresh_keys(&client, &url).await? {
+        Some(keys) => Ok(signed_by_one_of(provider, token, &keys, &discovered)),
+        None => Err(provider
+            .oidc()
+            .unavailable(": The token names a key that isn't among the provider's, which were read again too recently to look once more.")
+            .into()),
+    }
 }
 
 fn signed_by_one_of<P: OpenIdConnect + ?Sized>(

@@ -1316,6 +1316,21 @@ class Sessions
     }
 
     /**
+     * End the user's sessions that signed in before the moment given, in
+     * seconds since the epoch, and keep the rest, under the same lock as
+     * signOutEverywhere(). Nothing else changes: the "remember me" token,
+     * the devices and an email change waiting for confirmation stay, as the
+     * sessions signed in since do. Returns how many sessions ended.
+     */
+    public function signOutStartedBefore(Authenticatable $user, int $before): int
+    {
+        return $this->holdingThenThrow($user, fn () => $this->registry->forUser($user)
+            ->filter(fn (RegisteredSession $session) => $session->authenticatedAt < $before)
+            ->filter(fn (RegisteredSession $session) => $this->registry->revoke($session->id) !== null)
+            ->count());
+    }
+
+    /**
      * Sign the user out everywhere but here, and give this session a new ID,
      * so someone who copied its cookie doesn't get to stay either. Returns
      * how many sessions ended.

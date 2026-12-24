@@ -31,6 +31,7 @@ pub(crate) fn build(
         Driver::Google => Google::new(config).map(erase),
         Driver::Microsoft => Microsoft::new(config).map(erase),
         Driver::GitHub => GitHub::new(config).map(erase),
+        Driver::Apple => super::Apple::new(config).map(erase),
         Driver::Custom(_) => return None,
     })
 }

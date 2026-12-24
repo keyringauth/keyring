@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/urls"
@@ -311,11 +312,18 @@ func (k *Keyring[U]) ssoBroughtUpToDate(link authenticator, identity *Identity) 
 	return meta, nil
 }
 
-// saveLinkMeta saves the link's meta when it changed, with last_used_at
-// too when it was used, as Eloquent saves what's dirty.
-func saveLinkMeta(ctx context.Context, link authenticator, meta string, used bool) error {
+// Save the new grant and its sign-in time in one write so a notification
+// can never see a fresh token with the previous grant's timestamp.
+func saveLink(ctx context.Context, link authenticator, meta string, used bool, token *string) error {
 	now := storedNow(ctx)
 	values := db.Values{}
+	if token != nil {
+		secret, err := crypt.EncryptString(ctx, *token)
+		if err != nil {
+			return err
+		}
+		values["secret"] = secret
+	}
 	if !sameMeta(link.Meta, meta) {
 		values["meta"] = meta
 	}
@@ -447,7 +455,7 @@ func verifySSO[U auth.Authenticatable](k *Keyring[U], r *web.Request, user *U, c
 	if err != nil {
 		return nil, err
 	}
-	if err := saveLinkMeta(r, shown, meta, true); err != nil {
+	if err := saveLink(r, shown, meta, true, k.refreshTokenFor(identity)); err != nil {
 		return nil, err
 	}
 
@@ -475,11 +483,12 @@ func ssoStartedBy[U any](request AuthorizationRequest, user *U) bool {
 }
 
 // withoutSecrets is the identity without its request's state, nonce and
-// code verifier, nor the ID token's nonce, at_hash and c_hash, as the PHP
-// package's Identity::withoutSecrets().
+// code verifier, nor the ID token's nonce, at_hash and c_hash, nor the
+// refresh token, as the PHP package's Identity::withoutSecrets().
 func (i *Identity) withoutSecrets() Identity {
 	kept := *i
 	kept.Request = i.Request.withoutSecrets()
+	kept.RefreshToken = ""
 	kept.Claims = make(map[string]any, len(i.Claims))
 	for key, value := range i.Claims {
 		if key != "nonce" && key != "at_hash" && key != "c_hash" {
@@ -589,6 +598,7 @@ func (k *Keyring[U]) ssoNewLink(ctx context.Context, identity *Identity) (*addin
 	return &adding{
 		Factor:       "sso",
 		Name:         limited(name, 64),
+		Secret:       k.refreshTokenFor(identity),
 		CredentialID: &credential,
 		Meta: Meta{
 			{Key: "provider", Value: identity.Provider},

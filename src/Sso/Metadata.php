@@ -26,10 +26,23 @@ use Throwable;
  * keys again, but only once every REFETCH_EVERY seconds for each provider:
  * a stranger making up key IDs can't have Keyring ask the provider for its
  * keys with every request they send.
+ *
+ * A document or key set that couldn't be read isn't asked for again for
+ * FAILURE_FOR seconds, so while a provider is down, or has stopped
+ * answering, each request that needs it (a stranger's notification, say)
+ * fails at once rather than making a request of its own.
  */
 class Metadata
 {
     public const int REFETCH_EVERY = 60;
+
+    /**
+     * Seconds a document or key set that couldn't be read is left before
+     * it's asked for again: long enough that a provider that's down isn't
+     * asked with every request, and short enough that it's read again soon
+     * after it's back.
+     */
+    public const int FAILURE_FOR = 30;
 
     /**
      * What PHP's global range lets through but isn't anywhere on the
@@ -56,7 +69,7 @@ class Metadata
      */
     public function discover(string $url, ?Closure $check = null): array
     {
-        return $this->store()->remember('keyring:sso:discovery:'.hash('sha256', $url), $this->cacheFor(), function () use ($url, $check) {
+        return $this->store()->remember('keyring:sso:discovery:'.hash('sha256', $url), $this->cacheFor(), fn () => $this->unlessFailed($url, function () use ($url, $check) {
             $document = $this->fetch($url);
 
             if ($check !== null) {
@@ -64,7 +77,7 @@ class Metadata
             }
 
             return $document;
-        });
+        }));
     }
 
     /**
@@ -76,7 +89,7 @@ class Metadata
      */
     public function keys(string $url): array
     {
-        return $this->store()->remember($this->keysKey($url), $this->cacheFor(), fn () => $this->fetchKeys($url));
+        return $this->store()->remember($this->keysKey($url), $this->cacheFor(), fn () => $this->unlessFailed($url, fn () => $this->fetchKeys($url)));
     }
 
     /**
@@ -93,7 +106,7 @@ class Metadata
             return null;
         }
 
-        $keys = $this->fetchKeys($url);
+        $keys = $this->unlessFailed($url, fn () => $this->fetchKeys($url));
         $this->store()->put($this->keysKey($url), $keys, $this->cacheFor());
 
         return $keys;
@@ -279,6 +292,39 @@ class Metadata
         }
 
         return $keys;
+    }
+
+    /**
+     * What $read gives, unless reading the URL failed as unavailable in the
+     * last FAILURE_FOR seconds, which is remembered, so it isn't tried again
+     * until then. Remembered as a key that's there or not, whatever its
+     * value, as the Rust crate and the Go module remember it, so the
+     * packages read each other's in a shared store.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $read
+     * @return T
+     *
+     * @throws SsoFailed
+     */
+    protected function unlessFailed(string $url, Closure $read): mixed
+    {
+        $failed = 'keyring:sso:failed:'.hash('sha256', $url);
+
+        if ($this->store()->has($failed)) {
+            throw SsoFailed::because(SsoFailure::Unavailable, "[{$url}] could not be read in the last ".static::FAILURE_FOR.' seconds, so it isn\'t asked for again yet.');
+        }
+
+        try {
+            return $read();
+        } catch (SsoFailed $e) {
+            if ($e->reason === SsoFailure::Unavailable) {
+                $this->store()->put($failed, true, static::FAILURE_FOR);
+            }
+
+            throw $e;
+        }
     }
 
     protected function keysKey(string $url): string

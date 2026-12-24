@@ -43,7 +43,7 @@ class OidcProvider extends OAuth2Provider
      * out of the server's own network (see mayFetch()). The authorization
      * endpoint is only where the user's browser goes.
      */
-    protected const array FETCHED_ENDPOINTS = ['token_endpoint', 'jwks_uri', 'userinfo_endpoint'];
+    protected const array FETCHED_ENDPOINTS = ['token_endpoint', 'jwks_uri', 'userinfo_endpoint', 'revocation_endpoint'];
 
     /**
      * Read once for each provider built, which is once per request.
@@ -356,6 +356,7 @@ class OidcProvider extends OAuth2Provider
             amr: is_array($claims['amr'] ?? null) ? array_values(array_filter($claims['amr'], is_string(...))) : [],
             acr: is_string($claims['acr'] ?? null) ? $claims['acr'] : null,
             claims: $claims,
+            refreshToken: is_string($tokens['refresh_token'] ?? null) && $tokens['refresh_token'] !== '' ? $tokens['refresh_token'] : null,
         );
     }
 
@@ -455,7 +456,10 @@ class OidcProvider extends OAuth2Provider
      * Whether one of the provider's keys signed the token. A key ID that
      * isn't among them may be a key the provider has only just started
      * signing with, so the keys are read again, as often as
-     * Metadata::REFETCH_EVERY allows.
+     * Metadata::REFETCH_EVERY allows. When they were read again too
+     * recently, the token can't be checked yet, which fails as Unavailable
+     * rather than as a token that's no good: a notification is sent again,
+     * and a sign in can be tried again, once the keys can be read.
      *
      * @throws SsoFailed
      */
@@ -475,9 +479,10 @@ class OidcProvider extends OAuth2Provider
             return false;
         }
 
-        $keys = $metadata->refreshKeys($url);
+        $keys = $metadata->refreshKeys($url)
+            ?? throw SsoFailed::because(SsoFailure::Unavailable, "[{$this->name}]: The token names a key that isn't among the provider's, which were read again too recently to look once more.");
 
-        return $keys !== null && $this->signedByOneOf($token, $keys);
+        return $this->signedByOneOf($token, $keys);
     }
 
     /**

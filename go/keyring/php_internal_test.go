@@ -106,7 +106,7 @@ func TestEveryTypeOfKeyringsHasThePHPPackagesSeverity(t *testing.T) {
 
 	for entryType, want := range map[string]Severity{
 		"signed_in": SeverityInfo, "signed_out": SeverityInfo, "session_ended": SeverityInfo, "sessions_revoked": SeverityInfo,
-		"new_device": SeverityNotice, "recovery_code_used": SeverityNotice,
+		"new_device": SeverityNotice, "recovery_code_used": SeverityNotice, "provider_unlinked": SeverityNotice,
 		"factor_failed": SeverityWarning, "second_factor_failed": SeverityWarning, "locked_out": SeverityWarning,
 		"account_locked": SeverityWarning, "refusals_limited": SeverityWarning,
 		"clone_suspected": SeverityCritical, "verification_refused": SeverityCritical,
@@ -117,11 +117,11 @@ func TestEveryTypeOfKeyringsHasThePHPPackagesSeverity(t *testing.T) {
 			t.Errorf("SeverityOf(%s) is %s, want %s", entryType, got, want)
 		}
 	}
-	// The PHP package's 45, and password_outcome_unknown, which only the
+	// The PHP package's 46, and password_outcome_unknown, which only the
 	// ports write: the PHP package has no deadline to stop a password
 	// action at.
-	if len(SecurityLogTypes) != 46 || len(slices.Compact(slices.Sorted(slices.Values(SecurityLogTypes)))) != 46 {
-		t.Errorf("there are %d types, want the PHP package's 45 and password_outcome_unknown", len(SecurityLogTypes))
+	if len(SecurityLogTypes) != 47 || len(slices.Compact(slices.Sorted(slices.Values(SecurityLogTypes)))) != 47 {
+		t.Errorf("there are %d types, want the PHP package's 46 and password_outcome_unknown", len(SecurityLogTypes))
 	}
 }
 
