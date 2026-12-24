@@ -2,7 +2,7 @@
 
 This guide lists anything you need to change when updating from one release to the next.
 
-What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). Public API snapshot tests (`tests/Feature/PublicApiTest.php`, `js/tests/public-api.test.ts`, and `go/keyring/public_api_test.go`) fail when a config default, export, route, middleware alias, method, contract, event or email type is renamed or removed, so one can't change without an entry here.
+See [What's Stable](README.md#whats-stable) for the compatibility policy. The [PHP snapshot](tests/Feature/PublicApiTest.php) covers config defaults, routes, middleware aliases, facade methods, contracts, events and email types. The [JavaScript](js/tests/public-api.test.ts) and [Go](go/keyring/public_api_test.go) snapshots cover exports and signatures.
 
 ## Unreleased
 
@@ -15,7 +15,13 @@ Extensible types now use `#[non_exhaustive]`. When matching the following enums 
 - `sso::Driver`, `sso::SsoFailure`, `sso::SsoFreshness`, `notifications::NoticeKind`, `events::ImpersonationEndReason`
 - `sign_in::SignInWith`, `impersonation::ImpersonationStart`, `risk::Checkpoint`, `testing::SigningAlgorithm`, `testing::AttestationFormat`
 
-Use a constructor or `Default` for non-exhaustive structs, then assign individual fields. For example, create a provider with `let mut provider = SsoProvider::oidc(...);` and set `provider.label` afterwards. The same applies to `Identity::new`, `Action` and `EmailCodes::as_extra_step`.
+For an unknown `ImpersonationStart`, refuse the request. Treat an unknown `SsoFreshness` as `Never`.
+
+Include `..` when destructuring non-exhaustive structs. Keyring creates the event payloads, including `events::Attempt` and `events::Authenticator`, and the `ConfirmEmailChange`, `EmailChangeNotice` and `AlreadyRegistered` notifications. Use the values sent to your listeners and callbacks.
+
+Change individual fields on `KeyringConfig` and its nested settings, including the `LevelTimeouts` for each assurance level. For types with a constructor or `Default`, create a value first, then assign fields. For example, create a provider with `let mut provider = SsoProvider::oidc(...);` and set `provider.label` afterwards. The same applies to `Identity::new`, `Action` and `EmailCodes::as_extra_step`.
+
+To test a code sender, build its arguments with `codes::Attempt::new` and `codes::Recipient::new`. Pass `None` for the recipient's authenticator ID during enrollment.
 
 Tests and custom drivers can now call `new` on `Verification`, `VerificationCode`, `SecurityNotice`, `AuthorizationRequest`, `events::Device` and `events::NewDeviceSignedIn`.
 

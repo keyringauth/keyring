@@ -508,7 +508,7 @@ Every route needs a verification from the last 15 minutes: more than that after 
 
 Run these cases with cookies and bearer tokens. They combine password, SSO, authenticator app, recovery codes, passkey and email code on one account. They check which methods are offered, session rotation on step-up, what a passkey proof covers, and what survives undoing an email change or removing a factor.
 
-A confirmed [unregistered factor](#post-_keyring-testunregistered-factor) must prevent sign-in and step-up even if this app knows the user's other factors.
+A confirmed [unregistered factor](#post-_keyring-testunregistered-factor) prevents sign-in and confirmation for changes to sign-in methods. Even a valid TOTP gets `422` with reason `unavailable`. An unconfirmed row does not block sign-in.
 
 ### Email codes (`email-codes.test.ts`)
 

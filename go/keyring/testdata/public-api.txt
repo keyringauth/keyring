@@ -670,10 +670,10 @@ const RefusalNotAllowed ImpersonationRefusal = "not_allowed"
 const RefusalNotFound ImpersonationRefusal = "not_found"
 const RefusalSelf ImpersonationRefusal = "self"
 const RefusalUnregistered ImpersonationRefusal = "unregistered"
-const RiskCritical RiskLevel
-const RiskHigh RiskLevel
-const RiskLow RiskLevel = iota
-const RiskMedium RiskLevel
+const RiskCritical RiskLevel = 3
+const RiskHigh RiskLevel = 2
+const RiskLow RiskLevel = 0
+const RiskMedium RiskLevel = 1
 const SSODenied SSOFailure = "denied"
 const SSOExchangeFailed SSOFailure = "exchange_failed"
 const SSOInvalidResponse SSOFailure = "invalid_response"
@@ -1122,9 +1122,9 @@ type VerificationCode struct
 type VerificationRefused[U any] struct
 type Verified[U any] struct
 type WebAuthn struct
-var ErrFakeLocatorInProduction
-var ErrInvalidFakeLocation
-var SecurityLogTypes
+var ErrFakeLocatorInProduction = errors.New(...)
+var ErrInvalidFakeLocation = errors.New(...)
+var SecurityLogTypes []string
 
 package keyringauth.com/go/hosts
 func IsInward(url string, resolve Resolver) bool
@@ -1148,13 +1148,13 @@ func IsList(value any) bool
 func NumericDate(value any) (int64, bool)
 func Parse(token string) (*Token, error)
 type Token struct
-var Algorithms
-var ErrCritical
-var ErrNotBase64URL
-var ErrNotCompact
-var ErrNotJSON
-var ErrNotObject
-var ErrTooLong
+var Algorithms []string
+var ErrCritical = errors.New(...)
+var ErrNotBase64URL = errors.New(...)
+var ErrNotCompact = errors.New(...)
+var ErrNotJSON = errNotJSON
+var ErrNotObject = errors.New(...)
+var ErrTooLong = errors.New(...)
 
 package keyringauth.com/go/keyringtest
   Authenticator.Algorithm totp.Algorithm
@@ -1197,20 +1197,20 @@ const CanNoteWhichEndedSessionsWereAnnounced = "can_note_which_ended_sessions_we
 const ChecksTheSessionOnEverySignedInRoute = "checks_the_session_on_every_signed_in_route"
 const ClientID = "keyring-test-client"
 const ClientSecret = "keyring-test-secret"
-const Failed Status
+const Failed Status = 1
 const GivesTheSameErrorForWrongPasswordsAndUnknownAccounts = "gives_the_same_error_for_wrong_passwords_and_unknown_accounts"
 const HoldsARefusalForLongerThanAPasswordHashTakes = "holds_a_refusal_for_longer_than_a_password_hash_takes"
 const KeepsItsMandatoryPipelineSteps = "keeps_its_mandatory_pipeline_steps"
 const LetsEveryEnrollableFactorBeginEnrolling = "lets_every_enrollable_factor_begin_enrolling"
 const LimitsHowOftenAnAccountIsSentAResetLink = "limits_how_often_an_account_is_sent_a_reset_link"
-const Passed Status = iota
+const Passed Status = 0
 const ProtectsEmailAndPassword = "protects_email_and_password"
 const RegistersATakenAddressLikeAFreeOne = "registers_a_taken_address_like_a_free_one"
 const RequiresAFreshVerificationToChangeSignInMethods = "requires_a_fresh_verification_to_change_sign_in_methods"
 const RequiresARecentVerificationToEndOtherSessions = "requires_a_recent_verification_to_end_other_sessions"
 const RevokesTheSessionOnSignOut = "revokes_the_session_on_sign_out"
 const SignsInWithAPasswordOrAsksForMore = "signs_in_with_a_password_or_asks_for_more"
-const Skipped Status
+const Skipped Status = 2
 const TakesPasswordsOf64Characters = "takes_passwords_of_64_characters"
 func (a Authenticators) Algorithm(algorithm totp.Algorithm) Authenticators
 func (a Authenticators) Attested(aaguid string, kind ...string) Authenticators
@@ -1326,10 +1326,10 @@ type Proofs struct
 type Status int
 type VirtualAuthenticator struct
 type VirtualManufacturer struct
-var Checks
+var Checks []string
 
 package keyringauth.com/go/migrations
-var All
+var All []db.Migration
 
 package keyringauth.com/go/totp
 const Digits = 6
@@ -1430,6 +1430,6 @@ type PublicKey struct
 type Registered struct
 type RelyingParty struct
 type RequestOptions struct
-var ErrAttestationRoot
-var ErrCounter
-var ErrInvalid
+var ErrAttestationRoot = errors.New(...)
+var ErrCounter = errors.New(...)
+var ErrInvalid = errors.New(...)

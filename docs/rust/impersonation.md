@@ -109,6 +109,7 @@ async fn start(auth: Auth<User>, session: Session, request: Request) -> laravel:
         ImpersonationStart::Started => Ok(clearing("/dashboard", "\"storage\"")),
         // The step-up first: the confirm page, or enroll-first.
         ImpersonationStart::StepUp(answer) => Ok(answer),
+        _ => Err(laravel::abort(403)),
     }
 }
 

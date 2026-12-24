@@ -157,16 +157,17 @@ func formatValueDecl(fset *token.FileSet, decl *ast.GenDecl) []string {
 	var out []string
 	kw := decl.Tok.String()
 	var prevType ast.Expr
-	for _, spec := range decl.Specs {
+	var prevValues []ast.Expr
+	for ordinal, spec := range decl.Specs {
 		vs, ok := spec.(*ast.ValueSpec)
 		if !ok {
 			continue
 		}
-		typ := vs.Type
-		if len(vs.Values) == 0 && typ == nil && decl.Tok == token.CONST {
-			typ = prevType
+		typ, values := vs.Type, vs.Values
+		if len(values) == 0 && typ == nil && decl.Tok == token.CONST {
+			typ, values = prevType, prevValues
 		}
-		prevType = typ
+		prevType, prevValues = typ, values
 		for idx, name := range vs.Names {
 			if !name.IsExported() {
 				continue
@@ -177,9 +178,25 @@ func formatValueDecl(fset *token.FileSet, decl *ast.GenDecl) []string {
 				b.WriteByte(' ')
 				b.WriteString(renderNode(fset, typ))
 			}
-			if kw == "const" && idx < len(vs.Values) {
-				b.WriteString(" = ")
-				b.WriteString(renderNode(fset, vs.Values[idx]))
+			if idx < len(values) {
+				value := values[idx]
+				if decl.Tok == token.CONST {
+					// Preserve the value of an implicit iota before sorting by name.
+					if id, ok := value.(*ast.Ident); ok && id.Name == "iota" {
+						fmt.Fprintf(&b, " = %d", ordinal)
+					} else {
+						fmt.Fprintf(&b, " = %s", singleLine(renderNode(fset, value)))
+					}
+				} else if typ == nil {
+					switch v := value.(type) {
+					case *ast.CompositeLit:
+						fmt.Fprintf(&b, " %s", renderNode(fset, v.Type))
+					case *ast.CallExpr:
+						fmt.Fprintf(&b, " = %s(...)", renderNode(fset, v.Fun))
+					default:
+						fmt.Fprintf(&b, " = %s", singleLine(renderNode(fset, value)))
+					}
+				}
 			}
 			out = append(out, b.String())
 		}

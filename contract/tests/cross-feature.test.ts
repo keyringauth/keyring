@@ -84,14 +84,16 @@ describe('accounts with several sign-in methods', () => {
     const as = idpAccount()
     const ssoId = await linkSso(browser, as)
 
-    // Starting a new passkey enrollment excludes ONLY the passkey, never the SSO link.
+    // Only the passkey belongs in excludeCredentials.
     const begun = await browser.post('/user/authenticators/passkey', {})
     expect(begun.status).toBe(200)
     const excludedIds = (begun.body.enrollment.options.excludeCredentials as Array<{ id: string }>).map(d => d.id)
     expect(excludedIds).toEqual([key.id])
 
-    // Non-answering SSO link cannot be marked default; unconfirmed email-code can be renamed and deleted.
-    expect((await browser.patch(`/user/authenticators/${ssoId}`, { default: true })).status).toBe(422)
+    // Only methods the user can answer may be the default.
+    const defaultSso = await browser.patch(`/user/authenticators/${ssoId}`, { default: true })
+    expect(defaultSso.status).toBe(422)
+    expect(Object.keys(defaultSso.body.errors)).toEqual(['default'])
     expect((await browser.patch(`/user/authenticators/${unconfirmedId}`, { name: 'Stale code' })).status).toBe(200)
     expect((await browser.delete(`/user/authenticators/${unconfirmedId}`)).status).toBe(200)
     expect((await browser.delete(`/user/authenticators/${unconfirmedId}`)).status).toBe(404)
@@ -146,7 +148,6 @@ describe('accounts with several sign-in methods', () => {
 
     // Travel past the 15-minute fresh window so a sensitive route asks to confirm.
     browser.travel(16 * 60)
-    const stale = browser.copy()
     expect((await browser.delete('/user/sessions')).status).toBe(423)
 
     // First step: re-authenticate at the SSO provider.
@@ -158,6 +159,7 @@ describe('accounts with several sign-in methods', () => {
     expect(firstStep.status).toBe(202)
 
     // Second step: TOTP completes the step-up and rotates the session.
+    const stale = browser.copy()
     const confirmed = await browser.post('/confirm/totp', { code: await codeFor(browser, totp.secret) })
     expect(confirmed.status).toBe(200)
     expect(confirmed.body.status).toBe('authenticated')
@@ -216,8 +218,8 @@ describe('accounts with several sign-in methods', () => {
 
   test('email change plus revert restores address, ends sessions, and strips post-change authenticators while keeping established ones', async () => {
     const user = await createUser()
-    await addTotp(user, { addedDaysAgo: 8 })
-    await addRecoveryCodes(user, { addedDaysAgo: 8 })
+    const originalTotp = await addTotp(user, { addedDaysAgo: 8 })
+    const recoveryCodes = await addRecoveryCodes(user, { addedDaysAgo: 8 })
     const key = await VirtualPasskey.for(user, { addedDaysAgo: 8 })
 
     const browser = new Browser()
@@ -257,6 +259,13 @@ describe('accounts with several sign-in methods', () => {
     const fresh = new Browser()
     await signInWithPasskey(fresh, key)
     expect((await fresh.delete(`/user/authenticators/${postChangeTotpId}`)).status).toBe(404)
+    for (const factor of ['totp', 'recovery']) {
+      const returning = new Browser()
+      expect((await returning.post('/login', { email: user.email, password: user.password })).status).toBe(202)
+      const code = factor === 'totp' ? await codeFor(returning, originalTotp.secret) : recoveryCodes[0]
+      expect((await returning.post(`/login/challenge/${factor}`, { code })).status).toBe(200)
+      expect(await signedIn(returning)).toBe(true)
+    }
   })
 
   test('removing AAL2 factors cascades recovery codes, reactivates email-code, and returns to password-only sign-in', async () => {
@@ -271,7 +280,9 @@ describe('accounts with several sign-in methods', () => {
     expect((await browser.post('/login/challenge/totp', { code: await codeFor(browser, totp.secret) })).status).toBe(200)
 
     // Removing the last AAL2 factor requires the password and cascades recovery codes.
-    expect((await browser.delete(`/user/authenticators/${totpId}`)).status).toBe(422)
+    const missing = await browser.delete(`/user/authenticators/${totpId}`)
+    expect(missing.status).toBe(422)
+    expect(Object.keys(missing.body.errors)).toEqual(['password'])
     expect((await browser.delete(`/user/authenticators/${totpId}`, { password: user.password })).status).toBe(200)
 
     // Email-code (previously hidden beside TOTP) now activates on /login/challenge.
@@ -293,7 +304,7 @@ describe('accounts with several sign-in methods', () => {
     expect((await pwOnly.post('/login', { email: user.email, password: user.password })).status).toBe(200)
   })
 
-  test('shared-DB unregistered factor fails sign-in and step-up closed', async () => {
+  test('a confirmed factor from another app prevents sign-in and confirmation for changing sign-in methods', async () => {
     const user = await createUser()
     const totp = await addTotp(user, { addedDaysAgo: 8 })
     await addRecoveryCodes(user, { addedDaysAgo: 8 })
@@ -311,9 +322,15 @@ describe('accounts with several sign-in methods', () => {
     expect(blocked.status).toBe(422)
     expect(blocked.body.reason).toBe('unavailable')
 
-    // Fresh-gated routes fail step-up closed (423) even though the session just signed in.
+    // A valid, unused code cannot confirm a change to the sign-in methods.
     const gated = await browser.delete(`/user/authenticators/${unknownId}`)
     expect(gated.status).toBe(423)
     expect(gated.body.page).toBe('confirm')
+    browser.travel(60)
+    const denied = await browser.post('/confirm/totp', { code: await codeFor(browser, totp.secret) })
+    expect(denied.status).toBe(422)
+    expect(denied.body.reason).toBe('unavailable')
+    expect(Object.keys(denied.body.errors)).toEqual(['code'])
+    expect((await browser.delete(`/user/authenticators/${unknownId}`)).status).toBe(423)
   })
 })
