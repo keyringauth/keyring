@@ -6,9 +6,9 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
-### Minimum `league/commonmark` Version (`PHP`)
+### Minimum dependency versions (PHP)
 
-Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known vulnerability. If your app has an older one installed, update both with `composer update keyring/keyring -W`.
+Keyring requires `spomky-labs/pki-framework` 1.6.5 or later in the 1.x series. It also excludes `laravel/serializable-closure` below 2.0.16 and `league/commonmark` below 2.11.1. If your lock file pins an older version, run `composer update keyring/keyring -W`.
 
 ### Drivers Built on `OAuth2Provider`
 
