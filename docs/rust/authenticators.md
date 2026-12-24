@@ -55,7 +55,7 @@ Adding an authenticator takes two steps, as in the PHP package. Nothing is saved
 
 ### Beginning
 
-`POST /user/authenticators/{factor}` starts an enrollment: a new base32 `secret`, `algorithm`, the `otpauth://` `url` and the `qr` code as SVG for an authenticator app, the eight `codes` for recovery codes, `options` for `navigator.credentials.create()` for a passkey or security key (excluding every key the user has), or `{ "length", "sent": true }` for a code factor, once its first code is sent. It's kept in the session for `enrollments` (15 minutes), encrypted, for the account that began it. Starting again replaces it, and signing in forgets it.
+`POST /user/authenticators/{factor}` starts an enrollment: a new base32 `secret`, `algorithm`, the `otpauth://` `url` and the `qr` code as SVG for an authenticator app, the eight `codes` for recovery codes, `options` for `navigator.credentials.create()` for a passkey or security key (excluding every key the user has), or `{ "length", "sent": true }` for a code factor, once its first code is sent. It's kept in the session and the cache for `enrollments` (15 minutes), encrypted, for the account that began it. Starting again replaces it, and signing in forgets it.
 
 Beginning a code factor's enrollment is under the `keyring` limiter (`limits.forms`), where the PHP package doesn't limit it.
 

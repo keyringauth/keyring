@@ -844,6 +844,41 @@ describe('an enrollment begun while a slower request runs', function () {
         ($this->confirm)($secret)->assertOk();
     })->with('session drivers');
 
+    it('can\'t be confirmed once a newer one replaced it, though the slower request put it back', function () {
+        ($this->signIn)();
+        $this->jar = arrived($this->jar, $first = ($this->begin)());
+        ($this->beginDuringSlowRequest)();
+
+        // The step-up gives the session a new ID, and with it only what the
+        // session itself holds: the first one.
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', '/confirm')->assertOk());
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/confirm/password', ['password' => 'password'])->assertOk());
+
+        ($this->confirm)($first->json('enrollment.secret'))->assertUnprocessable()
+            ->assertJsonValidationErrors(['code' => __('keyring::keyring.enrollment_expired')]);
+        expect($this->user->authenticators()->count())->toBe(0);
+    })->with('session drivers');
+
+    it('is the newest there is, when the store still has an older one', function () {
+        useSessionDriver('database');
+        ($this->signIn)();
+        $written = [];
+        Event::listen(function (KeyWritten $event) use (&$written) {
+            if (str_starts_with($event->key, 'keyring:enrollment:')) {
+                $written[] = [$event->key, $event->value];
+            }
+        });
+
+        ($this->begin)();
+        $this->travel(1)->seconds();
+        $secret = ($this->begin)()->json('enrollment.secret');
+
+        // As a store that failed over to another one meanwhile has it.
+        Cache::store(config('cache.limiter'))->put($written[0][0], $written[0][1], 60);
+
+        ($this->confirm)($secret)->assertOk();
+    });
+
     it('belongs to the session it was begun in', function () {
         useSessionDriver('database');
         ($this->signIn)();

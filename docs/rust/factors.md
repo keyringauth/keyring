@@ -405,7 +405,7 @@ KeyringServiceProvider::<Users>::new().primary_factor(
 
 Each goes through what the password and passkeys go through: the account's sign-in limits (`lock_after` and `clear_account()` included), the pipeline with your steps, risk, the policy and the challenge, with the same events and log entries. A primary factor's challenge page props are `[]`, and an `Identified::by(user, id)` naming a row that isn't the user's confirmed authenticator of that factor is taken as nobody found, after `stall()`.
 
-An `Enrolls` factor enrolls in two steps, through `/user/authenticators/{factor}` under the same rules as Keyring's own. `begin()` returns an `Enrollment`, whose `prop()`s go to the browser and whose `state()` stays in the session for 15 minutes. `confirm()` gets that state, without Keyring's own `keyring.` keys, checks the proof and returns a `NewAuthenticator`, or `None`. Keyring counts it as verified, so return one only when the proof shows it works. `one_per_user()` makes a new authenticator replace the old one.
+An `Enrolls` factor enrolls in two steps, through `/user/authenticators/{factor}` under the same rules as Keyring's own. `begin()` returns an `Enrollment`, whose `prop()`s go to the browser and whose `state()` Keyring keeps for 15 minutes. `confirm()` gets that state, without Keyring's own `keyring.` keys, checks the proof and returns a `NewAuthenticator`, or `None`. Keyring counts it as verified, so return one only when the proof shows it works. `one_per_user()` makes a new authenticator replace the old one.
 
 ## Showing a Factor in the Frontend
 

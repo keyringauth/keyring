@@ -31,12 +31,13 @@ import (
 // and EnrollmentStore do it, always in two steps. Beginning shows the user
 // what they need (an authenticator app's secret and QR code, new recovery
 // codes, the options a browser makes a passkey with) and keeps what checks
-// it in the session, encrypted, under keyring.enrollment.{factor}, with the
-// account that began it, and in the cache under the session's ID, for when
-// a slower request saves an older copy of the session; confirming proves it works, and only then is
-// anything stored (authenticator_changes.go). An enrollment is confirmed
-// once: its ID is claimed on the server, in the cache, whichever copy of
-// the session it comes back in.
+// it, encrypted, with the account that began it: in the session, under
+// keyring.enrollment.{factor}, and in the cache, under the session's ID, for
+// when a slower request saves an older copy of the session. Confirming
+// proves it works, and only then is anything stored
+// (authenticator_changes.go). An enrollment is confirmed once: its ID is
+// claimed on the server, in the cache, whichever copy of the session it
+// comes back in.
 
 // enrollmentKey is where enrollments are kept in the session, by factor,
 // as the PHP package's EnrollmentStore::KEY.
@@ -106,11 +107,25 @@ func enrollmentLasts(ctx context.Context, kept enrollment) time.Duration {
 // factor's: in the session and in the cache, as the PHP package's
 // EnrollmentStore. The whole session is saved as each request ends, so a
 // slower request that started before this one saves it without the
-// enrollment, or with an older one. The cache's copy is the one that
-// counts. The session's is for a session given a new ID meanwhile, and for
-// a cache that doesn't have it (one per process, say, or one that was
-// cleared).
+// enrollment, or with an older one. The newest of the two counts. The
+// session's is for a session given a new ID meanwhile, and for a cache that
+// lost it or has an older one (one per process, say, or one that failed for
+// a while).
+//
+// The one it replaces is claimed, so it can't be confirmed when an older
+// copy of the session brings it back: that would save recovery codes other
+// than the ones shown last.
 func putEnrollment(r *web.Request, kept enrollment) error {
+	replaced, err := newestEnrollment(r, kept.Factor)
+	if err != nil {
+		return err
+	}
+	if replaced != nil {
+		if _, err := claimEnrollment(r, *replaced); err != nil {
+			return err
+		}
+	}
+
 	encoded, err := json.Marshal(kept)
 	if err != nil {
 		return err
@@ -124,39 +139,60 @@ func putEnrollment(r *web.Request, kept enrollment) error {
 	return cache.Put(r, enrollmentCacheKey(r, kept.Factor), encrypted, enrollmentLasts(r, kept))
 }
 
-// currentEnrollment is the owner's enrollment of the factor, if one is in
-// progress, as the PHP package's EnrollmentStore::get(): one begun by
-// another account, or that has run out, reads as gone and is forgotten, as
-// does one that can't be read back.
-func currentEnrollment(r *web.Request, factor, owner string) (*enrollment, error) {
-	payload, ok, err := cache.Get[string](r, enrollmentCacheKey(r, factor))
+// newestEnrollment is what's kept of the factor's enrollment, in the cache
+// or the session, whichever has the one begun last. One that can't be read
+// back is nil.
+func newestEnrollment(r *web.Request, factor string) (*enrollment, error) {
+	payload, _, err := cache.Get[string](r, enrollmentCacheKey(r, factor))
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		payload, ok = r.Session().Value[string](enrollmentKey + "." + factor)
+	stored := openEnrollment(r, payload, factor)
+	payload, _ = r.Session().Value[string](enrollmentKey + "." + factor)
+	held := openEnrollment(r, payload, factor)
+
+	if stored == nil || held != nil && held.ExpiresAt > stored.ExpiresAt {
+		return held, nil
 	}
-	if !ok {
-		return nil, nil
+
+	return stored, nil
+}
+
+// openEnrollment decrypts what putEnrollment kept, or is nil when it isn't
+// an enrollment of the factor.
+func openEnrollment(ctx context.Context, payload, factor string) *enrollment {
+	if payload == "" {
+		return nil
 	}
 
 	var kept enrollment
-	decrypted, err := crypt.DecryptString(r, payload)
+	decrypted, err := crypt.DecryptString(ctx, payload)
 	if err != nil || json.Unmarshal([]byte(decrypted), &kept) != nil || kept.ID == "" || kept.Factor != factor {
-		forgetEnrollment(r, factor)
-
-		return nil, nil
-	}
-	if kept.ExpiresAt < unixNow(r) || kept.User != owner {
-		forgetEnrollment(r, factor)
-
-		return nil, nil
+		return nil
 	}
 	if kept.State == nil {
 		kept.State = map[string]any{}
 	}
 
-	return &kept, nil
+	return &kept
+}
+
+// currentEnrollment is the owner's enrollment of the factor, if one is in
+// progress, as the PHP package's EnrollmentStore::get(): one begun by
+// another account, or that has run out, reads as gone and is forgotten, as
+// does one that can't be read back.
+func currentEnrollment(r *web.Request, factor, owner string) (*enrollment, error) {
+	kept, err := newestEnrollment(r, factor)
+	if err != nil {
+		return nil, err
+	}
+	if kept == nil || kept.ExpiresAt < unixNow(r) || kept.User != owner {
+		forgetEnrollment(r, factor)
+
+		return nil, nil
+	}
+
+	return kept, nil
 }
 
 // forgetEnrollment forgets the factor's enrollment. The cache failing here
@@ -179,9 +215,10 @@ func forgetEnrollments(r *web.Request) {
 // claimEnrollment takes the enrollment's one confirm: true the first time,
 // false after, as the PHP package's EnrollmentStore::claim(). Forgetting it
 // clears the session, but a copy of the session from before (the cookie
-// driver's, or one a slower request saves again) still has it, and confirming that would bring back a set
-// of recovery codes that had since been replaced or used. So it's
-// remembered in the cache until it would have run out.
+// driver's, or one a slower request saves again) still has it, and
+// confirming that would bring back a set of recovery codes that had since
+// been replaced or used. So it's remembered in the cache until it would have
+// run out.
 func claimEnrollment(ctx context.Context, kept enrollment) (bool, error) {
 	sum := sha1.Sum([]byte(kept.ID))
 

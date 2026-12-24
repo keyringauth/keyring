@@ -65,7 +65,7 @@ Adding an authenticator takes two steps, as in the PHP package. Nothing is saved
 
 ### Beginning
 
-`POST /user/authenticators/{factor}` starts an enrollment: a new base32 `secret`, `algorithm`, the `otpauth://` `url` and the `qr` code as SVG for an authenticator app, the new `codes` for recovery codes, `options` for `navigator.credentials.create()` for a passkey (excluding every key the user has), or `{ "length", "sent": true }` for a code factor, once its first code is sent. It's kept in the session for `EnrollmentsFor` (15 minutes), encrypted, for the account that began it. Starting again replaces it, and signing in forgets it.
+`POST /user/authenticators/{factor}` starts an enrollment: a new base32 `secret`, `algorithm`, the `otpauth://` `url` and the `qr` code as SVG for an authenticator app, the new `codes` for recovery codes, `options` for `navigator.credentials.create()` for a passkey (excluding every key the user has), or `{ "length", "sent": true }` for a code factor, once its first code is sent. It's kept in the session and the cache for `EnrollmentsFor` (15 minutes), encrypted, for the account that began it. Starting again replaces it, and signing in forgets it.
 
 The QR code is drawn with `rsc.io/qr`, 192 pixels across with no margin, as the PHP package's is. The markup differs, the code doesn't.
 

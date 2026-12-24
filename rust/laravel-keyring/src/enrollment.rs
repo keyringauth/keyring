@@ -94,16 +94,40 @@ fn lasts(enrollment: &Enrollment) -> Duration {
 ///
 /// The whole session is saved as each request ends, so a slower request
 /// that started before this one saves it without the enrollment, or with an
-/// older one. The cache's copy is the one that counts. The session's is for
-/// a session given a new ID meanwhile, and for a cache that doesn't have it
-/// (one per process, say, or one that was cleared).
+/// older one. The newest of the two counts. The session's is for a session
+/// given a new ID meanwhile, and for a cache that lost it or has an older
+/// one (one per process, say, or one that failed for a while).
+///
+/// The one it replaces is claimed, so it can't be confirmed when an older
+/// copy of the session brings it back: that would save recovery codes other
+/// than the ones shown last.
 pub(crate) async fn put(session: &Session, enrollment: &Enrollment) -> laravel::Result<()> {
     let factor = Factor::from_key(&enrollment.factor);
+
+    if let Some(replaced) = newest(session, &factor).await? {
+        claim(&replaced).await?;
+    }
+
     let encrypted = laravel::crypt::encrypt(enrollment)?;
 
     session.put(&key(&factor), encrypted.clone());
 
     cache::put(&cache_key(session, &factor), encrypted, lasts(enrollment)).await
+}
+
+/// What's kept of the factor's enrollment, in the cache or the session,
+/// whichever has the one begun last. One that can't be read back is `None`.
+async fn newest(session: &Session, factor: &Factor) -> laravel::Result<Option<Enrollment>> {
+    let open = |payload: String| laravel::crypt::decrypt::<Enrollment>(&payload).ok();
+    let stored = cache::get::<String>(&cache_key(session, factor))
+        .await?
+        .and_then(open);
+    let held = session.get::<String>(&key(factor)).and_then(open);
+
+    Ok(match (stored, held) {
+        (Some(stored), Some(held)) if held.expires_at > stored.expires_at => Some(held),
+        (stored, held) => stored.or(held),
+    })
 }
 
 /// The user's enrollment of this factor, if one is in progress. One begun
@@ -113,12 +137,7 @@ pub(crate) async fn get(
     factor: &Factor,
     owner: &str,
 ) -> laravel::Result<Option<Enrollment>> {
-    let enrollment = cache::get::<String>(&cache_key(session, factor))
-        .await?
-        .or_else(|| session.get::<String>(&key(factor)))
-        .and_then(|payload| laravel::crypt::decrypt::<Enrollment>(&payload).ok());
-
-    Ok(match enrollment {
+    Ok(match newest(session, factor).await? {
         Some(enrollment) if enrollment.expires_at >= unix_now() && enrollment.user == owner => {
             Some(enrollment)
         }
@@ -184,8 +203,8 @@ pub(crate) async fn forget(session: &Session, factor: &Factor) {
 
 /// Take the enrollment's one confirmation: true the first time, false
 /// after. Forgetting it clears the session, but an earlier copy of the
-/// session (one a slower request saves again, say) still has it, so it's remembered on the server, in the cache,
-/// until it would have expired.
+/// session (one a slower request saves again, say) still has it, so it's
+/// remembered on the server, in the cache, until it would have expired.
 pub(crate) async fn claim(enrollment: &Enrollment) -> laravel::Result<bool> {
     cache::add(
         &format!(
