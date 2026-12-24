@@ -13,7 +13,7 @@
 
 ### Fixed
 
-- **Email changes on MariaDB 11.6.2 and newer (`PHP`, `Go`):** Confirming an email change, or pressing "this wasn't me", could answer with a `500` when the account or another of its email changes was saved at the same moment. Nothing was changed, and the link worked when pressed again. Keyring now locks those rows before it reads the account. The Rust crate isn't tested on MariaDB and can still answer that way: see [its differences](docs/rust/differences.md#email-changes-and-reserved-addresses).
+- **Email changes on MariaDB 11.6.2 and newer (`PHP`, `Go`):** Confirming an email change, or pressing "this wasn't me", could answer with a `500` when the account or another of its email changes was saved at the same moment. Nothing was changed, and the link worked when pressed again. Keyring now locks those rows before it reads the account. The [Rust crate](docs/rust/differences.md#email-changes-and-reserved-addresses) can still return a `500` when the account is saved at the same time.
 - **Tested on MariaDB (`PHP`):** The tests, race tests included, now run on MariaDB 11.8 as well. From 11.6.2 on, MariaDB can refuse a statement in a transaction of your own that read something before it signs a user out everywhere, and ask for the transaction to be run again. Give `DB::transaction()` some `attempts` for that.
 
 ### Go
