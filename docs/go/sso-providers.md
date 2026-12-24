@@ -116,7 +116,9 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 })
 ```
 
-`Label`, `Scopes`, `Parameters`, `Freshness` and `TokenEndpointAuthMethod` are there for your driver to read, as are `ClientID` and `ClientSecret`. Keyring checks the name, that the freshness (the config's, else the driver's) is one of the three, and that a driver reporting `Reauthenticate` can reauthenticate; the rest is up to the driver. `Issuer`, `Tenant` and `PrivateEndpoints` belong to the OpenID Connect and Microsoft drivers. The issuer is a constant of the driver: never change it once users have linked accounts, since a link is the pair of the issuer and the subject.
+Your driver can read `Label`, `Scopes`, `Parameters`, `Freshness`, `TokenEndpointAuthMethod`, `ClientID` and `ClientSecret`. Keyring checks the name and the [freshness](sso.md#freshness) setting. A driver that claims `SSOReauthenticate` must support reauthentication. Your driver validates its remaining settings.
+
+`Issuer`, `Tenant` and `PrivateEndpoints` belong to the OpenID Connect and Microsoft drivers. Keep the issuer constant once a user links an account. The issuer and subject together identify the link.
 
 ### Discord
 

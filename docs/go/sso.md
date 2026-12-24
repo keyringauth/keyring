@@ -79,7 +79,9 @@ The callback is outside the guest and signed-in groups. It looks at the request 
 
 ### Google
 
-Create a "Web application" OAuth client ID in the Google Cloud console, with the callback URL as a redirect URI, and use `keyring.GoogleProvider`, as above. The scopes, `hd` claim and freshness are the PHP package's, as its [docs](../sso.md#google) describe: freshness is `Never` by default, and `Reauthenticate` only once your app has Google's session age claims.
+Create a "Web application" OAuth client ID in the Google Cloud console. Add your callback URL as a redirect URI and use `keyring.GoogleProvider`. See [Google](../sso.md#google) for scopes and the `hd` claim.
+
+Google defaults to `SSONever`. Only use `SSOReauthenticate` if Google supplies session age claims for your app.
 
 ### Microsoft
 
@@ -89,15 +91,21 @@ Register an application in the Microsoft Entra admin center, with the callback U
 keyring.MicrosoftProvider("microsoft", os.Getenv("MICROSOFT_TENANT"), os.Getenv("MICROSOFT_CLIENT_ID"), os.Getenv("MICROSOFT_CLIENT_SECRET"))
 ```
 
-The tenant is `""` for `common`, or `organizations`, `consumers`, or a tenant ID or domain, as the [PHP docs](../sso.md#microsoft) describe. Freshness is `Reauthenticate`, which needs the `auth_time` optional claim on the app registration. Microsoft's `email` is only verified with the `xms_edov` claim.
+Use `""` for the common tenant, or pass `organizations`, `consumers`, a tenant ID or a domain. The default, `SSOReauthenticate`, needs the optional `auth_time` claim on your app registration. Keyring only treats Microsoft's `email` as verified with the `xms_edov` claim. See [Microsoft](../sso.md#microsoft) for setup.
 
 ### GitHub
 
-Create an OAuth app in GitHub's developer settings, with the callback URL as its "Authorization callback URL", and use `keyring.GitHubProvider`. Keyring reads who signed in from GitHub's API: the numeric ID, and the primary address when `user:email` was granted, verified as GitHub says. GitHub can't be asked for a new sign in, so its freshness is `Never`, and `Reauthenticate` is refused.
+Create an OAuth app in GitHub's developer settings. Enter your callback URL as the "Authorization callback URL" and use `keyring.GitHubProvider`. Keyring reads the numeric user ID from GitHub's API. With `user:email`, it also reads the primary email address and whether GitHub verified it.
+
+GitHub defaults to `SSONever`. Keyring refuses `SSOReauthenticate` because GitHub can't ask for a fresh sign-in.
 
 ### Any OpenID Connect Provider
 
-Any provider with a discovery document works with `keyring.OIDCProvider`, given the issuer. The issuer must match the discovery document exactly, and the issuer and every endpoint must be HTTPS, except on this machine. Keyring refuses a token endpoint or key set on a private, local or reserved address, IPv4-mapped, -compatible and -translated IPv6 included, unless it's on the issuer's own host and port, or `PrivateEndpoints` is on. The `oidc` driver defaults to `Reauthenticate`. See the [PHP docs](../sso.md#any-openid-connect-provider).
+Pass the issuer to `keyring.OIDCProvider`. It must match the issuer in the discovery document exactly. The driver defaults to `SSOReauthenticate`.
+
+The issuer and its endpoints must use HTTPS, except on this machine. Keyring rejects private, local and reserved addresses for token and signing key endpoints. This includes IPv4-mapped, IPv4-compatible and IPv4-translated IPv6 addresses.
+
+The address check doesn't apply to endpoints on the issuer's own host and port. Local issuers and providers with `PrivateEndpoints` enabled can also use private addresses. See [Security Notes](#security-notes).
 
 ## Configuration
 
@@ -130,18 +138,18 @@ A provider is checked when a request builds it, as the PHP package's drivers are
 
 ### Freshness
 
-Each provider's `Freshness` says how much a sign in counts toward a [fresh verification](step-up.md#fresh-verification), exactly as in the PHP package:
+A provider's `Freshness` determines when a sign-in or confirmation counts as a [fresh verification](step-up.md#fresh-verification).
 
 | `Freshness` | A sign in counts as fresh | A confirm |
 |---|---|---|
-| `Reauthenticate` | From when the provider says the user signed in (`auth_time`). Never without one. | Asks the provider for a new sign in, with `max_age=0` and `prompt=login`. |
-| `RoundTrip` | From when the user comes back. | A plain round trip. |
-| `Never` | Never. | A plain round trip that counts toward the session's level, never as fresh. |
+| `SSOReauthenticate` | From the time the provider reports in `auth_time`. Without it, the sign-in never counts as fresh. | Asks the provider for a new sign-in. |
+| `SSORoundTrip` | From the time the user returns. | Sends the user to the provider and back. |
+| `SSONever` | Never. | Counts toward the session's assurance level, without a fresh verification. |
 
-The defaults are the PHP package's: `Reauthenticate` for `oidc` and `microsoft`, `Never` for `google` and `github`. The provider's `Freshness` wins over the driver's, and `Reauthenticate` for a provider that can't reauthenticate is refused.
+The `oidc` and `microsoft` drivers default to `SSOReauthenticate`. Google and GitHub default to `SSONever`. The provider's `Freshness` overrides that default. Keyring rejects `SSOReauthenticate` if the provider can't request a new sign-in.
 
 > [!WARNING]
-> `RoundTrip` lets anyone at a browser still signed in to the provider get a fresh verification without typing anything. Opt in only where you accept that.
+> With `SSORoundTrip`, anyone using a browser still signed in to the provider can pass a fresh verification without entering credentials. Only enable it if you accept that risk.
 
 ## Login Buttons
 
@@ -175,7 +183,9 @@ A link answers the [confirm page](step-up.md#the-confirm-flow) while its provide
 
 ### Users Whose Only Way In Is Never Fresh
 
-As in the [PHP docs](../sso.md#users-whose-only-way-in-is-never-fresh): a user whose only sign-in method is a link at a `Never` provider can sign in but can't pass a fresh verification, so they get `enroll-first` at once. The way out is a password reset. Have a user who [signs up with such a provider](#signing-up-with-a-provider) set a password or add a passkey while the sign up is still fresh.
+Someone whose only sign-in method uses `SSONever` can sign in but can't pass a fresh verification. Keyring returns `enroll-first` immediately. They can regain access through a password reset.
+
+Ask anyone who [signs up through that provider](#signing-up-with-a-provider) to set a password or add a passkey while the sign-up is still fresh.
 
 ### Password Resets and Email Changes
 
@@ -334,7 +344,9 @@ A [headless frontend](headless.md) can offer providers as with the PHP package: 
 
 ## Security Notes
 
-The PHP package's [notes](../sso.md#security-notes) hold: `PrivateEndpoints` is only for an issuer you run or trust, keep `SESSION_SAME_SITE` at `lax`, `Reauthenticate` behind a broker only means something when users type their credentials at the broker, Google and Microsoft sign with RS256, and Keyring's session carries on after the provider's ends.
+Only enable `PrivateEndpoints` for issuers you run or trust. Keep `SESSION_SAME_SITE` at `lax`. Behind a broker, `SSOReauthenticate` only proves a fresh sign-in if the broker asks the user for credentials.
+
+Google and Microsoft sign with RS256. Signing out of either provider leaves the Keyring session active. See the [security notes](../sso.md#security-notes).
 
 Keyring only fetches HTTPS endpoints, or plain HTTP to an issuer on this machine, never follows a redirect, and gives up after 5 seconds connecting and 10 in all. It only takes a `2xx` answer, reads at most 1 MiB of one, and sends a provider only what it writes itself: the headers, tokens, query, retries and transport your application gives its HTTP client in `laravel.Options.HTTP` stay behind. Its requests still go through that client, so `httpclienttest` fakes answer them, and its `BeforeSending` and `AfterResponse` hooks and its log see them. Host names are resolved through the system's resolver. A token endpoint or key set let through only because its name resolved to a public address is connected to only at a public address, so a name that resolves somewhere private or local by the time Keyring connects (DNS rebinding) is refused, where the PHP package resolves it again and connects. One on the issuer's own host and port, one allowed by `PrivateEndpoints`, and any endpoint of an issuer on this machine connect wherever their names resolve, and a request through a proxy (`HTTPS_PROXY`) leaves the name to the proxy.
 
