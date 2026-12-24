@@ -12,6 +12,7 @@
 - **Apple (`PHP`, `Rust`, `Go`)** supports sign-in, linking, encrypted refresh tokens and revocation. Configure a Services ID, team ID, key ID and `.p8` key. See [Sign in with Apple](docs/sso-providers.md#sign-in-with-apple).
 - Providers that post a callback use a separate binding cookie and a sessionless `POST /auth/{provider}/callback`. The browser returns to the usual callback with a `303`.
 - `POST /auth/{provider}/notifications` accepts signed account events. A late sign-out for an older Apple grant ends only sessions that predate it by more than a minute. It leaves the new grant intact.
+- Rust and Go dispatch `ProviderNotified` outside the link transaction so a listener can fail the request and Apple can retry. For account deletion they check for a newer grant again after listeners return. PHP dispatches the event inside the transaction.
 - Keyring remembers failed discovery and signing-key requests for 30 seconds to limit requests to an unavailable provider.
 
 ### Changed

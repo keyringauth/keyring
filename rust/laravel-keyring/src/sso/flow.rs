@@ -223,6 +223,11 @@ impl Link {
 pub(crate) async fn linked(identity: &Identity) -> laravel::Result<Option<Link>> {
     let credential = super::credential_id(&identity.issuer, &identity.subject);
 
+    by_credential(&credential).await
+}
+
+/// The current grant for this provider account, including a recent sign-in.
+pub(super) async fn by_credential(credential: &str) -> laravel::Result<Option<Link>> {
     find(
         db::query!(
             "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
@@ -230,6 +235,7 @@ pub(crate) async fn linked(identity: &Identity) -> laravel::Result<Option<Link>>
             FROM keyring_authenticators
             WHERE factor = 'sso' AND credential_id = {credential} AND confirmed_at IS NOT NULL"
         )
+        .use_write_connection()
         .select()
         .await?,
     )
@@ -445,24 +451,24 @@ pub(crate) async fn bring_up_to_date(
 
     let (meta, id, now) = (Value::Object(meta), &link.id, crate::time::now());
 
-    if let Some(token) = super::revocation::to_keep(config, identity) {
-        let secret = laravel::crypt::encrypt_string(&token)?;
-
-        db::query!("UPDATE keyring_authenticators SET secret = {secret} WHERE id = {id}")
-            .update()
-            .await?;
-    }
+    // Keep the grant and its sign-in time in one write. A notification
+    // must never see a fresh token with the previous grant's timestamp.
+    let secret = super::revocation::to_keep(config, identity)
+        .map(|token| laravel::crypt::encrypt_string(&token))
+        .transpose()?;
 
     if used {
         db::query!(
-            "UPDATE keyring_authenticators SET meta = {meta}, last_used_at = {now}, updated_at = {now}
+            "UPDATE keyring_authenticators SET meta = {meta}, secret = COALESCE({secret}, secret),
+            last_used_at = {now}, updated_at = {now}
             WHERE id = {id}"
         )
         .update()
         .await?;
     } else {
         db::query!(
-            "UPDATE keyring_authenticators SET meta = {meta}, updated_at = {now} WHERE id = {id}"
+            "UPDATE keyring_authenticators SET meta = {meta}, secret = COALESCE({secret}, secret),
+            updated_at = {now} WHERE id = {id}"
         )
         .update()
         .await?;

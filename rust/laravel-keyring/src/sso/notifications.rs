@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use laravel::auth::{Authenticatable, UserProvider};
+use laravel::db;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -105,24 +106,15 @@ pub(crate) enum Handled {
 /// not, whatever their value, as the PHP package keeps them, so the
 /// packages read each other's in a shared cache.
 ///
-/// A user who stopped using the provider with the application is signed
-/// out of every session (`provider_signed_out`), as the provider asks, and
-/// the link's refresh token, which no longer works, is forgotten without
-/// revoking it; the link stays, so they can sign in with the provider
-/// again. A user who deleted their account there is signed out and
-/// unlinked, even when the link was their only way in, and logged as
-/// `provider_unlinked`. Neither touches a link made, or signed in with,
-/// after the event happened, which a late copy could otherwise end: then
-/// only the sessions that started before the event end. A
-/// relay address that stopped or started forwarding is kept on the link as
-/// `email_forwarding`. Each dispatches
-/// [`ProviderNotified`](events::ProviderNotified). One for an account
-/// nobody linked does nothing.
+/// Revoking consent signs the user out and clears the refresh token.
+/// Account deletion also removes the link. Relay changes update
+/// `email_forwarding`. Each dispatches [`ProviderNotified`](events::ProviderNotified)
+/// for a linked user. A sign-out about an earlier grant ends only sessions
+/// started more than a minute before the event and skips the listener.
 ///
-/// Laravel for Rust runs listeners once a transaction commits, so one that
-/// fails can't roll the link back: the event goes out before the link is
-/// deleted, and a listener that fails leaves it for the provider's next
-/// try.
+/// Dispatch outside the link transaction so a listener can fail the
+/// request and leave the link in place for a retry. Check the grant
+/// again before deletion in case the user signed in during the listener.
 pub(crate) async fn handle<P>(
     users: &P,
     notification: &ProviderNotification,
@@ -161,6 +153,19 @@ where
     handled
 }
 
+/// Lock the link before reading the grant, including on SQLite where
+/// SELECT FOR UPDATE has no effect. The caller owns the transaction.
+async fn lock_link(credential: &str) -> laravel::Result<Option<super::flow::Link>> {
+    db::query!(
+        "UPDATE keyring_authenticators SET updated_at = updated_at
+        WHERE factor = 'sso' AND credential_id = {credential}"
+    )
+    .update()
+    .await?;
+
+    super::flow::by_credential(credential).await
+}
+
 async fn act<P>(users: &P, notification: &ProviderNotification) -> laravel::Result<()>
 where
     P: UserProvider,
@@ -172,41 +177,52 @@ where
 
     let credential = super::credential_id(&notification.issuer, &notification.subject);
     let keyring = crate::config::current();
-    let kind = keyring.authenticatable_type.clone();
-    let rows = laravel::db::query!(
-        "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
-            credential_id, transports, created_at, last_used_at, attestation
-        FROM keyring_authenticators
-        WHERE factor = 'sso' AND credential_id = {credential} AND authenticatable_type = {kind}"
-    )
-    .use_write_connection()
-    .select()
-    .await?;
+    let Some((user, link, earlier)) = db::transaction(async |_| {
+        let Some(row) = lock_link(&credential).await? else {
+            return Ok(None);
+        };
+        if row.owner_type != keyring.authenticatable_type {
+            return Ok(None);
+        }
+        let Some(user) = users.find(&IntegerId::from_i64(row.owner_id)?).await? else {
+            return Ok(None);
+        };
 
-    let Some(row) = rows.into_iter().next() else {
+        let link = row.authenticator;
+        let id = &link.id;
+        let earlier = notification.signs_out() && predates(notification, &link);
+        if notification.signs_out() {
+            if !earlier && !notification.unlinks() {
+                // The provider already let the token go.
+                db::query!("UPDATE keyring_authenticators SET secret = NULL WHERE id = {id}")
+                    .update()
+                    .await?;
+            }
+        } else {
+            let mut meta = link.meta.clone();
+            meta.insert(
+                "email_forwarding".to_owned(),
+                Value::Bool(notification.kind == ProviderNotification::EMAIL_ENABLED),
+            );
+            let (meta, now) = (Value::Object(meta), crate::time::now());
+            db::query!(
+                "UPDATE keyring_authenticators SET meta = {meta}, updated_at = {now} WHERE id = {id}"
+            )
+            .update()
+            .await?;
+        }
+
+        Ok(Some((user, link, earlier)))
+    })
+    .await? else {
         return Ok(());
     };
-    let link = Authenticator::from_row(&row)?;
-    let owner: i64 = row.try_get("authenticatable_id")?;
 
-    let Some(user) = users.find(&IntegerId::from_i64(owner)?).await? else {
-        return Ok(());
-    };
-
-    if notification.signs_out() && predates(notification, &link) {
+    if earlier {
         return sign_out_earlier(&user, &Account::of(&user, &keyring)?, notification).await;
     }
 
-    let id = &link.id;
-
     if notification.signs_out() {
-        if !notification.unlinks() {
-            // The provider already let the token go: forgotten, not revoked.
-            laravel::db::query!("UPDATE keyring_authenticators SET secret = NULL WHERE id = {id}")
-                .update()
-                .await?;
-        }
-
         let count = crate::http::sign_out_everywhere(
             users,
             &user,
@@ -222,19 +238,6 @@ where
             count,
         })
         .await?;
-    } else {
-        let mut meta = link.meta.clone();
-        meta.insert(
-            "email_forwarding".to_owned(),
-            Value::Bool(notification.kind == ProviderNotification::EMAIL_ENABLED),
-        );
-        let (meta, now) = (Value::Object(meta), crate::time::now());
-
-        laravel::db::query!(
-            "UPDATE keyring_authenticators SET meta = {meta}, updated_at = {now} WHERE id = {id}"
-        )
-        .update()
-        .await?;
     }
 
     events::dispatch(events::ProviderNotified {
@@ -245,12 +248,28 @@ where
     .await?;
 
     if notification.unlinks() {
-        laravel::db::query!("DELETE FROM keyring_authenticators WHERE id = {id}")
-            .delete()
-            .await?;
-        laravel::db::query!("DELETE FROM keyring_failure_counts WHERE authenticator = {id}")
-            .delete()
-            .await?;
+        // The listener can take long enough for another sign-in or relink.
+        let removed = db::transaction(async |_| {
+            let Some(current) = lock_link(&credential).await? else {
+                return Ok(false);
+            };
+            let id = &link.id;
+            if current.authenticator.id != *id || predates(notification, &current.authenticator) {
+                return Ok(false);
+            }
+            db::query!("DELETE FROM keyring_authenticators WHERE id = {id}")
+                .delete()
+                .await?;
+            db::query!("DELETE FROM keyring_failure_counts WHERE authenticator = {id}")
+                .delete()
+                .await?;
+
+            Ok(true)
+        })
+        .await?;
+        if !removed {
+            return Ok(());
+        }
 
         record(
             Entry::new("provider_unlinked")

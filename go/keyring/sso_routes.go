@@ -441,10 +441,7 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 			if err != nil {
 				return false, err
 			}
-			if err := saveLinkMeta(r, *found, meta, true); err != nil {
-				return false, err
-			}
-			if err := k.keepRefreshToken(r, found.ID, identity); err != nil {
+			if err := saveLink(r, *found, meta, true, k.refreshTokenFor(identity)); err != nil {
 				return false, err
 			}
 			accepted := ProviderIdentityAccepted[U]{User: user, AuthenticatorID: found.ID, Identity: identity.withoutSecrets(), Purpose: ssoLogin}
@@ -679,10 +676,7 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 		if err != nil {
 			return web.Fail(err)
 		}
-		if err := saveLinkMeta(r, linked.authenticator, meta, false); err != nil {
-			return web.Fail(err)
-		}
-		if err := k.keepRefreshToken(r, linked.ID, identity); err != nil {
+		if err := saveLink(r, linked.authenticator, meta, false, k.refreshTokenFor(identity)); err != nil {
 			return web.Fail(err)
 		}
 		forgetEnrollment(r, "sso")

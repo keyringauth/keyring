@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Event;
@@ -174,6 +175,26 @@ it('keeps a user who signed in with Apple again since signed in, however late Ap
         ->and(app(SessionRegistry::class)->find($session)->revokedAt)->toBeNull();
     Event::assertNotDispatched(ProviderNotified::class);
 });
+
+it('reads the Apple grant in the transaction that acts on it', function (string $type) {
+    $this->link->forceFill(['created_at' => now()->subDay()])->save();
+    $session = sessionOf($this->user, 'new-sign-in', now()->getTimestamp());
+    $sent = now()->subMinutes(10)->getTimestampMs();
+    Event::fake([ProviderNotified::class]);
+
+    // A sign-in finished between delivery and the start of the transaction.
+    Event::listen(TransactionBeginning::class, function () {
+        if ($this->link->last_used_at === null) {
+            $this->link->forceFill(['last_used_at' => now(), 'secret' => 'new-refresh'])->save();
+        }
+    });
+
+    notifyFromApple($this->apple->notification($type, ['event_time' => $sent]))->assertOk();
+
+    expect($this->link->fresh()?->secret)->toBe('new-refresh')
+        ->and(app(SessionRegistry::class)->find($session)->revokedAt)->toBeNull();
+    Event::assertNotDispatched(ProviderNotified::class);
+})->with([ProviderNotification::CONSENT_REVOKED, ProviderNotification::ACCOUNT_DELETED]);
 
 it('allows a minute of clock drift either side of the latest sign in with the link', function (int $before, bool $acts) {
     $this->link->forceFill(['created_at' => now()->subDay(), 'last_used_at' => now()->subMinutes(5)])->save();

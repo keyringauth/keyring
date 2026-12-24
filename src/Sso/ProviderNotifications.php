@@ -108,25 +108,27 @@ class ProviderNotifications
             return;
         }
 
-        $link = Keyring::authenticatorModel()::query()
-            ->useWritePdo()
+        $query = Keyring::authenticatorModel()::query()
             ->where('factor', SingleSignOn::KEY)
             ->where('credential_id', SingleSignOn::credentialId($notification->issuer, $notification->subject))
-            ->first();
+            ->confirmed();
 
-        if (! $link instanceof Authenticator || $link->authenticatable === null) {
-            return;
-        }
+        $query->getConnection()->transaction(function () use ($query, $notification) {
+            // A sign-in can renew the grant while the notification is on its way.
+            $link = $query->lockForUpdate()->first();
 
-        $user = $link->user();
+            if (! $link instanceof Authenticator || $link->authenticatable === null) {
+                return;
+            }
 
-        if ($notification->signsOut() && $this->predates($notification, $link)) {
-            $this->signOutEarlier($user, $notification);
+            $user = $link->user();
 
-            return;
-        }
+            if ($notification->signsOut() && $this->predates($notification, $link)) {
+                $this->signOutEarlier($user, $notification);
 
-        $link->getConnection()->transaction(function () use ($user, $link, $notification) {
+                return;
+            }
+
             match (true) {
                 $notification->unlinks() => $this->unlink($user, $link, $notification),
                 $notification->signsOut() => $this->forgetToken($link),

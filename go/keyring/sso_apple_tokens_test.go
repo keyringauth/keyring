@@ -14,6 +14,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
@@ -470,6 +471,31 @@ func TestAppleNotifications(t *testing.T) {
 					t.Errorf("stored %q, notified %v", stored, *notified)
 				}
 			})
+		}
+	})
+	t.Run("a grant renewed during the deletion listener survives", func(t *testing.T) {
+		apple := keyringtest.AppleIdentityProvider()
+		client := newApp(t, quick(apple.Register("apple")), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.Listeners = append(options.Listeners, laravel.Listen(func(ctx context.Context, e keyring.ProviderNotified[user]) error {
+				// Another sign-in completed while the application handled the event.
+				secret, err := crypt.EncryptString(ctx, "new-refresh")
+				if err != nil {
+					return err
+				}
+				_, err = db.Table("keyring_authenticators").Where("id", "=", e.AuthenticatorID).Update(ctx, db.Values{
+					"last_used_at": date.Now(ctx).Add(2 * time.Minute), "secret": secret,
+				})
+
+				return err
+			}))
+		}))
+		apple.Serve(t, client)
+		link := appleLink(t, client, createUser(t, client, "taylor@example.test"))
+
+		notify(client, apple.Notification(keyring.NotificationAccountDeleted, nil, nil)).AssertOK()
+
+		if _, plain := secretOf(t, client, link); plain != "new-refresh" || len(loggedOf(t, client, "provider_unlinked")) != 0 {
+			t.Error("the newer grant was removed or logged as unlinked")
 		}
 	})
 	t.Run("acting on one whose work failed when Apple sends it again", func(t *testing.T) {

@@ -197,55 +197,69 @@ func (k *Keyring[U]) handleNotification(ctx context.Context, notification Provid
 	return cache.Put(ctx, done, true, providerNotificationsFor)
 }
 
-// actOnNotification makes the notification's changes to the link, signs
-// the user out and dispatches ProviderNotified, outside any transaction,
-// as the Rust crate does: an ordinary listener (laravel.Listen) inside one
-// would run after the commit, where its error is only reported, and the
-// notification would be remembered as acted on. So a listener that fails
-// fails the request, and its ID is forgotten for the provider's next try.
-// What was done before it stays done, and is done again by that try: the
-// token stays forgotten, the sessions ended and the meta set. The link of
-// a deleted account goes after the event, so a listener sees it still
-// there, and one that fails leaves it for the next try.
+// Lock the link before checking the grant. The no-op write also acquires
+// the lock on SQLite, as lockChange does. The caller owns the transaction.
+func (k *Keyring[U]) lockNotificationLink(ctx context.Context, notification ProviderNotification) (*linkedRow, error) {
+	identity := &Identity{Issuer: notification.Issuer, Subject: notification.Subject}
+	if _, err := db.Exec(ctx, "update keyring_authenticators set updated_at = updated_at where factor = 'sso' and credential_id = ?", ssoCredentialID(identity.Issuer, identity.Subject)); err != nil {
+		return nil, err
+	}
+
+	return k.ssoLinked(db.Writer(ctx), identity)
+}
+
+// Keep listeners outside the link transaction. Ordinary listeners run
+// after commit in Go and Rust, where their errors would be reported but
+// Apple would never retry. Deletion waits for a successful listener.
 func (k *Keyring[U]) actOnNotification(ctx context.Context, notification ProviderNotification) error {
 	email := notification.Type == NotificationEmailDisabled || notification.Type == NotificationEmailEnabled
 	if !notification.SignsOut() && !email {
 		return nil
 	}
 
-	link, err := k.ssoLinked(db.Writer(ctx), &Identity{Issuer: notification.Issuer, Subject: notification.Subject})
-	if err != nil || link == nil || link.Type != k.config.AuthenticatableType {
-		return err
-	}
-	user, err := k.users.Find(db.Writer(ctx), strconv.FormatInt(link.AuthenticatableID, 10))
+	var link *linkedRow
+	var user *U
+	var earlier bool
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		var err error
+		link, err = k.lockNotificationLink(ctx, notification)
+		if err != nil || link == nil || link.Type != k.config.AuthenticatableType {
+			return err
+		}
+		user, err = k.users.Find(db.Writer(ctx), strconv.FormatInt(link.AuthenticatableID, 10))
+		if err != nil || user == nil {
+			return err
+		}
+		if notification.SignsOut() {
+			earlier = predates(notification, link.authenticator)
+			if !earlier && !notification.Unlinks() {
+				// The provider already let the token go.
+				_, err = db.Table("keyring_authenticators").Where("id", "=", link.ID).Update(ctx, db.Values{"secret": nil})
+			}
+
+			return err
+		}
+
+		meta, err := withMeta(link.Meta, "email_forwarding", notification.Type == NotificationEmailEnabled)
+		if err != nil {
+			return err
+		}
+
+		return saveLink(ctx, link.authenticator, meta, false, nil)
+	})
 	if err != nil || user == nil {
 		return err
 	}
-	if notification.SignsOut() && predates(notification, link.authenticator) {
+
+	if earlier {
 		return k.signOutEarlier(ctx, user, notification)
 	}
-
-	switch {
-	case notification.SignsOut():
-		if !notification.Unlinks() {
-			// The provider already let the token go: forgotten, not revoked.
-			if _, err := db.Table("keyring_authenticators").Where("id", "=", link.ID).Update(ctx, db.Values{"secret": nil}); err != nil {
-				return err
-			}
-		}
+	if notification.SignsOut() {
 		count, err := k.signOutEverywhere(ctx, user, "", reasonProviderSignedOut)
 		if err != nil {
 			return err
 		}
 		if err := event.Dispatch(ctx, SessionsRevoked[U]{User: user, Count: count}); err != nil {
-			return err
-		}
-	default:
-		meta, err := withMeta(link.Meta, "email_forwarding", notification.Type == NotificationEmailEnabled)
-		if err != nil {
-			return err
-		}
-		if err := saveLinkMeta(ctx, link.authenticator, meta, false); err != nil {
 			return err
 		}
 	}
@@ -308,15 +322,26 @@ func predates(notification ProviderNotification, link authenticator) bool {
 // unlinkNotified deletes the link without revoking its token, which the
 // provider has already let go of, and logs it as provider_unlinked.
 func (k *Keyring[U]) unlinkNotified(ctx context.Context, user *U, link linkedRow, notification ProviderNotification) error {
-	if _, err := db.Table("keyring_authenticators").Where("id", "=", link.ID).Delete(ctx); err != nil {
+	var removed int64
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		// A sign-in or relink may have completed while the listener ran.
+		current, err := k.lockNotificationLink(ctx, notification)
+		if err != nil || current == nil || current.ID != link.ID || predates(notification, current.authenticator) {
+			return err
+		}
+		removed, err = db.Table("keyring_authenticators").Where("id", "=", link.ID).Delete(ctx)
+		if err != nil || removed == 0 {
+			return err
+		}
+		_, err = db.Table("keyring_failure_counts").
+			Where("authenticatable_type", "=", link.Type).
+			Where("authenticatable_id", "=", link.AuthenticatableID).
+			Where("authenticator", "=", link.ID).
+			Delete(ctx)
+
 		return err
-	}
-	_, err := db.Table("keyring_failure_counts").
-		Where("authenticatable_type", "=", link.Type).
-		Where("authenticatable_id", "=", link.AuthenticatableID).
-		Where("authenticator", "=", link.ID).
-		Delete(ctx)
-	if err != nil {
+	})
+	if err != nil || removed == 0 {
 		return err
 	}
 

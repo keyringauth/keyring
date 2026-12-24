@@ -111,24 +111,8 @@ func (s SSO) revokes(name string) bool {
 	return ok
 }
 
-// keepRefreshToken keeps the identity's refresh token on the link,
-// encrypted, unless its provider can't revoke one. A sign in without one
-// keeps the one the link has.
-func (k *Keyring[U]) keepRefreshToken(ctx context.Context, linkID string, identity *Identity) error {
-	if identity.RefreshToken == "" || !k.config.SSO.revokes(identity.Provider) {
-		return nil
-	}
-	encrypted, err := crypt.EncryptString(ctx, identity.RefreshToken)
-	if err != nil {
-		return err
-	}
-	_, err = db.Table("keyring_authenticators").Where("id", "=", linkID).Update(ctx, db.Values{"secret": encrypted})
-
-	return err
-}
-
-// refreshTokenFor is what a new link keeps as its secret: the identity's
-// refresh token, for a provider that revokes, else nothing.
+// refreshTokenFor is the token a link keeps as its secret for a provider
+// that revokes. A sign-in without one leaves the previous token alone.
 func (k *Keyring[U]) refreshTokenFor(identity *Identity) *string {
 	if identity.RefreshToken == "" || !k.config.SSO.revokes(identity.Provider) {
 		return nil

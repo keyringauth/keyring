@@ -29,11 +29,28 @@ static NOTIFIED: Mutex<Vec<ProviderNotification>> = Mutex::new(Vec::new());
 /// The subject whose first notification a listener fails.
 const LISTENER_FAILS: &str = "apple.listener-fails";
 
+/// The subject that signs in again during the deletion listener.
+const RENEWED_DURING_NOTICE: &str = "apple.renewed-during-notice";
+
 static FAILED_ONCE: Mutex<bool> = Mutex::new(false);
 
 async fn notified(
     event: laravel::event::Event<ProviderNotified<support::User>>,
 ) -> laravel::Result<()> {
+    if event.notification.subject == RENEWED_DURING_NOTICE {
+        let used = laravel::now()
+            .checked_add(laravel::time::Span::new().minutes(2))
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        let secret = laravel::crypt::encrypt_string("new-refresh")?;
+        let credential = credential_id(Apple::ISSUER, RENEWED_DURING_NOTICE);
+        db::query!(
+            "UPDATE keyring_authenticators SET last_used_at = {used}, secret = {secret}
+            WHERE credential_id = {credential}"
+        )
+        .update()
+        .await?;
+    }
+
     if event.notification.subject == LISTENER_FAILS {
         let mut failed = FAILED_ONCE.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -667,6 +684,35 @@ async fn a_minute_of_clock_drift_either_side_of_the_latest_sign_in_is_allowed(
         );
         assert_eq!(notified_about(&subject).len(), usize::from(acts));
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_grant_renewed_during_the_deletion_listener_survives(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    linked_with_token(RENEWED_DURING_NOTICE).await?;
+    apple.sign_in(json!({ "sub": RENEWED_DURING_NOTICE }));
+
+    notify(
+        &app,
+        apple.notification(ProviderNotification::ACCOUNT_DELETED, json!({}), json!({})),
+    )
+    .await
+    .assert_ok();
+
+    assert_eq!(
+        stored_secret(RENEWED_DURING_NOTICE).await?.1.as_deref(),
+        Some("new-refresh")
+    );
+    assert_eq!(
+        db::query!("SELECT COUNT(*) FROM keyring_events WHERE type = 'provider_unlinked'")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
 
     Ok(())
 }
