@@ -166,7 +166,8 @@ func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 // so they can sign in with the provider again. A user who deleted their
 // account there is signed out and unlinked, even when the link was their
 // only way in, and logged as provider_unlinked. Neither touches a link
-// made, or signed in with, after the event happened. A relay address that
+// made, or signed in with, after the event happened: then only the
+// sessions that started before the event end. A relay address that
 // stopped or started forwarding mail is kept on the link. A notification
 // for an account nobody linked does nothing.
 func (k *Keyring[U]) handleNotification(ctx context.Context, notification ProviderNotification) error {
@@ -216,12 +217,12 @@ func (k *Keyring[U]) actOnNotification(ctx context.Context, notification Provide
 	if err != nil || link == nil || link.Type != k.config.AuthenticatableType {
 		return err
 	}
-	if notification.SignsOut() && predates(notification, link.authenticator) {
-		return nil
-	}
 	user, err := k.users.Find(ctx, strconv.FormatInt(link.AuthenticatableID, 10))
 	if err != nil || user == nil {
 		return err
+	}
+	if notification.SignsOut() && predates(notification, link.authenticator) {
+		return k.signOutEarlier(ctx, user, notification)
 	}
 
 	switch {
@@ -257,6 +258,23 @@ func (k *Keyring[U]) actOnNotification(ctx context.Context, notification Provide
 	}
 
 	return nil
+}
+
+// signOutEarlier, for a sign-out older than the link's latest sign in, as
+// the PHP package's ProviderNotifications::signOutEarlier(), ends only the
+// sessions that started before it happened, give or take ssoLeeway, which
+// the provider's sign-out was about. The ones the user has signed in to
+// since, the link and its new refresh token stay.
+func (k *Keyring[U]) signOutEarlier(ctx context.Context, user *U, notification ProviderNotification) error {
+	count, err := revokeStartedBefore(ctx, accountOf(k.config, user), notification.Time-ssoLeeway, reasonProviderSignedOut, unixNow(ctx))
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return nil
+	}
+
+	return event.Dispatch(ctx, SessionsRevoked[U]{User: user, Count: count})
 }
 
 // predates reports whether the sign-out happened before the link was last

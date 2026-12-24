@@ -366,6 +366,31 @@ func TestAppleNotifications(t *testing.T) {
 			t.Errorf("kept %q, token %q, notified %v", kept, token, *notified)
 		}
 	})
+	t.Run("a late sign-out ends the earlier session and keeps the newer Apple sign-in", func(t *testing.T) {
+		client, apple, link, notified := setUp(t)
+		before := signedInBrowser(t, client, "Before")
+		client.Travel(20 * time.Minute)
+		revoked := nowOf(client) - 600
+		since := browser(client, "Since")
+		signInAtApple(t, client, apple, since).AssertOK()
+		_, token := secretOf(t, client, link)
+
+		notify(client, apple.Notification(keyring.NotificationConsentRevoked, map[string]any{"event_time": revoked * 1000}, nil)).AssertOK()
+
+		if signedIn(t, before) || !signedIn(t, since) {
+			t.Error("only the later Apple sign-in should remain")
+		}
+		if _, kept := secretOf(t, client, link); token == "" || kept != token || len(*notified) != 0 {
+			t.Error("the new grant should stay intact without a provider notification")
+		}
+		rows := sessionRows(t, client)
+		if len(rows) != 2 || rows[0].RevokedAt == nil || rows[0].EndReason == nil || *rows[0].EndReason != "provider_signed_out" || rows[1].RevokedAt != nil || rows[1].EndReason != nil {
+			t.Errorf("sessions %+v", rows)
+		}
+		if logged := loggedOf(t, client, "sessions_revoked"); len(logged) != 1 {
+			t.Errorf("logged %+v", logged)
+		}
+	})
 	t.Run("allowing a minute of clock drift either side of the latest sign in with the link", func(t *testing.T) {
 		// How long before the sign in the event happened, and whether it
 		// acts.

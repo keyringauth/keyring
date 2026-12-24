@@ -1294,6 +1294,16 @@ var revokingFound = func(context.Context) {}
 // failure part way rolls back what ended before it, as the PHP package's
 // database registry does.
 func revokeOthers(ctx context.Context, owner account, except string, reason endReason, now int64) (int, error) {
+	return revokeSessions(ctx, owner, except, nil, reason, now)
+}
+
+// revokeStartedBefore keeps sessions started at or after the cutoff, even
+// when a notice about an earlier grant arrives after the next sign-in.
+func revokeStartedBefore(ctx context.Context, owner account, cutoff int64, reason endReason, now int64) (int, error) {
+	return revokeSessions(ctx, owner, "", &cutoff, reason, now)
+}
+
+func revokeSessions(ctx context.Context, owner account, except string, cutoff *int64, reason endReason, now int64) (int, error) {
 	count := 0
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		before := len(*ended)
@@ -1301,7 +1311,7 @@ func revokeOthers(ctx context.Context, owner account, except string, reason endR
 
 		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-				ids, err := openSessionIDs(ctx, owner, except)
+				ids, err := openSessionIDs(ctx, owner, except, cutoff)
 				revokingFound(ctx)
 
 				return ids, err
@@ -1316,7 +1326,7 @@ func revokeOthers(ctx context.Context, owner account, except string, reason endR
 // ID, those under another user type for the same table included. They're
 // read from the writer, as findSession reads: a replica a moment behind
 // would miss a session that just opened, and leave it signed in.
-func openSessionIDs(ctx context.Context, owner account, except string) ([]string, error) {
+func openSessionIDs(ctx context.Context, owner account, except string, cutoff *int64) ([]string, error) {
 	type found struct {
 		ID       string `db:"id"`
 		UserType string `db:"user_type"`
@@ -1324,12 +1334,16 @@ func openSessionIDs(ctx context.Context, owner account, except string) ([]string
 
 	// Two ranges either side of the owner's own type, so each reads the
 	// (user_type, user_id) index.
-	rows, err := db.Writer(ctx).Select[found](ctx, `select id, user_type from keyring_sessions
+	query := `select id, user_type from keyring_sessions
 		where ((user_type = ? and user_id = ?) or (user_type < ? and user_id = ?) or (user_type > ? and user_id = ?))
-			and revoked_at is null and replaced_by is null and id != ?
-		order by id`,
-		owner.sessionKind, owner.sessionUserID(), owner.sessionKind, owner.sessionUserID(),
-		owner.sessionKind, owner.sessionUserID(), except)
+			and revoked_at is null and replaced_by is null and id != ?`
+	args := []any{owner.sessionKind, owner.sessionUserID(), owner.sessionKind, owner.sessionUserID(),
+		owner.sessionKind, owner.sessionUserID(), except}
+	if cutoff != nil {
+		query += " and authenticated_at < ?"
+		args = append(args, *cutoff)
+	}
+	rows, err := db.Select[found](db.Writer(ctx), query+" order by id", args...)
 	if err != nil {
 		return nil, err
 	}
