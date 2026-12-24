@@ -526,3 +526,35 @@ func TestAContestedSessionIsntGivenAnotherRememberCookie(t *testing.T) {
 		t.Errorf("the contested session was given %+v", set)
 	}
 }
+
+func TestAnEnrollmentBegunWhileASlowerRequestRunsCanStillBeConfirmed(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		sessionDrivers(t, func(t *testing.T, driver laraveltest.Option) {
+			held, release := make(chan struct{}), make(chan struct{})
+			client := managingWith(t, []laraveltest.Option{driver, pausedAfterAuthenticateSession("/user/sessions", held, release)})
+			createUser(t, client, "taylor@example.test")
+			b := signedInBrowser(t, client, "Browser 1")
+			begin := func() string {
+				res := b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}).AssertOK()
+
+				return res.JSON[map[string]any]()["enrollment"].(map[string]any)["secret"].(string)
+			}
+			if older {
+				begin()
+			}
+
+			// Sent first, it saves the session as it was before the
+			// enrollment, once the enrollment has been kept in it.
+			slow := make(chan *webtest.Response, 1)
+			go func() { slow <- b.GetJSON("/user/sessions") }()
+			<-held
+			secret := begin()
+			close(release)
+			(<-slow).AssertOK()
+
+			confirm := map[string]any{"code": codeFor(t, client, secret, 0)}
+			b.PostJSON("/user/authenticators/totp/confirm", confirm).AssertOK()
+			b.PostJSON("/user/authenticators/totp/confirm", confirm).AssertUnprocessable()
+		})
+	}
+}

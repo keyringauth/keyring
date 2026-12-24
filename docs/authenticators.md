@@ -65,7 +65,7 @@ Adding an authenticator takes two steps. Nothing is saved until the second one s
 
 ### Beginning
 
-`POST /user/authenticators/{factor}` starts an enrollment. Its secret stays in the session for `enrollments.keep_for` (15 minutes by default). Starting again replaces the earlier enrollment. Only the account that started it can confirm, and signing in forgets it. Beginning a factor that sends a code counts toward the account's `limits.codes` (three every 10 minutes). Every enrollment and step-up of the account shares one count, whichever browser it comes from, apart from the codes sign-ins are sent (see [Rate Limiting](security.md#rate-limiting)).
+`POST /user/authenticators/{factor}` starts an enrollment. Its secret is kept, encrypted, for `enrollments.keep_for` (15 minutes by default). Starting again replaces the earlier enrollment. Only the account that started it can confirm, and signing in forgets it. Beginning a factor that sends a code counts toward the account's `limits.codes` (three every 10 minutes). Every enrollment and step-up of the account shares one count, whichever browser it comes from, apart from the codes sign-ins are sent (see [Rate Limiting](security.md#rate-limiting)).
 
 The `enrollment` in the response holds what to show the user:
 

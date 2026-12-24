@@ -14,6 +14,7 @@ use laravel::testing::prelude::*;
 use laravel_keyring::Requirement;
 use laravel_keyring::http::RequireEnrollment;
 use serde_json::Value;
+use tokio::sync::Notify;
 
 use self::support::passkey::VirtualPasskey;
 use self::support::{Browser, MORPH_CLASS, PASSWORD, code, code_for, recovery_codes, totp, user};
@@ -1193,6 +1194,95 @@ async fn a_held_user_with_no_second_factor_reaches_the_change_password_page(
     navigate(&mut browser, &app, "/account/password")
         .await
         .assert_redirect_to("/account/security");
+
+    Ok(())
+}
+
+/// The slow page has started, and may finish.
+static SLOW_STARTED: Notify = Notify::const_new();
+static SLOW_FINISHES: Notify = Notify::const_new();
+
+/// A page that takes until it's told to finish, and saves the session as it
+/// was when it started.
+async fn slow(_session: Session) -> Json<Value> {
+    SLOW_STARTED.notify_one();
+    SLOW_FINISHES.notified().await;
+
+    Json(json!({ "page": "slow" }))
+}
+
+fn with_slow_page() -> Application {
+    support::configure(|_| {})
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/slow", slow);
+            });
+        })
+        .create()
+}
+
+async fn begin_app(browser: &mut Browser<'_>) -> String {
+    let begun = browser
+        .post("/user/authenticators/totp", json!({ "password": PASSWORD }))
+        .await;
+    begun.assert_ok();
+
+    begun.json()["enrollment"]["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[laravel::test(app = with_slow_page)]
+async fn an_enrollment_begun_while_a_slower_request_runs_can_still_be_confirmed(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    // The second time round, the slower request puts an older enrollment
+    // back.
+    for older in [false, true] {
+        let mut browser = Browser::new(&app, "Browser 1");
+        browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+        if older {
+            begin_app(&mut browser).await;
+        }
+
+        let mut alongside = Browser::new(&app, "Browser 1");
+        for (name, value) in browser.cookies() {
+            alongside.hold(&name, &value);
+        }
+
+        // Sent first, it saves the session as it was before the enrollment,
+        // once the enrollment has been kept in it.
+        let (secret, ()) = tokio::join!(
+            async {
+                SLOW_STARTED.notified().await;
+                let secret = begin_app(&mut browser).await;
+                SLOW_FINISHES.notify_one();
+
+                secret
+            },
+            async {
+                alongside.get("/slow").await.assert_ok();
+            },
+        );
+
+        let confirm = json!({ "code": code_for("sha1", &crate::factors::key_of(&secret), 0) });
+        browser
+            .post("/user/authenticators/totp/confirm", confirm.clone())
+            .await
+            .assert_ok();
+        browser
+            .post("/user/authenticators/totp/confirm", confirm)
+            .await
+            .assert_unprocessable();
+
+        db::query!("DELETE FROM keyring_authenticators")
+            .delete()
+            .await?;
+    }
 
     Ok(())
 }

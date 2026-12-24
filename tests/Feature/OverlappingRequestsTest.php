@@ -804,6 +804,84 @@ describe('each way Keyring replaces a session', function () {
     });
 });
 
+describe('an enrollment begun while a slower request runs', function () {
+    beforeEach(function () {
+        // From the test itself: the session driver is only set after this.
+        $this->signIn = function () {
+            test()->jar = [];
+            openLoginPage();
+            test()->jar = arrived(test()->jar, fromBrowser(test()->jar, 'POST', '/login', passwordForm())->assertOk());
+        };
+        $this->begin = fn () => fromBrowser(test()->jar, 'POST', '/user/authenticators/totp', ['password' => 'password'])->assertOk();
+        // The slower request started before the enrollment, and saves the
+        // session as it was then once the enrollment has been kept in it.
+        $this->beginDuringSlowRequest = function () {
+            whileRunning('keyring.sessions.index', test()->begin);
+            $slow = fromBrowser(test()->jar, 'GET', '/user/sessions')->assertOk();
+            test()->jar = arrived(arrived(test()->jar, test()->meanwhile), $slow);
+
+            return test()->meanwhile->json('enrollment.secret');
+        };
+        $this->confirm = fn (string $secret) => fromBrowser(test()->jar, 'POST', '/user/authenticators/totp/confirm', ['code' => totpCode($secret)]);
+    });
+
+    it('can still be confirmed, once', function () {
+        ($this->signIn)();
+        $secret = ($this->beginDuringSlowRequest)();
+
+        $this->jar = arrived($this->jar, ($this->confirm)($secret)->assertOk());
+
+        expect($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1);
+        ($this->confirm)($secret)->assertUnprocessable();
+    })->with('session drivers');
+
+    it('wins from the older one the slower request puts back', function () {
+        ($this->signIn)();
+        $this->jar = arrived($this->jar, ($this->begin)());
+
+        $secret = ($this->beginDuringSlowRequest)();
+
+        ($this->confirm)($secret)->assertOk();
+    })->with('session drivers');
+
+    it('belongs to the session it was begun in', function () {
+        useSessionDriver('database');
+        ($this->signIn)();
+        $secret = ($this->beginDuringSlowRequest)();
+
+        // Another browser of the same account.
+        ($this->signIn)();
+
+        ($this->confirm)($secret)->assertUnprocessable()
+            ->assertJsonValidationErrors(['code' => __('keyring::keyring.enrollment_expired')]);
+    });
+
+    it('is kept encrypted, and gone from the store once it would expire or is confirmed', function () {
+        useSessionDriver('database');
+        ($this->signIn)();
+        $written = [];
+        Event::listen(function (KeyWritten $event) use (&$written) {
+            if (str_starts_with($event->key, 'keyring:enrollment:')) {
+                $written[$event->key] = [$event->value, $event->seconds];
+            }
+        });
+
+        $secret = ($this->beginDuringSlowRequest)();
+
+        expect($written)->toHaveCount(1);
+        $key = array_key_first($written);
+        [$value, $seconds] = $written[$key];
+        expect($key)->not->toContain($this->jar[sessionCookie()])
+            ->and($value)->not->toContain($secret)
+            ->and($seconds)->toBeGreaterThan(890)->toBeLessThanOrEqual(901)
+            ->and(Cache::store(config('cache.limiter'))->has($key))->toBeTrue();
+
+        ($this->confirm)($secret)->assertOk();
+
+        expect(Cache::store(config('cache.limiter'))->has($key))->toBeFalse();
+    });
+});
+
 describe('starting and stopping an impersonation', function () {
     beforeEach(function () {
         // What starting asks for is tested with impersonation itself.

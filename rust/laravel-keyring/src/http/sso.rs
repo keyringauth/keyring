@@ -876,8 +876,9 @@ where
         }
     };
 
-    let enrollment =
-        enrollment::get(session, &factor, &enrollment::owner(user, config)?).filter(|enrollment| {
+    let enrollment = enrollment::get(session, &factor, &enrollment::owner(user, config)?)
+        .await?
+        .filter(|enrollment| {
             identity.request.data_str("enrollment") == Some(enrollment.id.as_str())
         });
 
@@ -892,7 +893,7 @@ where
 
         // Already theirs: brought up to date.
         flow::bring_up_to_date(config, &linked.authenticator, &identity, false).await?;
-        enrollment::forget(session, &factor);
+        enrollment::forget(session, &factor).await;
         let linked = flow::reload(&linked.authenticator.id)
             .await?
             .unwrap_or(linked);
@@ -949,7 +950,7 @@ where
     )
     .await;
 
-    enrollment::forget(session, &factor);
+    enrollment::forget(session, &factor).await;
 
     let added = match added {
         Ok(added) => added.authenticator,

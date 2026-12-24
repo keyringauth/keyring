@@ -32,7 +32,8 @@ import (
 // what they need (an authenticator app's secret and QR code, new recovery
 // codes, the options a browser makes a passkey with) and keeps what checks
 // it in the session, encrypted, under keyring.enrollment.{factor}, with the
-// account that began it; confirming proves it works, and only then is
+// account that began it, and in the cache under the session's ID, for when
+// a slower request saves an older copy of the session; confirming proves it works, and only then is
 // anything stored (authenticator_changes.go). An enrollment is confirmed
 // once: its ID is claimed on the server, in the cache, whichever copy of
 // the session it comes back in.
@@ -87,8 +88,28 @@ func (k *Keyring[U]) enrollmentOwner(user *U) string {
 	return k.config.AuthenticatableType + ":" + strconv.FormatInt(idOf(user), 10)
 }
 
-// putEnrollment keeps the enrollment in the session, encrypted, in place
-// of any of its factor's.
+// enrollmentCacheKey is where the cache keeps the session's enrollment of
+// the factor.
+func enrollmentCacheKey(r *web.Request, factor string) string {
+	sum := sha1.Sum([]byte(r.Session().ID() + "|" + factor))
+
+	return "keyring:enrollment:" + hex.EncodeToString(sum[:])
+}
+
+// enrollmentLasts is how long the cache keeps what's about the enrollment:
+// a second longer than it lasts, so its own expiry ends it.
+func enrollmentLasts(ctx context.Context, kept enrollment) time.Duration {
+	return time.Duration(max(kept.ExpiresAt-unixNow(ctx), 1)+1) * time.Second
+}
+
+// putEnrollment keeps the enrollment, encrypted, in place of any of its
+// factor's: in the session and in the cache, as the PHP package's
+// EnrollmentStore. The whole session is saved as each request ends, so a
+// slower request that started before this one saves it without the
+// enrollment, or with an older one. The cache's copy is the one that
+// counts. The session's is for a session given a new ID meanwhile, and for
+// a cache that doesn't have it (one per process, say, or one that was
+// cleared).
 func putEnrollment(r *web.Request, kept enrollment) error {
 	encoded, err := json.Marshal(kept)
 	if err != nil {
@@ -100,17 +121,23 @@ func putEnrollment(r *web.Request, kept enrollment) error {
 	}
 	r.Session().Put(enrollmentKey+"."+kept.Factor, encrypted)
 
-	return nil
+	return cache.Put(r, enrollmentCacheKey(r, kept.Factor), encrypted, enrollmentLasts(r, kept))
 }
 
 // currentEnrollment is the owner's enrollment of the factor, if one is in
 // progress, as the PHP package's EnrollmentStore::get(): one begun by
 // another account, or that has run out, reads as gone and is forgotten, as
 // does one that can't be read back.
-func currentEnrollment(r *web.Request, factor, owner string) *enrollment {
-	payload, ok := r.Session().Value[string](enrollmentKey + "." + factor)
+func currentEnrollment(r *web.Request, factor, owner string) (*enrollment, error) {
+	payload, ok, err := cache.Get[string](r, enrollmentCacheKey(r, factor))
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
-		return nil
+		payload, ok = r.Session().Value[string](enrollmentKey + "." + factor)
+	}
+	if !ok {
+		return nil, nil
 	}
 
 	var kept enrollment
@@ -118,28 +145,33 @@ func currentEnrollment(r *web.Request, factor, owner string) *enrollment {
 	if err != nil || json.Unmarshal([]byte(decrypted), &kept) != nil || kept.ID == "" || kept.Factor != factor {
 		forgetEnrollment(r, factor)
 
-		return nil
+		return nil, nil
 	}
 	if kept.ExpiresAt < unixNow(r) || kept.User != owner {
 		forgetEnrollment(r, factor)
 
-		return nil
+		return nil, nil
 	}
 	if kept.State == nil {
 		kept.State = map[string]any{}
 	}
 
-	return &kept
+	return &kept, nil
 }
 
-// forgetEnrollment forgets the factor's enrollment.
+// forgetEnrollment forgets the factor's enrollment. The cache failing here
+// is only reported: a confirmed enrollment is claimed, so what's left of it
+// adds nothing, and the answer may hold recovery codes shown only once.
 func forgetEnrollment(r *web.Request, factor string) {
 	r.Session().Forget(enrollmentKey + "." + factor)
+	if err := cache.Forget(r, enrollmentCacheKey(r, factor)); err != nil {
+		laravel.Report(r, err)
+	}
 }
 
 // forgetEnrollments forgets every enrollment in progress, as a new sign in
 // does (the Rust crate's audit fix): whoever was signed in before began
-// them.
+// them. The cache's are under the session's old ID, so they're out of reach.
 func forgetEnrollments(r *web.Request) {
 	r.Session().Forget(enrollmentKey)
 }
@@ -147,14 +179,13 @@ func forgetEnrollments(r *web.Request) {
 // claimEnrollment takes the enrollment's one confirm: true the first time,
 // false after, as the PHP package's EnrollmentStore::claim(). Forgetting it
 // clears the session, but a copy of the session from before (the cookie
-// driver's, say) still has it, and confirming that would bring back a set
+// driver's, or one a slower request saves again) still has it, and confirming that would bring back a set
 // of recovery codes that had since been replaced or used. So it's
 // remembered in the cache until it would have run out.
 func claimEnrollment(ctx context.Context, kept enrollment) (bool, error) {
 	sum := sha1.Sum([]byte(kept.ID))
-	lasts := max(kept.ExpiresAt-unixNow(ctx), 1) + 1
 
-	return cache.Add(ctx, "keyring:enrolled:"+hex.EncodeToString(sum[:]), true, time.Duration(lasts)*time.Second)
+	return cache.Add(ctx, "keyring:enrolled:"+hex.EncodeToString(sum[:]), true, enrollmentLasts(ctx, kept))
 }
 
 // enrollable reports whether users can add the factor here: an
