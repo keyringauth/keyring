@@ -179,22 +179,20 @@ class Sessions
             try {
                 $now = now()->getTimestamp();
 
-                $this->registry->forUser($user)
-                    ->reject(fn (RegisteredSession $other) => $other->id === $session->id || $other->isImpersonated())
+                // A custom driver can narrow forUser(), even one that
+                // extends the database registry or its wrapper.
+                $registry = $this->registry::class === AnnouncingSessionRegistry::class ? $this->registry->inner() : $this->registry;
+                $records = $registry::class === DatabaseSessionRegistry::class ? $registry->forLimit($user) : $this->registry->forUser($user);
+
+                $records->reject(fn (RegisteredSession $other) => $other->id === $session->id || $other->isImpersonated())
                     ->sortBy([
                         // One that has idled out is over already, so it goes first.
                         fn (RegisteredSession $a, RegisteredSession $b) => $this->idledOut($a, $now) <=> $this->idledOut($b, $now),
                         fn (RegisteredSession $a, RegisteredSession $b) => $b->lastActivityAt <=> $a->lastActivityAt,
                     ])
                     ->skip(max(0, (int) $max - 1))
-                    // By ID, byte by byte. That's the order the sweep and
-                    // revokeAll() lock rows in where the database sorts IDs the
-                    // same way (SQLite, or a binary or "C" collation). Where it
-                    // sorts them otherwise (MySQL's utf8mb4_*_ci, PostgreSQL's
-                    // locale collations), this and a sweep ending the same
-                    // sessions can deadlock now and then: the database ends one,
-                    // the sweep tries again, and the sign in fails as it would
-                    // on any database error.
+                    // Announce in ID order across drivers, independently
+                    // of the database's collation.
                     ->sortBy(fn (RegisteredSession $other) => $other->id, SORT_STRING)
                     ->each(fn (RegisteredSession $other) => $this->because(SessionEndReason::SessionLimit, fn () => $this->registry->revoke($other->id)));
             } catch (Throwable $e) {

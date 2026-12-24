@@ -15,6 +15,10 @@
 
 - **MariaDB (`Go`):** `go/keyring`'s tests, its migrations and row locks included, now run on MariaDB 11.8 as well.
 
+### Sessions
+
+- **Session limits (`PHP`, `Rust`, `Go`)** now work when a sign-out and a sign-in happen together on MariaDB 11.6.2 or newer. With `sessions.max` set, the sign-in could fail with a `500`. The database registry now locks the sessions it counts and preserves the reason each one ended.
+
 ## v0.8.2 - 2026-12-18
 
 ### Security

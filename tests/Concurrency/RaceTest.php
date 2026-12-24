@@ -341,6 +341,21 @@ it('lets one of two requests use a "remember me" cookie, and starts one session 
         ->and(DB::table('keyring_sessions')->count())->toBe(2);
 });
 
+it('keeps the session limit when another request ends a session while the sign in waits', function () {
+    $user = taylor();
+    registeredSessionFor($user, 'first');
+    registeredSessionFor($user, 'second');
+    $registry = app(SessionRegistry::class);
+
+    [$kept] = contend(sessionRow('first'), [['start-session', $user->id, '1']], function () use ($registry) {
+        expect($registry->revoke('first')?->id)->toBe('first');
+    });
+
+    expect($registry->forUser($user)->map->id->all())->toBe([$kept])
+        ->and(DB::table('keyring_sessions')->where('id', 'first')->value('end_reason'))->toBe(SessionEndReason::Revoked->value)
+        ->and(DB::table('keyring_sessions')->where('id', 'second')->value('end_reason'))->toBe(SessionEndReason::SessionLimit->value);
+});
+
 it('keeps an account to its session limit when two sign ins land at once', function () {
     $user = taylor();
     $now = now()->getTimestamp();

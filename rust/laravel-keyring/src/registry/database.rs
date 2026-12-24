@@ -286,7 +286,8 @@ impl DatabaseSessionRegistry {
 
     /// The owner's records that can still be carried on and count toward
     /// `sessions.max`: none someone is impersonating them in, and not `kept`.
-    /// Read from the database that was written to.
+    /// Lock them as we count. Otherwise a sign-out can leave us trying
+    /// to end a stale row, which MariaDB refuses under snapshot isolation.
     pub(crate) async fn counted(
         &self,
         owner: &SessionOwner,
@@ -303,7 +304,8 @@ impl DatabaseSessionRegistry {
                     AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
                     AND impersonator_id IS NULL AND id != {kept}"
                 ))
-                .use_write_connection()
+                .order_by("id")
+                .lock_for_update()
                 .get::<SessionRecord>()
                 .await
         })

@@ -782,10 +782,13 @@ func tableOf(userType string) string {
 // first.
 func keepTo(ctx context.Context, owner account, kept string, max int, idle idleLimits, now int64, ended *[]endedRecord) error {
 	return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-		others, err := db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
-			where user_type = ? and user_id = ? and revoked_at is null and replaced_by is null
-				and expires_at > ? and impersonator_id is null and id != ?`,
-			owner.sessionKind, owner.sessionUserID(), now, kept)
+		// Lock the records as we count. A sign-out can otherwise leave us
+		// trying to end a stale row, which MariaDB's snapshot isolation refuses.
+		others, err := db.Table("keyring_sessions").SelectRaw(recordColumns).
+			Where("user_type", "=", owner.sessionKind).Where("user_id", "=", owner.sessionUserID()).
+			WhereNull("revoked_at").WhereNull("replaced_by").Where("expires_at", ">", now).
+			WhereNull("impersonator_id").Where("id", "!=", kept).
+			OrderBy("id").LockForUpdate().Get[sessionRecord](ctx)
 		if err != nil {
 			return nil, err
 		}

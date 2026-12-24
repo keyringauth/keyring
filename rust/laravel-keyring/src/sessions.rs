@@ -3301,10 +3301,9 @@ mod tests {
         Ok(())
     }
 
-    // Under the row lock on the user, MySQL reads the user's sessions from
-    // the transaction's snapshot, which keeps showing one another connection
-    // ended meanwhile as open. Ending it finds it ended, and it isn't tried
-    // again, so the sign in still goes through.
+    // Another request is ending a session when the sign in counts it.
+    // A snapshot can show it as open after that request commits. MariaDB
+    // then refuses the second write rather than letting it match no row.
     #[laravel::test(app = shared)]
     async fn a_session_ended_elsewhere_while_a_sign_in_keeps_to_the_limit_doesnt_fail_it(
         app: Application,
@@ -3319,10 +3318,23 @@ mod tests {
         let owner = test_support::user_with_row().await?;
         let first = started_for(&owner, now).await?;
         let second = started_for(&owner, now).await?;
-        let pause = Pause::default();
-        let signing_in = PAUSE.scope(
-            pause.clone(),
-            start(Started {
+        let (held, release) = (Notify::new(), Notify::new());
+        let ending = db::transaction(async |tx| {
+            let ended = db::query!(
+                tx,
+                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'signed_out'
+                WHERE id = {first}"
+            )
+            .update()
+            .await?;
+            held.notify_one();
+            release.notified().await;
+
+            Ok(ended)
+        });
+        let signing_in = async {
+            held.notified().await;
+            let sign_in = start(Started {
                 account: &owner,
                 guard: "web",
                 assurance: 1,
@@ -3334,22 +3346,17 @@ mod tests {
                 remembered: false,
                 max: Some(1),
                 idle: Idle::flat(7_200),
-            }),
-        );
-        let ending = async {
-            pause.reached.notified().await;
-            let ended = db::query!(
-                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'signed_out'
-                WHERE id = {first}"
-            )
-            .update()
-            .await;
-            pause.resume.notify_one();
+            });
+            let once_waiting = async {
+                Hold::default().waiting(1).await;
+                release.notify_one();
+            };
+            let (signed_in, ()) = tokio::join!(sign_in, once_waiting);
 
-            ended
+            signed_in
         };
 
-        let (signed_in, ended) = tokio::join!(signing_in, ending);
+        let (ended, id) = tokio::try_join!(ending, signing_in)?;
         let left: Vec<String> = active(&owner, now, Idle::flat(7_200))
             .await?
             .into_iter()
@@ -3358,8 +3365,7 @@ mod tests {
         let reasons = (end_reason(&first).await?, end_reason(&second).await?);
         test_support::drop_users().await?;
 
-        assert_eq!(ended?, 1);
-        let id = signed_in?;
+        assert_eq!(ended, 1);
         assert_eq!(left, [id]);
         assert_eq!(reasons.0.as_deref(), Some("signed_out"));
         assert_eq!(reasons.1.as_deref(), Some("session_limit"));

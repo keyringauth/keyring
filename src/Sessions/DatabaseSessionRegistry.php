@@ -82,9 +82,31 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
 
     public function forUser(Authenticatable $user): Collection
     {
-        return $this->activeFor($user)
-            ->where('expires_at', '>', now()->getTimestamp())
-            ->latest('last_activity_at')
+        return $this->listedFor($user, lock: false);
+    }
+
+    /**
+     * Lock the records as the sign in counts them. A sign-out can otherwise
+     * leave it trying to end a stale row, which MariaDB's snapshot isolation
+     * refuses. Take the locks in the same order as revokeAll().
+     *
+     * @internal
+     *
+     * @return Collection<int, RegisteredSession>
+     */
+    public function forLimit(Authenticatable $user): Collection
+    {
+        return $this->listedFor($user, lock: true);
+    }
+
+    /**
+     * @return Collection<int, RegisteredSession>
+     */
+    private function listedFor(Authenticatable $user, bool $lock): Collection
+    {
+        $query = $this->activeFor($user)->where('expires_at', '>', now()->getTimestamp());
+
+        return ($lock ? $query->orderBy('id')->lockForUpdate() : $query->latest('last_activity_at'))
             ->get()
             ->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
     }

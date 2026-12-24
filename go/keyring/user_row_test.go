@@ -340,6 +340,42 @@ func TestSigningOutEverywhereWaitsForThePHPSidesRowLock(t *testing.T) {
 	}
 }
 
+// The other request ends a session while this sign-in is counting it.
+// The sign-in must keep the other request's reason and end the rest.
+func TestASignInAtTheLimitWaitsForASessionBeingEnded(t *testing.T) {
+	client, php := sharedApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.Max = 1 }))
+	id := createUser(t, client, "taylor@example.test")
+	now := client.Now().Unix()
+	first := php.signIn(id, now)
+	second := php.signIn(id, now)
+	php.exec("begin")
+	php.exec("update keyring_sessions set revoked_at = $1, end_reason = 'signed_out' where id = $2", now, first)
+
+	b := browser(client, "Browser 1")
+	done := make(chan struct{})
+	var status int
+	go func() {
+		defer close(done)
+		status = signIn(b, "taylor@example.test", password).Status
+	}()
+	waited := php.waitingOnALock(false, done)
+	php.exec("commit")
+	<-done
+
+	if !waited || status != 200 {
+		t.Fatalf("the sign-in waited=%t, status=%d, want true and 200", waited, status)
+	}
+	if reason := endReasonOf(t, client, first); reason != "signed_out" {
+		t.Errorf("the first session ended for %q, want signed_out", reason)
+	}
+	if reason := endReasonOf(t, client, second); reason != "session_limit" {
+		t.Errorf("the second session ended for %q, want session_limit", reason)
+	}
+	if open := openRecords(t, client); len(open) != 1 || !signedIn(t, b) {
+		t.Error("only the new session should still be signed in")
+	}
+}
+
 func TestASignInKeptToTheSessionLimitWaitsForThePHPSidesRowLock(t *testing.T) {
 	client, php := sharedApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.Max = 1 }))
 	id := createUser(t, client, "taylor@example.test")
