@@ -42,11 +42,11 @@ tests() {
 # The oldest versions composer.json allows, in a copy, so this checkout's
 # vendor directory and lock file stay as they are.
 lowest() {
-    local copy index
-    copy=$(mktemp -d) && index=$(mktemp -u) || return 1
+    local copy
+    copy=$(mktemp -d) || return 1
 
-    GIT_INDEX_FILE=$index git read-tree HEAD &&
-    GIT_INDEX_FILE=$index git checkout-index -a --prefix="$copy/" &&
+    # DistTest runs git archive against HEAD, so the copy needs Git metadata.
+    git clone --quiet --local --single-branch --no-tags . "$copy" &&
     (
         cd "$copy" &&
         step composer remove --dev calebdw/phpstan-laravel --no-update --no-interaction --quiet &&
@@ -57,7 +57,7 @@ lowest() {
     )
     local status=$?
 
-    rm -rf "$copy" "$index"
+    rm -rf "$copy"
 
     return $status
 }

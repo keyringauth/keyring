@@ -38,9 +38,9 @@ Tests and custom drivers can now call `new` on `Verification`, `VerificationCode
 - Handle unknown values in switches on `FrozenChanges.reason` and `SignInAnswer.status`. Both accept new strings from newer servers.
 - `Authenticator` has optional `isDefault` and `frozen` fields. You can now import `PasskeyLoginOptions` from `@keyringjs/keyring/headless`.
 
-### Minimum `league/commonmark` Version (`PHP`)
+### Minimum dependency versions (PHP)
 
-Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known vulnerability. If your app has an older one installed, update both with `composer update keyring/keyring -W`.
+Keyring requires `spomky-labs/pki-framework` 1.6.5 or later in the 1.x series. It also excludes `laravel/serializable-closure` below 2.0.16 and `league/commonmark` below 2.11.1. If your lock file pins an older version, run `composer update keyring/keyring -W`.
 
 ## From 0.8.1 to 0.8.2
 

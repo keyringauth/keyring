@@ -26,7 +26,7 @@
         "paragonie/constant_time_encoding": "^3.0",
         "pragmarx/google2fa": "^9.0",
         "spomky-labs/cbor-php": "^3.4.3",
-        "spomky-labs/pki-framework": "^1.6.4",
+        "spomky-labs/pki-framework": "^1.6.5",
         "symfony/polyfill-intl-normalizer": "^1.31",
         "symfony/serializer": "^6.4.53|^7.4.27|~8.1.15|^8.2.2",
         "web-auth/cose-lib": "^4.8",
@@ -35,6 +35,7 @@
     "conflict": {
         "guzzlehttp/guzzle": "<7.19.1|>=8.0,<8.8.1",
         "guzzlehttp/psr7": "<2.12.3",
+        "laravel/serializable-closure": "<2.0.16",
         "league/commonmark": "<2.11.1",
         "league/flysystem": "<3.35.3",
         "nesbot/carbon": "<3.15.2",
