@@ -275,6 +275,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 
 ### Email Changes and Reserved Addresses
 
+- **Email changes on MariaDB.** On MariaDB 11.6.2 and newer, confirming or undoing an email change can answer with a `500` when the account is saved at the same moment. Nothing is changed, and pressing the link again works. The PHP package locks the user's row before reading it. The crate saves through your own action, which may write on a connection of its own and would wait for that lock.
 - Your `ChangesEmails` action reads and saves the address, where the PHP package reads and force-fills the model's `email` attribute. `update()` is told whether the address is newly verified.
 - Each step runs under the cache lock on the user, with a confirmation's and an undo's writes in one database transaction that starts by locking the change's row. The action's own write joins that transaction only through the default connection from the same task: one written elsewhere can land while the claim beside it rolls back, so a confirmation that finds the account already has the new address finishes the change (applied, the old address reserved and its undo working), where the PHP package would cancel it.
 - An undo pressed in a browser signed in as the owner signs that browser out there and then, so the page it goes on to shows `email-change-reverted`. In the PHP package the next request finds the session ended and shows `signed-out`. A browser impersonating the owner is left to the session middleware, which sends the impersonator back.

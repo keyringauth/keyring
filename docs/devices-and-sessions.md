@@ -261,6 +261,8 @@ app(Sessions::class)->rotate($request);
 
 `rotate` gives the session a new ID on every session driver and moves it to a new registry record. Only the request that rotated knows the new record, which is what signs out a copy of the old cookie. Keyring rotates after every step-up and when a sign-in method is added. A [password change](protected-changes.md#changing-the-password) signs out the other sessions too, unless you tell it not to. A user can also choose to do the same when adding or removing a sign-in method. See [Signing Out Other Sessions](authenticators.md#signing-out-other-sessions).
 
+On MariaDB 11.6.2 and newer, give a `DB::transaction()` of your own that reads something and then calls these some `attempts`. MariaDB refuses to lock a row that changed after the transaction's first read, and Laravel then runs the transaction again.
+
 > [!NOTE]
 > The `DELETE` routes for devices and sessions are refused during an impersonation. They also need a verification in the last 15 minutes by default (`changes_middleware`). See [Routes](#routes).
 

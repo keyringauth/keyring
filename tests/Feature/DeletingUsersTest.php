@@ -112,18 +112,22 @@ it('still undoes an email change for a soft deleted user, ready for when they ar
         ->and($change->fresh()->reverted_at)->not->toBeNull();
 });
 
-it('does not use up the link when there is no account left to put the address back on', function () {
+it('leaves this and later links alone when there is no account left to put the address back on', function () {
     Schema::table('users', fn (Blueprint $table) => $table->softDeletes());
     config(['auth.providers.users.model' => SoftDeletingUser::class]);
     $user = SoftDeletingUser::create(['name' => 'Taylor', 'email' => 'new@example.com', 'password' => 'password', 'email_verified_at' => now()]);
     $change = appliedEmailChange($user);
+
+    $later = appliedEmailChange($user);
+    $before = $later->fresh()->getAttributes();
 
     // Removed without the model knowing, so Keyring's records are still there.
     DB::table('users')->where('id', $user->id)->delete();
 
     $this->post(route('keyring.email.revert.store', $change->id), ['token' => 'revert'])->assertSessionHas('status', 'email-change-invalid');
 
-    expect($change->fresh()->reverted_at)->toBeNull();
+    expect($change->fresh()->reverted_at)->toBeNull()
+        ->and($later->fresh()->getAttributes())->toBe($before);
 });
 
 it('signs a reported device out for a soft deleted user too, so a restore does not bring its session back', function () {

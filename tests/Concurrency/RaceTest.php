@@ -218,6 +218,46 @@ it('puts the address back when a later change is confirmed while an earlier one 
         ->and($second->fresh()->canRevert())->toBeFalse();
 });
 
+// The user's row changes while the confirmation waits for it. MariaDB refuses
+// to lock a row that changed since the transaction first read anything, so the
+// confirmation has to lock it before it reads it.
+it('applies an email change when the user is saved while it is being confirmed', function () {
+    $user = taylor();
+    $change = tap(new PendingChange([
+        'attribute' => 'email',
+        'value' => 'new@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'expires_at' => now()->addDay(),
+    ]), fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+
+    [$confirmed] = contend($user, [['confirm-email-change', $change->id, 'confirm']], fn () => $user->forceFill(['name' => 'Renamed'])->save());
+
+    expect($confirmed)->toBe('Applied')
+        ->and($user->fresh()->only('name', 'email'))->toBe(['name' => 'Renamed', 'email' => 'new@example.com']);
+});
+
+it('undoes an email change when the user is saved while it is being undone', function () {
+    $user = taylor(['email' => 'new@example.com']);
+    $change = tap(new PendingChange([
+        'attribute' => 'email',
+        'value' => 'new@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'confirmed_at' => now(),
+        'applied_at' => now(),
+        'expires_at' => now()->addDay(),
+        'revertable_until' => now()->addDay(),
+    ]), fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+
+    [$reverted] = contend($user, [['revert-email-change', $change->id, 'revert']], fn () => $user->forceFill(['name' => 'Renamed'])->save());
+
+    expect($reverted)->toBeTrue()
+        ->and($user->fresh()->only('name', 'email'))->toBe(['name' => 'Renamed', 'email' => 'taylor@example.com']);
+});
+
 // Signing in by email verifies an unverified address, and cancels any email
 // change waiting for confirmation, which whoever registered the address may
 // have asked for. Confirming one locks the change's row, then the user's.
@@ -592,6 +632,9 @@ it('leaves out a record revoked by another request while a sign-out waits for it
 // An app's own transaction around a sign-out everywhere may have read before
 // another browser signed in. On MySQL a plain read there sees the database
 // as it was then; the sign-out still has to find and end the new session.
+// MariaDB 11.6.2 and newer refuses to lock what changed since that read, and
+// asks for the transaction to be run again: Laravel does so when it's given
+// attempts, and the second one finds the session.
 it('signs out a session that signed in after the caller\'s transaction began', function () {
     $user = taylor();
     $now = now()->getTimestamp();
@@ -599,27 +642,29 @@ it('signs out a session that signed in after the caller\'s transaction began', f
     $registry->save(new RegisteredSession('before', (string) $user->id, RegisteredSession::typeOf($user), 'web', null, Assurance::AAL1, null, null, $now, $now, $now + 3600));
 
     $connection = DB::connection();
-    $env = ['DB_CONNECTION' => $connection->getName(), 'DB_DATABASE' => $connection->getDatabaseName()];
+    $after = null;
+    $attempts = 0;
 
-    $connection->beginTransaction();
+    $count = $connection->transaction(function () use ($registry, $user, &$after, &$attempts) {
+        $attempts++;
 
-    try {
-        // Takes this transaction's snapshot, on MySQL.
-        expect($registry->forUser($user)->map->id->all())->toBe(['before']);
+        // Takes this transaction's snapshot, on MySQL and MariaDB.
+        $seen = $registry->forUser($user);
 
-        $signIn = Process::env($env)->timeout(30)->run([PHP_BINARY, __DIR__.'/worker.php', 'start-session', (string) $user->id, '100']);
-        expect($signIn->successful())->toBeTrue($signIn->output().$signIn->errorOutput());
-        $after = json_decode(str($signIn->output())->afterLast('ready')->trim()->value(), true)['result'];
+        if ($after === null) {
+            expect($seen->map->id->all())->toBe(['before']);
 
-        $count = app(Sessions::class)->signOutEverywhere($user);
-        $connection->commit();
-    } catch (Throwable $e) {
-        $connection->rollBack();
+            $after = work(['start-session', $user->id, 100]);
+        }
 
-        throw $e;
-    }
+        return app(Sessions::class)->signOutEverywhere($user);
+    }, attempts: 2);
 
-    expect($count)->toBe(2)
+    $refusesStaleReads = $connection->getDriverName() === 'mariadb'
+        && ($connection->selectOne("show variables like 'innodb_snapshot_isolation'")->Value ?? 'OFF') === 'ON';
+
+    expect($attempts)->toBe($refusesStaleReads ? 2 : 1)
+        ->and($count)->toBe(2)
         ->and($registry->find($after)->revokedAt)->not->toBeNull()
         ->and($registry->forUser($user))->toBeEmpty();
 });
