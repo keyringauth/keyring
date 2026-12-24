@@ -203,6 +203,13 @@ try {
 
             return Keyring::stopImpersonating($request) === null ? 'signed out' : 'back';
         })(),
+        'revoke-one' => (function () use ($id) {
+            $session = app(SessionRegistry::class)->find($id);
+            app(Sessions::class)->revoke(User::findOrFail($session->userId), $session);
+
+            return $id;
+        })(),
+        'revoke-device' => app(Sessions::class)->revokeDevice(User::findOrFail($id), $value, signedInThere: true),
         'end-latest' => (function () use ($id) {
             // Read while the row is held, as a request that found the cookie used.
             $session = app(SessionRegistry::class)->find($id);

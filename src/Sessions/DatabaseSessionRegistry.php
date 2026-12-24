@@ -80,6 +80,18 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
         return $row === null ? null : RegisteredSession::fromArray((array) $row);
     }
 
+    /**
+     * Read a record that may be ended in the same transaction.
+     *
+     * @internal
+     */
+    public function findForUpdate(#[\SensitiveParameter] string $id): ?RegisteredSession
+    {
+        $row = $this->withoutBindings(fn () => $this->query()->lockForUpdate()->find($id));
+
+        return $row === null ? null : RegisteredSession::fromArray((array) $row);
+    }
+
     public function forUser(Authenticatable $user): Collection
     {
         return $this->activeFor($user)
@@ -90,15 +102,15 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
     }
 
     /**
-     * Lock the records as the sign in counts them. A sign-out can otherwise
-     * leave it trying to end a stale row, which MariaDB's snapshot isolation
-     * refuses. Take the locks in the same order as revokeAll().
+     * Lock the records before deciding which to end. Even a last-activity
+     * update can otherwise leave us trying to end a stale row, which
+     * MariaDB refuses under snapshot isolation. Use revokeAll()'s order.
      *
      * @internal
      *
      * @return Collection<int, RegisteredSession>
      */
-    public function forLimit(Authenticatable $user): Collection
+    public function lockForUser(Authenticatable $user): Collection
     {
         return $this->activeFor($user)
             ->where('expires_at', '>', now()->getTimestamp())
@@ -518,8 +530,8 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
      * PostgreSQL that's the order revokeAll() locks a user's rows in too.
      * On MySQL revokeAll() locks them in the order it reads its index,
      * which is by user, then ID, under the same collation, so for the rows
-     * of one user the two agree. A sign in past sessions.max sorts in PHP,
-     * which can differ: see Sessions::register.
+     * of one user the two agree. A sign in enforcing sessions.max takes
+     * its locks in the same order in lockForUser().
      * Locking by ID takes the rows alone, not a range of an index a sign-out
      * is writing into. Whether each has timed out is decided again from the
      * locked row, against one $now: one revoked or moved meanwhile is left,

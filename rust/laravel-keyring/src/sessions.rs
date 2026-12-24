@@ -1052,10 +1052,8 @@ fn still_open() -> laravel::Error {
 /// then the failure is returned. Returns how many ended.
 ///
 /// On the database, a record its statement found ended (or moved) already
-/// isn't tried again in a later round, as one never opens again: under the
-/// row lock on the user, `find` reads MySQL's snapshot from the
-/// transaction's first read, which keeps showing a record another
-/// connection ended since as open.
+/// isn't tried again in a later round. The record never opens again,
+/// even if a caller's transaction still sees it in an earlier snapshot.
 async fn end_while_found<F, Fut>(
     registry: &Registry,
     find: F,
@@ -2053,7 +2051,11 @@ pub(crate) async fn end_unless_carried_on(
     holding(account, || {
         holding_user_row(account, async {
             for _ in 0..2 {
-                let Some(record) = find(id).await? else {
+                let record = match registry::current()? {
+                    Registry::Database(database) => database.find_for_update(id).await?,
+                    Registry::Other(other) => other.find(id).await?,
+                };
+                let Some(record) = record else {
                     return Ok(None);
                 };
 
@@ -3301,6 +3303,70 @@ mod tests {
         Ok(())
     }
 
+    // Keep the write open until the other request is waiting for it.
+    async fn during_session_update<T>(
+        change: impl AsyncFnOnce() -> laravel::Result<u64>,
+        request: impl Future<Output = laravel::Result<T>>,
+    ) -> laravel::Result<T> {
+        let (held, release) = (Notify::new(), Notify::new());
+        let updating = db::transaction(async |_| {
+            assert_eq!(change().await?, 1);
+            held.notify_one();
+            release.notified().await;
+
+            Ok(())
+        });
+        let racing = async {
+            held.notified().await;
+            let (result, waited) = tokio::join!(request, async {
+                let waited = Hold::default().waiting(1).await;
+                release.notify_one();
+                waited
+            });
+            assert!(waited, "the request waited for the session's row");
+
+            result
+        };
+
+        let ((), result) = tokio::try_join!(updating, racing)?;
+        Ok(result)
+    }
+
+    #[laravel::test(app = shared)]
+    async fn a_session_can_end_while_another_request_notes_activity(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+
+        if test_support::database::driver() == test_support::database::Driver::Sqlite {
+            return Ok(());
+        }
+
+        let now = crate::login::unix_now();
+        let owner = test_support::user_with_row().await?;
+        let id = started_for(&owner, now).await?;
+        let carried_on = during_session_update(
+            async || {
+                db::query!(
+                    "UPDATE keyring_sessions SET last_activity_at = last_activity_at + 1 WHERE id = {id}"
+                )
+                .update()
+                .await
+            },
+            end_unless_carried_on(&owner, &id, EndReason::ImpersonationEnded, now),
+        )
+        .await;
+        test_support::drop_users().await?;
+
+        assert!(carried_on?.is_none());
+        assert_eq!(
+            end_reason(&id).await?.as_deref(),
+            Some("impersonation_ended")
+        );
+
+        Ok(())
+    }
+
     // Another request is ending a session when the sign in counts it.
     // A snapshot can show it as open after that request commits. MariaDB
     // then refuses the second write rather than letting it match no row.
@@ -3318,23 +3384,16 @@ mod tests {
         let owner = test_support::user_with_row().await?;
         let first = started_for(&owner, now).await?;
         let second = started_for(&owner, now).await?;
-        let (held, release) = (Notify::new(), Notify::new());
-        let ending = db::transaction(async |tx| {
-            let ended = db::query!(
-                tx,
-                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'signed_out'
-                WHERE id = {first}"
-            )
-            .update()
-            .await?;
-            held.notify_one();
-            release.notified().await;
-
-            Ok(ended)
-        });
-        let signing_in = async {
-            held.notified().await;
-            let sign_in = start(Started {
+        let signed_in = during_session_update(
+            async || {
+                db::query!(
+                    "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'signed_out'
+                    WHERE id = {first}"
+                )
+                .update()
+                .await
+            },
+            start(Started {
                 account: &owner,
                 guard: "web",
                 assurance: 1,
@@ -3346,26 +3405,17 @@ mod tests {
                 remembered: false,
                 max: Some(1),
                 idle: Idle::flat(7_200),
-            });
-            let once_waiting = async {
-                Hold::default().waiting(1).await;
-                release.notify_one();
-            };
-            let (signed_in, ()) = tokio::join!(sign_in, once_waiting);
-
-            signed_in
-        };
-
-        let (ended, id) = tokio::try_join!(ending, signing_in)?;
+            }),
+        )
+        .await;
+        test_support::drop_users().await?;
+        let id = signed_in?;
         let left: Vec<String> = active(&owner, now, Idle::flat(7_200))
             .await?
             .into_iter()
             .map(|record| record.id)
             .collect();
         let reasons = (end_reason(&first).await?, end_reason(&second).await?);
-        test_support::drop_users().await?;
-
-        assert_eq!(ended, 1);
         assert_eq!(left, [id]);
         assert_eq!(reasons.0.as_deref(), Some("signed_out"));
         assert_eq!(reasons.1.as_deref(), Some("session_limit"));

@@ -299,16 +299,24 @@ impl Hold {
     /// Wait until `count` connections wait on a lock in the database, or a
     /// second has passed: a racer that waits on something else, such as
     /// Keyring's own lock on the user, never shows up here. SQLite can't
-    /// say, so there the racers get a moment to reach the lock.
-    pub(crate) async fn waiting(&self, count: i64) {
+    /// say, so there the racers get a moment to reach the lock. Returns
+    /// whether the database showed that many waiters.
+    pub(crate) async fn waiting(&self, count: i64) -> bool {
         let started = Instant::now();
 
+        let driver = database::driver();
+        // MariaDB refreshes innodb_trx after 100 ms without a read.
+        // Wait before the first look too, so a past wait can't count.
+        let pause = match driver {
+            Driver::Sqlite => Duration::from_millis(200),
+            Driver::MySql => Duration::from_millis(150),
+            Driver::Postgres => Duration::from_millis(10),
+        };
+
         while started.elapsed() < Duration::from_secs(1) {
-            let waiting = match database::driver() {
-                Driver::Sqlite => {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    return;
-                }
+            tokio::time::sleep(pause).await;
+            let waiting = match driver {
+                Driver::Sqlite => return false,
                 Driver::Postgres => db::query!(
                     "SELECT COUNT(*) FROM pg_stat_activity
                     WHERE datname = current_database() AND wait_event_type = 'Lock'"
@@ -329,11 +337,11 @@ impl Hold {
             };
 
             if waiting.unwrap_or(0) >= count {
-                return;
+                return true;
             }
-
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
+
+        false
     }
 }
 

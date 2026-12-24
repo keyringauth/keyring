@@ -859,9 +859,14 @@ func endWhileFound(ctx context.Context, find func(ctx context.Context) ([]string
 // It's read from the writer, never a read replica, as the PHP package's
 // registry reads with useWritePdo(): a replica a moment behind would have
 // a session that just ended carry on, or a record that just moved not
-// found.
+// found. Under the user's row lock a change may end the record next, so
+// it locks the record to see any last-activity update before deciding.
 func findSession(ctx context.Context, id string) (*sessionRecord, error) {
-	record, err := db.SelectOne[sessionRecord](db.Writer(ctx), "select "+recordColumns+" from keyring_sessions where id = ?", id)
+	query := db.Table("keyring_sessions").SelectRaw(recordColumns).Where("id", "=", id)
+	if holdsUserRow(ctx) {
+		query = query.LockForUpdate()
+	}
+	record, err := query.First[sessionRecord](db.Writer(ctx))
 	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
 		return nil, nil
 	}
@@ -971,7 +976,7 @@ func endOnDevices(ctx context.Context, owner account, devices []string, reason e
 					WhereIn("device_id", devices).
 					WhereNull("revoked_at").
 					WhereNull("replaced_by").
-					OrderBy("id").
+					OrderBy("id").LockForUpdate().
 					Pluck[string](ctx, "id")
 				if err != nil || !signedInThere {
 					return ids, err
@@ -1020,6 +1025,7 @@ func openStartedOn(ctx context.Context, owner account, devices []string, now int
 			WhereGroup(func(q *db.Query) *db.Query {
 				return q.WhereIn("origin", chunk).OrWhereGroup(func(q *db.Query) *db.Query { return q.WhereIn("id", chunk) })
 			}).
+			OrderBy("id").LockForUpdate().
 			Pluck[string](ctx, "id")
 		if err != nil {
 			return nil, err
@@ -1048,6 +1054,7 @@ func sessionsOnDevices(ctx context.Context, owner account, devices []string, now
 		Where("user_id", "=", owner.sessionUserID()).
 		WhereIn("device_id", devices).
 		Where("expires_at", ">", now).
+		OrderBy("id").LockForUpdate().
 		Get[sessionStart](ctx)
 	if err != nil {
 		return nil, err
@@ -1443,14 +1450,28 @@ func revokeOthers(ctx context.Context, owner account, except string, reason endR
 		before := len(*ended)
 		defer func() { count = len(*ended) - before }()
 
-		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
-			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-				ids, err := openSessionIDs(ctx, owner, except)
-				revokingFound(ctx)
+		revoke := func() error {
+			return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+				return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
+					ids, err := openSessionIDs(ctx, owner, except)
+					revokingFound(ctx)
 
-				return ids, err
-			}, reason, now, ended)
-		})
+					return ids, err
+				}, reason, now, ended)
+			})
+		}
+
+		// Finding other user types scans the index across accounts. FOR
+		// UPDATE there would block unrelated users. If a touch changed a
+		// record after the snapshot, retry just this rolled-back transaction
+		// once. It has no listeners, and holdingUserRow withdrew its notices.
+		// A savepoint can't renew a caller's snapshot.
+		err := revoke()
+		if query, ok := err.(*db.QueryError); ok && query.Code == "1020" && db.From(ctx).Dialect() == db.MariaDB && !db.InTransaction(ctx) {
+			return revoke()
+		}
+
+		return err
 	})
 
 	return count, err

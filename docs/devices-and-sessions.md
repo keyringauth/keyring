@@ -660,6 +660,8 @@ Then set `sessions.driver` to `custom`. Keyring wraps every driver in `Keyring\S
 
 If your driver revokes a user's records one by one and can fail part way, finish what it can, then throw `Keyring\Exceptions\PartialRevocation` holding the records it revoked and the failure. Keyring announces those and rethrows.
 
+On MariaDB with snapshot isolation, lock a row before reading it if the same transaction may end the session. Even a concurrent last-activity update can make a later lock fail. Keyring uses locking reads for the built-in database driver. A custom driver, including one that extends `DatabaseSessionRegistry`, controls its own reads.
+
 Mark parameters that hold a registry ID, or a `RegisteredSession`, with `#[\SensitiveParameter]`, as the contract does. `app(SessionRegistry::class)` gives the wrapper, and its `inner()` method gives your driver. A `SessionRegistry` you bind in the container yourself isn't wrapped, so nothing it ends is announced. The [conformance suite](testing.md#the-conformance-suite) checks for this.
 
 Keyring calls `replace`, `revokeAll` and `revokeDevice`, and stores a new session, while it holds the user's row. That happens when `sessions.max` isn't `null` and the user is an Eloquent model, so for one user those calls never overlap. The contract's methods are:

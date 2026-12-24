@@ -32,7 +32,7 @@ import (
 // (PostgreSQL) or temporary database (MySQL) on KEYRING_TEST_DATABASE_URL,
 // migrated and committed as it goes, and a connection of its own to play
 // the PHP side. It skips the test on SQLite.
-func sharedApp(t *testing.T, k *keyring.Keyring[user]) (*laraveltest.Client, *phpSide) {
+func sharedApp(t *testing.T, k *keyring.Keyring[user], with ...laraveltest.Option) (*laraveltest.Client, *phpSide) {
 	t.Helper()
 
 	base := os.Getenv("KEYRING_TEST_DATABASE_URL")
@@ -85,7 +85,7 @@ func sharedApp(t *testing.T, k *keyring.Keyring[user]) (*laraveltest.Client, *ph
 		Drivers:    []db.Driver{postgres.Driver, mysql.Driver},
 		Packages:   []laravel.Package{k},
 		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}},
-	}, laraveltest.Env(map[string]string{"DATABASE_URL": dbURL, "BCRYPT_ROUNDS": "4"}))
+	}, append(with, laraveltest.Env(map[string]string{"DATABASE_URL": dbURL, "BCRYPT_ROUNDS": "4"}))...)
 	client.Command("migrate --force").AssertSuccessful()
 
 	conn, err := db.From(client.Context()).Pool().Conn(context.Background())
@@ -244,10 +244,12 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 	pause := 20 * time.Millisecond
 	if p.mariaDB {
 		// It answers from a cache it only renews when nobody has read it
-		// for a tenth of a second.
+		// for a tenth of a second, so the pause comes before each look: the
+		// first could otherwise see a wait from an earlier one.
 		pause = 150 * time.Millisecond
 	}
 	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(pause)
 		select {
 		case <-done:
 			return false
@@ -263,7 +265,6 @@ func (p *phpSide) waitingOnALock(php bool, done <-chan struct{}) bool {
 		if waiting > 0 {
 			return true
 		}
-		time.Sleep(pause)
 	}
 
 	return false
@@ -496,6 +497,114 @@ func (p *phpSide) insertRecord(id string, user int64, device string, now int64) 
 		values ($1, $2, $3, 'web', $4, 1, $5, $6, $7, false)`, id, itoa(user), p.userType, device, now, now, now+3600)
 }
 
+// A browser notes activity without holding the user's row. Run change
+// while that write is open and report whether it had to wait for it.
+func (p *phpSide) notingActivity(record string, change func() error) bool {
+	p.t.Helper()
+	p.exec("begin")
+	p.exec("update keyring_sessions set last_activity_at = last_activity_at + 1 where id = $1", record)
+
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		err = change()
+	}()
+	waited := p.waitingOnALock(false, done)
+	p.exec("commit")
+	<-done
+	if err != nil {
+		p.t.Fatal(err)
+	}
+
+	return waited
+}
+
+func TestEndingOneSessionWaitsForActivity(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	record := php.signIn(owner.ID, client.Now().Unix())
+	var ended bool
+	waited := php.notingActivity(record, func() error {
+		var err error
+		ended, err = keyring.RevokeSessionForTest(client.Context(), owner, record)
+		return err
+	})
+	if reason := endReasonOf(t, client, record); !waited || !ended || reason != "revoked" {
+		t.Fatalf("the session waited=%t, ended=%t, reason=%q, want true, true, revoked", waited, ended, reason)
+	}
+}
+
+func TestEndingSessionsOnADeviceWaitsForActivity(t *testing.T) {
+	for name, moved := range map[string]bool{"still on the device": false, "moved off the device": true} {
+		t.Run(name, func(t *testing.T) {
+			client, php := sharedApp(t, quick())
+			owner := &user{ID: createUser(t, client, "taylor@example.test")}
+			record := str.Random(40)
+			php.insertRecord(record, owner.ID, "device-1", client.Now().Unix())
+			want := "device_limit"
+			if moved {
+				want = "device_revoked"
+				if err := moveRecord(client.Context(), record, "successor"); err != nil {
+					t.Fatal(err)
+				}
+				record = "successor"
+				php.exec("update keyring_sessions set device_id = null where id = $1", record)
+			}
+			waited := php.notingActivity(record, func() error {
+				return keyring.EndOnDevicesForTest(client.Context(), owner, []string{"device-1"}, moved)
+			})
+			if reason := endReasonOf(t, client, record); !waited || reason != want {
+				t.Fatalf("ending the session waited=%t, reason=%q, want true and %s", waited, reason, want)
+			}
+		})
+	}
+}
+
+func TestSigningOutEverywhereWaitsForActivityAndAnnouncesEachSessionOnce(t *testing.T) {
+	var announced []keyring.RegisteredSessionEnded
+	client, php := sharedApp(t, quick(), announcements(&announced))
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	now := client.Now().Unix()
+	// The first update rolls back with the second on a stale snapshot.
+	for _, id := range []string{"a", "b"} {
+		php.insertRecord(id, owner.ID, "device-"+id, now)
+	}
+	var ended int
+	waited := php.notingActivity("b", func() error {
+		var err error
+		ended, err = keyring.RevokeOthersForTest(client.Context(), owner, "")
+		return err
+	})
+	if !waited || ended != 2 || len(announced) != 2 {
+		t.Fatalf("signing out waited=%t, ended=%d, announcements=%d, want true, 2, 2", waited, ended, len(announced))
+	}
+	for i, id := range []string{"a", "b"} {
+		event := announced[i]
+		if event.DeviceID == nil || *event.DeviceID != "device-"+id || event.Reason != "revoked" || endReasonOf(t, client, id) != "revoked" {
+			t.Errorf("want one revocation for device-%s, got %+v", id, event)
+		}
+	}
+}
+
+func TestRevokingSessionsDoesNotWaitForAnotherUser(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	owner := &user{ID: createUser(t, client, "taylor@example.test")}
+	other := createUser(t, client, "other@example.test")
+	now := client.Now().Unix()
+	own, theirs := php.signIn(owner.ID, now), php.signIn(other, now)
+	waited := php.notingActivity(theirs, func() error {
+		_, err := keyring.RevokeOthersForTest(client.Context(), owner, "")
+		return err
+	})
+	if reason := endReasonOf(t, client, own); waited || reason != "revoked" {
+		t.Errorf("the owner's revocation waited=%t, reason=%q, want false and revoked", waited, reason)
+	}
+	if open := openRecords(t, client); len(open) != 1 || open[0] != theirs {
+		t.Errorf("sessions left open = %v, want [%s]", open, theirs)
+	}
+}
+
 func TestEndingSessionsOnADeviceLocksTheRecordsInIDOrder(t *testing.T) {
 	client, php := sharedApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
@@ -511,7 +620,9 @@ func TestEndingSessionsOnADeviceLocksTheRecordsInIDOrder(t *testing.T) {
 	php.exec("select id from keyring_sessions where id = $1 for update", a)
 
 	done := make(chan error, 1)
-	go func() { done <- keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"}) }()
+	go func() {
+		done <- keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"}, false)
+	}()
 	if !php.waitingOnALock(false, nil) {
 		t.Fatal("ending the device's sessions didn't wait for the PHP side")
 	}
@@ -564,7 +675,7 @@ func TestEndingSessionsOnADeviceWaitsForThePHPSidesRowLock(t *testing.T) {
 	var err error
 	go func() {
 		defer close(done)
-		err = keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"})
+		err = keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"}, false)
 	}()
 	if !php.waitingOnALock(false, done) {
 		t.Error("ending the device's sessions didn't wait for the user's row")

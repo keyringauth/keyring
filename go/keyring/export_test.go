@@ -270,10 +270,14 @@ func HoldingUserRowForTest[U auth.Authenticatable](ctx context.Context, user *U,
 	return holdingUserRow(ctx, accountOf(From[U](ctx).config, user), &ended, change)
 }
 
-// EndOnDevicesForTest ends user's open sessions on devices, as signing a
-// device out does.
-func EndOnDevicesForTest[U auth.Authenticatable](ctx context.Context, user *U, devices []string) error {
-	_, err := endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reasonDeviceLimit, unixNow(ctx), false)
+// EndOnDevicesForTest ends the user's sessions for the device limit, or
+// for a revocation that follows sessions since moved off the device.
+func EndOnDevicesForTest[U auth.Authenticatable](ctx context.Context, user *U, devices []string, signedInThere bool) error {
+	reason := reasonDeviceLimit
+	if signedInThere {
+		reason = reasonDeviceRevoked
+	}
+	_, err := endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reason, unixNow(ctx), signedInThere)
 
 	return err
 }

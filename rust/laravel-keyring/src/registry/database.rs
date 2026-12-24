@@ -136,12 +136,21 @@ impl DatabaseSessionRegistry {
         Ok(())
     }
 
+    fn record(&self, id: &str) -> Builder {
+        self.table().select(COLUMNS).filter(db::raw!("id = {id}"))
+    }
+
     /// The record with this ID, whatever its state.
     pub(crate) async fn find(&self, id: &str) -> laravel::Result<Option<SessionRecord>> {
+        self.on(async { self.record(id).first::<SessionRecord>().await })
+            .await
+    }
+
+    /// Hold the record while deciding whether to end it or report reuse.
+    pub(crate) async fn find_for_update(&self, id: &str) -> laravel::Result<Option<SessionRecord>> {
         self.on(async {
-            self.table()
-                .select(COLUMNS)
-                .filter(db::raw!("id = {id}"))
+            self.record(id)
+                .lock_for_update()
                 .first::<SessionRecord>()
                 .await
         })
