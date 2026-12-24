@@ -6,6 +6,7 @@ use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Cache\RateLimiter;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Attributes\Table;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
@@ -314,6 +315,26 @@ describe('an account signed in more times than it may be', function () {
         expect(app(SessionRegistry::class)->find($theirs)->revokedAt)->toBeNull()
             ->and(app(SessionRegistry::class)->forUser($other))->toHaveCount(1);
     })->with('registries');
+
+    it('respects which sessions a custom database registry lists', function () {
+        config(['keyring.sessions.max' => 1]);
+        $registry = new class(DB::connection()) extends DatabaseSessionRegistry
+        {
+            public function forUser(Authenticatable $user): Collection
+            {
+                return parent::forUser($user)->filter(fn (RegisteredSession $record) => $record->remembered);
+            }
+        };
+        app()->instance(SessionRegistry::class, $registry);
+
+        $unlisted = anotherSession();
+        $earlier = anotherSession(remember: true);
+        $latest = anotherSession(remember: true);
+
+        expect($registry->find($unlisted)->revokedAt)->toBeNull()
+            ->and($registry->find($earlier)->revokedAt)->not->toBeNull()
+            ->and(activeSessions())->toBe([$latest]);
+    });
 
     it('ends none when there is no limit', function (string $driver) {
         config(['keyring.sessions.driver' => $driver, 'keyring.sessions.max' => null]);

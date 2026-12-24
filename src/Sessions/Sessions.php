@@ -9,6 +9,7 @@ use Illuminate\Auth\AuthenticationException;
 use Illuminate\Auth\Events\CurrentDeviceLogout;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
+use Illuminate\Auth\Recaller;
 use Illuminate\Auth\SessionGuard;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
@@ -51,6 +52,12 @@ class Sessions
      * is still to be found (AuthenticateSession).
      */
     public const string REMEMBERED = 'keyring.remembered';
+
+    /**
+     * Set on a request that came with a working "remember me" cookie of
+     * Laravel's (noteRecaller()).
+     */
+    protected const string RECALLS = 'keyring.recalls';
 
     /**
      * How many records of one session revokeDevice() follows, as a bound:
@@ -179,7 +186,7 @@ class Sessions
             try {
                 $now = now()->getTimestamp();
 
-                $this->registry->forUser($user)
+                $this->lockForUser($user)
                     ->reject(fn (RegisteredSession $other) => $other->id === $session->id || $other->isImpersonated())
                     ->sortBy([
                         // One that has idled out is over already, so it goes first.
@@ -187,14 +194,8 @@ class Sessions
                         fn (RegisteredSession $a, RegisteredSession $b) => $b->lastActivityAt <=> $a->lastActivityAt,
                     ])
                     ->skip(max(0, (int) $max - 1))
-                    // By ID, byte by byte. That's the order the sweep and
-                    // revokeAll() lock rows in where the database sorts IDs the
-                    // same way (SQLite, or a binary or "C" collation). Where it
-                    // sorts them otherwise (MySQL's utf8mb4_*_ci, PostgreSQL's
-                    // locale collations), this and a sweep ending the same
-                    // sessions can deadlock now and then: the database ends one,
-                    // the sweep tries again, and the sign in fails as it would
-                    // on any database error.
+                    // Announce in ID order across drivers, independently
+                    // of the database's collation.
                     ->sortBy(fn (RegisteredSession $other) => $other->id, SORT_STRING)
                     ->each(fn (RegisteredSession $other) => $this->because(SessionEndReason::SessionLimit, fn () => $this->registry->revoke($other->id)));
             } catch (Throwable $e) {
@@ -209,6 +210,33 @@ class Sessions
                 throw $e;
             }
         });
+    }
+
+    /**
+     * Only the built-in driver can take the locking reads below. A custom
+     * registry can narrow find() or forUser(), even one extending the
+     * database registry or its wrapper.
+     */
+    private function databaseRegistry(): ?DatabaseSessionRegistry
+    {
+        $registry = $this->registry::class === AnnouncingSessionRegistry::class ? $this->registry->inner() : $this->registry;
+
+        return $registry::class === DatabaseSessionRegistry::class ? $registry : null;
+    }
+
+    /**
+     * @return Collection<int, RegisteredSession>
+     */
+    private function lockForUser(Authenticatable $user): Collection
+    {
+        return $this->databaseRegistry()?->lockForUser($user) ?? $this->registry->forUser($user);
+    }
+
+    private function findForUpdate(#[\SensitiveParameter] string $id): ?RegisteredSession
+    {
+        $database = $this->databaseRegistry();
+
+        return $database === null ? $this->registry->find($id) : $database->findForUpdate($id);
     }
 
     /**
@@ -424,8 +452,21 @@ class Sessions
      */
     public function latest(?RegisteredSession $session): ?RegisteredSession
     {
+        return $this->follow($session, $this->registry->find(...));
+    }
+
+    private function latestForUpdate(#[\SensitiveParameter] string $id): ?RegisteredSession
+    {
+        return $this->follow($this->findForUpdate($id), $this->findForUpdate(...));
+    }
+
+    /**
+     * @param  Closure(string): ?RegisteredSession  $find
+     */
+    private function follow(#[\SensitiveParameter] ?RegisteredSession $session, Closure $find): ?RegisteredSession
+    {
         while ($session?->replacedBy !== null) {
-            $session = $this->registry->find($session->replacedBy);
+            $session = $find($session->replacedBy);
         }
 
         return $session;
@@ -575,7 +616,7 @@ class Sessions
     public function revoke(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): void
     {
         $this->holding($user, function () use ($session) {
-            if ($current = $this->latest($this->registry->find($session->id))) {
+            if ($current = $this->latestForUpdate($session->id)) {
                 $this->registry->revoke($current->id);
             }
         });
@@ -591,7 +632,7 @@ class Sessions
     public function endLatest(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): ?RegisteredSession
     {
         return $this->holding($user, function () use ($session) {
-            $current = $this->latest($this->registry->find($session->id));
+            $current = $this->latestForUpdate($session->id);
 
             if ($current === null || ! $current->isActive(now()->getTimestamp())) {
                 return null;
@@ -618,7 +659,7 @@ class Sessions
     public function endOrReportReuse(Authenticatable $user, #[\SensitiveParameter] string $id, SessionEndReason $reason): void
     {
         $carriedOn = $this->holding($user, function () use ($user, $id, $reason) {
-            $session = $this->registry->find($id);
+            $session = $this->findForUpdate($id);
 
             if ($session !== null && $session->replacedBy !== null && $session->revokedAt === null && $session->belongsTo($user)) {
                 return $session;
@@ -749,7 +790,7 @@ class Sessions
             // alongside, and before the old session is destroyed
             // (ReplacedSessions).
             $this->replacing($request);
-            $this->reregister($request);
+            $moved = $this->reregister($request);
         } catch (Throwable $e) {
             $this->revokeCurrent($request);
 
@@ -763,6 +804,75 @@ class Sessions
                 throw $e;
             }
         }
+
+        if ($moved) {
+            $this->renewRecaller($request);
+        }
+    }
+
+    /**
+     * Note whether the browser came with a "remember me" cookie of Laravel's
+     * that still signs this user in, before anything the request does
+     * outdates it (renewRecaller()).
+     */
+    public function noteRecaller(Request $request, Authenticatable $user): void
+    {
+        $request->attributes->set(self::RECALLS, $this->recalls($request, $user));
+    }
+
+    /**
+     * Give this browser Laravel's "remember me" cookie again, when what the
+     * request did outdated the one it came with: a new password, a new
+     * remember token. Only on a session it was ticked for, and only for one
+     * that still worked (noteRecaller()), so neither a copy of the session's
+     * cookie alone nor a cookie a sign-out had ended becomes one that's
+     * remembered. It still only brings back the session Keyring's own cookie
+     * names. When it can't be made, the browser signs in again once its
+     * session is gone.
+     */
+    public function renewRecaller(Request $request): void
+    {
+        rescue(function () use ($request) {
+            $guard = $this->keyring->guard();
+
+            if (! $guard instanceof SessionGuard || $request->attributes->get(self::RECALLS) !== true || $request->session()->get(self::REMEMBERED) !== true) {
+                return;
+            }
+
+            // Read again: the change may have saved another copy of the user.
+            // Laravel takes no such cookie for one without a password.
+            $user = $guard->getProvider()->retrieveById($guard->id());
+
+            if (blank($user?->getRememberToken()) || blank($user->getAuthPassword()) || $this->recalls($request, $user)) {
+                return;
+            }
+
+            // Another request may have ended this session or moved it while
+            // the provider was reading the new remember token.
+            $record = $this->current($request);
+            if ($record?->remembered && $record->belongsTo($user) && $record->isActive(now()->getTimestamp())) {
+                (fn () => $this->queueRecallerCookie($user))->call($guard);
+            }
+        });
+    }
+
+    /**
+     * Whether the "remember me" cookie of Laravel's in the request signs
+     * this user in, as the guard tells it.
+     */
+    protected function recalls(Request $request, Authenticatable $user): bool
+    {
+        $guard = $this->keyring->guard();
+        $sent = $guard instanceof SessionGuard ? $request->cookies->get($guard->getRecallerName()) : null;
+        $recaller = new Recaller(is_string($sent) ? $sent : '');
+
+        return $guard instanceof SessionGuard
+            && $recaller->valid()
+            && $recaller->id() === (string) $user->getAuthIdentifier()
+            && hash_equals((string) $user->getRememberToken(), $recaller->token())
+            && filled($password = $user->getAuthPassword())
+            && (hash_equals($guard->hashPasswordForCookie($password), $recaller->hash())
+                || hash_equals($password, $recaller->hash()));
     }
 
     /**
@@ -1277,6 +1387,12 @@ class Sessions
     public function revokeDevice(Authenticatable $user, string $deviceId, bool $signedInThere = false): int
     {
         return $this->holdingThenThrow($user, function () use ($user, $deviceId, $signedInThere) {
+            // Lock moved sessions too, before revoking the device's own
+            // records can open a snapshot through the database cache.
+            if ($signedInThere) {
+                $this->databaseRegistry()?->lockForUser($user);
+            }
+
             $revoked = $this->registry->revokeDevice($user, $deviceId);
 
             if (! $signedInThere) {

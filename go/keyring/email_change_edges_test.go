@@ -1,6 +1,7 @@
 package keyring_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +138,31 @@ func TestUndoingTheFirstOfTwoChangesPutsTheFirstAddressBackAndEndsTheSecond(t *t
 		t.Errorf("the changes are %+v, want the first undone and the second closed", rows)
 	}
 	signIn(browser(client, "C"), "c@example.test", password).AssertUnprocessable()
+}
+
+func TestARevertWithoutAnAccountLeavesLaterLinksAlone(t *testing.T) {
+	parallel(t)
+
+	client, fake := changingEmails(t, emailChanges())
+	id := createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	askFor(t, here, "first@example.test")
+	revert := revertFromOld(t, fake, "taylor@example.test")
+	client.Travel(time.Minute)
+	askFor(t, here, "second@example.test")
+	before := changeRows(t, client)
+	if len(before) != 2 || before[1].CancelledAt != nil {
+		t.Fatal("expected a later change waiting for confirmation")
+	}
+
+	// Remove the account without notifying Keyring, leaving its links in place.
+	if _, err := db.Table("users").Where("id", "=", id).Delete(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pressLink(t, browser(client, "Owner"), revert).AssertJSONPath("status", "email-change-invalid")
+	if !reflect.DeepEqual(changeRows(t, client), before) {
+		t.Error("undoing a change with no account left changed the links")
+	}
 }
 
 func TestAnExpiredConfirmLinkDoesNothing(t *testing.T) {

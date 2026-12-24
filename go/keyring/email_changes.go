@@ -254,10 +254,14 @@ func firstChange(ctx context.Context, query *db.Query) (*pendingChange, error) {
 // keeps, as the Rust crate finds it: a change of another user type, or to
 // another attribute, isn't this application's to confirm.
 func findChange(ctx context.Context, cfg Config, id string) (*pendingChange, error) {
-	return firstChange(ctx, db.Table("keyring_pending_changes").
+	return firstChange(ctx, changeWithID(cfg, id))
+}
+
+func changeWithID(cfg Config, id string) *db.Query {
+	return db.Table("keyring_pending_changes").
 		Where("id", "=", id).
 		Where("authenticatable_type", "=", cfg.AuthenticatableType).
-		Where("attribute", "=", cfg.Email))
+		Where("attribute", "=", cfg.Email)
 }
 
 // lockChange is the change with this ID, read once its row is locked for
@@ -265,13 +269,14 @@ func findChange(ctx context.Context, cfg Config, id string) (*pendingChange, err
 // RowLock::hold() on the change: a write that changes nothing takes the
 // row's lock on every database (the whole database's, on SQLite), so the
 // read after it sees whatever another request, on this side or the PHP
-// side, wrote first.
+// side, wrote first. That read locks too: a plain one would fix what the
+// transaction sees from then on, before the user's row is locked.
 func lockChange(ctx context.Context, cfg Config, id string) (*pendingChange, error) {
 	if _, err := db.Exec(ctx, "update keyring_pending_changes set updated_at = updated_at where id = ?", id); err != nil {
 		return nil, err
 	}
 
-	return findChange(ctx, cfg, id)
+	return firstChange(ctx, changeWithID(cfg, id).LockForUpdate())
 }
 
 // pendingChangeOf is the owner's change still waiting for confirmation,
@@ -836,44 +841,48 @@ func (k *Keyring[U]) confirmChange(r *web.Request, change *pendingChange, token 
 			if err != nil || locked == nil {
 				return err
 			}
-			user, err := k.findUser(ctx, owner.id)
-			if err != nil || user == nil {
-				return err
-			}
-			now := storedNow(ctx)
-			if !locked.isPending(now) {
-				return nil
-			}
 
-			// Either address may confirm first, so each branch keeps its
-			// own time: the other may still be unset.
-			var column string
-			var at time.Time
-			switch {
-			case locked.matches(confirmToken, token):
-				if locked.ConfirmedAt == nil {
-					locked.ConfirmedAt = &now
-				}
-				column, at = "confirmed_at", *locked.ConfirmedAt
-			case locked.matches(currentToken, token):
-				if locked.CurrentConfirmedAt == nil {
-					locked.CurrentConfirmedAt = &now
-				}
-				column, at = "current_confirmed_at", *locked.CurrentConfirmedAt
-			default:
-				return nil
-			}
-			if _, err := db.Table("keyring_pending_changes").Where("id", "=", locked.ID).Update(ctx, db.Values{column: at, "updated_at": now}); err != nil {
-				return err
-			}
-
-			if !locked.isReady() {
-				result = confirmationNeedsOtherAddress
-
-				return nil
-			}
-
+			// The user's row is locked before anything reads the user:
+			// MariaDB (from 11.6.2) refuses to lock a row that changed since
+			// the transaction's first plain read.
 			return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+				user, err := k.findUser(ctx, owner.id)
+				if err != nil || user == nil {
+					return err
+				}
+				now := storedNow(ctx)
+				if !locked.isPending(now) {
+					return nil
+				}
+
+				// Either address may confirm first, so each branch keeps its
+				// own time: the other may still be unset.
+				var column string
+				var at time.Time
+				switch {
+				case locked.matches(confirmToken, token):
+					if locked.ConfirmedAt == nil {
+						locked.ConfirmedAt = &now
+					}
+					column, at = "confirmed_at", *locked.ConfirmedAt
+				case locked.matches(currentToken, token):
+					if locked.CurrentConfirmedAt == nil {
+						locked.CurrentConfirmedAt = &now
+					}
+					column, at = "current_confirmed_at", *locked.CurrentConfirmedAt
+				default:
+					return nil
+				}
+				if _, err := db.Table("keyring_pending_changes").Where("id", "=", locked.ID).Update(ctx, db.Values{column: at, "updated_at": now}); err != nil {
+					return err
+				}
+
+				if !locked.isReady() {
+					result = confirmationNeedsOtherAddress
+
+					return nil
+				}
+
 				applied, err := k.applyChange(ctx, owner, locked)
 				if err == nil && applied {
 					result = confirmationApplied
@@ -1041,6 +1050,9 @@ func (k *Keyring[U]) afterChangeApplied(r *web.Request, user *U, owner account) 
 	}
 
 	rotated := k.rotateSession(r, user)
+	if rotated == nil && k.config.EmailChanges.SignOutOthers {
+		k.renewRecaller(r, user)
+	}
 	if signedOut != nil {
 		if rotated != nil {
 			laravel.Report(r, rotated)
@@ -1108,13 +1120,12 @@ func (k *Keyring[U]) revertChange(r *web.Request, change *pendingChange, token s
 			if !locked.canRevert(now) || !locked.matches(revertToken, token) {
 				return nil
 			}
-			if user, err := k.findUser(ctx, owner.id); err != nil || user == nil {
-				return err
-			}
 
-			// Later changes are closed first, so none can move the address
-			// once this has looked.
-			if err := closeLaterChanges(ctx, k.config, owner, locked.ID); err != nil {
+			// Lock later changes before the user, as a confirmation holds
+			// its change while it waits for the user. Don't close any of
+			// them until we know there's still an account to restore.
+			moved, err := lockChangesAndCheckAddress(ctx, k.config, owner, locked.ID)
+			if err != nil {
 				return err
 			}
 
@@ -1124,15 +1135,15 @@ func (k *Keyring[U]) revertChange(r *web.Request, change *pendingChange, token s
 					return err
 				}
 
+				if err := closeLaterChanges(ctx, k.config, owner, locked.ID); err != nil {
+					return err
+				}
+
 				// Back to the old address when this change, or a later one,
 				// moved it, and when the account has the new one anyway, as
 				// a change that only got part of the way would leave it.
 				replaced := emailOf(user)
 				hasNew := normalizeUsername(replaced) == normalizeUsername(locked.Value)
-				moved, err := movedAddress(ctx, k.config, owner, locked.ID)
-				if err != nil {
-					return err
-				}
 				if (hasNew || moved) && locked.PreviousValue != nil {
 					if err := k.saveAddress(ctx, user, locked.previous(), false); err != nil {
 						return err
@@ -1219,14 +1230,17 @@ func closeLaterChanges(ctx context.Context, cfg Config, owner account, id string
 	return err
 }
 
-// movedAddress reports whether this change, or one asked for after it,
-// moved the address and hasn't been undone.
-func movedAddress(ctx context.Context, cfg Config, owner account, id string) (bool, error) {
-	return emailChangesOf(cfg, owner).
+// lockChangesAndCheckAddress locks every change the undo can close, even
+// one still waiting for confirmation, and reports whether any moved the
+// address. A confirmation may have applied while we waited for its row.
+func lockChangesAndCheckAddress(ctx context.Context, cfg Config, owner account, id string) (bool, error) {
+	applied, err := emailChangesOf(cfg, owner).
 		Where("id", ">=", id).
-		WhereNotNull("applied_at").
 		WhereNull("reverted_at").
-		Exists(ctx)
+		LockForUpdate().
+		Pluck[*time.Time](ctx, "applied_at")
+
+	return slices.ContainsFunc(applied, func(at *time.Time) bool { return at != nil }), err
 }
 
 // unestablishedSince is since when a sign-in method could be the work of

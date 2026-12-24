@@ -197,6 +197,9 @@ func (k *Keyring[U]) endOtherSessions(r *web.Request) *web.Response {
 func (k *Keyring[U]) signOutOthers(r *web.Request, user *U) (int, error) {
 	count, signedOut := k.signOutEverywhere(r, user, recordOf(r), reasonSignedOutEverywhere)
 	rotated := k.rotateSession(r, user)
+	if rotated == nil {
+		k.renewRecaller(r, user)
+	}
 
 	if signedOut != nil {
 		if rotated != nil {

@@ -212,6 +212,7 @@ Gives the user a set of recovery codes.
 | Field | |
 |---|---|
 | `email` | Required. |
+| `hashes` | Optional. A list of bcrypt hashes of codes made elsewhere, imported into the same set (the PHP package's `RecoveryCodes::secretForHashes()`). |
 
 ```json
 { "codes": ["onsz-yrgi-oas5-vfo6-x4vm-i4ks-ea", "..."] }
@@ -419,7 +420,7 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 - `POST /login` for a user with a TOTP authenticator: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, and not signed in yet.
 - `GET /login/challenge`: `200` `{ "page": "challenge", "props": { "purpose": "login", "factor": "totp", "authenticator": { "factor", "id", "name" }, "challenge", "alternatives", "canTrustDevice", "expiresAt" } }`, where `alternatives` is `[{ "factor": "recovery", "id", "name", "remaining": 8, "replace": false }]`.
 - `POST /login/challenge/totp` `{ "code" }` with a right code: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`. A wrong one: `422` `{ "message", "errors": { "code": [...] }, "reason": "invalid_proof" }`, and the sign in can go on. A code used once is refused after, from another browser too.
-- `GET /login/challenge/recovery` shows the recovery factor, with `totp` among the alternatives. `POST /login/challenge/recovery` `{ "code" }` signs in. The code is refused after (`422` on `code`, `reason` `invalid_proof`), and `remaining` goes down by one.
+- `GET /login/challenge/recovery` shows the recovery factor, with `totp` among the alternatives. `POST /login/challenge/recovery` `{ "code" }` signs in. The code is refused after (`422` on `code`, `reason` `invalid_proof`), and `remaining` goes down by one. A code imported as a bcrypt hash (`$2y$`, `$2a$` or `$2b$`) also works once alongside Keyring's own codes. Changing its case, dashes or internal spaces gives a `422`.
 - The challenge without a password first: `422` `{ "message", "errors": { "email": [...] }, "page": "login", "redirect", "reason": "expired" }`, for the page and for an answer alike.
 
 ### Passkey login (`passkey-login.test.ts`)
@@ -469,6 +470,8 @@ Losing the session is the suite dropping the session cookie, as a browser whose 
 - `POST /login` with `"remember": true` gives the browser `remembered_session` (`HttpOnly`, `SameSite=Lax`), besides the framework's own remember cookie, and the session is listed `remembered: true`. Without it there's no such cookie, and a browser that loses its session is signed out.
 - A remembered browser that loses its session is signed back in to the same session: the same handle in the list, still `remembered`, with a new `remembered_session`. The log has `session_resumed`.
 - The cookies as they were, used again from another browser after the owner's came back: that browser gets the `signed-out` `401`, so does the owner's next request, and the log has `remember_me_reused`.
+- A new password (with `sign_out_others` on or off), `DELETE /user/sessions`, adding a sign-in method with `sign_out_others` on, signing out another device, and an applied email change, each keep "remember me" on the browser that asked: once it loses its session it's signed back in, and another remembered browser isn't. One whose framework cookie had stopped working, as another browser's `POST /logout` makes it, isn't brought back. One that wasn't remembered gets no cookie with `remember` in its name.
+- Sending the framework cookie from before a password change alongside the current session does not renew it, even with `sign_out_others` off.
 - A remembered session ended from another browser isn't brought back. `POST /logout` takes `remembered_session` back.
 
 ### Risk (`risk.test.ts`)

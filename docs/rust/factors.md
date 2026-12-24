@@ -205,6 +205,10 @@ A user has at most one set, and generating a new one replaces it. Users get a se
 
 When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing codes keep working.
 
+If your users have recovery codes another package kept as bcrypt hashes, import the hashes. `RecoveryCodes::secret_for_hashes(&hashes)` makes the secret for a set, and fails on anything that isn't a bcrypt hash. Encrypt it with `laravel::crypt::encrypt_string()`, and store it as the `secret` of a `recovery` authenticator. Keep the capitals, dashes and spaces inside an imported code when you submit it. Each works once.
+
+Import a user's authenticator app first, since `keyring:import` skips users who already have a sign-in method. [Import one set per user](../factors.md#importing-codes-kept-as-password-hashes) and run the import only once. Running it again would restore codes they've already used.
+
 ### Passkeys and Security Keys
 
 Both use one WebAuthn driver with two profiles, as in the PHP package. Passkeys (`factors.passkeys`) are discoverable and always verify the user when they sign in alone. Security keys (`webauthn.security_keys`) are a second factor, and `require_attestation` limits them to keys whose maker vouches for them. `webauthn.keys` adds more security key factors under keys of their own, as `WebAuthn::securityKeys()->as()`, and `webauthn.passkeys` adds more standalone passkey factors, as `WebAuthn::passkeys()->as()`. See [Passkeys & Security Keys](passkeys.md).

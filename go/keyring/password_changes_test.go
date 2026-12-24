@@ -3,7 +3,6 @@ package keyring_test
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -745,34 +744,6 @@ func TestTheActionsRunWithADeadlineBeforeTheLockLapses(t *testing.T) {
 		if until <= 0 || until > 8*time.Second {
 			t.Errorf("the action had %s left, want under the 10 second lock less its leeway", until)
 		}
-	}
-}
-
-// A browser remembered when it changed the password isn't brought back by
-// "remember me" once its session is lost, as with the PHP package, where
-// the guard's cookie holds the old password's hash (and, signing the others
-// out, the old remember token): the change signed it in again without it.
-func TestAChangeLeavesTheChangingBrowserToSignInAgainOnceItsSessionIsLost(t *testing.T) {
-	parallel(t)
-
-	for _, others := range []bool{true, false} {
-		t.Run(strconv.FormatBool(others), func(t *testing.T) {
-			client := newApp(t, passwords(passwordAction{}))
-			createUser(t, client, "taylor@example.test")
-			b := browser(client, "Browser 1")
-			signedInAt := rememberMe(t, b)
-
-			form := changing(password, fresh)
-			form["sign_out_others"] = others
-			changed := b.PutJSON("/user/password", form).AssertOK()
-			if !signedIn(t, b) {
-				t.Fatal("the browser that changed it was signed out")
-			}
-
-			if signedIn(t, lostSession(t, client, heldAfter(signedInAt, changed), "Browser 1")) {
-				t.Error("remember me brought the browser back after the change")
-			}
-		})
 	}
 }
 

@@ -185,6 +185,8 @@ As in the PHP package:
 - Signing out on purpose uses `Auth::logout`, which gives the user a new remember token, so it also stops "remember me" in the user's other browsers: `POST /logout`, ending this browser's own session or signing its device out from the sessions and devices routes, and `Sessions::sign_out(.., false)`.
 - A sign-out Keyring does itself uses `Auth::logout_current_device`, which leaves the remember token alone, so the user's other remembered browsers stay signed in: a session that ran out, was revoked or was reused, an impersonation ending, and `Sessions::sign_out(.., true)`. Only when the session's record can't be ended does the user get a new remember token instead, since the browser's cookies would otherwise bring it back.
 
+As in the PHP package, a browser that's remembered stays so when it changes the password or signs out the other browsers. It's signed in again to get its new cookie, so [`LoggedIn` is dispatched](differences.md#remember-me) then.
+
 Over a [bearer token](headless.md#bearer-tokens), `"remember": true` is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but no cookie is sent: once the server's session is gone, nothing brings a bearer session back.
 
 ### A Cookie Used Twice

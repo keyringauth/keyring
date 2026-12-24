@@ -276,6 +276,8 @@ func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
 		return statusAnswerTo(r, "device-revoked", k.loginURL(r))
 	}
 
+	k.renewRecaller(r, user)
+
 	return statusAnswer(r, "device-revoked")
 }
 

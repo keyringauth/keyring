@@ -18,6 +18,7 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
+	"go.laravel.com/hash"
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
 
@@ -33,7 +34,9 @@ import (
 // The rows are the PHP package's: an app's secret is its base32 secret,
 // and a set of recovery codes' a JSON list of the codes' keyed hashes, each
 // encrypted with the application key as PHP's encrypted cast encrypts it
-// (crypt.EncryptString, which PHP reads and writes the same). An app keeps
+// (crypt.EncryptString, which PHP reads and writes the same). A set can also
+// hold bcrypt hashes of codes another package made
+// (RecoverySecretForHashes). An app keeps
 // the last step it took a code from as meta.last_timestep, and the digest
 // it makes codes with as meta.algorithm; a set keeps when a code was last
 // used as meta.code_used_at.
@@ -212,44 +215,30 @@ func lastStepOf(meta *string) int64 {
 
 // verifyRecovery checks a recovery code against the set, as the PHP
 // package's RecoveryCodes::verify(), and spends it when it's there, so it
-// never works again: its keyed hash, under the current application key or
-// a previous one, is taken out of the set, and the set notes when a code
+// never works again: its hash, the keyed one under the current application
+// key or a previous one, or the bcrypt one it was imported with, is taken
+// out of the set, and the set notes when a code
 // was used. RecoveryCodeUsed says how many are left. The code proves
 // possession even when it was the last, which leaves the set proving
 // nothing.
 func verifyRecovery[U auth.Authenticatable](_ *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
-	code, ok := canonicalRecoveryCode(stringField(input, "code"))
-	if !ok {
-		return nil, nil
-	}
-	candidates, err := recoveryCandidates(r, code)
-	if err != nil {
-		return nil, err
-	}
-	matches := func(stored string) bool {
-		right := false
-		for _, candidate := range candidates {
-			right = subtle.ConstantTimeCompare([]byte(stored), []byte(candidate)) == 1 || right
-		}
-
-		return right
-	}
-
-	// Checked first against the set as it is, so a wrong code costs no
-	// write, then again on the locked row, which another request may have
-	// spent it from since.
+	// Found on the set as it is, before the row is locked: a wrong code
+	// costs no write, and bcrypt is slow. Only the request that still finds
+	// it on the locked row, which another may have spent it from since, uses
+	// it up.
 	current, err := readSpendable(r, shown.ID)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(hashesIn(current.secret), matches) {
-		return nil, nil
+	spent, found, err := findRecoveryHash(r, hashesIn(current.secret), stringField(input, "code"))
+	if err != nil || !found {
+		return nil, err
 	}
 
 	remaining := 0
 	used, err := consumeAuthenticator(r, shown.ID, func(stored spendable) (spendable, bool, error) {
 		hashes := hashesIn(stored.secret)
-		at := slices.IndexFunc(hashes, matches)
+		at := slices.Index(hashes, spent)
 		if at < 0 {
 			return stored, false, nil
 		}
@@ -279,6 +268,62 @@ func verifyRecovery[U auth.Authenticatable](_ *Keyring[U], r *web.Request, user 
 	proof.Categories = []string{possession}
 
 	return &proof, nil
+}
+
+// findRecoveryHash is the stored hash the code matches, and whether there is
+// one, as the PHP package's RecoveryCodes::find(). The quick, keyed hashes
+// are compared first, so a code of Keyring's own never waits for the bcrypt
+// ones beside it. Those take the code as it was shown, dashes and case
+// included.
+func findRecoveryHash(ctx context.Context, hashes []string, code string) (string, bool, error) {
+	if canonical, ok := canonicalRecoveryCode(code); ok {
+		candidates, err := recoveryCandidates(ctx, canonical)
+		if err != nil {
+			return "", false, err
+		}
+		for _, stored := range hashes {
+			for _, candidate := range candidates {
+				if subtle.ConstantTimeCompare([]byte(stored), []byte(candidate)) == 1 {
+					return stored, true, nil
+				}
+			}
+		}
+	}
+
+	code = strings.TrimSpace(code)
+	for _, stored := range hashes {
+		if bcryptHash.MatchString(stored) && hash.Check(code, stored) {
+			return stored, true, nil
+		}
+	}
+
+	return "", false, nil
+}
+
+// bcryptHash is a whole bcrypt hash, as PHP ($2y$) or another language
+// ($2a$, $2b$) writes it.
+var bcryptHash = regexp.MustCompile(`\A\$2[aby]\$(0[4-9]|[12]\d|3[01])\$[./A-Za-z0-9]{53}\z`)
+
+// RecoverySecretForHashes is the secret for a set of recovery codes another
+// package kept as bcrypt hashes, where nobody has the plain codes anymore,
+// as the PHP package's RecoveryCodes::secretForHashes(). Encrypt it with
+// crypt.EncryptString, as [RecoveryCodes.Secret]. Each code has to be typed
+// as it was shown, dashes and case included, and works once, as any other.
+// New codes the user makes replace the set. A hash that's there twice is
+// kept once, or its code would work twice. It fails when one isn't a bcrypt
+// hash, the only kind Laravel for Go checks.
+func RecoverySecretForHashes(hashes []string) (string, error) {
+	unique := []string{}
+	for _, hashed := range hashes {
+		if !bcryptHash.MatchString(hashed) {
+			return "", errors.New("keyring: only recovery codes hashed with bcrypt can be imported")
+		}
+		if !slices.Contains(unique, hashed) {
+			unique = append(unique, hashed)
+		}
+	}
+
+	return phpJSON(unique)
 }
 
 // canonicalRecoveryCode is a recovery code as it's hashed, without the
@@ -321,7 +366,7 @@ func recoveryCandidates(ctx context.Context, code string) ([]string, error) {
 	return candidates, nil
 }
 
-// hashesIn is the keyed hashes a set's secret, decrypted, lists, or none
+// hashesIn is the hashes a set's secret, decrypted, lists, or none
 // when it's empty or isn't a list of them.
 func hashesIn(secret *string) []string {
 	if secret == nil {
@@ -336,7 +381,7 @@ func hashesIn(secret *string) []string {
 	return hashes
 }
 
-// recoveryHashes is the keyed hashes a set's stored secret lists, or none
+// recoveryHashes is the hashes a set's stored secret lists, or none
 // when it can't be decrypted or read: then it proves nothing.
 func recoveryHashes(ctx context.Context, stored *string) []string {
 	if stored == nil {

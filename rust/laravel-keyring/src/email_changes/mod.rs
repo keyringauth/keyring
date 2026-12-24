@@ -906,6 +906,9 @@ where
             Ok(contested) => crate::http::contested(user, contested, confirming.encrypter).await,
             Err(error) => Err(error),
         };
+        if rotated.is_ok() && config.email_changes.sign_out_others {
+            crate::auth_events::renew_recaller(users, user, account).await;
+        }
 
         if signed_out.is_ok() {
             rotated?;

@@ -171,7 +171,13 @@ class EmailChanges
             // An account that can't be loaded can't have the change applied,
             // so the press isn't recorded either: a link answered as no good
             // has done nothing.
-            if ($change === null || ! $change->isPending() || $change->user() === null) {
+            if ($change === null || ! $change->isPending()) {
+                return EmailConfirmation::Invalid;
+            }
+
+            $this->lockOwner($change);
+
+            if ($change->user() === null) {
                 return EmailConfirmation::Invalid;
             }
 
@@ -221,6 +227,13 @@ class EmailChanges
                 return false;
             }
 
+            // Lock later changes before the user, as a confirmation holds
+            // its change while it waits for the user. Don't close any of
+            // them until we know there's still an account to restore.
+            if ($moved = $this->lockChangesAndCheckAddress($change)) {
+                $this->lockOwner($change);
+            }
+
             // Whatever state the account is in: one that was deactivated
             // since still gets its address back, ready for when it's
             // restored. With no account left there's nothing to undo, and
@@ -231,14 +244,9 @@ class EmailChanges
                 return false;
             }
 
-            // Later changes are closed first. That waits for one being
-            // confirmed right now, so whether the address moved is read
-            // after it has, and none can move it once this has looked.
-            $this->closeLaterChanges($user, $change);
+            $this->closeLaterChanges($change);
 
-            // On a fresh copy of the user: the one loaded above may be from
-            // before that confirmation, and would see nothing to put back.
-            if ($this->movedAddress($user, $change)) {
+            if ($moved) {
                 RowLock::hold($user, fn (?Model $user) => $user !== null && $this->protection->changing(
                     fn () => $user->forceFill([$change->attribute => $change->previous_value])->save(),
                 ));
@@ -263,7 +271,7 @@ class EmailChanges
             // sign-out and was refused, or saved what it was saving before
             // it: a later change, or a sign-in method, that the first look
             // was too early to find.
-            $this->closeLaterChanges($user, $change);
+            $this->closeLaterChanges($change);
             $this->removeAuthenticatorsAddedSince($user, $change);
 
             EmailChangeReverted::dispatch($user, $change);
@@ -436,27 +444,40 @@ class EmailChanges
     }
 
     /**
-     * Whether this change, or one asked for after it, moved the address and
-     * hasn't been reverted. Read with a lock, so it sees a confirmation that
-     * finished since the revert's transaction began.
+     * Lock the row of the user a change belongs to, before anything is read
+     * without a lock. The first plain read in a transaction fixes what
+     * MariaDB and MySQL show it from then on, and MariaDB (from 11.6.2)
+     * refuses to lock a row that has changed since. The other rows a change
+     * needs are locked before this one.
      */
-    protected function movedAddress(Authenticatable&Model $user, PendingChange $change): bool
+    protected function lockOwner(PendingChange $change): void
     {
-        return $this->changesOf($user)
+        $change->authenticatable()->withoutGlobalScopes()->lockForUpdate()->first();
+    }
+
+    /**
+     * Lock every change the undo can close, including those still waiting
+     * for confirmation, and check whether any moved the address. A concurrent
+     * confirmation may have applied while we waited for its row.
+     */
+    protected function lockChangesAndCheckAddress(PendingChange $change): bool
+    {
+        return $this->changesBeside($change)
             ->where($change->getKeyName(), '>=', $change->getKey()) // ULIDs sort by creation
-            ->whereNotNull('applied_at')
             ->whereNull('reverted_at')
             ->lockForUpdate()
-            ->first() !== null;
+            ->toBase()
+            ->pluck('applied_at')
+            ->contains(fn ($appliedAt) => $appliedAt !== null);
     }
 
     /**
      * Later changes were made by whoever had the account; their links must
      * not be able to move the address away again.
      */
-    protected function closeLaterChanges(Authenticatable&Model $user, PendingChange $change): void
+    protected function closeLaterChanges(PendingChange $change): void
     {
-        $this->changesOf($user)
+        $this->changesBeside($change)
             ->where($change->getKeyName(), '>', $change->getKey()) // ULIDs sort by creation
             ->whereNull('reverted_at')
             ->update(['cancelled_at' => now(), 'revertable_until' => now()]);
@@ -531,6 +552,19 @@ class EmailChanges
         // Without global scopes: a soft deleted account still holds its address.
         return $user->newQuery()->withoutGlobalScopes()->where($this->attribute(), $email)->whereKeyNot($user->getKey())->exists()
             || $this->reserved->has($email, except: $user);
+    }
+
+    /**
+     * The changes of the same user, found by the change's own columns, so
+     * they can be locked before the user is read (lockOwner()).
+     *
+     * @return Builder<PendingChange>
+     */
+    protected function changesBeside(PendingChange $change): Builder
+    {
+        return $this->keyring->pendingChangeModel()::query()
+            ->where($change->only('authenticatable_type', 'authenticatable_id'))
+            ->where('attribute', $this->attribute());
     }
 
     /**

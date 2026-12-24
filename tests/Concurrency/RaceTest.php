@@ -16,6 +16,7 @@ use Keyring\Enums\Assurance;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Impersonation\Impersonation;
 use Keyring\Models\Authenticator;
@@ -85,6 +86,26 @@ it('spends a recovery code once, however many requests bring it', function () {
 
     expect(outcomes($results, true))->toBe(1)
         ->and(outcomes($results, false))->toBe(1);
+});
+
+it('spends a recovery code imported as a password hash once, however many requests bring it', function () {
+    $user = taylor();
+    $codes = Authenticator::factory()->for($user, 'authenticatable')->create([
+        'factor' => 'recovery',
+        'secret' => app(RecoveryCodes::class)->secretForHashes([
+            password_hash('aBcDeFgHi1-JkLmNoPqR2', PASSWORD_BCRYPT, ['cost' => 4]),
+            password_hash('sTuVwXyZa3-bCdEfGhIj4', PASSWORD_BCRYPT, ['cost' => 4]),
+        ]),
+    ]);
+
+    $results = contend($codes, [
+        ['use-recovery-code', $codes->id, 'aBcDeFgHi1-JkLmNoPqR2'],
+        ['use-recovery-code', $codes->id, 'aBcDeFgHi1-JkLmNoPqR2'],
+    ]);
+
+    expect(outcomes($results, true))->toBe(1)
+        ->and(outcomes($results, false))->toBe(1)
+        ->and(json_decode((string) $codes->fresh()?->secret))->toBeArray()->toHaveCount(1);
 });
 
 it('lets one of two assertions with the same count through, and keeps that count', function () {
@@ -222,6 +243,46 @@ it('puts the address back when a later change is confirmed while an earlier one 
         ->and($second->fresh()->canRevert())->toBeFalse();
 });
 
+// The user's row changes while the confirmation waits for it. MariaDB refuses
+// to lock a row that changed since the transaction first read anything, so the
+// confirmation has to lock it before it reads it.
+it('applies an email change when the user is saved while it is being confirmed', function () {
+    $user = taylor();
+    $change = tap(new PendingChange([
+        'attribute' => 'email',
+        'value' => 'new@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'expires_at' => now()->addDay(),
+    ]), fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+
+    [$confirmed] = contend($user, [['confirm-email-change', $change->id, 'confirm']], fn () => $user->forceFill(['name' => 'Renamed'])->save());
+
+    expect($confirmed)->toBe('Applied')
+        ->and($user->fresh()->only('name', 'email'))->toBe(['name' => 'Renamed', 'email' => 'new@example.com']);
+});
+
+it('undoes an email change when the user is saved while it is being undone', function () {
+    $user = taylor(['email' => 'new@example.com']);
+    $change = tap(new PendingChange([
+        'attribute' => 'email',
+        'value' => 'new@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'confirmed_at' => now(),
+        'applied_at' => now(),
+        'expires_at' => now()->addDay(),
+        'revertable_until' => now()->addDay(),
+    ]), fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+
+    [$reverted] = contend($user, [['revert-email-change', $change->id, 'revert']], fn () => $user->forceFill(['name' => 'Renamed'])->save());
+
+    expect($reverted)->toBeTrue()
+        ->and($user->fresh()->only('name', 'email'))->toBe(['name' => 'Renamed', 'email' => 'taylor@example.com']);
+});
+
 // Signing in by email verifies an unverified address, and cancels any email
 // change waiting for confirmation, which whoever registered the address may
 // have asked for. Confirming one locks the change's row, then the user's.
@@ -343,6 +404,73 @@ it('lets one of two requests use a "remember me" cookie, and starts one session 
         ->and(outcomes($results, $resumed))->toBe(1)
         ->and($registry->forUser($user)->map->id->all())->toBe([$resumed])
         ->and(DB::table('keyring_sessions')->count())->toBe(2);
+});
+
+it('ends a session while another request notes its activity', function (string $operation, SessionEndReason $reason) {
+    $user = taylor();
+    registeredSessionFor($user, 'active');
+
+    contend(sessionRow('active'), [[$operation, 'active']], function () {
+        DB::table('keyring_sessions')->where('id', 'active')->increment('last_activity_at');
+    });
+
+    expect(DB::table('keyring_sessions')->where('id', 'active')->value('end_reason'))->toBe($reason->value)
+        ->and(app(SessionRegistry::class)->forUser($user))->toBeEmpty();
+})->with([
+    ['revoke-one', SessionEndReason::Revoked],
+    ['end-latest', SessionEndReason::Revoked],
+    ['end-parked', SessionEndReason::ImpersonationEnded],
+]);
+
+it('revokes a session that moved off a device while another request notes its activity', function (bool $withAnotherSession) {
+    $user = taylor();
+    $now = now()->getTimestamp();
+    $registry = app(SessionRegistry::class);
+    $registry->save($first = new RegisteredSession('first', (string) $user->id, RegisteredSession::typeOf($user), 'web', 'device', Assurance::AAL1, null, null, $now, $now, $now + 3600));
+    expect($registry->replace('first', $first->with(['id' => 'latest', 'deviceId' => null, 'origin' => 'first'])))->toBeTrue();
+
+    if ($withAnotherSession) {
+        $registry->save($first->with(['id' => 'still-on-device']));
+    }
+
+    $ended = contend(sessionRow('latest'), [['revoke-device', $user->id, 'device']], function () {
+        DB::table('keyring_sessions')->where('id', 'latest')->increment('last_activity_at');
+    });
+
+    expect($ended)->toBe([$withAnotherSession ? 2 : 1])
+        ->and(DB::table('keyring_sessions')->where('id', 'latest')->value('end_reason'))->toBe(SessionEndReason::Revoked->value)
+        ->and($registry->forUser($user))->toBeEmpty();
+})->with([
+    'the moved session alone' => [false],
+    'another session still on the device' => [true],
+]);
+
+it('signs out everywhere while another request notes its activity with the database cache', function () {
+    $user = taylor();
+    registeredSessionFor($user, 'active');
+
+    $ended = contend(sessionRow('active'), [['sign-out-with-database-cache', $user->id]], function () {
+        DB::table('keyring_sessions')->where('id', 'active')->increment('last_activity_at');
+    });
+
+    expect($ended)->toBe([1])
+        ->and(DB::table('keyring_sessions')->where('id', 'active')->value('end_reason'))->toBe(SessionEndReason::Revoked->value)
+        ->and(app(SessionRegistry::class)->forUser($user))->toBeEmpty();
+});
+
+it('keeps the session limit when another request ends a session while the sign in waits', function () {
+    $user = taylor();
+    registeredSessionFor($user, 'first');
+    registeredSessionFor($user, 'second');
+    $registry = app(SessionRegistry::class);
+
+    [$kept] = contend(sessionRow('first'), [['start-session', $user->id, '1']], function () use ($registry) {
+        expect($registry->revoke('first')?->id)->toBe('first');
+    });
+
+    expect($registry->forUser($user)->map->id->all())->toBe([$kept])
+        ->and(DB::table('keyring_sessions')->where('id', 'first')->value('end_reason'))->toBe(SessionEndReason::Revoked->value)
+        ->and(DB::table('keyring_sessions')->where('id', 'second')->value('end_reason'))->toBe(SessionEndReason::SessionLimit->value);
 });
 
 it('keeps an account to its session limit when two sign ins land at once', function () {
@@ -624,6 +752,9 @@ it('leaves out a record revoked by another request while a sign-out waits for it
 // An app's own transaction around a sign-out everywhere may have read before
 // another browser signed in. On MySQL a plain read there sees the database
 // as it was then; the sign-out still has to find and end the new session.
+// MariaDB 11.6.2 and newer refuses to lock what changed since that read, and
+// asks for the transaction to be run again: Laravel does so when it's given
+// attempts, and the second one finds the session.
 it('signs out a session that signed in after the caller\'s transaction began', function () {
     $user = taylor();
     $now = now()->getTimestamp();
@@ -631,27 +762,29 @@ it('signs out a session that signed in after the caller\'s transaction began', f
     $registry->save(new RegisteredSession('before', (string) $user->id, RegisteredSession::typeOf($user), 'web', null, Assurance::AAL1, null, null, $now, $now, $now + 3600));
 
     $connection = DB::connection();
-    $env = ['DB_CONNECTION' => $connection->getName(), 'DB_DATABASE' => $connection->getDatabaseName()];
+    $after = null;
+    $attempts = 0;
 
-    $connection->beginTransaction();
+    $count = $connection->transaction(function () use ($registry, $user, &$after, &$attempts) {
+        $attempts++;
 
-    try {
-        // Takes this transaction's snapshot, on MySQL.
-        expect($registry->forUser($user)->map->id->all())->toBe(['before']);
+        // Takes this transaction's snapshot, on MySQL and MariaDB.
+        $seen = $registry->forUser($user);
 
-        $signIn = Process::env($env)->timeout(30)->run([PHP_BINARY, __DIR__.'/worker.php', 'start-session', (string) $user->id, '100']);
-        expect($signIn->successful())->toBeTrue($signIn->output().$signIn->errorOutput());
-        $after = json_decode(str($signIn->output())->afterLast('ready')->trim()->value(), true)['result'];
+        if ($after === null) {
+            expect($seen->map->id->all())->toBe(['before']);
 
-        $count = app(Sessions::class)->signOutEverywhere($user);
-        $connection->commit();
-    } catch (Throwable $e) {
-        $connection->rollBack();
+            $after = work(['start-session', $user->id, 100]);
+        }
 
-        throw $e;
-    }
+        return app(Sessions::class)->signOutEverywhere($user);
+    }, attempts: 2);
 
-    expect($count)->toBe(2)
+    $refusesStaleReads = $connection->getDriverName() === 'mariadb'
+        && ($connection->selectOne("show variables like 'innodb_snapshot_isolation'")->Value ?? 'OFF') === 'ON';
+
+    expect($attempts)->toBe($refusesStaleReads ? 2 : 1)
+        ->and($count)->toBe(2)
         ->and($registry->find($after)->revokedAt)->not->toBeNull()
         ->and($registry->forUser($user))->toBeEmpty();
 });

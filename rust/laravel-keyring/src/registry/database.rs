@@ -136,12 +136,21 @@ impl DatabaseSessionRegistry {
         Ok(())
     }
 
+    fn record(&self, id: &str) -> Builder {
+        self.table().select(COLUMNS).filter(db::raw!("id = {id}"))
+    }
+
     /// The record with this ID, whatever its state.
     pub(crate) async fn find(&self, id: &str) -> laravel::Result<Option<SessionRecord>> {
+        self.on(async { self.record(id).first::<SessionRecord>().await })
+            .await
+    }
+
+    /// Hold the record while deciding whether to end it or report reuse.
+    pub(crate) async fn find_for_update(&self, id: &str) -> laravel::Result<Option<SessionRecord>> {
         self.on(async {
-            self.table()
-                .select(COLUMNS)
-                .filter(db::raw!("id = {id}"))
+            self.record(id)
+                .lock_for_update()
                 .first::<SessionRecord>()
                 .await
         })
@@ -287,7 +296,8 @@ impl DatabaseSessionRegistry {
 
     /// The owner's records that can still be carried on and count toward
     /// `sessions.max`: none someone is impersonating them in, and not `kept`.
-    /// Read from the database that was written to.
+    /// Lock them as we count. Otherwise a sign-out can leave us trying
+    /// to end a stale row, which MariaDB refuses under snapshot isolation.
     pub(crate) async fn counted(
         &self,
         owner: &SessionOwner,
@@ -304,7 +314,8 @@ impl DatabaseSessionRegistry {
                     AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
                     AND impersonator_id IS NULL AND id != {kept}"
                 ))
-                .use_write_connection()
+                .order_by("id")
+                .lock_for_update()
                 .get::<SessionRecord>()
                 .await
         })

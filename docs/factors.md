@@ -205,6 +205,31 @@ A user has at most one set, and generating a new one replaces it. Users get a se
 
 When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing codes keep working.
 
+#### Importing Codes Kept as Password Hashes
+
+Some packages, such as Filament, only keep a bcrypt hash of each recovery code. Nobody has the plain codes anymore, so import the hashes:
+
+```php
+use Keyring\Factors\RecoveryCodes;
+use Keyring\Models\Authenticator;
+
+new Authenticator([
+    'factor' => RecoveryCodes::KEY,
+    'name' => 'Recovery codes',
+    'secret' => app(RecoveryCodes::class)->secretForHashes($hashes),
+    'confirmed_at' => now(),
+    'created_at' => $since ?? now(),
+])->authenticatable()->associate($user)->save();
+```
+
+`$hashes` is a list of the user's unused codes, each hashed with bcrypt or another algorithm of `password_hash()`. Anything else throws an `InvalidArgumentException`. Leave out users with an empty list. A hash that's there twice is kept once. `$since` is when the user got the codes, if you know. Without it, the set isn't [established](authenticators.md#established-authenticators) for its first 7 days. Always set `confirmed_at`: Keyring ignores an authenticator without it.
+
+Import a user's authenticator app before their codes. `keyring:import` skips a user who already has a sign-in method in Keyring, so with the codes first, their app stays behind and they sign in with a password alone.
+
+Keep the capitals, dashes and spaces inside an imported code when you submit it. It can be up to 64 characters long. Each code works once, under the same limits, events and emails as Keyring's own. A wrong code is checked against every hash left, so with eight bcrypt hashes it can take [longer than `timebox`](security.md#what-a-request-costs). Making new codes replaces the whole set.
+
+Give a user one set, and run your import once. Running it again would bring back codes they've used.
+
 ### Passkeys and Security Keys
 
 Both use one WebAuthn driver with two profiles. Passkeys are discoverable and always verify the user, so they can sign in without a username. Security keys are a second factor, and `requireAttestation()` limits them to keys whose maker vouches for them. See [Passkeys & Security Keys](passkeys.md).

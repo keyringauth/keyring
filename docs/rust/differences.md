@@ -72,6 +72,9 @@ And these have no counterpart, because there are no Eloquent models:
 ### Remember Me
 
 - A session your application signs in itself with `Auth::login(..).remember(true)` is recorded as remembered as soon as `LoggedIn` fires and gets Keyring's `remembered_session` cookie.
+- A remembered browser that signs out the others is signed in again, as only `Auth::login` makes the guard's cookie. So your listeners on `LoggedIn` (with `remember` true) and `UserAuthenticated` hear it, where the PHP package queues the cookie alone. The same goes for signing out another device and for an email change that signs out the others. A password change signs this browser in again even if it never asked to be remembered.
+- Renewing the guard cookie changes the session ID, even when signing out just one other device. Wait for the response before sending another request with this session.
+- Removing the password keeps a remembered browser remembered. Laravel takes no remember cookie for a user without a password, so with the PHP package that browser signs in again once its session is gone.
 - Automatic sign-outs (`AuthenticateSession`, impersonation, and `Sessions::sign_out(..., true)`) use `Auth::logout_current_device`, leaving "remember me" working in the user's other browsers, matching the PHP package.
 - Cap the guard's remember cookie to your session lifetime with `auth.session::<Users>().remember_for(keyring.sessions.absolute)` in `with_auth`.
 
@@ -103,6 +106,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 
 ### Managing Authenticators
 
+- **Imported recovery codes** can only be bcrypt hashes, the one kind Laravel for Rust checks. The PHP package also takes Argon2. In a set PHP imported with Argon2 hashes, those codes are refused here.
 - The routes are there once `features.manage_authenticators` turns them on, off by default as in the PHP package's config. A browser that doesn't ask for JSON goes back with the status, and anything that came with it for `http::result()`.
 - Laravel for Rust's router takes one parameter name at a place in a path, so all five authenticator routes use `{factor}`, also where they name an authenticator. The URLs are the PHP package's.
 - An authenticator app is set up with six digits and `factors.totp`'s digest and issuer (SHA-1 and `app.name` by default), and the user's mail address as the account name (a passkey's `user.name` too), or the user's ID for one with no address, since Laravel for Rust's user doesn't say its username. The QR code is the `qrcode` crate's SVG, 192 pixels across with no margin, not BaconQrCode's markup.
@@ -277,6 +281,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 
 ### Email Changes and Reserved Addresses
 
+- **Email changes on MariaDB.** On MariaDB 11.6.2 and newer, confirming or undoing an email change can answer with a `500` when the account is saved at the same moment. Nothing is changed, and pressing the link again works. The PHP package locks the user's row before reading it. The crate saves through your own action, which may write on a connection of its own and would wait for that lock.
 - Your `ChangesEmails` action reads and saves the address, where the PHP package reads and force-fills the model's `email` attribute. `update()` is told whether the address is newly verified.
 - Each step runs under the cache lock on the user, with a confirmation's and an undo's writes in one database transaction that starts by locking the change's row. The action's own write joins that transaction only through the default connection from the same task: one written elsewhere can land while the claim beside it rolls back, so a confirmation that finds the account already has the new address finishes the change (applied, the old address reserved and its undo working), where the PHP package would cancel it.
 - An undo pressed in a browser signed in as the owner signs that browser out there and then, so the page it goes on to shows `email-change-reverted`. In the PHP package the next request finds the session ended and shows `signed-out`. A browser impersonating the owner is left to the session middleware, which sends the impersonator back.

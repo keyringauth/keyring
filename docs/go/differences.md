@@ -87,7 +87,9 @@ And these have no counterpart, because there are no Eloquent models:
 - **The guard's cookie differs.** Laravel for Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie is the same on both sides, but a browser can't move between a Go and a PHP application.
 - **Remember-cookie sign ins** are detected through `auth.ViaRemember(r)`, and `AuthenticateSession` configures `auth.Session.RememberFor` to `Sessions.Absolute` (in whole minutes).
 - **Your own `auth.Login(r, user, true)`** is recorded immediately as remembered by Keyring's `auth.LoggedIn[U]` listener, which queues Keyring's `remembered_session` cookie alongside the guard's.
-- **A browser that changes its password** isn't brought back by "remember me" afterwards, as with the PHP package. The Go port signs it in again without "remember me".
+- **A remembered browser that signs out the others** is signed in again, as only `auth.Login` makes the guard's cookie. So your listeners on `auth.LoggedIn` (with `Remember` true) and `auth.UserAuthenticated` hear it, where the PHP package queues the cookie alone. The same goes for signing out another device and for an email change that signs out the others. A password change signs this browser in again even if it never asked to be remembered.
+- Renewing the guard cookie changes the session ID, even when signing out just one other device. Wait for the response before sending another request with this session.
+- **Removing the password** keeps a remembered browser remembered. Laravel takes no remember cookie for a user without a password, so with the PHP package that browser signs in again once its session is gone.
 
 ### Ending Another Session
 
@@ -125,6 +127,7 @@ A 404 for someone else's device or authenticator says `Not Found`, not the PHP p
 - **A posted credential whose `id` isn't the attested one** is refused, where webauthn-lib stores the attested ID whatever was posted.
 - **Renaming or choosing as default one removed meanwhile** is a `404`, where the PHP package saves its stale copy and says it did.
 - **A removal whose devices can't be distrusted** isn't made, and nothing is announced.
+- **Imported recovery codes** can only be bcrypt hashes, the one kind Laravel for Go checks. The PHP package also takes Argon2. In a set PHP imported with Argon2 hashes, those codes are refused here.
 - **The first factor's recovery codes** are made under the lock, so a set made meanwhile in another request is kept.
 - **Factors the Go port can't check** (passkeys with `Factors.Passkeys` off, security keys without `WebAuthn.SecurityKeys`, or a factor Keyring for Go doesn't have) aren't listed, renamed or removed. An account with one is refused at sign in with the `unavailable` `422`. They still freeze the account once added, and keep the recovery codes.
 - **Registration with managing sign-in methods and no email verification** stops `Register`, unless `AllowEnrollmentWhen` decides, where the PHP package throws at the first enrollment.
@@ -179,6 +182,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Sessions and the Registry
 
+- **Signing out everywhere on MariaDB.** Go checks for records under other connection names for the same user table. Locking that entire search would block other accounts. With a `mariadb://` database URL, Keyring retries its own revocation transaction once on error 1020, before announcing any ended sessions. A `mysql://` URL disables this retry. If your app opened the transaction, it must handle the retry.
 - **One driver.** The registry is always `keyring_sessions` on the application's database. The PHP package's `sessions.driver`, `table` and `connection` aren't ported.
 - **Overlapping requests are ported** (`Sessions.OverlappingRequests`, on), unlike the Rust crate. Keyring wraps the web group's `StartSession` store, removes a replaced session's cookies by renaming them to nothing, and takes `Sec-Fetch-Site` off such a request so the CSRF token decides. Its token is refused with Laravel for Go's `403` and `X-CSRF-Error: token-mismatch`, where PHP answers `419`. `StartSession` gives a request whose session was destroyed on its way a new ID, where Laravel keeps the one it sent, and Keyring still looks the sent one up. A `StartSession` you add yourself isn't covered.
 - **A record is ended only if it's the user's**, stricter than the PHP package and the Rust crate.

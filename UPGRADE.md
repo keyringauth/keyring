@@ -6,6 +6,10 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
+### Recovery Codes Kept as Password Hashes (All Ports)
+
+There's nothing to change for the codes your users have in Keyring. If you left recovery codes behind because another package kept them as bcrypt hashes, you can now [import them](docs/factors.md#importing-codes-kept-as-password-hashes). Do it before those users make new codes in Keyring, and update every app that shares the `keyring_authenticators` table first. An older release refuses these codes.
+
 ### Drivers Built on `OAuth2Provider`
 
 `OAuth2Provider` has three new methods a driver can override: `postsBack(): bool` (public), and `usesPkce(): bool` and `clientSecret(): ?string` (protected). A driver of your own that already has a method by one of those names, such as an Apple driver that signs its own `clientSecret()`, has to match the new signature and visibility, or PHP refuses to load it. Keyring now ships an [Apple driver](docs/sso-providers.md#sign-in-with-apple), so a driver of your own for Apple can go. Its links stay valid, as long as its issuer was `https://appleid.apple.com`.
@@ -27,6 +31,10 @@ There's no migration. A link at a provider that revokes, Apple's, keeps the prov
 ### Minimum dependency versions (PHP)
 
 Keyring requires `spomky-labs/pki-framework` 1.6.5 or later in the 1.x series. It also excludes `laravel/serializable-closure` below 2.0.16 and `league/commonmark` below 2.11.1. If your lock file pins an older version, run `composer update keyring/keyring -W`.
+
+### Logged-In Listeners in Rust and Go
+
+A browser with "remember me" now keeps it when it signs out the others or another device, or when an email change signs out the others. In Rust and Go, Keyring signs the user in again to renew the cookie. Your own listeners on the framework's `LoggedIn` and `UserAuthenticated` then run too. If one emails the user or counts sign-ins, listen for Keyring's `Authenticated` instead, which isn't dispatched for this. The framework also changes the session ID, even when signing out one other device. Wait for the response before sending further requests on that session.
 
 ## From 0.8.1 to 0.8.2
 

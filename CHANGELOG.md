@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Recovery codes kept as password hashes (`PHP`, `Rust`, `Go`):** `RecoveryCodes::secretForHashes()` (`RecoveryCodes::secret_for_hashes()` in Rust, `RecoverySecretForHashes()` in Go) imports recovery codes another package only kept as bcrypt hashes, as Filament does. Your users keep the codes they saved. Each works once, under the same limits, events and emails as Keyring's own, and new codes are made as before. PHP also takes Argon2 hashes, which Laravel for Rust and Laravel for Go can't check. See [Importing Codes Kept as Password Hashes](docs/factors.md#importing-codes-kept-as-password-hashes).
+
 ### Security
 
 - **PHP dependencies** now exclude `laravel/serializable-closure` below 2.0.16 ([GHSA-m597-c24f-qfh7](https://github.com/laravel/serializable-closure/security/advisories/GHSA-m597-c24f-qfh7)) and require `spomky-labs/pki-framework` 1.6.5 or newer in the 1.x series ([GHSA-p4fv-3wh4-fgcj](https://github.com/Spomky-Labs/pki-framework/security/advisories/GHSA-p4fv-3wh4-fgcj)).
@@ -17,11 +21,22 @@
 
 ### Changed
 
+- **"Remember me" survives your own changes (`PHP`, `Rust`, `Go`):** Changing the password, signing out the other browsers or another device, and confirming an email change now keep "remember me" on the browser that asked for it. Before, that browser was silently forgotten and had to sign in again once its session ended. Every other browser is still signed out. A browser only gets the new cookie on a session "remember me" was ticked for, when it came with an old cookie that still worked. In Rust and Go this signs the browser in again, so your listeners on the framework's `LoggedIn` and `UserAuthenticated` hear it. See [UPGRADE.md](UPGRADE.md#logged-in-listeners-in-rust-and-go). `@keyringjs/keyring` needs no change.
 - **A smaller Composer package (`PHP`):** `composer require keyring/keyring` no longer installs the docs, the browser tests or the browser client's source. The docs are at [keyringauth.com/docs](https://keyringauth.com/docs), and the browser client is `@keyringjs/keyring` on npm, as before.
+
+### Fixed
+
+- **Email changes on MariaDB 11.6.2 and newer (`PHP`, `Go`):** Confirming an email change, or pressing "this wasn't me", could answer with a `500` when the account or another of its email changes was saved at the same moment. Nothing was changed, and the link worked when pressed again. Keyring now locks those rows before it reads the account. The [Rust crate](docs/rust/differences.md#email-changes-and-reserved-addresses) can still return a `500` when the account is saved at the same time.
+- **Tested on MariaDB (`PHP`):** The tests, race tests included, now run on MariaDB 11.8 as well. From 11.6.2 on, MariaDB can refuse a statement in a transaction of your own that read something before it signs a user out everywhere, and ask for the transaction to be run again. Give `DB::transaction()` some `attempts` for that.
 
 ### Go
 
 - **MariaDB (`Go`):** `go/keyring`'s tests, its migrations and row locks included, now run on MariaDB 11.8 as well.
+
+### Sessions
+
+- **Session limits on MariaDB 11.6.2 and newer (`PHP`, `Rust`, `Go`)** could fail a sign-in when another request signed out at the same time. The built-in database registry now locks the sessions it counts and preserves the reason each one ended.
+- **Ending a session on MariaDB (`PHP`, `Rust`, `Go`)** could fail if another request updated its last activity at the same time. The built-in registries now lock the records before deciding which to end. For [signing out everywhere](docs/go/differences.md#sessions-and-the-registry), Go retries its own transaction once on error 1020 to avoid locking other accounts.
 
 ## v0.8.2 - 2026-12-18
 
