@@ -82,7 +82,11 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
 
     public function forUser(Authenticatable $user): Collection
     {
-        return $this->listedFor($user, lock: false);
+        return $this->activeFor($user)
+            ->where('expires_at', '>', now()->getTimestamp())
+            ->latest('last_activity_at')
+            ->get()
+            ->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
     }
 
     /**
@@ -96,17 +100,10 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
      */
     public function forLimit(Authenticatable $user): Collection
     {
-        return $this->listedFor($user, lock: true);
-    }
-
-    /**
-     * @return Collection<int, RegisteredSession>
-     */
-    private function listedFor(Authenticatable $user, bool $lock): Collection
-    {
-        $query = $this->activeFor($user)->where('expires_at', '>', now()->getTimestamp());
-
-        return ($lock ? $query->orderBy('id')->lockForUpdate() : $query->latest('last_activity_at'))
+        return $this->activeFor($user)
+            ->where('expires_at', '>', now()->getTimestamp())
+            ->orderBy('id')
+            ->lockForUpdate()
             ->get()
             ->map(fn (object $row) => RegisteredSession::fromArray((array) $row));
     }
