@@ -416,6 +416,9 @@ func (k *Keyring[U]) afterAdding(r *web.Request, user *U, saved authenticator, s
 	// others out fails part way: the session still moves on.
 	count, signedOut := k.signOutEverywhere(r, user, recordOf(r), reasonSignedOutEverywhere)
 	moved := k.enrolled(r, user, saved)
+	if moved == nil {
+		k.renewRecaller(r, user)
+	}
 	if signedOut != nil {
 		if moved != nil {
 			laravel.Report(r, moved)

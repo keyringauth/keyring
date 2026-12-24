@@ -72,6 +72,9 @@ And these have no counterpart, because there are no Eloquent models:
 ### Remember Me
 
 - A session your application signs in itself with `Auth::login(..).remember(true)` is recorded as remembered as soon as `LoggedIn` fires and gets Keyring's `remembered_session` cookie.
+- A remembered browser that signs out the others is signed in again, as only `Auth::login` makes the guard's cookie. So your listeners on `LoggedIn` (with `remember` true) and `UserAuthenticated` hear it, where the PHP package queues the cookie alone. The same goes for signing out another device and for an email change that signs out the others. A password change signs this browser in again even if it never asked to be remembered.
+- Renewing the guard cookie changes the session ID, even when signing out just one other device. Wait for the response before sending another request with this session.
+- Removing the password keeps a remembered browser remembered. Laravel takes no remember cookie for a user without a password, so with the PHP package that browser signs in again once its session is gone.
 - Automatic sign-outs (`AuthenticateSession`, impersonation, and `Sessions::sign_out(..., true)`) use `Auth::logout_current_device`, leaving "remember me" working in the user's other browsers, matching the PHP package.
 - Cap the guard's remember cookie to your session lifetime with `auth.session::<Users>().remember_for(keyring.sessions.absolute)` in `with_auth`.
 

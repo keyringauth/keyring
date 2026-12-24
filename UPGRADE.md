@@ -10,6 +10,10 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 Keyring requires `spomky-labs/pki-framework` 1.6.5 or later in the 1.x series. It also excludes `laravel/serializable-closure` below 2.0.16 and `league/commonmark` below 2.11.1. If your lock file pins an older version, run `composer update keyring/keyring -W`.
 
+### Logged-In Listeners in Rust and Go
+
+A browser with "remember me" now keeps it when it signs out the others or another device, or when an email change signs out the others. In Rust and Go, Keyring signs the user in again to renew the cookie. Your own listeners on the framework's `LoggedIn` and `UserAuthenticated` then run too. If one emails the user or counts sign-ins, listen for Keyring's `Authenticated` instead, which isn't dispatched for this. The framework also changes the session ID, even when signing out one other device. Wait for the response before sending further requests on that session.
+
 ## From 0.8.1 to 0.8.2
 
 ### Account-Change Trust Hardening (All Ports)

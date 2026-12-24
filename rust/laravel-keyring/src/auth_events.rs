@@ -35,6 +35,9 @@ use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 use laravel::time::ExactDuration;
 
+use subtle::ConstantTimeEq;
+
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::events;
 use crate::http::session::{Visit, register};
@@ -51,6 +54,9 @@ struct RequestAuth {
     /// The request's `Auth<U>`, for signing the browser out when a login the
     /// application did itself can't be recorded.
     auth: Option<Arc<dyn Any + Send + Sync>>,
+    /// Whether the browser came with a remember cookie of Laravel for
+    /// Rust's that still signed its user in ([`note_recaller`]).
+    recalls: bool,
     /// The encrypter, for ending an impersonation on app-initiated logout.
     encrypter: Option<Encrypter>,
     /// Request metadata (IP, user-agent, device cookie) for registering app
@@ -168,6 +174,110 @@ pub(crate) async fn scope<T>(
 pub(crate) async fn note_auth<U: Authenticatable>(auth: &Auth<U>) {
     let cell = current().await;
     lock(&cell).auth = Some(Arc::new(auth.clone()));
+}
+
+/// Note whether the browser came with a remember cookie of Laravel for
+/// Rust's that still signs this user in, before anything the request does
+/// outdates it. The session and cookie may be from different passwords.
+pub(crate) async fn note_recaller<U: Authenticatable>(user: &U, recaller: Option<String>) {
+    #[derive(serde::Deserialize)]
+    struct Sent {
+        id: serde_json::Value,
+        token: String,
+        fingerprint: String,
+        expires: u64,
+    }
+
+    let cell = current().await;
+    let mut state = lock(&cell);
+    state.recalls = recaller
+        .and_then(|sent| serde_json::from_str::<Sent>(&sent).ok())
+        .is_some_and(|sent| {
+            sent.expires > u64::try_from(unix_now()).unwrap_or_default()
+                && !sent.token.is_empty()
+                && serde_json::to_value(user.auth_id()).is_ok_and(|id| id == sent.id)
+                && user
+                    .remember_token()
+                    .is_some_and(|token| bool::from(token.as_bytes().ct_eq(sent.token.as_bytes())))
+                && state.encrypter.as_ref().is_some_and(|encrypter| {
+                    // Laravel's facade does not re-export the guard's fingerprint check.
+                    let password = user.auth_password().map_or("", |hash| hash.as_str());
+                    encrypter.keys().any(|key| {
+                        let expected = crate::signed::signature(key, password);
+                        bool::from(expected.as_bytes().ct_eq(sent.fingerprint.as_bytes()))
+                    })
+                })
+        });
+}
+
+/// The user as stored now, when the browser is one they ticked "remember
+/// me" in: its session is marked remembered, and it came with a remember
+/// cookie of Laravel for Rust's that still worked ([`note_recaller`]).
+/// Otherwise none, so neither a copy of the session's cookie alone nor a
+/// cookie a sign-out had ended becomes one that's remembered. A user who
+/// can't be read is reported, and counts as none: the browser signs in again
+/// once its session is gone. So does one whose password isn't `user`'s, as a
+/// replica that's behind would give.
+pub(crate) async fn remembered_here<P: UserProvider>(
+    users: &P,
+    user: &P::User,
+    account: &Account,
+) -> Option<P::User> {
+    let session = {
+        let cell = current().await;
+        let state = lock(&cell);
+        state.session.clone().filter(|_| state.recalls)?
+    };
+    if !remember::marked(&session) {
+        return None;
+    }
+
+    let fresh = users
+        .find(&user.auth_id())
+        .await
+        .unwrap_or_else(|error| {
+            laravel::report(error);
+
+            None
+        })
+        .filter(|fresh| {
+            fresh.auth_id() == user.auth_id() && fresh.auth_password() == user.auth_password()
+        })?;
+
+    // A session may have ended or moved while its user was read back.
+    let id = session.get::<String>(sessions::KEY)?;
+    let record = sessions::find(&id).await.unwrap_or_else(|error| {
+        laravel::report(error);
+        None
+    })?;
+    (record.remembered
+        && record.belongs_to(account)
+        && record.revoked_at.is_none()
+        && record.replaced_by.is_none()
+        && record.expires_at > unix_now())
+    .then_some(fresh)
+}
+
+/// Give this browser Laravel for Rust's remember cookie again, after a
+/// change that gave the user a new remember token, when it had one
+/// ([`remembered_here`]), as the PHP package's `Sessions::renewRecaller()`.
+/// Only `auth.login()` makes one, so it signs the user in again, on a new
+/// session ID and the record the session is on, and `LoggedIn` and
+/// `UserAuthenticated` are dispatched. A failure is reported: the change it follows is done.
+pub(crate) async fn renew_recaller<P: UserProvider>(users: &P, user: &P::User, account: &Account) {
+    let Some(fresh) = remembered_here(users, user, account).await else {
+        return;
+    };
+    let cell = current().await;
+    let auth = lock(&cell).auth.clone();
+
+    if let Some(auth) = auth
+        .as_deref()
+        .and_then(|auth| auth.downcast_ref::<Auth<P::User>>())
+        && let Err(error) = in_own_login(auth.login(&fresh).remember(true)).await
+    {
+        laravel::report(error);
+    }
 }
 
 /// Why a login the application did itself couldn't be recorded, if one

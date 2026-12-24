@@ -200,6 +200,10 @@ where
         if recalled {
             remember::bind(&session, true);
         }
+        if let Some(user) = &user {
+            let sent = request.cookie(super::bearer::RECALLER_COOKIE);
+            crate::auth_events::note_recaller(user, sent).await;
+        }
 
         let Some(user) = user else {
             // Impersonating a user the guard let go of, deleted say, or

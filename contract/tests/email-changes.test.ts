@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser, cookiesOnly } from '../src/browser'
-import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
+import { codeFor, RFC_3339, sessionCookie, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, mailTo, securityLog, type SentMail, type TotpSecret, type User } from '../src/hooks'
 
 // Changing the email address: the new address confirms it, the current one
@@ -169,6 +169,19 @@ describe('changing the email address', () => {
     // Both addresses are told it changed.
     await mailed(email, 'Your email address was changed')
     await mailed(user.email, 'Your email address was changed')
+  })
+
+  test.if(cookiesOnly)('a remembered browser that confirms the change stays remembered', async () => {
+    const user = await createUser()
+    const here = new Browser()
+    expect((await here.post('/login', { email: user.email, password: user.password, remember: true })).status).toBe(200)
+    const email = newAddress()
+    expect((await here.post('/user/email', { email })).status).toBe(200)
+
+    await confirmed(here, user, email)
+    here.cookies.delete(sessionCookie())
+
+    expect(await signedIn(here)).toBe(true)
   })
 
   test('a sign in that was waiting for its second factor is over once the address moves', async () => {
