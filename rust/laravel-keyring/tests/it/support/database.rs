@@ -1,5 +1,5 @@
 //! Which database the tests run on: SQLite in memory unless
-//! `KEYRING_TEST_DATABASE_URL` names a PostgreSQL or MySQL database, such as
+//! `KEYRING_TEST_DATABASE_URL` names a PostgreSQL, MySQL or MariaDB database, such as
 //! `postgres://postgres@127.0.0.1/keyring_rust_test`. The crate's unit tests
 //! include this file too.
 //!
@@ -53,7 +53,7 @@ pub fn driver() -> Driver {
         Some("postgres" | "postgresql") => Driver::Postgres,
         Some("mysql" | "mariadb") => Driver::MySql,
         Some("sqlite") => Driver::Sqlite,
-        _ => panic!("{VARIABLE} should be a postgres:// or mysql:// URL, not `{url}`"),
+        _ => panic!("{VARIABLE} expects a postgres://, mysql://, mariadb:// or sqlite:// URL"),
     }
 }
 

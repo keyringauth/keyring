@@ -181,6 +181,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Sessions and the Registry
 
+- **Signing out everywhere on MariaDB.** Go checks for records under other connection names for the same user table. Locking that entire search would block other accounts. With a `mariadb://` database URL, Keyring retries its own revocation transaction once on error 1020, before announcing any ended sessions. A `mysql://` URL disables this retry. If your app opened the transaction, it must handle the retry.
 - **One driver.** The registry is always `keyring_sessions` on the application's database. The PHP package's `sessions.driver`, `table` and `connection` aren't ported.
 - **Overlapping requests are ported** (`Sessions.OverlappingRequests`, on), unlike the Rust crate. Keyring wraps the web group's `StartSession` store, removes a replaced session's cookies by renaming them to nothing, and takes `Sec-Fetch-Site` off such a request so the CSRF token decides. Its token is refused with Laravel for Go's `403` and `X-CSRF-Error: token-mismatch`, where PHP answers `419`. `StartSession` gives a request whose session was destroyed on its way a new ID, where Laravel keeps the one it sent, and Keyring still looks the sent one up. A `StartSession` you add yourself isn't covered.
 - **A record is ended only if it's the user's**, stricter than the PHP package and the Rust crate.

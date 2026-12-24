@@ -21,6 +21,11 @@
 
 - **MariaDB (`Go`):** `go/keyring`'s tests, its migrations and row locks included, now run on MariaDB 11.8 as well.
 
+### Sessions
+
+- **Session limits on MariaDB 11.6.2 and newer (`PHP`, `Rust`, `Go`)** could fail a sign-in when another request signed out at the same time. The built-in database registry now locks the sessions it counts and preserves the reason each one ended.
+- **Ending a session on MariaDB (`PHP`, `Rust`, `Go`)** could fail if another request updated its last activity at the same time. The built-in registries now lock the records before deciding which to end. For [signing out everywhere](docs/go/differences.md#sessions-and-the-registry), Go retries its own transaction once on error 1020 to avoid locking other accounts.
+
 ## v0.8.2 - 2026-12-18
 
 ### Security

@@ -782,10 +782,13 @@ func tableOf(userType string) string {
 // first.
 func keepTo(ctx context.Context, owner account, kept string, max int, idle idleLimits, now int64, ended *[]endedRecord) error {
 	return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-		others, err := db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
-			where user_type = ? and user_id = ? and revoked_at is null and replaced_by is null
-				and expires_at > ? and impersonator_id is null and id != ?`,
-			owner.sessionKind, owner.sessionUserID(), now, kept)
+		// Lock the records as we count. A sign-out can otherwise leave us
+		// trying to end a stale row, which MariaDB's snapshot isolation refuses.
+		others, err := db.Table("keyring_sessions").SelectRaw(recordColumns).
+			Where("user_type", "=", owner.sessionKind).Where("user_id", "=", owner.sessionUserID()).
+			WhereNull("revoked_at").WhereNull("replaced_by").Where("expires_at", ">", now).
+			WhereNull("impersonator_id").Where("id", "!=", kept).
+			OrderBy("id").LockForUpdate().Get[sessionRecord](ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -856,9 +859,20 @@ func endWhileFound(ctx context.Context, find func(ctx context.Context) ([]string
 // It's read from the writer, never a read replica, as the PHP package's
 // registry reads with useWritePdo(): a replica a moment behind would have
 // a session that just ended carry on, or a record that just moved not
-// found.
+// found. A check that a session is still signed in can be after another
+// read in the user's transaction, so it mustn't lock a row that an
+// activity update might have changed since that read.
 func findSession(ctx context.Context, id string) (*sessionRecord, error) {
-	record, err := db.SelectOne[sessionRecord](db.Writer(ctx), "select "+recordColumns+" from keyring_sessions where id = ?", id)
+	return sessionByID(ctx, id, false)
+}
+
+// sessionByID locks the record when a change may end it next.
+func sessionByID(ctx context.Context, id string, forUpdate bool) (*sessionRecord, error) {
+	query := db.Table("keyring_sessions").SelectRaw(recordColumns).Where("id", "=", id)
+	if forUpdate {
+		query = query.LockForUpdate()
+	}
+	record, err := query.First[sessionRecord](db.Writer(ctx))
 	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
 		return nil, nil
 	}
@@ -968,7 +982,7 @@ func endOnDevices(ctx context.Context, owner account, devices []string, reason e
 					WhereIn("device_id", devices).
 					WhereNull("revoked_at").
 					WhereNull("replaced_by").
-					OrderBy("id").
+					OrderBy("id").LockForUpdate().
 					Pluck[string](ctx, "id")
 				if err != nil || !signedInThere {
 					return ids, err
@@ -1017,6 +1031,7 @@ func openStartedOn(ctx context.Context, owner account, devices []string, now int
 			WhereGroup(func(q *db.Query) *db.Query {
 				return q.WhereIn("origin", chunk).OrWhereGroup(func(q *db.Query) *db.Query { return q.WhereIn("id", chunk) })
 			}).
+			OrderBy("id").LockForUpdate().
 			Pluck[string](ctx, "id")
 		if err != nil {
 			return nil, err
@@ -1045,6 +1060,7 @@ func sessionsOnDevices(ctx context.Context, owner account, devices []string, now
 		Where("user_id", "=", owner.sessionUserID()).
 		WhereIn("device_id", devices).
 		Where("expires_at", ">", now).
+		OrderBy("id").LockForUpdate().
 		Get[sessionStart](ctx)
 	if err != nil {
 		return nil, err
@@ -1302,14 +1318,22 @@ var errMovesLoop = errors.New("keyring: a session record's moves lead back onto 
 // reuse it's there to catch. Only a chain that leads back onto itself, a
 // table someone wrote a loop into, is an error: errMovesLoop.
 func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
-	record, err := findSession(ctx, id)
+	forUpdate := holdsUserRow(ctx)
+	record, err := sessionByID(ctx, id, forUpdate)
 	if err != nil || record == nil || record.ReplacedBy == nil {
 		return record, err
 	}
 
-	ends, err := db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
-		where user_type = ? and user_id = ? and coalesce(origin, id) = ? and replaced_by is null`,
-		record.UserType, record.UserID, record.origin())
+	// A change must lock the successor as well as the original. Otherwise
+	// a touch can leave the transaction with a stale snapshot before it
+	// gets to end the session.
+	query := db.Table("keyring_sessions").SelectRaw(recordColumns).
+		Where("user_type", "=", record.UserType).Where("user_id", "=", record.UserID).
+		WhereRaw("coalesce(origin, id) = ?", record.origin()).WhereNull("replaced_by")
+	if forUpdate {
+		query = query.OrderBy("id").LockForUpdate()
+	}
+	ends, err := query.Get[sessionRecord](db.Writer(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -1325,7 +1349,7 @@ func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
 		}
 		seen[next] = true
 
-		record, err = findSession(ctx, next)
+		record, err = sessionByID(ctx, next, forUpdate)
 		if err != nil || record == nil {
 			return record, err
 		}
@@ -1440,14 +1464,27 @@ func revokeOthers(ctx context.Context, owner account, except string, reason endR
 		before := len(*ended)
 		defer func() { count = len(*ended) - before }()
 
-		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+		revoke := func(ctx context.Context) error {
 			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
 				ids, err := openSessionIDs(ctx, owner, except)
 				revokingFound(ctx)
 
 				return ids, err
 			}, reason, now, ended)
-		})
+		}
+
+		// Finding other user types scans the index across accounts. FOR
+		// UPDATE there would block unrelated users. If a touch changed a
+		// record after the snapshot, retry just this rolled-back transaction
+		// once. It has no listeners, and holdingUserRow withdrew its notices.
+		// A savepoint can't renew a caller's snapshot. A failed rollback
+		// returns a joined error, so match only the query error itself.
+		err := holdingUserRow(ctx, owner, ended, revoke)
+		if query, ok := err.(*db.QueryError); ok && query.Code == "1020" && db.From(ctx).Dialect() == db.MariaDB && !db.InTransaction(ctx) {
+			return holdingUserRow(ctx, owner, ended, revoke)
+		}
+
+		return err
 	})
 
 	return count, err

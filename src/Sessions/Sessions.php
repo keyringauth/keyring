@@ -186,7 +186,7 @@ class Sessions
             try {
                 $now = now()->getTimestamp();
 
-                $this->registry->forUser($user)
+                $this->lockForUser($user)
                     ->reject(fn (RegisteredSession $other) => $other->id === $session->id || $other->isImpersonated())
                     ->sortBy([
                         // One that has idled out is over already, so it goes first.
@@ -194,14 +194,8 @@ class Sessions
                         fn (RegisteredSession $a, RegisteredSession $b) => $b->lastActivityAt <=> $a->lastActivityAt,
                     ])
                     ->skip(max(0, (int) $max - 1))
-                    // By ID, byte by byte. That's the order the sweep and
-                    // revokeAll() lock rows in where the database sorts IDs the
-                    // same way (SQLite, or a binary or "C" collation). Where it
-                    // sorts them otherwise (MySQL's utf8mb4_*_ci, PostgreSQL's
-                    // locale collations), this and a sweep ending the same
-                    // sessions can deadlock now and then: the database ends one,
-                    // the sweep tries again, and the sign in fails as it would
-                    // on any database error.
+                    // Announce in ID order across drivers, independently
+                    // of the database's collation.
                     ->sortBy(fn (RegisteredSession $other) => $other->id, SORT_STRING)
                     ->each(fn (RegisteredSession $other) => $this->because(SessionEndReason::SessionLimit, fn () => $this->registry->revoke($other->id)));
             } catch (Throwable $e) {
@@ -216,6 +210,33 @@ class Sessions
                 throw $e;
             }
         });
+    }
+
+    /**
+     * Only the built-in driver can take the locking reads below. A custom
+     * registry can narrow find() or forUser(), even one extending the
+     * database registry or its wrapper.
+     */
+    private function databaseRegistry(): ?DatabaseSessionRegistry
+    {
+        $registry = $this->registry::class === AnnouncingSessionRegistry::class ? $this->registry->inner() : $this->registry;
+
+        return $registry::class === DatabaseSessionRegistry::class ? $registry : null;
+    }
+
+    /**
+     * @return Collection<int, RegisteredSession>
+     */
+    private function lockForUser(Authenticatable $user): Collection
+    {
+        return $this->databaseRegistry()?->lockForUser($user) ?? $this->registry->forUser($user);
+    }
+
+    private function findForUpdate(#[\SensitiveParameter] string $id): ?RegisteredSession
+    {
+        $database = $this->databaseRegistry();
+
+        return $database === null ? $this->registry->find($id) : $database->findForUpdate($id);
     }
 
     /**
@@ -431,8 +452,21 @@ class Sessions
      */
     public function latest(?RegisteredSession $session): ?RegisteredSession
     {
+        return $this->follow($session, $this->registry->find(...));
+    }
+
+    private function latestForUpdate(#[\SensitiveParameter] string $id): ?RegisteredSession
+    {
+        return $this->follow($this->findForUpdate($id), $this->findForUpdate(...));
+    }
+
+    /**
+     * @param  Closure(string): ?RegisteredSession  $find
+     */
+    private function follow(#[\SensitiveParameter] ?RegisteredSession $session, Closure $find): ?RegisteredSession
+    {
         while ($session?->replacedBy !== null) {
-            $session = $this->registry->find($session->replacedBy);
+            $session = $find($session->replacedBy);
         }
 
         return $session;
@@ -582,7 +616,7 @@ class Sessions
     public function revoke(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): void
     {
         $this->holding($user, function () use ($session) {
-            if ($current = $this->latest($this->registry->find($session->id))) {
+            if ($current = $this->latestForUpdate($session->id)) {
                 $this->registry->revoke($current->id);
             }
         });
@@ -598,7 +632,7 @@ class Sessions
     public function endLatest(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): ?RegisteredSession
     {
         return $this->holding($user, function () use ($session) {
-            $current = $this->latest($this->registry->find($session->id));
+            $current = $this->latestForUpdate($session->id);
 
             if ($current === null || ! $current->isActive(now()->getTimestamp())) {
                 return null;
@@ -625,7 +659,7 @@ class Sessions
     public function endOrReportReuse(Authenticatable $user, #[\SensitiveParameter] string $id, SessionEndReason $reason): void
     {
         $carriedOn = $this->holding($user, function () use ($user, $id, $reason) {
-            $session = $this->registry->find($id);
+            $session = $this->findForUpdate($id);
 
             if ($session !== null && $session->replacedBy !== null && $session->revokedAt === null && $session->belongsTo($user)) {
                 return $session;
@@ -1338,6 +1372,12 @@ class Sessions
     public function revokeDevice(Authenticatable $user, string $deviceId, bool $signedInThere = false): int
     {
         return $this->holdingThenThrow($user, function () use ($user, $deviceId, $signedInThere) {
+            // Lock moved sessions too, before revoking the device's own
+            // records can open a snapshot through the database cache.
+            if ($signedInThere) {
+                $this->databaseRegistry()?->lockForUser($user);
+            }
+
             $revoked = $this->registry->revokeDevice($user, $deviceId);
 
             if (! $signedInThere) {

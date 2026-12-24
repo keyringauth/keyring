@@ -381,6 +381,73 @@ it('lets one of two requests use a "remember me" cookie, and starts one session 
         ->and(DB::table('keyring_sessions')->count())->toBe(2);
 });
 
+it('ends a session while another request notes its activity', function (string $operation, SessionEndReason $reason) {
+    $user = taylor();
+    registeredSessionFor($user, 'active');
+
+    contend(sessionRow('active'), [[$operation, 'active']], function () {
+        DB::table('keyring_sessions')->where('id', 'active')->increment('last_activity_at');
+    });
+
+    expect(DB::table('keyring_sessions')->where('id', 'active')->value('end_reason'))->toBe($reason->value)
+        ->and(app(SessionRegistry::class)->forUser($user))->toBeEmpty();
+})->with([
+    ['revoke-one', SessionEndReason::Revoked],
+    ['end-latest', SessionEndReason::Revoked],
+    ['end-parked', SessionEndReason::ImpersonationEnded],
+]);
+
+it('revokes a session that moved off a device while another request notes its activity', function (bool $withAnotherSession) {
+    $user = taylor();
+    $now = now()->getTimestamp();
+    $registry = app(SessionRegistry::class);
+    $registry->save($first = new RegisteredSession('first', (string) $user->id, RegisteredSession::typeOf($user), 'web', 'device', Assurance::AAL1, null, null, $now, $now, $now + 3600));
+    expect($registry->replace('first', $first->with(['id' => 'latest', 'deviceId' => null, 'origin' => 'first'])))->toBeTrue();
+
+    if ($withAnotherSession) {
+        $registry->save($first->with(['id' => 'still-on-device']));
+    }
+
+    $ended = contend(sessionRow('latest'), [['revoke-device', $user->id, 'device']], function () {
+        DB::table('keyring_sessions')->where('id', 'latest')->increment('last_activity_at');
+    });
+
+    expect($ended)->toBe([$withAnotherSession ? 2 : 1])
+        ->and(DB::table('keyring_sessions')->where('id', 'latest')->value('end_reason'))->toBe(SessionEndReason::Revoked->value)
+        ->and($registry->forUser($user))->toBeEmpty();
+})->with([
+    'the moved session alone' => [false],
+    'another session still on the device' => [true],
+]);
+
+it('signs out everywhere while another request notes its activity with the database cache', function () {
+    $user = taylor();
+    registeredSessionFor($user, 'active');
+
+    $ended = contend(sessionRow('active'), [['sign-out-with-database-cache', $user->id]], function () {
+        DB::table('keyring_sessions')->where('id', 'active')->increment('last_activity_at');
+    });
+
+    expect($ended)->toBe([1])
+        ->and(DB::table('keyring_sessions')->where('id', 'active')->value('end_reason'))->toBe(SessionEndReason::Revoked->value)
+        ->and(app(SessionRegistry::class)->forUser($user))->toBeEmpty();
+});
+
+it('keeps the session limit when another request ends a session while the sign in waits', function () {
+    $user = taylor();
+    registeredSessionFor($user, 'first');
+    registeredSessionFor($user, 'second');
+    $registry = app(SessionRegistry::class);
+
+    [$kept] = contend(sessionRow('first'), [['start-session', $user->id, '1']], function () use ($registry) {
+        expect($registry->revoke('first')?->id)->toBe('first');
+    });
+
+    expect($registry->forUser($user)->map->id->all())->toBe([$kept])
+        ->and(DB::table('keyring_sessions')->where('id', 'first')->value('end_reason'))->toBe(SessionEndReason::Revoked->value)
+        ->and(DB::table('keyring_sessions')->where('id', 'second')->value('end_reason'))->toBe(SessionEndReason::SessionLimit->value);
+});
+
 it('keeps an account to its session limit when two sign ins land at once', function () {
     $user = taylor();
     $now = now()->getTimestamp();
