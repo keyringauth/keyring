@@ -227,14 +227,10 @@ class EmailChanges
                 return false;
             }
 
-            // Later changes are closed first. That waits for one being
-            // confirmed right now, so whether the address moved is read
-            // after it has, and none can move it once this has looked. The
-            // user's row is locked after them, as a confirmation holds its
-            // change while it waits for the user, and only to be written.
-            $this->closeLaterChanges($change);
-
-            if ($moved = $this->movedAddress($change)) {
+            // Lock later changes before the user, as a confirmation holds
+            // its change while it waits for the user. Don't close any of
+            // them until we know there's still an account to restore.
+            if ($moved = $this->lockChangesAndCheckAddress($change)) {
                 $this->lockOwner($change);
             }
 
@@ -247,6 +243,8 @@ class EmailChanges
             if ($user === null) {
                 return false;
             }
+
+            $this->closeLaterChanges($change);
 
             if ($moved) {
                 RowLock::hold($user, fn (?Model $user) => $user !== null && $this->protection->changing(
@@ -458,18 +456,19 @@ class EmailChanges
     }
 
     /**
-     * Whether this change, or one asked for after it, moved the address and
-     * hasn't been reverted. Read with a lock, so it sees a confirmation that
-     * finished since the revert's transaction began.
+     * Lock every change the undo can close, including those still waiting
+     * for confirmation, and check whether any moved the address. A concurrent
+     * confirmation may have applied while we waited for its row.
      */
-    protected function movedAddress(PendingChange $change): bool
+    protected function lockChangesAndCheckAddress(PendingChange $change): bool
     {
         return $this->changesBeside($change)
             ->where($change->getKeyName(), '>=', $change->getKey()) // ULIDs sort by creation
-            ->whereNotNull('applied_at')
             ->whereNull('reverted_at')
             ->lockForUpdate()
-            ->first() !== null;
+            ->toBase()
+            ->pluck('applied_at')
+            ->contains(fn ($appliedAt) => $appliedAt !== null);
     }
 
     /**
