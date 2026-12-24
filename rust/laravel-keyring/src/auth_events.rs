@@ -35,6 +35,9 @@ use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 use laravel::time::ExactDuration;
 
+use subtle::ConstantTimeEq;
+
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::events;
 use crate::http::session::{Visit, register};
@@ -175,25 +178,36 @@ pub(crate) async fn note_auth<U: Authenticatable>(auth: &Auth<U>) {
 
 /// Note whether the browser came with a remember cookie of Laravel for
 /// Rust's that still signs this user in, before anything the request does
-/// outdates it. A session signed in under another password is over, so the
-/// token says enough.
+/// outdates it. The session and cookie may be from different passwords.
 pub(crate) async fn note_recaller<U: Authenticatable>(user: &U, recaller: Option<String>) {
     #[derive(serde::Deserialize)]
     struct Sent {
         id: serde_json::Value,
         token: String,
+        fingerprint: String,
+        expires: u64,
     }
 
-    let recalls = recaller
+    let cell = current().await;
+    let mut state = lock(&cell);
+    state.recalls = recaller
         .and_then(|sent| serde_json::from_str::<Sent>(&sent).ok())
         .is_some_and(|sent| {
-            !sent.token.is_empty()
+            sent.expires > u64::try_from(unix_now()).unwrap_or_default()
+                && !sent.token.is_empty()
                 && serde_json::to_value(user.auth_id()).is_ok_and(|id| id == sent.id)
-                && user.remember_token() == Some(sent.token.as_str())
+                && user
+                    .remember_token()
+                    .is_some_and(|token| bool::from(token.as_bytes().ct_eq(sent.token.as_bytes())))
+                && state.encrypter.as_ref().is_some_and(|encrypter| {
+                    // Laravel's facade does not re-export the guard's fingerprint check.
+                    let password = user.auth_password().map_or("", |hash| hash.as_str());
+                    encrypter.keys().any(|key| {
+                        let expected = crate::signed::signature(key, password);
+                        bool::from(expected.as_bytes().ct_eq(sent.fingerprint.as_bytes()))
+                    })
+                })
         });
-
-    let cell = current().await;
-    lock(&cell).recalls = recalls;
 }
 
 /// The user as stored now, when the browser is one they ticked "remember
@@ -204,7 +218,11 @@ pub(crate) async fn note_recaller<U: Authenticatable>(user: &U, recaller: Option
 /// can't be read is reported, and counts as none: the browser signs in again
 /// once its session is gone. So does one whose password isn't `user`'s, as a
 /// replica that's behind would give.
-pub(crate) async fn remembered_here<P: UserProvider>(users: &P, user: &P::User) -> Option<P::User> {
+pub(crate) async fn remembered_here<P: UserProvider>(
+    users: &P,
+    user: &P::User,
+    account: &Account,
+) -> Option<P::User> {
     let session = {
         let cell = current().await;
         let state = lock(&cell);
@@ -214,7 +232,7 @@ pub(crate) async fn remembered_here<P: UserProvider>(users: &P, user: &P::User) 
         return None;
     }
 
-    users
+    let fresh = users
         .find(&user.auth_id())
         .await
         .unwrap_or_else(|error| {
@@ -222,7 +240,22 @@ pub(crate) async fn remembered_here<P: UserProvider>(users: &P, user: &P::User) 
 
             None
         })
-        .filter(|fresh| fresh.auth_password() == user.auth_password())
+        .filter(|fresh| {
+            fresh.auth_id() == user.auth_id() && fresh.auth_password() == user.auth_password()
+        })?;
+
+    // A session may have ended or moved while its user was read back.
+    let id = session.get::<String>(sessions::KEY)?;
+    let record = sessions::find(&id).await.unwrap_or_else(|error| {
+        laravel::report(error);
+        None
+    })?;
+    (record.remembered
+        && record.belongs_to(account)
+        && record.revoked_at.is_none()
+        && record.replaced_by.is_none()
+        && record.expires_at > unix_now())
+    .then_some(fresh)
 }
 
 /// Give this browser Laravel for Rust's remember cookie again, after a
@@ -231,31 +264,12 @@ pub(crate) async fn remembered_here<P: UserProvider>(users: &P, user: &P::User) 
 /// Only `auth.login()` makes one, so it signs the user in again, on a new
 /// session ID and the record the session is on, and `LoggedIn` and
 /// `UserAuthenticated` are dispatched. A failure is reported: the change it follows is done.
-pub(crate) async fn renew_recaller<P: UserProvider>(users: &P, user: &P::User) {
-    let Some(fresh) = remembered_here(users, user).await else {
+pub(crate) async fn renew_recaller<P: UserProvider>(users: &P, user: &P::User, account: &Account) {
+    let Some(fresh) = remembered_here(users, user, account).await else {
         return;
     };
-    let (auth, session) = {
-        let cell = current().await;
-        let state = lock(&cell);
-        (state.auth.clone(), state.session.clone())
-    };
-
-    // Not on a record another request moved on from: the session's move
-    // lost to it, and this browser is signed out.
-    let id = session.and_then(|session| session.get::<String>(sessions::KEY));
-    let ended = match id {
-        Some(id) => sessions::find(&id).await.unwrap_or_else(|error| {
-            laravel::report(error);
-
-            None
-        }),
-        None => None,
-    }
-    .is_none_or(|record| record.revoked_at.is_some() || record.replaced_by.is_some());
-    if ended {
-        return;
-    }
+    let cell = current().await;
+    let auth = lock(&cell).auth.clone();
 
     if let Some(auth) = auth
         .as_deref()

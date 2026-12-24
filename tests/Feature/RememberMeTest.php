@@ -601,6 +601,38 @@ it('keeps the browser it was asked from remembered, and no other', function (Clo
     $this->assertAuthenticatedAs($this->user->fresh());
 })->with('changes that outdate "remember me" cookies');
 
+it('keeps a browser remembered with a legacy guard cookie that Laravel still accepts', function () {
+    $cookies = rememberedSignIn();
+    $name = Auth::guard()->getRecallerName();
+    $user = $this->user->fresh();
+    $cookies[$name] = $user->getAuthIdentifier().'|'.$user->getRememberToken().'|'.$user->getAuthPassword();
+
+    $response = browser($cookies)->deleteJson('/user/sessions')->assertOk()->assertCookie($name);
+
+    comeBack([...$cookies, ...keptCookies($response)])->assertOk();
+});
+
+it('does not renew a remember cookie when the session ends as the user is read back', function () {
+    Route::middleware(['web', 'auth'])->post('/end-while-renewing', function (Request $request, Sessions $sessions) {
+        $user = $request->user();
+        $sessions->noteRecaller($request, $user);
+        $user->setRememberToken(Str::random(60));
+        $user->save();
+
+        User::retrieved(function () use ($request) {
+            app(SessionRegistry::class)->revoke($request->session()->get(Sessions::KEY));
+        });
+        $sessions->renewRecaller($request);
+
+        return response()->noContent();
+    });
+
+    browser(rememberedSignIn())->postJson('/end-while-renewing')
+        ->assertNoContent()
+        ->assertCookieMissing(Auth::guard()->getRecallerName());
+    expect(app(SessionRegistry::class)->forUser($this->user))->toHaveCount(0);
+});
+
 it('gives no "remember me" cookie to a session that isn\'t remembered', function (Closure $change) {
     rememberedSignIn(CHROME);
     $this->flushSession();

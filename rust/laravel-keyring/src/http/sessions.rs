@@ -380,7 +380,7 @@ where
     .await;
     let rotated = sessions::rotate(account, session, now).await;
     if rotated.is_ok() {
-        crate::auth_events::renew_recaller(users, user).await;
+        crate::auth_events::renew_recaller(users, user, account).await;
     }
 
     let count = signed_out?;

@@ -361,6 +361,33 @@ async fn signing_out_another_device_keeps_remember_me_here(
 }
 
 #[laravel::test(app = app)]
+async fn expired_or_outdated_guard_cookies_are_not_renewed(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    for (field, value) in [
+        ("expires", json!(laravel::now().timestamp().as_second())),
+        ("fingerprint", json!("old")),
+    ] {
+        let mut browser = Browser::new(&app, "Browser 1");
+        remember_me(&mut browser).await;
+        let mut sent: serde_json::Value =
+            serde_json::from_str(browser.cookie(GUARDS_COOKIE).expect("a remember cookie"))
+                .expect("the guard's JSON");
+        sent[field] = value;
+        let held = sent.to_string();
+        browser.hold(GUARDS_COOKIE, &held);
+        browser.delete("/user/sessions").await.assert_ok();
+        assert!(
+            browser.cookie(GUARDS_COOKIE).is_none_or(|now| now == held),
+            "renewed with an invalid {field}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn only_a_browser_that_sent_its_remember_cookie_is_given_another(
     app: Application,
 ) -> laravel::Result<()> {

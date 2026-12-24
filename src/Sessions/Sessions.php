@@ -809,7 +809,14 @@ class Sessions
             // Laravel takes no such cookie for one without a password.
             $user = $guard->getProvider()->retrieveById($guard->id());
 
-            if (filled($user?->getRememberToken()) && filled($user->getAuthPassword()) && ! $this->recalls($request, $user)) {
+            if (blank($user?->getRememberToken()) || blank($user->getAuthPassword()) || $this->recalls($request, $user)) {
+                return;
+            }
+
+            // Another request may have ended this session or moved it while
+            // the provider was reading the new remember token.
+            $record = $this->current($request);
+            if ($record?->remembered && $record->belongsTo($user) && $record->isActive(now()->getTimestamp())) {
                 (fn () => $this->queueRecallerCookie($user))->call($guard);
             }
         });
@@ -829,7 +836,9 @@ class Sessions
             && $recaller->valid()
             && $recaller->id() === (string) $user->getAuthIdentifier()
             && hash_equals((string) $user->getRememberToken(), $recaller->token())
-            && hash_equals($guard->hashPasswordForCookie($user->getAuthPassword()), $recaller->hash());
+            && filled($password = $user->getAuthPassword())
+            && (hash_equals($guard->hashPasswordForCookie($password), $recaller->hash())
+                || hash_equals($password, $recaller->hash()));
     }
 
     /**

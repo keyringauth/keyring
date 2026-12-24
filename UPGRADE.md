@@ -12,7 +12,7 @@ Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known v
 
 ### Logged-In Listeners in Rust and Go
 
-A browser with "remember me" now keeps it when it signs out the others or another device, or when its email change is applied. In Rust and Go, Keyring signs the user in again to renew the cookie. Your own listeners on the framework's `LoggedIn` and `UserAuthenticated` then run too. If one emails the user or counts sign-ins, listen for Keyring's `Authenticated` instead, which isn't dispatched for this.
+A browser with "remember me" now keeps it when it signs out the others or another device, or when an email change signs out the others. In Rust and Go, Keyring signs the user in again to renew the cookie. Your own listeners on the framework's `LoggedIn` and `UserAuthenticated` then run too. If one emails the user or counts sign-ins, listen for Keyring's `Authenticated` instead, which isn't dispatched for this. The framework also changes the session ID, even when signing out one other device. Wait for the response before sending further requests on that session.
 
 ## From 0.8.1 to 0.8.2
 

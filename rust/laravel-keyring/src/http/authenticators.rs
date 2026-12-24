@@ -567,7 +567,7 @@ where
     // sign-out, and counts the new method as proved.
     let rotated = rotate(user, &account, session, request, config, enrolled, now).await;
     if signed_out.is_some() && rotated.is_ok() {
-        crate::auth_events::renew_recaller(users, user).await;
+        crate::auth_events::renew_recaller(users, user, &account).await;
     }
 
     let count = signed_out.transpose()?;

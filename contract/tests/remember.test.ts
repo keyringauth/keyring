@@ -153,6 +153,25 @@ describe('remember me', () => {
     })
   }
 
+  test('a cookie for the old password cannot be renewed on a live session', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await rememberMe(browser, user)
+    const guard = [...browser.cookies].find(([name]) => name.startsWith('remember_'))
+    if (!guard) {
+      throw new Error('The guard did not issue a remember cookie')
+    }
+
+    expect((await changing(user, false)(browser)).status).toBe(200)
+    browser.cookies.set(guard[0], guard[1])
+    const answer = await browser.delete('/user/sessions')
+
+    expect(answer.status).toBe(200)
+    expect(answer.set[guard[0]]).toBeUndefined()
+    expect(await signedIn(browser)).toBe(true)
+    expect(await signedIn(loseTheSession(browser))).toBe(false)
+  })
+
   test('a cookie another browser\'s sign out ended isn\'t given back', async () => {
     const user = await createUser()
     const browser = new Browser()

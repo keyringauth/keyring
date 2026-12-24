@@ -695,11 +695,11 @@ async fn a_change_stopped_at_its_deadline_ends_what_the_old_password_started(
     Ok(())
 }
 
-/// A password action that saves, then does what its name says: forgets
-/// the reset links' table, so using up the link fails, or hangs, so the
-/// client gives up and goes away before the action is stopped.
+/// A password action that ends the session, drops the reset links'
+/// table or hangs after saving.
 #[derive(Clone, Copy)]
 enum SavesThen {
+    EndsSession,
     DropsTheLinks,
     Hangs,
 }
@@ -709,6 +709,17 @@ impl SavesThen {
         Accounts.reset(user, input).await?;
 
         match self {
+            Self::EndsSession => {
+                let owner = user.id.to_string();
+                let now = laravel::now().timestamp().as_second();
+                db::query!(
+                    "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'password_reset'
+                     WHERE user_id = {owner} AND revoked_at IS NULL"
+                )
+                .update()
+                .await?;
+                Ok(())
+            }
             Self::DropsTheLinks => {
                 db::query!("DROP TABLE password_reset_tokens")
                     .update()
@@ -749,6 +760,42 @@ fn saving_then(then: SavesThen) -> Application {
     .create();
     app.freeze_second();
     app
+}
+
+fn saving_then_ending_the_session() -> Application {
+    saving_then(SavesThen::EndsSession)
+}
+
+#[laravel::test(app = saving_then_ending_the_session)]
+async fn a_password_change_cannot_renew_a_session_ended_during_the_save(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post(
+            "/login",
+            json!({ "email": EMAIL, "password": PASSWORD, "remember": true }),
+        )
+        .await
+        .assert_ok();
+    let sent = browser
+        .cookie("remember_web")
+        .expect("a remember cookie")
+        .to_owned();
+
+    browser
+        .put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_ok();
+    assert!(
+        browser
+            .cookie("remember_web")
+            .is_none_or(|held| held == sent)
+    );
+    assert!(!browser.signed_in().await);
+
+    Ok(())
 }
 
 fn saving_then_dropping_the_links() -> Application {

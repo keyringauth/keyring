@@ -1041,7 +1041,7 @@ func (k *Keyring[U]) afterChangeApplied(r *web.Request, user *U, owner account) 
 	}
 
 	rotated := k.rotateSession(r, user)
-	if rotated == nil {
+	if rotated == nil && k.config.EmailChanges.SignOutOthers {
 		k.renewRecaller(r, user)
 	}
 	if signedOut != nil {

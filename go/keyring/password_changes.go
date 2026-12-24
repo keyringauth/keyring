@@ -621,32 +621,28 @@ func (k *Keyring[U]) ForceSetPassword(ctx context.Context, user *U, password str
 	return event.Dispatch(ctx, PasswordChanged[U]{User: saved})
 }
 
-// carryOnAs keeps this session signed in under the user's new password:
-// auth.Session signs a fingerprint of the password's hash into the
-// session, and signs out one whose fingerprint is of another, so it signs
-// the user in again (auth.Login, which gives the session a new ID, the one
-// the browser sent remembered as replaced first). Then the session moves
-// to a new record (rotateSession), so a copy of its cookie doesn't stay
-// signed in on the record the sign-out kept.
-//
-// The guard's cookie of a browser that's remembered holds the old
-// password's fingerprint (and, the others signed out, the old remember
-// token), so it's given a new one (rememberedHere), as the PHP package's
-// Sessions::renewRecaller() does.
+// carryOnAs keeps this session signed in under the new password. Move
+// the record first: a request that lost the move to a copy must not log
+// in or get a new remember cookie. auth.Login refreshes the session's
+// password fingerprint and, for a remembered browser, the guard cookie.
 func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
 	if err := checkIdentifier(saved); err != nil {
 		return err
 	}
+	before := recordOf(r)
+	if err := k.rotateSession(r, saved); err != nil {
+		return err
+	}
+	if before != "" && recordOf(r) == before {
+		return nil
+	}
+
 	fresh := k.rememberedHere(r, saved)
 	if fresh != nil {
 		saved = fresh
 	}
-	replaceSession(r)
-	if err := inOwnLogin(r, func() error { return auth.Login(r, saved, fresh != nil) }); err != nil {
-		return err
-	}
 
-	return k.rotateSession(r, saved)
+	return inOwnLogin(r, func() error { return auth.Login(r, saved, fresh != nil) })
 }
 
 // firstFailure keeps the first failure of several steps that each run

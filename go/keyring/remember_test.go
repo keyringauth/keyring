@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -1665,6 +1666,57 @@ func TestABrowserThatChangesThePasswordOrSignsOthersOutStaysRemembered(t *testin
 				}
 			}
 		})
+	}
+}
+
+func TestAPasswordChangeDoesNotRenewASessionEndedDuringTheSave(t *testing.T) {
+	parallel(t)
+
+	var record string
+	client := newApp(t, passwords(passwordAction{after: func(ctx context.Context) {
+		if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(ctx, db.Values{"revoked_at": 1, "end_reason": "password_reset"}); err != nil {
+			t.Error(err)
+		}
+	}}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+	record = recordOn(t, client, "Browser 1")
+
+	res := b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+	if set := res.Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
+		t.Error("renewed the cookie of a session that ended during the save")
+	}
+	if signedIn(t, b) {
+		t.Error("the ended session is still signed in")
+	}
+}
+
+func TestAnExpiredOrOutdatedGuardCookieCannotBeRenewed(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	for _, field := range []string{"expires", "fingerprint"} {
+		b := browser(client, "Browser 1")
+		login := rememberMe(t, b)
+		var sent map[string]any
+		if err := json.Unmarshal([]byte(login.Cookie("remember_web").Value), &sent); err != nil {
+			t.Fatal(err)
+		}
+		if field == "expires" {
+			sent[field] = nowOf(client)
+		} else {
+			sent[field] = "old"
+		}
+		data, err := json.Marshal(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.SetCookie("remember_web", cookie.Encrypt(encrypterOf(t, client), "remember_web", string(data)))
+		if set := b.DeleteJSON("/user/sessions").AssertOK().Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
+			t.Errorf("renewed a cookie with an invalid %s", field)
+		}
 	}
 }
 

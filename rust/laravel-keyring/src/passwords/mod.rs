@@ -456,8 +456,7 @@ where
     // password it was sent: the password the session holds is gone either
     // way, so it carries on under the new hash before it's refused.
     if !checked.is_empty() && matches(change.current, Some(&after_hash)).await {
-        carry_on_as(auth, users, &saved, &mut failures).await;
-        failures.note(sessions::rotate(&account, session, unix_now()).await);
+        failures.note(carry_on_as(auth, users, &saved, &account, session).await);
         failures.into_result()?;
 
         return Err(invalid("password", UNCHANGED));
@@ -523,14 +522,7 @@ async fn changed_over<P>(
         failures.note(crate::login::clear_account(saved).await);
     }
 
-    // Laravel for Rust's guard keeps a fingerprint of the password hash in the
-    // session, and signs out every session whose fingerprint is of another:
-    // this one carries on under the new one.
-    carry_on_as(auth, users, saved, failures).await;
-
-    // The session moves on from the record the sign-out kept, so a copy of
-    // its cookie doesn't stay signed in there.
-    match sessions::rotate(account, session, unix_now()).await {
+    match carry_on_as(auth, users, saved, account, session).await {
         Ok(contested) => match request.encrypter() {
             Ok(encrypter) => {
                 failures.note(crate::http::contested(saved, contested, encrypter).await);
@@ -548,21 +540,28 @@ async fn changed_over<P>(
     }
 }
 
-/// Sign the user in again under the password they have now. A browser that's
-/// remembered gets a new remember cookie with it, as the one it has holds
-/// the old password's fingerprint, and may hold the old remember token.
+/// Move the record before logging in under the new password. A request
+/// that lost the move to a copy must not get a fresh remember cookie.
 async fn carry_on_as<P: UserProvider>(
     auth: &laravel::auth::Auth<P::User>,
     users: &P,
     saved: &P::User,
-    failures: &mut Failures,
-) {
-    let fresh = crate::auth_events::remembered_here(users, saved).await;
+    account: &Account,
+    session: &Session,
+) -> laravel::Result<Option<sessions::Record>> {
+    let before = session.get::<String>(sessions::KEY);
+    let contested = sessions::rotate(account, session, unix_now()).await?;
+    if before.is_some() && session.get::<String>(sessions::KEY) == before {
+        return Ok(contested);
+    }
+
+    let fresh = crate::auth_events::remembered_here(users, saved, account).await;
     let login = auth
         .login(fresh.as_ref().unwrap_or(saved))
         .remember(fresh.is_some());
+    crate::auth_events::in_own_login(login).await?;
 
-    failures.note(crate::auth_events::in_own_login(login).await);
+    Ok(contested)
 }
 
 /// Whoever knew the old password doesn't keep what they started with it:
