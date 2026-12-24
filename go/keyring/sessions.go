@@ -1450,25 +1450,24 @@ func revokeOthers(ctx context.Context, owner account, except string, reason endR
 		before := len(*ended)
 		defer func() { count = len(*ended) - before }()
 
-		revoke := func() error {
-			return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
-				return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-					ids, err := openSessionIDs(ctx, owner, except)
-					revokingFound(ctx)
+		revoke := func(ctx context.Context) error {
+			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
+				ids, err := openSessionIDs(ctx, owner, except)
+				revokingFound(ctx)
 
-					return ids, err
-				}, reason, now, ended)
-			})
+				return ids, err
+			}, reason, now, ended)
 		}
 
 		// Finding other user types scans the index across accounts. FOR
 		// UPDATE there would block unrelated users. If a touch changed a
 		// record after the snapshot, retry just this rolled-back transaction
 		// once. It has no listeners, and holdingUserRow withdrew its notices.
-		// A savepoint can't renew a caller's snapshot.
-		err := revoke()
+		// A savepoint can't renew a caller's snapshot. A failed rollback
+		// returns a joined error, so match only the query error itself.
+		err := holdingUserRow(ctx, owner, ended, revoke)
 		if query, ok := err.(*db.QueryError); ok && query.Code == "1020" && db.From(ctx).Dialect() == db.MariaDB && !db.InTransaction(ctx) {
-			return revoke()
+			return holdingUserRow(ctx, owner, ended, revoke)
 		}
 
 		return err
