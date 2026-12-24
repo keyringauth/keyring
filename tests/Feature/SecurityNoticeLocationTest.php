@@ -49,6 +49,9 @@ it('says where a sign in came from, as near the town the locator gave', function
 });
 
 it('puts only the town, region and country on the queue, whatever else the locator gives', function () {
+    // The timestamp can contain the same digits as the latitude.
+    $this->travelTo(now()->setTime(12, 34, 53, 800000));
+
     app()->instance(LocatesIps::class, new class implements LocatesIps
     {
         public function locate(Request $request): array
@@ -58,9 +61,15 @@ it('puts only the town, region and country on the queue, whatever else the locat
     });
 
     $notice = noticeOfNewSignIn();
+    $queued = serialize($notice);
+    $expected = ['city' => 'Leeds', 'country' => 'GB'];
 
-    expect($notice->location)->toBe(['city' => 'Leeds', 'country' => 'GB'])
-        ->and(serialize($notice))->not->toContain('latitude')->not->toContain('53.8')->not->toContain('LS1 4DY')->toContain('Leeds');
+    expect($notice->location)->toBe($expected)
+        ->and(unserialize($queued)->location)->toBe($expected);
+
+    foreach (['latitude', 'longitude', 'postcode', 'LS1 4DY', serialize(53.8), serialize(-1.55), serialize('53.8'), serialize('-1.55')] as $private) {
+        expect($queued)->not->toContain($private);
+    }
 });
 
 it('leaves out blank parts of a location, and a location with nothing else', function (array $located, ?array $kept) {
