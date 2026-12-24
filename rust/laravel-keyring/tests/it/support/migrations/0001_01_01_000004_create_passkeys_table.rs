@@ -1,9 +1,9 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 // laravel/passkeys' table, as its migration makes it, for the import tests.
 // Made here rather than in a test, as MySQL commits the test's transaction
 // on a CREATE TABLE.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("passkeys", |table| {
             table.id();

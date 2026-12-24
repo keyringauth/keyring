@@ -48,6 +48,8 @@ func revertFromOld(t testing.TB, fake *mailtest.Fake, address string) string {
 }
 
 func TestTheCurrentAddressMayConfirmFirst(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -70,6 +72,8 @@ func TestTheCurrentAddressMayConfirmFirst(t *testing.T) {
 }
 
 func TestACancelledChangeThatNeverAppliedCanStillBeUndone(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -96,18 +100,22 @@ func TestACancelledChangeThatNeverAppliedCanStillBeUndone(t *testing.T) {
 }
 
 func TestUndoingTheFirstOfTwoChangesPutsTheFirstAddressBackAndEndsTheSecond(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 
 	// A to B.
 	askFor(t, here, "b@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, confirmFromNew(t, fake, "b@example.test")).AssertJSONPath("status", "email-changed")
 	fromA := revertFromOld(t, fake, "taylor@example.test")
 
 	// B to C.
 	client.Travel(time.Minute)
 	askFor(t, here, "c@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "b@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, confirmFromNew(t, fake, "c@example.test")).AssertJSONPath("status", "email-changed")
 	fromB := revertFromOld(t, fake, "b@example.test")
 	if addressOf(t, client, id) != "c@example.test" {
@@ -132,6 +140,8 @@ func TestUndoingTheFirstOfTwoChangesPutsTheFirstAddressBackAndEndsTheSecond(t *t
 }
 
 func TestAnExpiredConfirmLinkDoesNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -150,10 +160,13 @@ func TestAnExpiredConfirmLinkDoesNothing(t *testing.T) {
 }
 
 func TestAChangeCantBeUndonePastItsRevertableUntil(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, confirmFromNew(t, fake, "new@example.test")).AssertJSONPath("status", "email-changed")
 	revert := revertFromOld(t, fake, "taylor@example.test")
 
@@ -166,6 +179,8 @@ func TestAChangeCantBeUndonePastItsRevertableUntil(t *testing.T) {
 }
 
 func TestATokenPostedAgainstAnotherChangeDoesNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	taylor := createUser(t, client, "taylor@example.test")
 	ada := createUser(t, client, "ada@example.test")
@@ -196,6 +211,8 @@ func TestATokenPostedAgainstAnotherChangeDoesNothing(t *testing.T) {
 }
 
 func TestEachLinksTokenWorksOnlyOnItsOwnRoute(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	askFor(t, signedInBrowser(t, client, "Browser 1"), "new@example.test")
@@ -219,6 +236,8 @@ func TestEachLinksTokenWorksOnlyOnItsOwnRoute(t *testing.T) {
 }
 
 func TestARecoveryCodeDoesntSkipTheCurrentAddress(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	id, _ := userWithApp(t, client, "taylor@example.test")
 	codes, _ := addRecoveryCodes(t, client, id)

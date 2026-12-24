@@ -8,6 +8,8 @@ import (
 )
 
 func TestLockoutsDoubleUpToTheLongest(t *testing.T) {
+	t.Parallel()
+
 	for lockouts, want := range map[int64]time.Duration{1: time.Minute, 2: 2 * time.Minute, 3: 4 * time.Minute, 20: time.Hour, 1 << 40: time.Hour} {
 		if got := lockLength(time.Minute, lockouts, time.Hour); got != want {
 			t.Errorf("after %d lockouts the lock is %s, want %s", lockouts, got, want)
@@ -16,6 +18,8 @@ func TestLockoutsDoubleUpToTheLongest(t *testing.T) {
 }
 
 func TestTheLimitsNameTheAccountByItsType(t *testing.T) {
+	t.Parallel()
+
 	owner := account{id: 7, kind: `App\Models\User`, sessionKind: "pgsql:users"}
 
 	if owner.key() != `user:App\Models\User:7` || owner.sessionUserID() != "7" {
@@ -24,6 +28,8 @@ func TestTheLimitsNameTheAccountByItsType(t *testing.T) {
 }
 
 func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T) {
+	t.Parallel()
+
 	settings := configFromEnv(config.NewEnv(nil)).Limits
 	owner := account{id: 7, kind: `App\Models\User`}
 
@@ -72,6 +78,8 @@ func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T
 }
 
 func TestAChallengeFromAKnownBrowserCountsTheAccountsMinuteApart(t *testing.T) {
+	t.Parallel()
+
 	settings := configFromEnv(config.NewEnv(nil)).Limits
 	owner := account{id: 7, kind: `App\Models\User`}
 
@@ -79,9 +87,26 @@ func TestAChallengeFromAKnownBrowserCountsTheAccountsMinuteApart(t *testing.T) {
 		false: `totp|account|user:App\Models\User:7`,
 		true:  `totp|account-known|user:App\Models\User:7`,
 	} {
-		limits := challengeLimits(settings, true, "totp", "203.0.113.7", owner, nil, known, "mark")
+		limits := challengeLimits(settings, true, false, "totp", "203.0.113.7", owner, nil, known, "mark")
 		if limits[1].key != want {
 			t.Errorf("known %t, the account's minute is %q, want %q", known, limits[1].key, want)
 		}
+	}
+}
+
+func TestEmailCodeChallengeLimitsFollowEmailCodesAsSignIn(t *testing.T) {
+	t.Parallel()
+
+	settings := configFromEnv(config.NewEnv(nil)).Limits
+	owner := account{id: 7, kind: `App\Models\User`}
+
+	extra := challengeLimits(settings, true, false, "email-code", "203.0.113.7", owner, nil, false, "mark")
+	if extra[1].key != `email-code|account|user:App\Models\User:7` || extra[1].holdAfter != 0 {
+		t.Fatalf("extra step: key=%q holdAfter=%d", extra[1].key, extra[1].holdAfter)
+	}
+
+	signIn := challengeLimits(settings, true, true, "email-code", "203.0.113.7", owner, nil, false, "mark")
+	if signIn[1].key != `email-code|account|user:App\Models\User:7|cleared|mark` || signIn[1].holdAfter != int64(settings.LockAfter) {
+		t.Fatalf("email sign-in: key=%q holdAfter=%d", signIn[1].key, signIn[1].holdAfter)
 	}
 }

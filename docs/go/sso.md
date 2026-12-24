@@ -75,7 +75,7 @@ Every provider sends the user back to the same URL, whether they're signing in, 
 | `GET` | `/confirm/sso/redirect` | Sends a signed-in user to the provider of a link on the confirm page. See [Step-Up](#step-up). |
 | `POST` | `/user/authenticators/sso` | Begins a link, with `provider`. See [Linking and Unlinking](#linking-and-unlinking). |
 
-The routes are only registered while `Factors.SingleSignOn` is on and a provider is configured, so an application without providers keeps any `/auth/...` routes of its own. They answer `404` for a provider that isn't configured. The two `POST` routes are registered for each configured provider by name, so a `POST` under `/auth/` for a name Keyring doesn't configure stays your own, and without one of yours it's a `405`, as the `GET` callback has the path. A request your own code started with [`StartSSO`](#signing-up-with-a-provider) for another purpose is spent at Keyring's callback and answered with a `404`.
+Keyring registers these routes only when `Factors.SingleSignOn` is on and a provider is configured. A `GET` for an unknown provider returns `404`. The two `POST` routes only match configured provider names. You can register your own `POST` routes for other names. Otherwise a `POST` to an unknown provider's callback returns `405` because only the `GET` route matches the path. Keyring's callback consumes a request you started with [`StartSSO`](#signing-up-with-a-provider) for another purpose and returns `404`.
 
 The callback is outside the guest and signed-in groups. It looks at the request its state names, then runs the middleware a route for that purpose would: `Guest` and the login options' limit for a sign in, `Authenticate`, `Config.ChangesMiddleware` and the forms' limit for a link, and `Authenticate` and the forms' limit for a confirm, as the PHP controller's `through()` does.
 
@@ -159,7 +159,7 @@ Failures go back to the login page as in the PHP package: an account nobody link
 
 Users link accounts from your settings page, with `Features.ManageAuthenticators` on. A link is an enrollment like any other sign-in method's: it needs a fresh verification, and the password when the account has one and no established second factor. `POST /user/authenticators/sso` `{ "provider", "password" }` answers `enrollment-started` with `{ "enrollment": { "provider", "url" } }`, and the provider's callback finishes it, answering `authenticator-added`, or `authenticator-updated` for an account the user had already linked, or a `422` on `provider` for one someone else has. The browser package's `linkProvider()` does both steps. What the [PHP docs](../sso.md#linking-and-unlinking) say about the answers, unlinking and the freeze holds here.
 
-`GET /user/authenticators` lists the user's links with `provider` and `email`, and `k.SignInMethods(ctx, user)` offers `sso` among what can be added once a provider is configured. Unlink with `DELETE /user/authenticators/{authenticator}`.
+`GET /user/authenticators` lists the user's links with `provider` and `email`, `k.SignInMethods(ctx, user)` offers `sso` among what can be added once a provider is configured, and `k.SSOProviders(ctx)` returns the configured providers (`Name`, `Label`, `SupportsReauthentication` and `Freshness`, skipping any that can't be built) for a settings page's link buttons. Unlink with `DELETE /user/authenticators/{authenticator}`.
 
 Linking refuses an account any row has already, confirmed or not, before inserting. The PHP package inserts and turns the unique violation away, so only the order differs.
 
@@ -233,7 +233,23 @@ func signedUpWithGoogle(r *web.Request) *web.Response {
 
 `appURL` is your `APP_URL`. The callback's request is spent whether or not the rest succeeds. `SSOStart` takes `Data`, which comes back on `identity.Request.Data` and stays on the server, such as "remember me", `MaxAge` and `LoginHint`.
 
-`k.LinkedSSO(ctx, identity)` is the ID of the sign-in method the provider's account is linked as, whoever it belongs to, or `""`, as `SingleSignOn::linked()`. `k.AttemptSSO(r, identity, remember)` signs in whoever linked it, through Keyring's pipeline, as `Keyring::attempt()` with the identity on the request. `k.LinkNewAccount(ctx, &user, identity)` links the provider's account to a user you just created with it, as the PHP example creates the row: stored under the issuer and subject, so Keyring's own button signs them in, with no `AuthenticatorAdded`, and its ID returned. It refuses a user who already has any sign-in method, a password included, and an account someone already linked. `k.SignInAs(r, &user, []keyring.Proved{keyring.ProvedAuthenticator(link)}, remember)` signs in the new account with what creating it proved, as `SignIn::as()`. The rest of the PHP example translates like this:
+`k.LinkedSSO(ctx, identity)` is the ID of the sign-in method the provider's account is linked as, or `""`. It's `SingleSignOn::linked()`, whoever the link belongs to. `k.AttemptSSO(r, identity, remember)` signs in whoever linked it, through Keyring's pipeline. It's `Keyring::attempt()` with the identity on the request.
+
+`k.LinkNewAccount(ctx, &user, identity)` links the provider's account to a user you just created with it, and returns the link's ID. It stores the row as the PHP example does, under the issuer and subject, so Keyring's own button signs them in. It dispatches no `AuthenticatorAdded`. Under the lock on the user, it refuses:
+
+- a user with a password stored on their row, even one `AllowPasswordsWhen` turns off now;
+- a user with any stored authenticator;
+- a user with a session record or a device, ended or not;
+- an account at the provider someone already linked.
+
+The emailed code every user has while `Factors.EmailCodes` is `EmailCodesAsSignIn()` doesn't count. Nobody adds it, so signing up works the same with email sign-in on. A stored `email-code` row is set aside while codes sign in, so it doesn't count either.
+
+A session record counts under any `connection:table` for the users' table, as the PHP package may write another connection's name.
+
+> [!WARNING]
+> Pass only a user you just created, never one you looked up, such as one found by email. `LinkNewAccount` skips the password and the freeze that adding a sign-in method asks of an existing account. Your check that the address isn't taken is what protects existing accounts. The session and device check is only a backstop: Keyring prunes both in time, so a user who hasn't signed in for a while may have neither.
+
+`k.SignInAs(r, &user, []keyring.Proved{keyring.ProvedAuthenticator(link)}, remember)` signs in the new account with what creating it proved, as `SignIn::as()`. The rest of the PHP example translates like this:
 
 ```go
 func signUpOrSignIn(r *web.Request, identity *keyring.Identity) *web.Response {
@@ -273,12 +289,19 @@ func signUpOrSignIn(r *web.Request, identity *keyring.Identity) *web.Response {
 		return web.Redirect("/register").WithError("email", "Sign up with your email address, then link Google from your settings.")
 	}
 
-	// Your own: a user with this address, verified, and no password.
-	user, err := createUserWithoutPassword(r, identity, email)
-	if err != nil {
-		return web.Fail(err)
-	}
-	link, err := k.LinkNewAccount(r, user, identity)
+	// Your own: a user with this address, verified, and no password. One
+	// transaction, so a refused link leaves no account behind.
+	var user *models.User
+	var link string
+	err = db.Transaction(r, func(ctx context.Context) error {
+		var err error
+		if user, err = createUserWithoutPassword(ctx, identity, email); err != nil {
+			return err
+		}
+		link, err = k.LinkNewAccount(ctx, user, identity)
+
+		return err
+	})
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -307,7 +330,7 @@ func toLogin(r *web.Request, res *web.Response, err error) *web.Response {
 }
 ```
 
-`addressTaken` and `createUserWithoutPassword` are yours. Put both routes behind `keyring.Guest` and `keyring.BlockSession`, as Keyring's own are.
+`addressTaken` and `createUserWithoutPassword` are yours. Create the user and the link in one transaction, as above, so a refused link leaves no account behind. Put both routes behind `keyring.Guest` and `keyring.BlockSession`, as Keyring's own are.
 
 The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold: Google only vouches for a Gmail address or one in a Workspace domain (the `hd` claim, in `identity.Claims`), check the address as registration does, counting `k.AddressReserved(ctx, address, nil)` too, and put a rate limit on the callback, as each call may create an account.
 
@@ -359,7 +382,7 @@ See [Differences From PHP](differences.md#single-sign-on).
 
 ## Testing
 
-`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel for Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests. `keyringtest.AppleIdentityProvider()` is Apple: its token endpoint only takes a client secret signed with its `PrivateKey()`, `Named` sets the name it posts on a user's first sign-in, it hands out refresh tokens (`RefreshTokens()`), records the ones it's asked to revoke (`Revoked()`, or `FailRevocation` to refuse), and `Notification(kind, event, claims)` gives the body of a server-to-server notification it signed.
+`keyringtest.FakeIdentityProvider` handles discovery, signing keys, the token endpoint and GitHub's API through Laravel for Go's HTTP client fake (`httpclienttest`). It signs ID tokens with its own keys, so your tests exercise every check. Use `keyringtest.AppleIdentityProvider()` for Apple. Its token endpoint accepts only a client secret signed with its `PrivateKey()`. Set the name on first approval with `Named`. Inspect the issued and revoked tokens with `RefreshTokens()` and `Revoked()`, or simulate a refusal with `FailRevocation`. `Notification(kind, event, claims)` returns a signed server-to-server notification.
 
 Its `Register(name)` goes in Keyring's settings, as the PHP package's `register()`: it adds the provider under that name, turns `Factors.SingleSignOn` on, and, unless you set `SSO.ResolveHosts` yourself, has no host resolve to anything, as the PHP package's `register()` calls `HostResolver::fake()` with no hosts: Keyring never asks DNS, and a host with a dot in its name that has no address counts as outside your network. `Serve(t, client)` answers the application's requests from then on:
 

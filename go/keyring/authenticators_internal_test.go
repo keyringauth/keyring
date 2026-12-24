@@ -9,6 +9,8 @@ import (
 )
 
 func TestAFreezesWaitIsSaidAsCarbonSaysItRoundedUp(t *testing.T) {
+	t.Parallel()
+
 	for span, want := range map[int64]string{
 		0:               "1 second",
 		1:               "1 second",
@@ -32,6 +34,8 @@ func TestAFreezesWaitIsSaidAsCarbonSaysItRoundedUp(t *testing.T) {
 }
 
 func TestNamesAreTrimmedCutAndDefaulted(t *testing.T) {
+	t.Parallel()
+
 	for name, want := range map[any]string{
 		nil:                     "Passkey",
 		"   ":                   "Passkey",
@@ -62,6 +66,8 @@ func TestNamesAreTrimmedCutAndDefaulted(t *testing.T) {
 }
 
 func TestURLsAreEncodedAsRawurlencodeDoes(t *testing.T) {
+	t.Parallel()
+
 	for value, want := range map[string]string{
 		"taylor+1@example.com": "taylor%2B1%40example.com",
 		"My App":               "My%20App",
@@ -75,6 +81,8 @@ func TestURLsAreEncodedAsRawurlencodeDoes(t *testing.T) {
 }
 
 func TestAQRCodeIsAnSVGOf192Pixels(t *testing.T) {
+	t.Parallel()
+
 	svg, err := qrCode("otpauth://totp/App:taylor%40example.com?secret=ABC")
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +93,8 @@ func TestAQRCodeIsAnSVGOf192Pixels(t *testing.T) {
 }
 
 func TestAnAAGUIDIsWrittenAsRFC4122InLowercase(t *testing.T) {
+	t.Parallel()
+
 	raw, _ := webauthn.DecodeAny("-LGqb3gG0GqMm6u3bqzRpA")
 	if got := formatUUID(raw); got != "f8b1aa6f-7806-d06a-8c9b-abb76eacd1a4" {
 		t.Fatal(got)
@@ -95,6 +105,8 @@ func TestAnAAGUIDIsWrittenAsRFC4122InLowercase(t *testing.T) {
 }
 
 func TestAChangeIsBoundToTheNameARenameGives(t *testing.T) {
+	t.Parallel()
+
 	name := "Old phone"
 	sum := sha256.Sum256([]byte(name))
 	if got := freezeChange("rename", "a", &name); got != "rename:a:"+hex.EncodeToString(sum[:]) {

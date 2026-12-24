@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cookie;
@@ -138,7 +139,7 @@ function cookiesAfter(TestResponse $response, array $held = []): array
         unset($held[$cookie->getName()]);
 
         if (! $cookie->isCleared()) {
-            $held[$cookie->getName()] = (string) $response->getCookie($cookie->getName())->getValue();
+            $held[$cookie->getName()] = (string) $response->getCookie($cookie->getName(), decrypt: ! app(EncryptCookies::class)->isDisabled($cookie->getName()))->getValue();
         }
     }
 

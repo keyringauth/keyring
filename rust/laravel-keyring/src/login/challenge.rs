@@ -14,7 +14,7 @@ use super::attempts::Attempt;
 use super::authenticators::Authenticator;
 use super::factor::{Factor, Proof};
 use super::passkeys::Checked;
-use super::throttle::{self, Throttled};
+use super::throttle::{self, Check as ThrottleCheck, Throttled};
 use super::{Refusal, passkeys, recovery, totp};
 use crate::account::Account;
 use crate::config::KeyringConfig;
@@ -88,6 +88,7 @@ pub(crate) struct Answer<'a, U> {
 pub(crate) async fn answer<U>(
     attempt: &mut Attempt,
     authenticators: &[Authenticator],
+    changed_at: Option<i64>,
     answer: Answer<'_, U>,
     config: &KeyringConfig,
 ) -> laravel::Result<Answered>
@@ -110,7 +111,7 @@ where
 
     // Out of guesses, nothing can finish it. Failing it here rather than
     // refusing keeps the account's counts counting.
-    let options = attempt.options(authenticators, config);
+    let options = attempt.options(authenticators, changed_at, config);
     let authenticator = if attempt.exhausted {
         None
     } else {
@@ -187,7 +188,7 @@ where
             // A check inside another request is always real.
             if steps && let Some(passes) = crate::faked::decision(factor.key()).await {
                 let Some(authenticator) = authenticator else {
-                    return Ok(None);
+                    return Ok(ThrottleCheck::Failed);
                 };
                 crate::faked::record(factor.key(), passes).await;
 
@@ -196,206 +197,195 @@ where
                     .await;
             }
 
-            let checked: laravel::Result<Option<(&Authenticator, Option<passkeys::Asserted>)>> =
-                async {
-                    // Who the provider vouched for, which has to be the link's
-                    // account, from a confirm started for this user and this link,
-                    // as the PHP package's `SingleSignOn::verify()` checks. It has no
-                    // rules: there's nothing in the input to check.
-                    if *factor == Factor::Sso {
-                        let (Some(identity), Some(authenticator)) = (identity, authenticator)
-                        else {
-                            return Ok(None);
-                        };
-                        let credential =
-                            crate::sso::credential_id(&identity.issuer, &identity.subject);
+            let checked: laravel::Result<
+                ThrottleCheck<(&Authenticator, Option<passkeys::Asserted>)>,
+            > = async {
+                // Who the provider vouched for, which has to be the link's
+                // account, from a confirm started for this user and this link,
+                // as the PHP package's `SingleSignOn::verify()` checks. It has no
+                // rules: there's nothing in the input to check.
+                if *factor == Factor::Sso {
+                    let (Some(identity), Some(authenticator)) = (identity, authenticator) else {
+                        return Ok(ThrottleCheck::Failed);
+                    };
+                    let credential = crate::sso::credential_id(&identity.issuer, &identity.subject);
 
-                        if authenticator.credential_id.as_deref() != Some(credential.as_str()) {
-                            return Ok(None);
-                        }
-
-                        let proof = if purpose == super::Purpose::Confirm {
-                            if !crate::sso::flow::confirmed_by(
-                                config,
-                                identity,
-                                user_id,
-                                authenticator,
-                            ) {
-                                return Ok(None);
-                            }
-
-                            crate::sso::flow::proved_by_confirm(config, authenticator, identity)
-                        } else {
-                            crate::sso::flow::proved_by(config, authenticator, identity)
-                        };
-
-                        crate::sso::flow::bring_up_to_date(config, authenticator, identity, true)
-                            .await?;
-
-                        events::dispatch(events::ProviderIdentityAccepted {
-                            user: user.clone(),
-                            authenticator: events::Authenticator::from(authenticator),
-                            identity: identity.clone(),
-                            purpose: events::Purpose::from(purpose).key().to_owned(),
-                        })
-                        .await?;
-
-                        *sso_proof
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            Some(proof.clone());
-
-                        return lock
-                            .unless_refused(Some((authenticator, None)), Some(proof))
-                            .await;
+                    if authenticator.credential_id.as_deref() != Some(credential.as_str()) {
+                        return Ok(ThrottleCheck::Failed);
                     }
 
-                    // A first or second factor of the application's own checks
-                    // its own proof, and validates its own fields, inside the
-                    // limits, as the PHP package's pipeline runs `verify()`. A
-                    // first factor whose proof is who its `identify()` found
-                    // has nothing to check here.
-                    if let Factor::Primary(_) | Factor::Second(_) = factor {
-                        let Some(authenticator) = authenticator else {
-                            return Ok(None);
+                    let proof = if purpose == super::Purpose::Confirm {
+                        if !crate::sso::flow::confirmed_by(config, identity, user_id, authenticator)
+                        {
+                            return Ok(ThrottleCheck::Failed);
+                        }
+
+                        crate::sso::flow::proved_by_confirm(config, authenticator, identity)
+                    } else {
+                        crate::sso::flow::proved_by(config, authenticator, identity)
+                    };
+
+                    crate::sso::flow::bring_up_to_date(config, authenticator, identity, true)
+                        .await?;
+
+                    events::dispatch(events::ProviderIdentityAccepted {
+                        user: user.clone(),
+                        authenticator: events::Authenticator::from(authenticator),
+                        identity: identity.clone(),
+                        purpose: events::Purpose::from(purpose).key().to_owned(),
+                    })
+                    .await?;
+
+                    *sso_proof
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proof.clone());
+
+                    return lock
+                        .unless_refused(Some((authenticator, None)), Some(proof))
+                        .await;
+                }
+
+                // A first or second factor of the application's own checks
+                // its own proof, and validates its own fields, inside the
+                // limits, as the PHP package's pipeline runs `verify()`. A
+                // first factor whose proof is who its `identify()` found
+                // has nothing to check here.
+                if let Factor::Primary(_) | Factor::Second(_) = factor {
+                    let Some(authenticator) = authenticator else {
+                        return Ok(ThrottleCheck::Failed);
+                    };
+                    let right = crate::second::verify::<U>(
+                        factor,
+                        user,
+                        &crate::primary::Authenticator::from(authenticator),
+                        request,
+                        input,
+                    )
+                    .await?;
+
+                    if right && !authenticator.is_virtual() {
+                        super::authenticators::mark_used(authenticator).await?;
+                    }
+
+                    return lock
+                        .unless_refused(right.then_some((authenticator, None)), None)
+                        .await;
+                }
+
+                if factor.is_key() {
+                    let checked =
+                        key(attempt, factor, authenticator, &options, input, config).await?;
+
+                    let answered = match checked {
+                        Some((answered, Checked::Right(asserted))) => {
+                            Some((answered, Some(asserted)))
+                        }
+                        Some((answered, Checked::Cloned)) => {
+                            *cloned
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                Some(events::Authenticator::from(answered));
+
+                            None
+                        }
+                        _ => None,
+                    };
+
+                    return lock.unless_refused(answered, None).await;
+                }
+
+                // Inside the limits, as the PHP package validates in the pipeline: an
+                // answer that doesn't validate is counted, but not as a failure in a
+                // row.
+                let proof = validated(factor, input)?;
+
+                let Some(authenticator) = authenticator else {
+                    return Ok(ThrottleCheck::Failed);
+                };
+
+                let right = match &authenticator.factor {
+                    Factor::Totp => match &config.factors.totp {
+                        Some(settings) => {
+                            totp::verify(authenticator, proof, settings.window).await?
+                        }
+                        None => false,
+                    },
+                    Factor::Recovery => {
+                        let used = recovery::verify(authenticator, proof, encrypter).await?;
+
+                        if let Some(remaining) = used {
+                            events::dispatch(events::RecoveryCodeUsed {
+                                user: user.clone(),
+                                authenticator: events::Authenticator::from(authenticator),
+                                remaining,
+                            })
+                            .await?;
+                        }
+
+                        used.is_some()
+                    }
+                    Factor::Password => match user
+                        .auth_password()
+                        .filter(|_| crate::passwords::has_password(user))
+                    {
+                        Some(hash) => {
+                            let proof =
+                                crate::passwords::rules::for_verifying(proof, Some(hash.as_str()));
+
+                            laravel::hash::check(proof, hash.as_str()).await
+                        }
+                        None => false,
+                    },
+                    Factor::EmailCode | Factor::Code(_) => {
+                        let Some(settings) = crate::codes::settings(&authenticator.factor, config)
+                        else {
+                            return Ok(ThrottleCheck::Failed);
                         };
-                        let right = crate::second::verify::<U>(
-                            factor,
-                            user,
-                            &crate::primary::Authenticator::from(authenticator),
-                            request,
-                            input,
+                        let (valid, out_of_guesses) = crate::codes::verify(
+                            &attempt_id,
+                            attempt_expires_at,
+                            authenticator,
+                            proof,
+                            &settings,
+                            encrypter,
                         )
                         .await?;
 
-                        if right && !authenticator.is_virtual() {
+                        if out_of_guesses {
+                            exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+
+                        if valid {
                             super::authenticators::mark_used(authenticator).await?;
                         }
 
-                        return lock
-                            .unless_refused(right.then_some((authenticator, None)), None)
-                            .await;
+                        valid
                     }
+                    // Checked above, or never offered: see `answers_challenges()`.
+                    Factor::Passkey
+                    | Factor::SecurityKey
+                    | Factor::Key(_)
+                    | Factor::Sso
+                    | Factor::Primary(_)
+                    | Factor::Second(_)
+                    | Factor::Other(_) => false,
+                };
 
-                    if factor.is_key() {
-                        let checked = key(
-                            attempt,
-                            factor,
-                            authenticator,
-                            authenticators,
-                            input,
-                            config,
-                        )
-                        .await?;
-
-                        let answered = match checked {
-                            Some((answered, Checked::Right(asserted))) => {
-                                Some((answered, Some(asserted)))
-                            }
-                            Some((answered, Checked::Cloned)) => {
-                                *cloned
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                    Some(events::Authenticator::from(answered));
-
-                                None
-                            }
-                            _ => None,
-                        };
-
-                        return lock.unless_refused(answered, None).await;
-                    }
-
-                    // Inside the limits, as the PHP package validates in the pipeline: an
-                    // answer that doesn't validate is counted, but not as a failure in a
-                    // row.
-                    let proof = validated(factor, input)?;
-
-                    let Some(authenticator) = authenticator else {
-                        return Ok(None);
-                    };
-
-                    let right = match &authenticator.factor {
-                        Factor::Totp => match &config.factors.totp {
-                            Some(settings) => {
-                                totp::verify(authenticator, proof, settings.window).await?
-                            }
-                            None => false,
-                        },
-                        Factor::Recovery => {
-                            let used = recovery::verify(authenticator, proof, encrypter).await?;
-
-                            if let Some(remaining) = used {
-                                events::dispatch(events::RecoveryCodeUsed {
-                                    user: user.clone(),
-                                    authenticator: events::Authenticator::from(authenticator),
-                                    remaining,
-                                })
-                                .await?;
-                            }
-
-                            used.is_some()
-                        }
-                        Factor::Password => match user.auth_password() {
-                            Some(hash) => {
-                                let proof = crate::passwords::rules::for_verifying(
-                                    proof,
-                                    Some(hash.as_str()),
-                                );
-
-                                laravel::hash::check(proof, hash.as_str()).await
-                            }
-                            None => false,
-                        },
-                        Factor::EmailCode | Factor::Code(_) => {
-                            let Some(settings) =
-                                crate::codes::settings(&authenticator.factor, config)
-                            else {
-                                return Ok(None);
-                            };
-                            let (valid, out_of_guesses) = crate::codes::verify(
-                                &attempt_id,
-                                attempt_expires_at,
-                                authenticator,
-                                proof,
-                                &settings,
-                                encrypter,
-                            )
-                            .await?;
-
-                            if out_of_guesses {
-                                exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
-
-                            if valid {
-                                super::authenticators::mark_used(authenticator).await?;
-                            }
-
-                            valid
-                        }
-                        // Checked above, or never offered: see `answers_challenges()`.
-                        Factor::Passkey
-                        | Factor::SecurityKey
-                        | Factor::Key(_)
-                        | Factor::Sso
-                        | Factor::Primary(_)
-                        | Factor::Second(_)
-                        | Factor::Other(_) => false,
-                    };
-
-                    lock.unless_refused(right.then_some((authenticator, None)), None)
-                        .await
-                }
-                .await;
+                lock.unless_refused(right.then_some((authenticator, None)), None)
+                    .await
+            }
+            .await;
 
             // Noted for a test's fake once the answer was looked at, right
-            // even when a step after the proof refused it.
+            // even when a step after the proof refused or locked it out.
             if steps
                 && authenticator.is_some()
                 && let Ok(answered) = &checked
             {
-                let right =
-                    answered.is_some() || risk_locked.load(std::sync::atomic::Ordering::Relaxed);
+                let right = matches!(
+                    answered,
+                    ThrottleCheck::Verified(_) | ThrottleCheck::LockedOut(_)
+                ) || risk_locked.load(std::sync::atomic::Ordering::Relaxed);
                 crate::faked::record(factor.key(), right).await;
             }
 
@@ -498,7 +488,7 @@ where
     })
     .await?;
 
-    Ok(if attempt.complete() {
+    Ok(if attempt.complete(authenticators, changed_at, config) {
         Answered::Complete
     } else {
         Answered::Challenge
@@ -534,21 +524,23 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    /// The answer, or `None` for one the steps refuse, which still says the
-    /// factor was right (`FactorVerified`), as the PHP package's pipeline
-    /// does before the step that refuses it. `proved` is what a single
-    /// sign-on link proved, which its callback says rather than the factor.
+    /// The answer, or `Failed`/`LockedOut` for one the steps refuse or lock
+    /// out, which still says the factor was right (`FactorVerified`), as the
+    /// PHP package's pipeline does before the step that stops it. `proved` is
+    /// what a single sign-on link proved, which its callback says rather than
+    /// the factor.
     async fn unless_refused<'b>(
         &self,
         answered: Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>,
         proved: Option<Proof>,
-    ) -> laravel::Result<Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>> {
+    ) -> laravel::Result<ThrottleCheck<(&'b Authenticator, Option<super::passkeys::Asserted>)>>
+    {
         let Some((authenticator, asserted)) = answered else {
-            return Ok(None);
+            return Ok(ThrottleCheck::Failed);
         };
 
         if !self.steps {
-            return Ok(Some((authenticator, asserted)));
+            return Ok(ThrottleCheck::Verified((authenticator, asserted)));
         }
 
         let proof = proved
@@ -569,15 +561,19 @@ where
         )
         .await?;
 
-        if let Some(context) = ran {
-            *self
-                .passed
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((context.attempt, context.requirement));
+        let locked_out = match ran {
+            crate::pipeline::Outcome::Passed(context) => {
+                *self
+                    .passed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((context.attempt, context.requirement));
 
-            return Ok(Some((authenticator, asserted)));
-        }
+                return Ok(ThrottleCheck::Verified((authenticator, asserted)));
+            }
+            crate::pipeline::Outcome::Failed => None,
+            crate::pipeline::Outcome::LockedOut(retry_after) => Some(retry_after),
+        };
 
         let mut proved = self.before.verifications.clone();
         proved.push(events::Verification::from(&proof));
@@ -596,7 +592,10 @@ where
         self.refused
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        Ok(None)
+        Ok(match locked_out {
+            Some(retry_after) => ThrottleCheck::LockedOut(retry_after),
+            None => ThrottleCheck::Failed,
+        })
     }
 }
 
@@ -606,13 +605,14 @@ where
 /// before the answer is looked at, so a failure can't be tried again.
 /// Options from a sign in with a passkey alone never count here.
 ///
-/// The browser may answer with any of the user's passkeys, not just the one
-/// the page showed. Returns the one that answered, and how checking it went.
+/// The browser may answer with any of the user's eligible passkeys for this
+/// challenge, not just the one the page showed. Returns the one that answered,
+/// and how checking it went.
 async fn key<'a>(
     attempt: &mut Attempt,
     factor: &Factor,
     shown: Option<&'a Authenticator>,
-    authenticators: &'a [Authenticator],
+    options: &[&'a Authenticator],
     input: &Map<String, Value>,
     config: &KeyringConfig,
 ) -> laravel::Result<Option<(&'a Authenticator, Checked)>> {
@@ -626,7 +626,7 @@ async fn key<'a>(
         .state
         .remove(factor.key())
         .and_then(|state| state.get("options")?.as_str().map(str::to_owned));
-    let options = match kept {
+    let kept_options = match kept {
         Some(kept) => passkeys::once(&kept, attempt.expires_at, super::unix_now()).await?,
         None => None,
     };
@@ -638,18 +638,18 @@ async fn key<'a>(
     let answered = if shown.credential_id == id {
         Some(shown)
     } else {
-        authenticators.iter().find(|authenticator| {
+        options.iter().copied().find(|authenticator| {
             &authenticator.factor == factor && authenticator.credential_id == id
         })
     };
 
-    let (Some(options), Some(answered)) = (options, answered) else {
+    let (Some(kept_options), Some(answered)) = (kept_options, answered) else {
         return Ok(None);
     };
 
     Ok(Some((
         answered,
-        passkeys::verify(config, answered, &answer, &options).await?,
+        passkeys::verify(config, answered, &answer, &kept_options).await?,
     )))
 }
 
@@ -767,6 +767,7 @@ where
     let answered = answer(
         &mut attempt,
         candidates,
+        None,
         Answer {
             user,
             request,

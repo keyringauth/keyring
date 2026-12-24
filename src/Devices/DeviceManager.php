@@ -188,7 +188,10 @@ class DeviceManager
 
     /**
      * Sign the device out everywhere and stop trusting it, whatever state
-     * its account is in: a deactivated one may be restored.
+     * its account is in: a deactivated one may be restored. A session that
+     * signed in on it and was moved off since, by a "remember me" cookie
+     * brought back without the device's cookie, ends as well
+     * (Sessions::revokeDevice()).
      */
     public function revoke(Device $device, bool $reported = false): void
     {
@@ -200,7 +203,7 @@ class DeviceManager
             // The registry's failure is the one thrown, so a deadlock still
             // reaches a transaction of the app's that would retry it.
             try {
-                $this->sessions->because($reported ? SessionEndReason::DeviceReported : SessionEndReason::DeviceRevoked, fn () => $this->sessions->revokeDevice($user, $device->id));
+                $this->sessions->because($reported ? SessionEndReason::DeviceReported : SessionEndReason::DeviceRevoked, fn () => $this->sessions->revokeDevice($user, $device->id, signedInThere: true));
             } catch (Throwable $e) {
                 rescue(fn () => $this->sessions->cycleRememberToken($user));
 

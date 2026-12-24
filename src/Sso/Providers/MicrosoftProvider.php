@@ -77,6 +77,28 @@ class MicrosoftProvider extends OidcProvider
         parent::__construct($name, [...$config, 'tenant' => $tenant, 'issuer' => self::AUTHORITY.'/'.$tenant.'/v2.0']);
     }
 
+    /**
+     * Whether a provider with this tenant vouches for identities of this
+     * issuer. Null when that's not known without asking Microsoft: a tenant
+     * named by its domain could be any of them.
+     *
+     * @internal
+     */
+    public static function issues(mixed $tenant, string $issuer): ?bool
+    {
+        $tenant = is_string($tenant) ? strtolower($tenant) : '';
+        $isTenants = preg_match('#^'.preg_quote(self::AUTHORITY, '#').'/('.self::GUID.')/v2\.0$#D', $issuer, $matches) === 1;
+
+        return match (true) {
+            ! $isTenants => false,
+            $tenant === 'common' => true,
+            $tenant === 'organizations' => $matches[1] !== self::CONSUMERS,
+            $tenant === 'consumers' => $matches[1] === self::CONSUMERS,
+            preg_match('/^'.self::GUID.'$/D', $tenant) === 1 => $matches[1] === $tenant,
+            default => null,
+        };
+    }
+
     protected function defaultLabel(): string
     {
         return 'Microsoft';

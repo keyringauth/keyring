@@ -29,7 +29,7 @@ The package has seven entry points:
 
 | Import | Contains |
 |---|---|
-| `@keyringjs/keyring` | WebAuthn helpers, enrollment and session helpers, `passkeyCredential()`, `signInWithProvider()`, `linkProvider()` and `confirmWithProvider()` for single sign-on, `impersonate()` and `stopImpersonating()` for impersonation, `json()` and `configureRequests()`, routes, and types. No framework code. |
+| `@keyringjs/keyring` | WebAuthn helpers, enrollment and session helpers, `passkeyCredential()`, `signInWithProvider()`, `linkProvider()` and `confirmWithProvider()` for single sign-on, `impersonate()` and `stopImpersonating()` for impersonation, `requestSignInCode()`, `signInWithCode()` and `followSignInLink()` for email sign-in, `lastLoginMethod()` and `isLastLoginMethod()` for a "Last used" hint, `json()` and `configureRequests()`, routes, and types. No framework code. |
 | `@keyringjs/keyring/inertia` | The challenge helpers, for Inertia with any framework. |
 | `@keyringjs/keyring/vue` | Everything above, plus `useChallenge()` and `usePasskeyLogin()` for Vue. |
 | `@keyringjs/keyring/react` | Everything above, plus `useChallenge()` and `usePasskeyLogin()` for React. |
@@ -37,7 +37,7 @@ The package has seven entry points:
 | `@keyringjs/keyring/vue-headless` | The main entry point and the headless helpers, plus `useForm()`, `useChallenge()` and `usePasskeyLogin()` for Vue without Inertia. |
 | `@keyringjs/keyring/react-headless` | The same for React without Inertia. |
 
-A frontend that Laravel doesn't serve, such as a Nuxt application on another subdomain, points the package at Laravel with `configureRequests({ baseUrl })`, and uses the headless entry points, which take a `navigate` callback for the app's own router. The package needs the Keyring Composer package on the server. For the full details, see the [frontend documentation](https://github.com/keyringauth/keyring/blob/main/docs/frontend.md).
+A frontend that Laravel doesn't serve, such as a Nuxt application on another subdomain, points the package at Laravel with `configureRequests({ baseUrl })`, and uses the headless entry points, which take a `navigate` callback for the app's own router. One on another site, or a mobile app, holds its session in a bearer token with `configureRequests({ bearerToken: { get, set } })`. The package needs the Keyring Composer package on the server. For the full details, see the [frontend documentation](https://github.com/keyringauth/keyring/blob/main/docs/frontend.md).
 
 ## License
 

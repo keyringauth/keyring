@@ -13,6 +13,7 @@
     - [Is It Still Signed In?](#is-it-still-signed-in)
     - [Hearing About Ended Sessions](#hearing-about-ended-sessions)
     - [Sweeping Ended Sessions](#sweeping-ended-sessions)
+    - [Bearer Sessions](#bearer-sessions)
 - [Remember Me](#remember-me)
     - [A Cookie Used Twice](#a-cookie-used-twice)
 - [Timeouts](#timeouts)
@@ -54,7 +55,7 @@ Without devices, Keyring sets no device cookie and records no devices, and the d
 
 With devices on, every sign-in looks for Keyring's device cookie. If it's missing or unknown, Keyring creates a device and sets a new cookie. The cookie is httpOnly and `SameSite=Lax`, and lasts 400 days (`devices.cookie_lifetime`). Only a SHA-256 hash of its token is stored. For the cookie's name, see [Keyring's Cookies](#keyrings-cookies).
 
-An account keeps its 50 most recently seen devices (`devices.limit`). When a sign-in from a new browser would go over that, the device seen longest ago is forgotten and signed out. A browser coming back on ["remember me"](#remember-me) never makes room this way. Once the account is at the limit, a browser the account hasn't used gets no device. Its session is on none, and Keyring dispatches `UnrecordedDeviceSignedIn` instead of `NewDeviceSignedIn`. Ending that session, or signing out everywhere, ends it.
+An account keeps its 50 most recently seen devices (`devices.limit`). When a sign-in from a new browser would go over that, the device seen longest ago is forgotten and signed out. A browser coming back on ["remember me"](#remember-me) never makes room this way. Once the account is at the limit, a browser the account hasn't used gets no device. Its session is on none, and Keyring dispatches `UnrecordedDeviceSignedIn` instead of `NewDeviceSignedIn`. Ending that session, signing out everywhere, or revoking or reporting the device it [signed in on](#remember-me) ends it. Forgetting that device to make room for another doesn't.
 
 A browser shared by several accounts has one cookie and one device per account. An account never takes a cookie value the browser sent, since it could belong to someone else. So the first sign-in on a shared browser gives it a new cookie, and the other accounts' devices move to it.
 
@@ -107,7 +108,7 @@ Event::listen(function (UnrecordedDeviceSignedIn $event) {
 
 `$event->revokeUrl()`, or `$device->revokeUrl($days)`, returns a signed link to the device's report page. It's valid for 7 days by default (`devices.report_link_for`). The link is built from `APP_URL`, and its signature covers the path and query, so a forged `Host` header can't point it somewhere else.
 
-Opening the link shows the `device-report` page, with the props `device`, `url`, `expires` and `signature`. It changes nothing, so mail scanners that follow links can't sign anyone out. Its button posts `expires` and `signature` in the body to the link's path. That POST revokes the device without the user signing in. The device's sessions end, it stops being trusted, and the user's "remember me" cookies stop working. The user lands on the login page with the `device-reported` status. The event is logged as `device_reported`, which shows as a ["was this you?" alert](security-log-and-emails.md#was-this-you-alerts) at their next sign-in.
+Opening the link shows the `device-report` page, with the props `device`, `url`, `expires` and `signature`. It changes nothing, so mail scanners that follow links can't sign anyone out. Its button posts `expires` and `signature` in the body to the link's path. That POST revokes the device without the user signing in. The device's sessions end, including any that was on it and has since [moved to another browser](#remember-me) on "remember me", it stops being trusted, and the user's "remember me" cookies stop working. The user lands on the login page with the `device-reported` status. The event is logged as `device_reported`, which shows as a ["was this you?" alert](security-log-and-emails.md#was-this-you-alerts) at their next sign-in.
 
 The POST must not carry the signature in its URL. Keyring refuses such a request with a `403`, so the signature stays out of access logs and proxies.
 
@@ -150,6 +151,8 @@ The array can hold `country`, `region`, `city`, `latitude` and `longitude`. Impo
 
 If the locator throws, the location is treated as unknown for that request, the exception goes to `report()`, and the sign-in carries on.
 
+The security emails say where a sign in came from, such as "Location: near Leeds, United Kingdom". See [Where a Sign In Came From](security-log-and-emails.md#where-a-sign-in-came-from).
+
 `Keyring\Devices\HeaderLocator` reads location headers that a proxy or CDN adds. By default it reads Cloudflare's: `CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`. For another proxy, set `devices.locator` to `HeaderLocator::class` and bind it with your own map of location fields to header names:
 
 ```php
@@ -161,8 +164,33 @@ $this->app->bind(HeaderLocator::class, fn () => new HeaderLocator([
 ]));
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies) (Laravel's `TrustProxies`). A request from any other address is placed nowhere, since anyone can send those headers: set your trusted proxies before you set the locator.
+
 > [!WARNING]
-> Only use `HeaderLocator` when requests can't reach your app without passing through that proxy. Anyone can send those headers.
+> Even so, only use it when your origin accepts traffic from the proxy alone (for Cloudflare, from Cloudflare's addresses alone), so nobody can reach your app without passing through it. On Cloudflare, `CF-IPCountry` is always set, but the city and region only with the "Add visitor location headers" managed transform on. Without it, a `CF-IPCity` the client sent may reach your app, so turn the transform on, or map only `country`.
+
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your app knows where requests come from in production but not on your own machine. `Keyring\Testing\FakeLocator` places every request wherever you say. Bind it in your `AppServiceProvider`'s `register` method, and only in the local environment:
+
+```php
+use Keyring\Contracts\LocatesIps;
+use Keyring\Testing\FakeLocator;
+
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"
+if ($this->app->environment('local') && filled($locations = env('KEYRING_FAKE_LOCATIONS'))) {
+    $this->app->instance(LocatesIps::class, FakeLocator::fromString($locations)->randomly());
+}
+```
+
+The value is read as the app boots, so a mistake in it, such as `county=GB`, stops the app with an exception that says what's wrong. Read inside a `bind` closure, it would only be read when Keyring asks for a location, which [catches and reports](#locations) whatever the locator throws, so the locations would quietly go missing.
+
+`fromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, throws. With one location, every request is there. With several, `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. Without it, the locator takes them in turn, which only moves on within one instance, as in a test. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`. `env()` returns `null` once the config is cached, so a cached config leaves the fake out.
+
+> [!WARNING]
+> Never bind `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it only places requests in the `local` and `testing` environments, whatever the case of `APP_ENV`. Anywhere else, `production`, `staging` or an `APP_ENV` such as `prod`, it asks the locator `devices.locator` names instead, whoever binds it, so the location signals keep working on real locations. If that's a `FakeLocator` too, it throws, and the exception is [reported](#locations).
+
+For tests, see [Locations](testing.md#locations) in Testing.
 
 ### Device Names
 
@@ -214,7 +242,7 @@ With devices on, `GET /user/devices` returns the user's devices that haven't bee
 }
 ```
 
-`DELETE /user/devices/{device}` revokes one device. Its sessions end, it stops being trusted, and the user's "remember me" token changes. The answer is the [`device-revoked`](sign-in-flow.md#status-responses) status. If that device is the current one, this session is signed out too, and the answer redirects to the login page. JSON clients get the redirect as `redirect`.
+`DELETE /user/devices/{device}` revokes one device. Its sessions end, including any that was on it and has since [moved to another browser](#remember-me) on "remember me", it stops being trusted, and the user's "remember me" token changes. The answer is the [`device-revoked`](sign-in-flow.md#status-responses) status. If that device is the current one, or any device this session was on before "remember me" moved it to this browser, the one it signed in on or one it passed through since, this session has ended too: it's signed out, and the answer redirects to the login page. JSON clients get the redirect as `redirect`.
 
 [`DELETE /user/sessions`](#listing-and-ending-sessions) is always registered, so you can always offer "sign out everywhere else". With devices on, `DELETE /user/devices` does the same under another name. Each signs out every session except the current one, changes the "remember me" token, stops trusting every other device, cancels a pending email change, and gives the current session a new ID. The new ID signs out anyone holding a copy of its cookie. The answer is `sessions-revoked`.
 
@@ -362,16 +390,24 @@ The sweep locks the rows it's about to end and decides again from them, so a ses
 
 The sweep needs four columns that a migration adds to `keyring_sessions`: `announced_at`, `end_reason`, `announce_attempts` and `announce_after`. Until the migration runs, Keyring logs a warning once a day and `keyring:sweep` refuses to run. Sessions revoked before the migration count as announced.
 
+### Bearer Sessions
+
+With `Features::bearerTokens()` on, a client can hold its session in an `Authorization: Bearer` token instead of the session cookie. See [Bearer Tokens](headless.md#bearer-tokens). The token names a session like any other, with a record in the registry: it's listed here, ended from the list, timed out, and signed out by "sign out everywhere", a password change or a reset, after which its next request is the `401` `signed-out`. Every change that would give a cookie session a new ID gives the client a new token in the `Keyring-Session-Token` header instead, and the old one stops working.
+
 ## Remember Me
 
 When a user ticks "remember me", Laravel sets a token cookie that signs the browser back in. On its own, that token would work for as long as the browser sent it, whatever happened to the session. So Keyring adds a cookie that names the session's registry record. When Laravel's cookie signs a browser back in, Keyring checks that record:
 
 - If the record belongs to the user, hasn't been revoked, is inside its `absolute` limit, and was last used within `remember_idle` (14 days by default), the session carries on. It moves to a new record and gets a new cookie. The new record keeps the same start and expiry, so coming back never restarts the `absolute` limit. Its device, IP address and browser come from the request that came back, and it starts with no assurance level.
+
+  A browser that comes back without the device cookie, because it was cleared or because a copy of the cookies is being used elsewhere, gets a device of its own, or none at `devices.limit`, never the one the session signed in on. Revoking or reporting the device a session signed in on still ends it, wherever it has moved since. Forgetting a device to make room under `devices.limit` only ends the sessions still on it.
 - Otherwise the request is signed out and both cookies are cleared. This happens when the cookie names no record, an expired one, or a revoked, timed-out or someone else's record.
 
 A remembered sign-in is refused while the account is [risk locked](risk.md#actions). A session that carries on dispatches `Keyring\Events\SessionResumed`, logged as `session_resumed`, so the [security log](security-log-and-emails.md#entry-types) shows every time a browser came back.
 
 Your own `Auth::login($user, remember: true)` gets the Keyring cookie too, on the response that signs in, as long as that route has the middleware. See [Timeouts](#timeouts) for how long a remembered browser can stay away.
+
+Over a [bearer token](headless.md#bearer-tokens), "remember me" is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but neither cookie is sent. Once Laravel's session is gone, nothing brings a bearer session back.
 
 ### A Cookie Used Twice
 
@@ -547,6 +583,8 @@ Keyring sets cookies of its own. The device cookie identifies the browser. The "
 
 `{hash}` is the first 16 hex digits of the SHA-256 of the sign-in's state. The binding cookie is kept to the callback's path, so it can never have the `__Host-` prefix, and to the host that set it, even with `session.domain` set. `sso.cookie` renames it, as `devices.cookie` and `sessions.remember_cookie` rename the first two.
 
+With [`Features::lastLoginMethod()`](last-login-method.md) on, a finished sign-in also gives the browser the last login method cookie, `last_login_method`, with the same prefixes. Unlike the others, JavaScript can read it unless you turn on `last_login_method.http_only`, and it isn't encrypted. It only holds the name of a sign-in method.
+
 The names say what the cookies are for, not what sets them. OWASP's Session Management Cheat Sheet recommends that, since a name that reveals the software also tells an attacker what to look for. Laravel's session cookie is yours to name (`SESSION_COOKIE`). See [Secure Cookies](security.md#secure-cookies).
 
 Keyring treats your app as served over HTTPS when `APP_URL` starts with `https://`, or when `session.secure` is `true`, not by the request. Behind a proxy your app doesn't [trust](security.md#trusted-proxies), every request looks like plain HTTP.
@@ -554,6 +592,8 @@ Keyring treats your app as served over HTTPS when `APP_URL` starts with `https:/
 Over HTTPS they're always `Secure`. Keyring uses the `__Host-` prefix wherever it can, since no other subdomain can set or replace that cookie. A cookie shared with subdomains can't have that prefix, so it gets `__Secure-`.
 
 To use names of your own, set `devices.cookie` or `sessions.remember_cookie`. Keyring uses the name exactly as you set it, and still makes it `Secure` over HTTPS. Adding a prefix is up to you.
+
+A [bearer request](headless.md#bearer-tokens) ignores the session cookie, `XSRF-TOKEN` and both "remember me" cookies, even when it sends them, and its answer sets none of them. The device and known-browser cookies work as usual for a client that keeps cookies.
 
 A browser given the plain cookies before you moved to HTTPS keeps its device and remembered session. Keyring reads the plain cookie until the browser gets the new name, then deletes the plain one. A plain cookie is only used to find a device the account already has, never to create one, since anything on your domain could have set it.
 
@@ -635,7 +675,7 @@ Keyring calls `replace`, `revokeAll` and `revokeDevice`, and stores a new sessio
 | `revoke($id)` | Revokes one session and returns the record with `revokedAt` set, or `null` if there was nothing to revoke. Of two calls for the same record at once, only one may return it. |
 | `replace($id, $successor, $revoke = false)` | Moves a session to a new record, setting `replacedBy` and `replacedAt` on the old one, and revokes the old one when `$revoke` is true. It acts only on a record that's neither revoked nor replaced, and stores `$successor` only when it returns `true`. Of two calls at once, exactly one may return `true`, since "remember me" being single use depends on it. |
 | `revokeAll($user, $except = null)` | Revokes every session of the user but one, and returns a `Collection` of the records it revoked. Every record it revokes must be in that list. From your own code, call `Sessions::signOutEverywhere`, which also changes the remember token and trusted devices. |
-| `revokeDevice($user, $deviceId)` | Revokes the user's sessions on one device, and returns the records it revoked. |
+| `revokeDevice($user, $deviceId)` | Revokes the user's sessions on one device, and returns the records it revoked. When a device is revoked or reported, Keyring then also follows each session from `forUser` that has moved since it started, with `find` from its `origin` along each record's `replacedBy`, and ends with `revoke` the ones that were on the device before, along with any still on it that `revokeDevice` didn't return, such as one a "remember me" return moved to a new record there meanwhile. So keep a replaced record findable until it expires. |
 | `revokeEveryone()` | Revokes every user's sessions that signed in up to now, for [`keyring:sign-out --all`](#for-administrators). A session moving to a new record during this must end up revoked there too. |
 | `prune()` | Deletes sessions that have expired or been revoked, and returns how many. A replaced record stays until it expires, so a used "remember me" cookie can be told apart from one never issued. |
 
@@ -720,7 +760,7 @@ Two things aren't covered. A request that reads the session after your code dest
 
 On Laravel's `cookie` session driver the session lives in the browser, so a browser can send back an older copy of it. [Known Limitations](security.md#other-limits) covers what that allows.
 
-To turn all of this off, set `sessions.overlapping_requests` to `false`. Keyring then remembers nothing, and an overlapping sign-in, step-up or sign-out can undo, as in any Laravel app:
+To turn all of this off, set `sessions.overlapping_requests` to `false`. Keyring then remembers nothing, and an overlapping sign-in, step-up or sign-out can undo, as in any Laravel app. With [bearer tokens](headless.md#bearer-tokens) on, Keyring's `StartSession`, or yours with the trait, still starts the session to read the token, but saves every session as Laravel's does:
 
 ```php
 // config/keyring.php

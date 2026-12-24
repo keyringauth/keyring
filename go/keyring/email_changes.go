@@ -382,13 +382,26 @@ func (k *Keyring[U]) showEmailChange(r *web.Request) *web.Response {
 // the form's limit.
 func (k *Keyring[U]) requestEmailChange(r *web.Request) *web.Response {
 	user := auth.User[U](r)
-	if !k.addressVerified(user) {
+	hasAddress := emailOf(user) != ""
+	if hasAddress && !k.addressVerified(user) {
 		return web.Fail(invalidOn(k.config.Email, verifyEmailToChangeMessage))
 	}
 
 	email, err := k.emailValidator.Validate(r, user)
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	input, err := r.Bind[map[string]any]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	proved, err := k.proves(r, user, input, "email", email, nil)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if !hasAddress && !proved {
+		return web.Fail(invalidOn("proof", proofNotEstablishedMessage))
 	}
 
 	owner := accountOf(k.config, user)
@@ -400,7 +413,7 @@ func (k *Keyring[U]) requestEmailChange(r *web.Request) *web.Response {
 		return web.Fail(throttledOn(r, k.config.Email, ReasonThrottled, countdownMessage(*wait)))
 	}
 
-	if _, err := k.requestChange(r, user, email); err != nil {
+	if _, err := k.requestChange(r, user, email, proved); err != nil {
 		return web.Fail(err)
 	}
 
@@ -420,7 +433,7 @@ func (k *Keyring[U]) requestEmailChange(r *web.Request) *web.Response {
 // the user's other changes waiting for confirmation are cancelled. The
 // emails go from r.Background, so how long they take doesn't give away
 // which case it was.
-func (k *Keyring[U]) requestChange(r *web.Request, user *U, email string) (*pendingChange, error) {
+func (k *Keyring[U]) requestChange(r *web.Request, user *U, email string, proved bool) (*pendingChange, error) {
 	owner := accountOf(k.config, user)
 	email = normalizeUsername(email)
 	if email == normalizeUsername(emailOf(user)) {
@@ -443,10 +456,6 @@ func (k *Keyring[U]) requestChange(r *web.Request, user *U, email string) (*pend
 			at := time.Unix(record.AuthenticatedAt, 0).UTC()
 			signedInAt = &at
 		}
-	}
-	proved, err := k.provedEstablishedSecondFactor(r, owner, signedInAt)
-	if err != nil {
-		return nil, err
 	}
 	needsCurrent := !proved
 
@@ -534,13 +543,17 @@ func (k *Keyring[U]) insertChange(ctx context.Context, owner account, email, cur
 	if err != nil {
 		return "", err
 	}
-	previous, err := crypt.EncryptString(ctx, current)
-	if err != nil {
-		return "", err
-	}
-	hashes, err := reservedHashes(ctx, current)
-	if err != nil {
-		return "", err
+	var previous, previousHash any
+	if current != "" {
+		encrypted, err := crypt.EncryptString(ctx, current)
+		if err != nil {
+			return "", err
+		}
+		hashes, err := reservedHashes(ctx, current)
+		if err != nil {
+			return "", err
+		}
+		previous, previousHash = encrypted, hashes[0]
 	}
 
 	var currentHash any
@@ -561,7 +574,7 @@ func (k *Keyring[U]) insertChange(ctx context.Context, owner account, email, cur
 		"attribute":            k.config.Email,
 		"value":                value,
 		"previous_value":       previous,
-		"previous_value_hash":  hashes[0],
+		"previous_value_hash":  previousHash,
 		"confirm_token":        hashChangeToken(tokens[0]),
 		"current_token":        currentHash,
 		"revert_token":         hashChangeToken(tokens[2]),
@@ -570,54 +583,6 @@ func (k *Keyring[U]) insertChange(ctx context.Context, owner account, email, cur
 		"created_at":           now,
 		"updated_at":           now,
 	})
-}
-
-// provedEstablishedSecondFactor reports whether the current address's
-// confirmation can be skipped, as the PHP package's
-// sessionProvedEstablishedSecondFactor(): this session proved something
-// the user has (not a recovery code) that the account has had for
-// EmailChanges.EstablishedAfter, and since before the session signed in.
-// A newer one doesn't count, or whoever got in could add one, prove it and
-// skip the check, in this session or by signing in again with it. Only the
-// account's own count: a switched or impersonated session may hold someone
-// else's verifications.
-func (k *Keyring[U]) provedEstablishedSecondFactor(r *web.Request, owner account, signedInAt *time.Time) (bool, error) {
-	if signedInAt == nil {
-		return false, nil
-	}
-
-	var ids []string
-	for _, proved := range recordedVerifications(r) {
-		if proved.Authenticator != nil && proved.Factor != "recovery" && slices.Contains(proved.Categories, "possession") {
-			ids = append(ids, *proved.Authenticator)
-		}
-	}
-	if len(ids) == 0 {
-		return false, nil
-	}
-
-	before := date.Now(r).Add(-k.config.EmailChanges.EstablishedAfter)
-	if signedInAt.Before(before) {
-		before = *signedInAt
-	}
-
-	// Compared here rather than in SQL, so a time in any format the column
-	// holds reads as the time it is.
-	added, err := db.Table("keyring_authenticators").
-		Where("authenticatable_type", "=", owner.kind).
-		Where("authenticatable_id", "=", owner.id).
-		WhereIn("id", ids).
-		Pluck[*time.Time](r, "created_at")
-	if err != nil {
-		return false, err
-	}
-	for _, at := range added {
-		if at != nil && at.Before(before) {
-			return true, nil
-		}
-	}
-
-	return false, nil
 }
 
 // changeMail is what a change mails, after the answer.
@@ -647,9 +612,9 @@ func (k *Keyring[U]) mailChange(ctx context.Context, asked changeMail) error {
 		toNew = err
 	case wait != nil:
 	case asked.taken:
-		toNew = k.sendAccountMail(ctx, mail.Address{Email: asked.email}, AccountEmail{Type: "email_address_in_use"})
+		toNew = k.sendAccountMail(ctx, nil, mail.Address{Email: asked.email}, AccountEmail{Type: "email_address_in_use"})
 	default:
-		toNew = k.sendAccountMail(ctx, mail.Address{Email: asked.email}, AccountEmail{
+		toNew = k.sendAccountMail(ctx, nil, mail.Address{Email: asked.email}, AccountEmail{
 			Type:      "confirm_email_change",
 			URL:       link("confirm", asked.confirm),
 			ExpiresAt: asked.expiresAt,
@@ -657,16 +622,19 @@ func (k *Keyring[U]) mailChange(ctx context.Context, asked changeMail) error {
 		})
 	}
 
-	notice := AccountEmail{
-		Type:      "email_change_notice",
-		Email:     maskAddress(asked.email),
-		RevertURL: link("revert", asked.revert),
-		Contact:   k.config.SupportContact,
+	var toCurrent error
+	if asked.current != "" {
+		notice := AccountEmail{
+			Type:      "email_change_notice",
+			Email:     maskAddress(asked.email),
+			RevertURL: link("revert", asked.revert),
+			Contact:   k.config.SupportContact,
+		}
+		if asked.currentToken != "" {
+			notice.URL = link("confirm", asked.currentToken)
+		}
+		toCurrent = k.sendAccountMail(ctx, nil, mail.Address{Email: asked.current}, notice)
 	}
-	if asked.currentToken != "" {
-		notice.URL = link("confirm", asked.currentToken)
-	}
-	toCurrent := k.sendAccountMail(ctx, mail.Address{Email: asked.current}, notice)
 
 	return errors.Join(toNew, toCurrent)
 }
@@ -1176,7 +1144,7 @@ func (k *Keyring[U]) revertChange(r *web.Request, change *pendingChange, token s
 					}
 				}
 
-				gone, err := k.removeAuthenticatorsAddedSince(ctx, owner, k.unestablishedSince(ctx, locked))
+				gone, err := k.removeAuthenticatorsAddedSince(ctx, user, owner, locked)
 				if err != nil {
 					return err
 				}
@@ -1217,7 +1185,7 @@ func (k *Keyring[U]) revertChange(r *web.Request, change *pendingChange, token s
 			if err := closeLaterChanges(ctx, k.config, owner, fresh.ID); err != nil {
 				return err
 			}
-			more, err := k.removeAuthenticatorsAddedSince(ctx, owner, k.unestablishedSince(ctx, fresh))
+			more, err := k.removeAuthenticatorsAddedSince(ctx, user, owner, fresh)
 			removed = append(removed, more...)
 
 			return err
@@ -1263,14 +1231,14 @@ func movedAddress(ctx context.Context, cfg Config, owner account, id string) (bo
 
 // unestablishedSince is since when a sign-in method could be the work of
 // whoever asked for the change, as the PHP package's unestablishedSince():
-// it wasn't established yet when they asked, or it was added after their
-// session signed in.
+// it wasn't established yet when they asked (at least EstablishedAfter), or
+// it was added after their session signed in.
 func (k *Keyring[U]) unestablishedSince(ctx context.Context, change *pendingChange) time.Time {
 	asked := storedNow(ctx)
 	if change.CreatedAt != nil {
 		asked = *change.CreatedAt
 	}
-	since := asked.Add(-k.config.EmailChanges.EstablishedAfter)
+	since := asked.Add(-max(k.config.EstablishedAfter, k.config.EmailChanges.EstablishedAfter))
 	if change.SignedInAt != nil && change.SignedInAt.Before(since) {
 		since = *change.SignedInAt
 	}
@@ -1279,13 +1247,26 @@ func (k *Keyring[U]) unestablishedSince(ctx context.Context, change *pendingChan
 }
 
 // removeAuthenticatorsAddedSince removes the owner's authenticators added
-// at since or later, confirmed or not, as the PHP package's query finds
-// them, with the failures in a row counted against each. Recovery codes go
-// too when what went was the last factor they recover, as they do when the
-// user removes it: left behind, a code would stand where that factor
-// stood. Neither the freeze holds these back, nor do they start one. It
-// returns what went, for the caller to announce once its locks are let go.
-func (k *Keyring[U]) removeAuthenticatorsAddedSince(ctx context.Context, owner account, since time.Time) ([]authenticator, error) {
+// at unestablishedSince or later, confirmed or not, except what a younger
+// account began with (userKeyring.beganWith), as the PHP package's
+// EmailChanges::removeAuthenticatorsAddedSince(). Recovery codes go too
+// when what went was the last factor they recover.
+func (k *Keyring[U]) removeAuthenticatorsAddedSince(ctx context.Context, user *U, owner account, change *pendingChange) ([]authenticator, error) {
+	u, err := loadKeyring(ctx, k.config, owner, k.hasPassword(ctx, user))
+	if err != nil {
+		return nil, err
+	}
+	asked := storedNow(ctx)
+	if change.CreatedAt != nil {
+		asked = *change.CreatedAt
+	}
+	stays := u.beganWith(asked)
+	stayIDs := make([]string, 0, len(stays))
+	for _, a := range stays {
+		stayIDs = append(stayIDs, a.ID)
+	}
+	since := k.unestablishedSince(ctx, change)
+
 	type row struct {
 		ID        string     `db:"id"`
 		Factor    string     `db:"factor"`
@@ -1306,7 +1287,7 @@ func (k *Keyring[U]) removeAuthenticatorsAddedSince(ctx context.Context, owner a
 	for _, found := range rows {
 		// One with no date is passed over, as the PHP package's query
 		// passes it over.
-		if found.CreatedAt == nil || found.CreatedAt.Before(since) {
+		if found.CreatedAt == nil || found.CreatedAt.Before(since) || slices.Contains(stayIDs, found.ID) {
 			continue
 		}
 		removed = append(removed, authenticator{ID: found.ID, Factor: found.Factor, Name: found.Name})
@@ -1318,20 +1299,15 @@ func (k *Keyring[U]) removeAuthenticatorsAddedSince(ctx context.Context, owner a
 		return nil, err
 	}
 
-	left, err := loadAuthenticators(ctx, k.config, owner, false)
+	left, err := loadKeyring(ctx, k.config, owner, false)
 	if err != nil {
 		return nil, err
 	}
-	if hasFactorToRecover(left) {
+	if left.hasFactorToRecover() || len(left.unregistered()) > 0 {
 		return removed, nil
 	}
 
-	var codes []authenticator
-	for _, a := range left {
-		if a.Factor == "recovery" {
-			codes = append(codes, a)
-		}
-	}
+	codes := left.of("recovery")
 	if err := deleteAuthenticators(ctx, owner, codes); err != nil {
 		return nil, err
 	}

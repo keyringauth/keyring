@@ -77,11 +77,23 @@ impl Authenticator {
         }
     }
 
+    /// The emailed code every user has while the codes sign in
+    /// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)),
+    /// with no row of its own, as the PHP package's virtual one.
+    pub(crate) fn email_code() -> Self {
+        Self {
+            id: Factor::EmailCode.key().to_owned(),
+            factor: Factor::EmailCode,
+            name: "Email".to_owned(),
+            ..Self::password()
+        }
+    }
+
     /// As a page that manages them shows it, the PHP package's `present()`:
     /// with when it was added and last used, so the owner can spot one they
     /// didn't add.
     /// `email` is the user's address, which an emailed code's hint shows.
-    pub fn present_managed(&self, email: Option<&str>) -> Value {
+    pub fn present_managed(&self, email: Option<&str>, config: &KeyringConfig) -> Value {
         let time = |seconds: Option<i64>| seconds.and_then(crate::http::iso8601);
         let mut presented = json!({
             "factor": self.factor.key(),
@@ -92,7 +104,7 @@ impl Authenticator {
         });
 
         if let (Value::Object(presented), Value::Object(base)) =
-            (&mut presented, self.present(email))
+            (&mut presented, self.present(email, config))
         {
             for (key, value) in base {
                 presented.entry(key).or_insert(value);
@@ -124,6 +136,13 @@ impl Authenticator {
             .flatten()
     }
 
+    /// The issuer a single sign-on link came from, as kept in `meta`.
+    pub fn link_issuer(&self) -> Option<&str> {
+        (self.factor == Factor::Sso)
+            .then(|| self.meta.get("issuer").and_then(Value::as_str))
+            .flatten()
+    }
+
     /// Whether it proves anything: a set of recovery codes with none left
     /// doesn't, so it's never offered.
     pub fn usable(&self) -> bool {
@@ -136,7 +155,7 @@ impl Authenticator {
     /// was last here. An emailed code adds a `hint` of the address it goes
     /// to, from `email`, the user's, as the PHP package's `EmailCode`
     /// does.
-    pub fn present(&self, email: Option<&str>) -> Value {
+    pub fn present(&self, email: Option<&str>, config: &KeyringConfig) -> Value {
         let mut presented = json!({
             "factor": self.factor.key(),
             "id": if self.is_virtual() { None } else { Some(&self.id) },
@@ -159,7 +178,11 @@ impl Authenticator {
         // A link says which provider, and the address it had there last
         // time, as the PHP package's `SingleSignOn::present()`.
         if self.factor == Factor::Sso {
-            presented["provider"] = self.meta.get("provider").cloned().unwrap_or(Value::Null);
+            let provider = crate::sso::provider_name_of(config, self)
+                .map(Value::String)
+                .or_else(|| self.meta.get("provider").cloned())
+                .unwrap_or(Value::Null);
+            presented["provider"] = provider;
             presented["email"] = self.meta.get("email").cloned().unwrap_or(Value::Null);
         }
 
@@ -167,8 +190,48 @@ impl Authenticator {
     }
 }
 
-/// The user's confirmed authenticators, and their password if they have
-/// one, in the order the PHP package offers them: their default first,
+/// The account's `keyring_sign_in_changes` timestamps, if any row exists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SignInChange {
+    pub changed_at: Option<i64>,
+    pub password_set_at: Option<i64>,
+}
+
+/// Read the account's `keyring_sign_in_changes` row, if any.
+pub(crate) async fn sign_in_change(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<SignInChange> {
+    let kind = &config.authenticatable_type;
+    let rows = db::query!(
+        "SELECT changed_at, password_set_at FROM keyring_sign_in_changes
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+    )
+    .select()
+    .await?;
+
+    let Some(row) = rows.first() else {
+        return Ok(SignInChange::default());
+    };
+
+    Ok(SignInChange {
+        changed_at: row
+            .try_get::<Option<laravel::time::Timestamp>>("changed_at")?
+            .map(laravel::time::Timestamp::as_second),
+        password_set_at: row
+            .try_get::<Option<laravel::time::Timestamp>>("password_set_at")?
+            .map(laravel::time::Timestamp::as_second),
+    })
+}
+
+/// When the account last lost something it counted on, if recorded.
+pub(crate) async fn changed_at(config: &KeyringConfig, id: i64) -> laravel::Result<Option<i64>> {
+    Ok(sign_in_change(config, id).await?.changed_at)
+}
+
+/// The user's confirmed authenticators, their password if they have one,
+/// and the emailed code while the codes sign in (in place of any stored
+/// one), in the order the PHP package offers them: their default first,
 /// then by the factor's priority, then the oldest first.
 ///
 /// Fails closed: rows for this user ID under any type but the configured
@@ -179,6 +242,82 @@ pub(crate) async fn load(
     config: &KeyringConfig,
     id: i64,
     has_password: bool,
+) -> laravel::Result<Vec<Authenticator>> {
+    load_rows(config, id, has_password, true).await
+}
+
+/// The user's unconfirmed authenticators, which nothing signs in with or
+/// counts, read as [`load`] reads the confirmed ones, for a forced removal
+/// to take away too.
+pub(crate) async fn load_unconfirmed(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<Vec<Authenticator>> {
+    load_rows(config, id, false, false).await
+}
+
+/// Every WebAuthn key the user has, confirmed or not: the rows with a public
+/// key, which only a key has. A key under a factor this application doesn't
+/// register counts too, such as a security key the PHP package added while
+/// security keys are off here, and a single sign-on link never does, though
+/// it has a credential ID.
+pub(crate) async fn load_keys(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<Vec<Authenticator>> {
+    let kind = &config.authenticatable_type;
+
+    db::query!(
+        "SELECT id, factor, name, secret, meta, is_default, credential_id, transports, created_at,
+            last_used_at, attestation
+        FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+            AND public_key IS NOT NULL AND credential_id IS NOT NULL
+        ORDER BY created_at ASC, id ASC"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(Authenticator::from_row)
+    .collect()
+}
+
+/// Every stored row in `keyring_authenticators` for this owner, confirmed or
+/// unconfirmed, including stored `email-code` rows while emailed codes sign in,
+/// for forced removal and email-change revert.
+pub(crate) async fn load_all_stored(
+    config: &KeyringConfig,
+    id: i64,
+) -> laravel::Result<Vec<Authenticator>> {
+    let kind = &config.authenticatable_type;
+
+    let rows = db::query!(
+        "SELECT id, factor, name, secret, meta, is_default, credential_id,
+            transports, created_at, last_used_at, attestation
+        FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+        ORDER BY created_at ASC, id ASC"
+    )
+    .select()
+    .await?;
+
+    let mut authenticators = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let mut authenticator = Authenticator::from_row(row)?;
+        if !config.registers(&authenticator.factor) {
+            authenticator.factor = Factor::Other(authenticator.factor.key().to_owned());
+        }
+        authenticators.push(authenticator);
+    }
+
+    Ok(authenticators)
+}
+
+async fn load_rows(
+    config: &KeyringConfig,
+    id: i64,
+    has_password: bool,
+    confirmed: bool,
 ) -> laravel::Result<Vec<Authenticator>> {
     let kind = &config.authenticatable_type;
 
@@ -198,8 +337,8 @@ pub(crate) async fn load(
     // Only while the application has the password factor, as the PHP
     // package's `Password::authenticators()` only runs once it's registered.
     if has_password && config.registers(&Factor::Password) {
-        // Dated only when it's a first one set from a session, which isn't
-        // established until it's had a while, as the PHP package's
+        // Dated when set from a session without proving the previous one,
+        // which isn't established until it's had a while, as the PHP package's
         // `UserKeyring::datePassword()` reads it.
         let set_at = db::query!(
             "SELECT password_set_at FROM keyring_sign_in_changes
@@ -215,6 +354,14 @@ pub(crate) async fn load(
         });
     }
 
+    // Every user has it, whatever rows are stored, as the PHP package's
+    // `EmailCode::asSignIn()` makes it a virtual one.
+    let email_sign_in = crate::config::EmailCodes::signs_in(config);
+
+    if email_sign_in && confirmed {
+        authenticators.push(Authenticator::email_code());
+    }
+
     for row in &rows {
         let stored = row.try_get::<String>("authenticatable_type")?;
 
@@ -227,11 +374,15 @@ pub(crate) async fn load(
             )));
         }
 
-        if row.try_get::<i64>("confirmed")? != 1 {
+        if (row.try_get::<i64>("confirmed")? == 1) != confirmed {
             continue;
         }
 
         let mut authenticator = Authenticator::from_row(row)?;
+
+        if email_sign_in && authenticator.factor == Factor::EmailCode {
+            continue;
+        }
 
         // One of a factor this application doesn't have, such as security
         // keys while they're off, can't be checked: it's kept as unknown,
@@ -256,7 +407,7 @@ pub(crate) async fn load(
 impl Authenticator {
     /// A row of `keyring_authenticators`, with at least the columns [`load`]
     /// selects.
-    pub(crate) fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+    pub(crate) fn from_row(row: &db::Row) -> laravel::Result<Self> {
         let meta = match row.try_get::<Option<Value>>("meta")? {
             Some(Value::Object(meta)) => meta,
             _ => Map::new(),

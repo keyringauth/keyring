@@ -92,6 +92,7 @@ fn password() -> Verification {
         phishing_resistant: false,
         device_bound: false,
         attested: false,
+        signs_in: false,
     }
 }
 

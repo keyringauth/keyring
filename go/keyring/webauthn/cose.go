@@ -246,9 +246,15 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 		// pub, label -1, which has to be as long as its level's. As the
 		// PHP package's AkpKey::fromCbor() and the Rust crate read one,
 		// kty and alg have to be integers, and kty, alg and pub under
-		// integer labels, not text ones.
+		// integer labels, not text ones, none of them tagged, in a map
+		// that isn't either.
+		tagged, err := decodeAllCBORKeepingTags(cose)
+		akp, isMap := tagged.(cborMap)
+		if err != nil || !isMap {
+			return PublicKey{}, errKey
+		}
 		atInteger := func(label int64) any {
-			for _, pair := range fields {
+			for _, pair := range akp {
 				if key, ok := pair.key.(int64); ok && key == label {
 					return pair.value
 				}

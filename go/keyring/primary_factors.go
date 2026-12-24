@@ -224,20 +224,32 @@ func isPrimaryKey(factor string) bool {
 // in another: isPrimaryKey would answer for both.
 var codeRegistry sync.Map
 
-// checkProcessKeys refuses a primary factor whose key a code factor has in
-// another application in this process, or the other way round, as the
-// Rust crate refuses a primary factor registered twice in the process,
-// differently: a primary factor's key is the process's (isPrimaryKey).
-func checkProcessKeys[U any](codes []CodeFactor[U], primaries []PrimaryFactor[U]) error {
+// checkProcessKeys refuses a primary, code, or WebAuthn key factor whose key
+// is registered as a different kind in another application in this process.
+func checkProcessKeys[U any](codes []CodeFactor[U], primaries []PrimaryFactor[U], keys []KeyFactor) error {
 	var problems []error
 	for _, factor := range primaries {
 		if _, taken := codeRegistry.Load(factor.Key); taken {
 			problems = append(problems, fmt.Errorf("keyring: the primary factor %q has the key of a code factor registered in this process: a primary factor's key is the process's, so give each its own", factor.Key))
 		}
+		if isCustomKeyFactor(factor.Key) {
+			problems = append(problems, fmt.Errorf("keyring: the primary factor %q has the key of a WebAuthn key factor registered in this process: give each its own", factor.Key))
+		}
 	}
 	for _, factor := range codes {
 		if isPrimaryKey(factor.Key) {
 			problems = append(problems, fmt.Errorf("keyring: the code factor %q has the key of a primary factor registered in this process: a primary factor's key is the process's, so give each its own", factor.Key))
+		}
+		if isCustomKeyFactor(factor.Key) {
+			problems = append(problems, fmt.Errorf("keyring: the code factor %q has the key of a WebAuthn key factor registered in this process: give each its own", factor.Key))
+		}
+	}
+	for _, factor := range keys {
+		if isPrimaryKey(factor.Key) {
+			problems = append(problems, fmt.Errorf("keyring: the WebAuthn key factor %q has the key of a primary factor registered in this process: give each its own", factor.Key))
+		}
+		if _, taken := codeRegistry.Load(factor.Key); taken {
+			problems = append(problems, fmt.Errorf("keyring: the WebAuthn key factor %q has the key of a code factor registered in this process: give each its own", factor.Key))
 		}
 	}
 
@@ -258,11 +270,12 @@ func checkPrimaryFactors[U any](cfg Config, factors []PrimaryFactor[U]) error {
 		key := factor.Key
 		valid := key != "" && strings.Trim(key, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
 		_, isCode := cfg.codeSettingsOf(key)
+		isKey := cfg.isWebAuthnFactor(key)
 		switch {
 		case !valid:
 			problems = append(problems, fmt.Sprintf("a primary factor's key is lowercase letters, digits and dashes, as a route names it, which %q isn't", key))
-		case slices.Contains(ownKeys, key) || isCode:
-			problems = append(problems, fmt.Sprintf("the primary factor %q has the key of one of Keyring's own factors or routes, or of a code factor: give it a key of its own", key))
+		case slices.Contains(ownKeys, key) || isCode || isKey:
+			problems = append(problems, fmt.Sprintf("the primary factor %q has the key of one of Keyring's own factors or routes, or of another factor: give it a key of its own", key))
 		case seen[key]:
 			problems = append(problems, fmt.Sprintf("the primary factor %q was given to Keyring twice", key))
 		}
@@ -318,7 +331,7 @@ func (k *Keyring[U]) loginWithFactor(r *web.Request) *web.Response {
 // other factor.
 func (k *Keyring[U]) signInWith(r *web.Request, key string) (*web.Response, error) {
 	switch {
-	case key == "password":
+	case key == "password" && k.config.Factors.Password:
 		return k.signInWithPassword(r)
 	case key == "passkey" && k.config.Factors.Passkeys:
 		return k.signInWithPasskey(r)
@@ -340,7 +353,7 @@ func (k *Keyring[U]) signInWith(r *web.Request, key string) (*web.Response, erro
 func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error) {
 	const factor = "sso"
 
-	forgetPendingLogin(r)
+	startingSignIn(r)
 	box := k.startTimebox(r)
 	defer box.wait()
 
@@ -383,7 +396,7 @@ func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error)
 func (k *Keyring[U]) signInWithFactor(r *web.Request, factor *PrimaryFactor[U]) (*web.Response, error) {
 	// A sign in that was half done in this browser is over, as the PHP
 	// package's attempt() forgets it before it starts another.
-	forgetPendingLogin(r)
+	startingSignIn(r)
 
 	input, err := r.Bind[map[string]any]()
 	if err != nil {
@@ -513,7 +526,7 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 		}
 
 		owner := accountOf(k.config, user)
-		authenticators, err := loadAuthenticators(r, k.config, owner, passwordOf(user) != "")
+		u, err := loadKeyring(r, k.config, owner, k.hasPassword(r, user))
 		if err != nil {
 			return false, err
 		}
@@ -526,7 +539,7 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(proof)}},
 			errorKey: factor.field(), owner: owner,
 		}
-		required, err := k.runSteps(r, steps, authenticators, nil)
+		required, err := k.runSteps(r, steps, u, nil, confirmsNone)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 
@@ -618,7 +631,7 @@ func (k *Keyring[U]) identifyPrimary(r *web.Request, factor *PrimaryFactor[U], i
 
 	// One of the user's own rows of the factor, as their keyring has it:
 	// anything else names nobody.
-	held, err := loadAuthenticators(r, k.config, accountOf(k.config, user), passwordOf(user) != "")
+	held, err := loadAuthenticators(r, k.config, accountOf(k.config, user), k.hasPassword(r, user))
 	if err != nil {
 		return nil, nil, err
 	}

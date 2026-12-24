@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/event"
 	"go.laravel.com/hash"
 	"go.laravel.com/validation"
@@ -38,20 +39,23 @@ import (
 // attempt (a passkey's options) is taken out of it. An input error is
 // answered as one, counted against the rate limits but not as a failure in
 // a row.
-type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, input map[string]any) (*verification, error)
+type challengeVerifier[U auth.Authenticatable] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, candidates []authenticator, input map[string]any) (*verification, error)
 
 // challengeVerifiers are the factors a challenge can check an answer for,
-// by key: the password, passkeys (while Factors.Passkeys is on), the
+// by key: the password (while Factors.Password is on), passkeys (while Factors.Passkeys is on), the
 // authenticator app and recovery codes, the same at sign in and on the
 // confirm page, as the PHP package's factors don't look at the purpose,
 // and every code factor the application has. Which of them a page takes is the attempt's to say
 // (usefulFor): a recovery code only stands in beside another factor, so a
 // confirm of one factor never offers it, and an answer for a factor not
 // offered is refused as a wrong one.
-func challengeVerifiers[U any](cfg Config) map[string]challengeVerifier[U] {
-	verifiers := map[string]challengeVerifier[U]{"password": verifyPassword[U], "totp": verifyTotp[U], "recovery": verifyRecovery[U]}
-	if cfg.Factors.Passkeys {
-		verifiers["passkey"] = verifyPasskey[U]
+func challengeVerifiers[U auth.Authenticatable](cfg Config) map[string]challengeVerifier[U] {
+	verifiers := map[string]challengeVerifier[U]{"totp": verifyTotp[U], "recovery": verifyRecovery[U]}
+	if cfg.Factors.Password {
+		verifiers["password"] = verifyPassword[U]
+	}
+	for _, key := range cfg.webAuthnFactorKeys() {
+		verifiers[key] = verifyPasskey[U]
 	}
 	for _, key := range cfg.codeFactorKeys() {
 		verifiers[key] = verifyCode[U]
@@ -62,12 +66,15 @@ func challengeVerifiers[U any](cfg Config) map[string]challengeVerifier[U] {
 
 // errorKeyOf is the field a refusal for a factor goes on, as the PHP
 // package's errorKey(): password for the password, credential for a
-// passkey, code for the rest.
+// WebAuthn key factor, code for the rest.
 func errorKeyOf(factor string) string {
 	switch factor {
 	case "password":
 		return "password"
-	case "passkey":
+	case "passkey", "security-key":
+		return "credential"
+	}
+	if isCustomKeyFactor(factor) {
 		return "credential"
 	}
 
@@ -77,10 +84,13 @@ func errorKeyOf(factor string) string {
 // errorKeyOf is the field a refusal for a factor goes on, as errorKeyOf,
 // but for a link to an identity provider, whose problems show on the
 // login page's username field, as the PHP package's
-// SingleSignOn::errorKey().
+// SingleSignOn::errorKey(), and any WebAuthn key factor configured on k.
 func (k *Keyring[U]) errorKeyOf(factor string) string {
 	if factor == "sso" {
 		return k.config.Username
+	}
+	if k.config.isWebAuthnFactor(factor) {
+		return "credential"
 	}
 
 	return errorKeyOf(factor)
@@ -112,11 +122,11 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, ReasonTooManyCodes, tooManyCodesMessage)
 	}
 
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
-	options := usefulFor(r, *pending.Requirement, pending.Verifications, answering(authenticators, purposeLogin))
+	options := pending.options(u)
 
 	// Nothing the user has can finish it, such as a second factor taken off
 	// the account meanwhile, and coming back here would only loop.
@@ -126,7 +136,7 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, ReasonUnavailable, unavailableMessage)
 	}
 
-	return k.showOption(r, user, pending, options, authenticators, k.challengeURL(r))
+	return k.showOption(r, user, pending, options, u.all, k.challengeURL(r))
 }
 
 // showOption answers with the page for the option asked for, the user's
@@ -143,7 +153,7 @@ func (k *Keyring[U]) showOption(r *web.Request, user *U, shown *attempt, options
 	}
 
 	shown.present(chosen)
-	challenge, err := k.challengeFor(r, shown, chosen, authenticators)
+	challenge, err := k.challengeFor(r, shown, chosen, options)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -188,8 +198,8 @@ func (k *Keyring[U]) showOption(r *web.Request, user *U, shown *attempt, options
 // nothing for the password, an authenticator app or recovery codes, as
 // PHP writes an empty array.
 func (k *Keyring[U]) challengeFor(ctx context.Context, shown *attempt, chosen authenticator, authenticators []authenticator) (any, error) {
-	if chosen.Factor == "passkey" {
-		return k.passkeyChallenge(shown, authenticators)
+	if k.config.isWebAuthnFactor(chosen.Factor) {
+		return k.passkeyChallenge(shown, chosen.Factor, authenticators)
 	}
 	if chosen.Factor == "sso" {
 		r, _ := ctx.(*web.Request)
@@ -293,12 +303,11 @@ func (k *Keyring[U]) checkAnswerWith(r *web.Request, user *U, current *attempt, 
 		reason, message := ReasonInvalidProof, invalidMessage
 		if current.Exhausted {
 			reason, message = ReasonTooManyCodes, tooManyCodesMessage
-			// Kept, as the PHP package keeps what a failure changed:
-			// out of guesses, the page and every answer after send the
-			// browser back to start again.
-			if err := saveAttempt(r, *current); err != nil {
-				return false, web.Fail(err)
-			}
+		}
+		// Persist any state mutations made during verification (such as
+		// clearing spent WebAuthn options or marking the attempt exhausted).
+		if err := saveAttempt(r, *current); err != nil {
+			return false, web.Fail(err)
 		}
 
 		return false, failedTo(r, refusedTo, k.refusedOn(r, factor, k.errorKeyOf(factor), *done.refused, reason, message))
@@ -345,7 +354,7 @@ func (a authenticator) presented() map[string]any {
 	// A link says which provider and address it is, as the PHP package's
 	// SingleSignOn::present().
 	if a.Factor == "sso" {
-		presented["provider"], presented["email"] = metaValue(a.Meta, "provider"), metaValue(a.Meta, "email")
+		presented["provider"], presented["email"] = a.presentedProvider(), metaValue(a.Meta, "email")
 	}
 
 	return presented
@@ -417,15 +426,16 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	}
 
 	owner := accountOf(k.config, user)
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return answered{}, err
 	}
 	// Out of guesses, nothing can finish it. Failing it here rather than
 	// refusing keeps the account's counts counting.
 	var shown *authenticator
+	var options []authenticator
 	if !confirming.Exhausted {
-		options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, confirming.Purpose))
+		options = confirming.options(u)
 		if found, ok := pick(*confirming, options, factor, stringField(input, "authenticator"), true); ok {
 			shown = &found
 		}
@@ -439,7 +449,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	if err != nil {
 		return answered{}, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, k.config.emailSignsIn(), factor, clientIP(r), owner, shown, known, cleared)
 
 	// Whether a step of the pipeline refused a right answer: refused as a
 	// wrong one, without saying the factor failed.
@@ -471,7 +481,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 				proof = &proved
 			}
 		} else {
-			proof, err = verify(k, r, user, confirming, *shown, input)
+			proof, err = verify(k, r, user, confirming, *shown, options, input)
 		}
 		if err != nil {
 			return false, err
@@ -508,8 +518,8 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		if err != nil {
 			return false, err
 		}
-		steps := &StepContext[U]{User: user, Factor: factor, Attempt: seen, errorKey: errorKeyOf(factor), owner: owner}
-		required, err := k.runSteps(r, steps, authenticators, confirming.Requirement)
+		steps := &StepContext[U]{User: user, Factor: factor, Attempt: seen, errorKey: k.errorKeyOf(factor), owner: owner}
+		required, err := k.runSteps(r, steps, u, confirming.Requirement, confirming.Confirms)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 
@@ -521,6 +531,9 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		return true, nil
 	}
 	failure := FactorFailed[U]{User: user, Factor: factor, Purpose: confirming.Purpose, FirstFactor: confirming.firstFactor()}
+	if first := confirming.firstVerification(); first != nil && first.Authenticator != nil {
+		failure.firstAuthenticator = *first.Authenticator
+	}
 	if shown != nil && !shown.virtual {
 		failure.AuthenticatorID = shown.ID
 	}
@@ -544,7 +557,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	throttled, err := throttle(r, limits, k.config.Limits, check, onFailed)
 	// Said once the failure is counted, whatever a FactorFailed listener
 	// did, as at sign in.
-	if throttled.accountLocked && startsSignIn(factor) {
+	if throttled.accountLocked && k.startsSignIn(factor) {
 		err = errors.Join(err, event.Dispatch(r, AccountLocked[U]{User: user, Factor: factor}))
 	}
 	if err != nil {
@@ -562,14 +575,22 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		return answered{refused: &signInRefusal{throttled: true, retryAfter: throttled.retryAfter}}, nil
 	}
 
-	return answered{complete: confirming.complete()}, nil
+	return answered{complete: confirming.complete(u)}, nil
 }
 
 // startsSignIn reports whether a factor can start a sign in on its own:
 // its limits are the account's, and failures in a row lock it for the
 // account. The application's own primary factors (isPrimaryKey) can too.
 func startsSignIn(factor string) bool {
-	return slices.Contains([]string{"password", "passkey", "sso"}, factor) || isPrimaryKey(factor)
+	return startsSignInFor(false, factor)
+}
+
+func startsSignInFor(emailCodesSignIn bool, factor string) bool {
+	return (emailCodesSignIn && factor == "email-code") || slices.Contains([]string{"password", "passkey", "sso"}, factor) || isPrimaryKey(factor)
+}
+
+func (k *Keyring[U]) startsSignIn(factor string) bool {
+	return startsSignInFor(k.config.emailSignsIn(), factor)
 }
 
 // verifyPassword checks the password typed at a challenge against the
@@ -577,8 +598,8 @@ func startsSignIn(factor string) bool {
 // past what bcrypt reads never passes on its start. The hash isn't
 // upgraded here, as it isn't at sign in: auth.Session signs a fingerprint
 // of it into every session.
-func verifyPassword[U any](_ *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
-	hashed := passwordOf(user)
+func verifyPassword[U auth.Authenticatable](k *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
+	hashed := k.passwordOf(r, user)
 	if hashed == "" || !hash.From(r).CheckLogin(forVerifying(stringField(input, "password"), hashed), hashed) {
 		return nil, nil
 	}
@@ -626,7 +647,7 @@ func requiredString(input map[string]any, field string) error {
 // refuses quietly: the account is the one the attempt is for, which the
 // browser proved a factor of already. A factor that only comes second has
 // no hold after LockAfter lockouts: its user signs in another way.
-func challengeLimits(settings Limits, devices bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
+func challengeLimits(settings Limits, devices, emailCodesSignIn bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
 	// A known browser's minute is told apart before the account, as
 	// factorLimits() tells it apart.
 	perAccount, suffix := "|account|", ""
@@ -635,7 +656,7 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 	}
 	since := ""
 	var holdAfter int64
-	if startsSignIn(factor) {
+	if startsSignInFor(emailCodesSignIn, factor) {
 		since = "|cleared|" + cleared
 		holdAfter = int64(settings.LockAfter)
 	}
@@ -655,7 +676,7 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 	accountLimit.holdAfter = holdAfter
 	limits = append(limits, accountLimit)
 
-	if counts := consecutiveFor(settings, devices, factor, &owner, known); counts != nil && shown != nil {
+	if counts := consecutiveFor(settings, devices, emailCodesSignIn, factor, &owner, known); counts != nil && shown != nil {
 		counts.authenticator = shown.ID
 		limits = append(limits, limit{
 			key:      factor + "|consecutive" + suffix,

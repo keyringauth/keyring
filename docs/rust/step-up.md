@@ -17,10 +17,11 @@
 
 ## Introduction
 
-Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has two middleware for it, in `laravel_keyring::http`:
+Step-up asks a signed-in user to prove something again before a sensitive action, such as changing their password. Keyring has three middleware for it, in `laravel_keyring::http`:
 
 - `RequireAssurance` requires the session to have reached an [assurance level](policies.md#assurance-levels), as `keyring:{level}`.
-- `RequireFreshVerification` requires a verification within a time window, as `keyring.fresh:{window}`.
+- `RequireFreshVerification` requires a recent verification of what the account counts on, as `keyring.fresh:{window}`.
+- `RequireOwner` requires a recent proof of what the account counts on, for ending sessions or removing new methods, as `keyring.owner:{window}`.
 
 Laravel for Rust has no middleware names, so they're values on a route or group rather than strings:
 
@@ -52,9 +53,8 @@ What the session proved counts only for the user its record belongs to. On a rou
 
 `aal3()` needs a key added with a [verified attestation](passkeys.md#attestation-and-aal3). Without attestation, ask for a variant of AAL2 instead: `.device_bound()` for a phishing-resistant key that stays on its device, as `keyring:aal2,device-bound`, or `.phishing_resistant()` for any passkey or security key, as `keyring:aal2,phishing-resistant`. [`RequireEnrollment::requiring()`](policies.md#requiring-a-second-factor) takes the same requirements.
 
-Two differences from the PHP package:
+One difference from the PHP package:
 
-- The confirm asks for the whole level afresh, where the PHP package's builds on what still counts toward it.
 - `aal1()` takes no recovery code alone, where the PHP package's `keyring:aal1` does. This is deliberate: a recovery code stands in for a lost factor beside another one, never as the whole of what's asked.
 
 A level lapses on its own clock, as in the PHP package. At AAL2, it lapses after an hour without a request, or 24 hours overall. See [Timeouts](devices-and-sessions.md#timeouts). The idle limit is kept by `AuthenticateSession`, which is in the `web` group. A [risk response](risk.md#checkpoints) can clear a level, and removing an authenticator stops it counting everywhere.
@@ -73,9 +73,9 @@ SessionAssurance::of(&session).level(0).await?.at_least(Assurance::Aal2);
 
 ## Fresh Verification
 
-`RequireFreshVerification::<Users>::new()` lets the request through when the user verified, in the last 15 minutes, the strongest combination their account can give, and at least what signing in would ask. `within(duration)` gives a route a window of its own, as `keyring.fresh:5m`. What counts as the strongest combination is the PHP package's, as its [docs](../step-up.md#fresh-verification) describe.
+`RequireFreshVerification::<Users>::new()` lets the request through when the user verified what their account counts on within the last 15 minutes. `within(duration)` gives a route a window of its own, as `keyring.fresh:5m`. What the account counts on matches the [PHP docs](../step-up.md#fresh-verification). Where nothing counted can confirm recently, it answers `403` `cannot-confirm` instead of `enroll-first`.
 
-Keyring asks for this on its own sensitive routes for `changes_fresh_for`, 15 minutes by default, in place of the PHP package's `changes_middleware`. Those routes cover managing authenticators, ending sessions, signing out devices, changing the password and starting an email change. `changes_fresh_for` doesn't reach `RequireFreshVerification` on your own routes, and `None` turns it off on Keyring's.
+Keyring asks for this on its own sensitive routes for `changes_fresh_for`, 15 minutes by default, in place of the PHP package's `changes_middleware`. Routes that only end something — sessions, devices, a pending email change, or a new authenticator or password — use `RequireOwner` for the same window. `changes_fresh_for` doesn't reach `RequireFreshVerification` on your own routes, and `None` turns it off on Keyring's.
 
 ## Asking From a Controller
 
@@ -103,7 +103,7 @@ async fn authorize(auth: Auth<User>, session: Session, request: Request) -> lara
 }
 ```
 
-It returns `None` when the user has already proved what's asked. Otherwise it returns what the middleware would: a redirect to the confirm page, a `423` for JSON, or the enroll-first answer. `level` works like `RequireAssurance`, and asks for that level afresh. `since` works like `RequireFreshVerification`.
+It returns `None` when the user has already proved what's asked. Otherwise it returns what the middleware would: a redirect to the confirm page, a `423` for JSON, or the enroll-first answer. `level` works like `RequireAssurance`, building on what still counts toward it. `since` works like `RequireFreshVerification`.
 
 With nobody signed in, `unless_met()` fails with `abort_with(401)`, where the PHP package throws an `AuthenticationException`. It fails with a plain error when asked for nothing, for `Assurance::None`, or for a moment more than `StepUp::CLOCK_LEEWAY` (5) seconds in the future.
 

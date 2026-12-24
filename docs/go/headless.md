@@ -21,6 +21,10 @@
     - [Step-Up](#step-up)
     - [The Pages Emailed Links Open](#the-pages-emailed-links-open)
     - [Rendering on the Server](#rendering-on-the-server)
+- [Bearer Tokens](#bearer-tokens)
+    - [Turning Them On](#turning-them-on)
+    - [Asking for a Token](#asking-for-a-token)
+    - [CORS for Bearer Tokens](#cors-for-bearer-tokens)
 - [What Doesn't Work](#what-doesnt-work)
 
 ## Introduction
@@ -29,7 +33,7 @@ This guide is for a frontend that Laravel for Go doesn't serve, such as a Nuxt a
 
 ## Choosing a Layout
 
-As in the [PHP guide](../headless.md#choosing-a-layout): the frontend and the application have to be on one site, such as `app.example.com` and `api.example.com`, so the browser sends the session cookie.
+As in the [PHP guide](../headless.md#choosing-a-layout): the frontend and the application have to be on one site, such as `app.example.com` and `api.example.com`, so the browser sends the session cookie. A frontend on another site, or a mobile app, can carry the session in a header instead, with [bearer tokens](#bearer-tokens).
 
 ## Configuring Laravel
 
@@ -66,19 +70,22 @@ laravel.Options{
         m.Global.Replace(middleware.HandleCORS{
             Paths:            []string{"*"},
             AllowedOrigins:   []string{"https://app.example.com"},
+            ExposedHeaders:   []string{"X-CSRF-Error"},
             AllowCredentials: true,
         })
     },
 }
 ```
 
-List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds.
+List every path the frontend calls, Keyring's included. The PHP guide's [advice](../headless.md#cors) on which origins to allow holds. `ExposedHeaders` lets the frontend read `X-CSRF-Error`, which tells a refused CSRF token from any other `403` (see [CSRF](#csrf)): a browser hides a cross-origin answer's headers unless CORS exposes them, and Laravel for Go exposes none by default.
 
 ### CSRF
 
 Keyring's routes keep Laravel for Go's CSRF protection, `middleware.ValidateCSRFToken` in the `web` group. It sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at a `GET` route of your own in the `web` group that answers `204`.
 
-A request from `app.example.com` to `api.example.com` comes with `Sec-Fetch-Site: same-site`, which the check doesn't take on its own unless you set `AllowSameSite`. Keep the token: Keyring takes that header away from a request whose session was ended under it, so the token decides, as PHP's `419` does.
+A request from `app.example.com` to `api.example.com` comes with `Sec-Fetch-Site: same-site`, which the check doesn't take on its own unless you set `AllowSameSite`. Keep the token: Keyring takes that header away from a request whose session was ended under it, so the token decides, as it does in PHP.
+
+A token that doesn't match is answered `403` with an `X-CSRF-Error: token-mismatch` header (`middleware.ErrCSRFTokenMismatch`), where PHP answers `419`. Check for the header rather than the status to tell an expired page from any other `403`.
 
 ### Passkeys
 
@@ -125,7 +132,7 @@ The answers are the PHP package's, as its [guide](../headless.md#where-each-answ
 
 ## Building the Frontend With Nuxt
 
-The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against Keyring for Go unchanged, apart from the CSRF cookie route above.
+The Nuxt frontend in the [PHP guide](../headless.md#building-the-frontend-with-nuxt) works against Keyring for Go unchanged, apart from the CSRF cookie route above, and from telling an expired session apart: a refused CSRF token is a `403`, so check it with `isCsrfMismatch()`, which needs `X-CSRF-Error` exposed in [CORS](#cors) when the frontend is on another origin.
 
 ### Calling Laravel
 
@@ -147,12 +154,64 @@ See the [PHP guide](../headless.md#the-pages-emailed-links-open). The headers Ke
 
 See the [PHP guide](../headless.md#rendering-on-the-server).
 
+## Bearer Tokens
+
+A client that can't keep the session cookie, such as a frontend on another site or a mobile app, can carry its session in a header instead. The token is the session cookie in another form: it names the same server-side session, so signing in, step-up, the sessions list and signing out work as they do with cookies.
+
+### Turning Them On
+
+Turn on `Features.BearerTokens`:
+
+```go
+keyring.New[models.User](func(cfg *keyring.Config) {
+    cfg.Features.BearerTokens = true
+})
+```
+
+Bearer tokens need a session driver that keeps sessions on the server, such as `database` or `redis`. A bearer request with the `cookie` driver fails with a `500` saying so.
+
+Only a token your application's key decrypts and signed, under the current key or a previous one, is read as Keyring's. Any other `Authorization: Bearer` header on a `web` route, such as an API gateway's JWT, is left alone: the request keeps its cookie session, the CSRF check is a cookie request's, and its answer carries no token. A request that also sends `Keyring-Session: bearer` is asking for a token, so it gets a new guest session and its cookies are ignored.
+
+### Asking for a Token
+
+The client sends `Keyring-Session: bearer` on every request. The first answer carries the token in the `Keyring-Session-Token` header. Send it back on every request after that, beside `Keyring-Session`:
+
+```http
+Keyring-Session: bearer
+Authorization: Bearer <token>
+```
+
+Keep sending `Keyring-Session: bearer` with the token. A token that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`, then gets a new guest session and token, where without the header the request would be a cookie request with no cookie, refused until the client starts over.
+
+Keep the newest token you're given. A new one comes back whenever the session gets a new ID: on signing in, stepping up, signing out, changing the password and every other change that moves the session. A request that doesn't change it gets no header. A token that isn't one of your app's, sent with `Keyring-Session: bearer`, starts a fresh guest session and is answered with a new token. A token of your app's whose session has ended is still read as one, whatever cookies come with it: the request is signed out, as a cookie for that session would be, and gets a guest session's token.
+
+Keyring reads the token from the `Authorization` header only, never the query string, the body or a cookie. A bearer request ignores the session, `XSRF-TOKEN` and "remember me" cookies, even when it sends them, and its answers set none of them. It needs no CSRF token, and passes `ValidateCSRFToken`, with `OriginOnly: true` too, as it carries no cookie for another site's page to ride on. To pass it, Keyring sets the bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, so your own middleware and handlers after `StartSession` see those values. Cookie requests are checked as ever. The device cookie still works for a client that keeps cookies.
+
+> [!NOTE]
+> "Remember me" is accepted, but sets no cookie, so nothing brings a bearer session back once it ends. Impersonating someone over a bearer token is refused with the `bearer` reason, before any step-up. See [Impersonation](impersonation.md#bearer-tokens).
+
+For single sign-on, the token has to outlast the trip to the identity provider and back, which a token kept only in memory doesn't. See [What's Different Over a Token](../headless.md#whats-different-over-a-token).
+
+### CORS for Bearer Tokens
+
+A browser frontend on another site needs CORS to allow `Keyring-Session`, `Authorization` and the other headers the browser package sends, and to let it read the token:
+
+```go
+m.Global.Replace(middleware.HandleCORS{
+    Paths:          []string{"*"},
+    AllowedOrigins: []string{"https://app.example.org"},
+    AllowedHeaders: []string{"Authorization", "Keyring-Session", "Content-Type", "Accept", "X-Requested-With"},
+    ExposedHeaders: []string{"Keyring-Session-Token"},
+})
+```
+
+Leave `AllowCredentials` off: a bearer client sends no cookies. Keep the token where your frontend keeps other secrets, and out of URLs and logs.
+
 ## What Doesn't Work
 
 As in the [PHP guide](../headless.md#what-doesnt-work):
 
-- **Different sites.** The frontend and the application must be on [one site](#choosing-a-layout).
-- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in with Laravel for Go's session guard.
+- **Different sites, with cookies.** A frontend on another site has to use [bearer tokens](#bearer-tokens).
 - **Going back after signing in, confirming or enrolling.** Keyring only goes back to pages on its own origins, so keep the page the user was going to in the frontend.
 - **Guest pages for a signed-in browser.** Keyring redirects a signed-in browser at its guest pages to the route named `dashboard`, else `home`, else the site's root, a JSON request too, rather than answering it. Check whether the user is signed in first.
 - **Clearing the browser's data on sign out.** `Clear-Site-Data` only clears what the browser keeps for the application's origin. Clear what the frontend kept itself.

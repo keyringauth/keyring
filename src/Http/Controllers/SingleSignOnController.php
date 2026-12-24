@@ -10,7 +10,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pipeline\Pipeline;
 use Illuminate\Routing\Router;
-use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Contracts\ReceivesNotifications;
@@ -38,6 +37,7 @@ use Keyring\Pipeline\Verifier;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\PendingAuthorizations;
 use Keyring\Sso\ProviderNotifications;
+use Keyring\Support\ChangesMiddleware;
 use LogicException;
 use stdClass;
 use Symfony\Component\HttpFoundation\Response;
@@ -127,7 +127,7 @@ class SingleSignOnController
 
         abort_if($authenticator === null, 404);
 
-        $provider = (string) $authenticator->meta('provider');
+        $provider = (string) $factor->providerOf($authenticator);
 
         try {
             $url = $this->keyring->sso()->start($provider, SingleSignOn::CONFIRM, $factor->redirectUri($provider), [
@@ -231,7 +231,7 @@ class SingleSignOnController
         // as the redirect that started it. A confirm needs no recent
         // verification: it's how the user gets one.
         return match ($pending->purpose ?? SingleSignOn::LOGIN) {
-            SingleSignOn::LINK => $this->through($request, ['auth:'.$guard, 'keyring.not-impersonating', ...Arr::wrap(config('keyring.changes_middleware')), 'keyring.throttle'], fn () => $this->link($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to link is for one.'))),
+            SingleSignOn::LINK => $this->through($request, ['auth:'.$guard, 'keyring.not-impersonating', ...ChangesMiddleware::toChange(), 'keyring.throttle'], fn () => $this->link($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to link is for one.'))),
             SingleSignOn::CONFIRM => $this->through($request, ['auth:'.$guard, 'keyring.not-impersonating', 'keyring.throttle'], fn () => $this->confirm($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to confirm is for one.'))),
             default => $this->through($request, ['guest:'.$guard, 'throttle:keyring-login-options'], fn () => $this->login($request, $factor, $provider, $pending)),
         };
@@ -449,21 +449,27 @@ class SingleSignOnController
             $this->enrollments->forget($factor->key());
 
             return $this->failed($request, $return, $e->errors(), $e);
-            // @codeCoverageIgnoreStart
-        } catch (UniqueConstraintViolationException) {
-            // Only when two links of the same account race each other: the
-            // other one was saved first.
-            return $refuse();
-            // @codeCoverageIgnoreEnd
         } catch (Throwable $e) {
-            // Saved, and then something failed, an AuthenticatorAdded
-            // listener say: the session still gets its new ID. The failure
-            // is the one thrown. Asked of the database: a model keeps saying
-            // it exists after the transaction that inserted it was rolled
-            // back.
+            // Asked of the database: a model keeps saying it exists after
+            // the transaction that inserted it was rolled back.
             if ($authenticator->getKey() !== null && $this->keyring->authenticatorModel()::query()->whereKey($authenticator->getKey())->exists()) {
+                // Saved, and then something failed, an AuthenticatorAdded
+                // listener say: the session still gets its new ID. The failure
+                // is the one thrown.
                 rescue(fn () => $this->signIn->enrolled($request, $authenticator, $factor->provedBy($authenticator, $identity)));
+
+                throw $e;
             }
+
+            // @codeCoverageIgnoreStart
+            if ($e instanceof UniqueConstraintViolationException) {
+                // Only when two links of the same account race each other: the
+                // other one was saved first.
+                $this->enrollments->forget($factor->key());
+
+                return $refuse();
+            }
+            // @codeCoverageIgnoreEnd
 
             throw $e;
         }

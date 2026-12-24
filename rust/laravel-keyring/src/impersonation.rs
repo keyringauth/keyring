@@ -26,7 +26,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
-use laravel::cookie::Removal;
 use laravel::http::Request;
 use laravel::notification::ReceivesMail;
 use laravel::session::Session;
@@ -37,7 +36,6 @@ use crate::account::Account;
 use crate::actions;
 use crate::assurance::{self, Scratch};
 use crate::config::KeyringConfig;
-use crate::cookies::{QueuedCookies, Sent};
 use crate::events::{self, ImpersonationEndReason};
 use crate::login::unix_now;
 use crate::security_log::{self, Entry};
@@ -48,9 +46,51 @@ use crate::user::IntegerId;
 /// package's `Impersonation::KEY`.
 pub(crate) const KEY: &str = "keyring.impersonation";
 
-/// Laravel for Rust's remember cookie, which a sign-out of only this browser
-/// takes back without changing anyone's remember token.
-const REMEMBER_COOKIE: &str = "remember_web";
+/// How many seconds after another request claimed an impersonation's end
+/// its answer may still be on its way to the browser, as the PHP package's
+/// `ReplacedSessions::SENT_WITHIN`.
+const CLAIMED_WITHIN: i64 = 10;
+
+/// Marks a request that left the browser's session to another of its
+/// requests, which ended the impersonation just before and hands the
+/// browser the session it goes on with, as the PHP package's
+/// `ReplacedSessions::LEFT`: its answer may reach the browser after that
+/// one's, so [`EndUnsavedSignIns`](crate::http::EndUnsavedSignIns) takes
+/// its session and XSRF cookies off, and its signed-out answer clears what
+/// the browser stored but not its cache, which Chromium would wait on.
+///
+/// It notes when the request arrived, before the session lock, as the PHP
+/// package's `ReplacedSessions::STARTED`.
+#[derive(Debug, Clone)]
+pub(crate) struct LeftToAnother {
+    left: Arc<std::sync::atomic::AtomicBool>,
+    started: i64,
+}
+
+impl LeftToAnother {
+    pub(crate) fn arrived() -> Self {
+        Self {
+            left: Arc::default(),
+            started: unix_now(),
+        }
+    }
+
+    fn leave(&self) {
+        self.left.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn left(&self) -> bool {
+        self.left.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Whether the request left the browser's session to another
+/// ([`LeftToAnother`]).
+pub(crate) fn left_to_another(request: &Request) -> bool {
+    request
+        .extension::<LeftToAnother>()
+        .is_some_and(LeftToAnother::left)
+}
 
 /// Why Keyring wouldn't start an impersonation, as the PHP package's
 /// `ImpersonationRefusal`. `Disabled` and `NoCallback` mean the application
@@ -79,12 +119,16 @@ pub enum ImpersonationRefusal {
     /// The impersonator's session has no record in the registry, so there
     /// would be nothing to come back to.
     Unregistered,
+    /// The impersonator is signed in with a bearer token. Impersonation
+    /// parks their session and counts on the browser's cookies to come
+    /// back, so it's kept to cookie sessions.
+    Bearer,
 }
 
 impl ImpersonationRefusal {
     /// Its value, as the PHP package's enum has it and the security log
     /// writes it: `disabled`, `no_callback`, `self`, `not_allowed`,
-    /// `not_found`, `impersonating` or `unregistered`.
+    /// `not_found`, `impersonating`, `unregistered` or `bearer`.
     pub fn key(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
@@ -94,6 +138,7 @@ impl ImpersonationRefusal {
             Self::NotFound => "not_found",
             Self::Impersonating => "impersonating",
             Self::Unregistered => "unregistered",
+            Self::Bearer => "bearer",
         }
     }
 }
@@ -242,7 +287,7 @@ where
 impl<U: Authenticatable> Accounts<U> {
     /// The account with this ID, as long as it's the type named: another
     /// application's users can have the same IDs.
-    async fn load(&self, id: &str, kind: Option<&str>) -> laravel::Result<Option<U>> {
+    pub(crate) async fn load(&self, id: &str, kind: Option<&str>) -> laravel::Result<Option<U>> {
         let config = crate::http::config();
 
         if kind != Some(config.session_user_type.as_str()) {
@@ -264,6 +309,12 @@ impl<U: Authenticatable> Accounts<U> {
 
     pub(crate) fn name(&self, user: &U) -> Option<String> {
         (self.name)(user)
+    }
+
+    /// Give the user a new remember token, if they have one, so no
+    /// "remember me" cookie of theirs signs anyone in again.
+    pub(crate) async fn cycle_remember_token(&self, user: U) -> laravel::Result<()> {
+        (self.cycle)(user).await
     }
 }
 
@@ -445,7 +496,8 @@ where
     let refused = match parked(session) {
         Some(_) => Some(ImpersonationRefusal::Impersonating),
         None => refusal_under(&config, impersonator, user).await?,
-    };
+    }
+    .or_else(|| crate::http::carries_bearer(request).then_some(ImpersonationRefusal::Bearer));
 
     // Logged on whoever is impersonating, when someone is, rather than
     // the user they're signed in as.
@@ -547,8 +599,9 @@ where
 
         switch_to(auth, session, user).await?;
         session.put(KEY, &parked);
+        crate::auth_events::note_parked(Some(parked.clone())).await;
         security_log::note_impersonated(user_account.id).await;
-        sessions::put_record(session, &record);
+        sessions::put_record(session, &record).await;
         crate::remember::bind(session, false);
 
         // The impersonated session's record, for `EndUnsavedSignIns` to end
@@ -614,12 +667,14 @@ impl std::fmt::Debug for ImpersonationStart {
 ///
 /// It asks what Keyring's route asks first, `impersonation.requires_aal2`
 /// and `impersonation.fresh_for`, and answers [`ImpersonationStart::StepUp`]
-/// when the session falls short, starting nothing. Put it on a `POST` in
+/// when the session falls short, starting nothing. A bearer request isn't
+/// asked: it's refused as [`ImpersonationRefusal::Bearer`] straight away,
+/// as on Keyring's route. Put it on a `POST` in
 /// the `web` group, and list that route in `sessions.block`, as the PHP
 /// package's `->block()`, so two starts sent at once take turns. Put
 /// [`RefuseWhileImpersonating`](crate::http::RefuseWhileImpersonating) on
 /// it too, for the answer Keyring's route gives a second start. Send
-/// `Clear-Site-Data: "cache", "storage"` yourself, and answer an Inertia
+/// `Clear-Site-Data: "storage"` yourself, and answer an Inertia
 /// visit with a full page load, as Keyring's routes do.
 ///
 /// # Errors
@@ -642,10 +697,13 @@ where
     };
 
     // A second start while impersonating goes on to be refused, and logged,
-    // as `impersonating`: a step-up would refuse it unlogged.
+    // as `impersonating`: a step-up would refuse it unlogged. So does one
+    // over a bearer token, as `bearer`, rather than asking it to confirm
+    // first.
     let accounts = accounts::<U>().await?;
 
     if !active(session)
+        && !crate::http::carries_bearer(request)
         && let Some(answer) = (accounts.step_up)(request, session, &impersonator).await?
     {
         return Ok(ImpersonationStart::StepUp(answer));
@@ -858,8 +916,8 @@ fn put_back(session: &Session, before: Map<String, Value>) {
 /// what the session held for the last one: what it proved, the pending
 /// sign ins and confirms, Laravel's password confirmation, and where the
 /// intended redirect would send them, as the PHP package's `switchTo()`.
-/// Laravel for Rust's `Auth::login` fires no event, so nobody's sign in is
-/// announced.
+/// Wrapped in `auth_events::in_own_login` so Keyring's `Login` listener
+/// doesn't register an extra session record over impersonation's own.
 async fn switch_to<U: Authenticatable>(
     auth: &Auth<U>,
     session: &Session,
@@ -869,7 +927,7 @@ async fn switch_to<U: Authenticatable>(
         session.forget(key);
     }
 
-    auth.login(user).await
+    crate::auth_events::in_own_login(auth.login(user)).await
 }
 
 /// End the impersonation for a reason, and say what it ended for, as the
@@ -1016,6 +1074,15 @@ where
         reason = ImpersonationEndReason::ImpersonatorSessionEnded;
     }
 
+    // A sign out signs the browser out, whatever ended the impersonation on
+    // its way: it never goes back.
+    let signing_out = signs_out(request, &config);
+
+    if back.is_some() && signing_out {
+        back = None;
+        reason = ImpersonationEndReason::SignedOut;
+    }
+
     if let Some(current) = &current {
         sessions::end(&current.id, EndReason::ImpersonationEnded, now).await?;
     }
@@ -1028,15 +1095,36 @@ where
 
     // Another request ended it first. This request's copy of the session
     // is a stale one, so it's emptied, to be signed out rather than end it
-    // again, and nothing else is touched, "remember me" cookies included:
-    // whichever answer the browser keeps last, the other request's leaves
-    // it signed in.
+    // again, and nothing else is touched, "remember me" cookies included.
+    // When the other request claimed it just now, its answer may still be
+    // on its way, and hands the browser the session it goes on with, so
+    // this one's session cookie isn't sent: it may reach the browser after
+    // the other's, and would sign the browser out. Its old ID was
+    // destroyed, so the browser holding it on until the other answer
+    // arrives leads nowhere. A copy sent later gets the new, empty session,
+    // so a browser that never got the other answer isn't left on one that
+    // keeps ending.
     if !claim(handle.as_deref(), expires_at, encrypter).await {
         session.forget(KEY);
+        crate::auth_events::note_parked(None).await;
         session.invalidate()?;
 
         if let Some(cookie) = request.extension::<crate::remember::LeaveAlone>() {
             cookie.leave();
+        }
+
+        // That one may have gone back. A sign out still signs out: the
+        // session it went back to ends too.
+        if signing_out && let Some(own) = &own {
+            end_where_it_went(own, impersonator.as_ref(), &config).await?;
+        }
+
+        if !signing_out
+            && let Some(handle) = handle.as_deref()
+            && let Some(left) = request.extension::<LeftToAnother>()
+            && claimed_just_now(handle, left.started, encrypter).await
+        {
+            left.leave();
         }
 
         return Ok(ImpersonationEndReason::Lost);
@@ -1054,6 +1142,7 @@ where
     }
 
     session.forget(KEY);
+    crate::auth_events::note_parked(None).await;
 
     // It has ended by now, whatever happens next, so it's announced, and
     // logged, even when signing out or moving the record fails. Once only:
@@ -1067,7 +1156,7 @@ where
                 .await
                 .map(|()| true)
         }
-        _ => sign_out_browser(session, request, EndReason::ImpersonationEnded, now)
+        _ => sign_out_browser(auth, session, EndReason::ImpersonationEnded, now)
             .await
             .map(|()| false),
     };
@@ -1128,7 +1217,7 @@ where
     let went_back = async {
         switch_to(auth, session, impersonator).await?;
         let level = restore(session, config, catch_up(config, parked.parked.clone()).0).await?;
-        sessions::put_record(session, &own.id);
+        sessions::put_record(session, &own.id).await;
         crate::remember::bind(session, parked.remembered);
 
         let contested = sessions::rotate(&account, session, now).await?;
@@ -1148,7 +1237,7 @@ where
 
     if let Err(error) = went_back {
         let _ = end_parked(&own.id, Some(impersonator), encrypter).await;
-        let _ = sign_out_browser(session, request, EndReason::ImpersonationEnded, now).await;
+        let _ = sign_out_browser(auth, session, EndReason::ImpersonationEnded, now).await;
 
         return Err(error);
     }
@@ -1305,13 +1394,12 @@ where
 }
 
 /// Sign the browser out of the impersonation, and only this browser: its
-/// record ends for `reason`, its session is emptied on a new ID, and
-/// Laravel for Rust's remember cookie is taken back, as the PHP package's
-/// `logoutCurrentDevice()`. Nobody's remember token changes: the user's
-/// isn't the browser's, and they didn't sign out.
-pub(crate) async fn sign_out_browser(
+/// record ends for `reason`, and `Auth::logout_current_device` forgets
+/// Laravel for Rust's remember cookie and empties the session on a new ID
+/// without changing anyone's remember token.
+pub(crate) async fn sign_out_browser<U: Authenticatable>(
+    auth: &Auth<U>,
     session: &Session,
-    request: &Request,
     reason: EndReason,
     now: i64,
 ) -> laravel::Result<()> {
@@ -1319,16 +1407,11 @@ pub(crate) async fn sign_out_browser(
         Some(id) => sessions::end(&id, reason, now).await.map(|_| ()),
         None => Ok(()),
     };
+    crate::auth_events::note_record(None).await;
 
-    if let Some(queued) = request.extension::<QueuedCookies>()
-        && Sent::of(request).has(REMEMBER_COOKIE)
-    {
-        queued.queue(REMEMBER_COOKIE, Removal::from(REMEMBER_COOKIE).into());
-    }
+    let logged_out = crate::auth_events::in_own_logout(auth.logout_current_device()).await;
 
-    let invalidated = session.invalidate();
-
-    ended.and(invalidated)
+    ended.and(logged_out)
 }
 
 /// The browser is being signed out while it impersonates, as the PHP
@@ -1390,6 +1473,7 @@ where
             let event = ended(impersonator, user);
             parked.announced = true;
             session.put(KEY, &parked);
+            crate::auth_events::note_parked(Some(parked.clone())).await;
 
             events::dispatch(event).await?;
         }
@@ -1398,14 +1482,27 @@ where
     }
 
     session.forget(KEY);
+    crate::auth_events::note_parked(None).await;
+
+    if !announce {
+        return Ok(());
+    }
 
     // Whoever else finds it over, a stale copy of the session say, leaves
     // it to this one: it's announced once, not again as lost.
-    if announce && claim(parked.handle.as_deref(), parked.expires_at, encrypter).await {
-        events::dispatch(ended(impersonator, user)).await?;
+    if claim(parked.handle.as_deref(), parked.expires_at, encrypter).await {
+        return events::dispatch(ended(impersonator, user)).await;
     }
 
-    Ok(())
+    // Another request ended it first, a stop say, and may have gone back.
+    // The browser may keep that one's session cookie, so the session it
+    // went back to ends too: a sign out signs out.
+    end_where_it_went(
+        &parked.session,
+        impersonator.as_ref(),
+        &crate::http::config(),
+    )
+    .await
 }
 
 /// Why the impersonation this request is part of has to end now, if it
@@ -1498,6 +1595,7 @@ pub(crate) async fn touch(
 
     parked.parked = catch_up(config, parked.parked).0;
     session.put(KEY, &parked);
+    crate::auth_events::note_parked(Some(parked)).await;
 
     Ok(())
 }
@@ -1542,11 +1640,108 @@ async fn claim(
 
     laravel::cache::add(
         &claim_key(handle, encrypter),
-        true,
+        unix_now(),
         Duration::from_secs(lasts),
     )
     .await
     .unwrap_or(true)
+}
+
+/// Whether the end of the impersonation with this handle was claimed no
+/// more than a few seconds ([`CLAIMED_WITHIN`]) before the request
+/// `started`, so the request that claimed it may still be on its way to
+/// the browser, as the PHP package's `claimedJustNow()`. A claim time ahead
+/// of the clock by more than a second, or anything but a time, counts as
+/// no answer.
+async fn claimed_just_now(
+    handle: &str,
+    started: i64,
+    encrypter: &laravel::crypt::Encrypter,
+) -> bool {
+    laravel::cache::get::<i64>(&claim_key(handle, encrypter))
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|at| at <= unix_now() + 1 && started < at + CLAIMED_WITHIN)
+}
+
+/// Whether the request signs the browser out: Keyring's `POST /logout`, or
+/// a request that matched one of the application's routes, at a path
+/// `impersonation.sign_out_routes` lists (a trailing `*` matching the rest),
+/// with any method but `GET`, `HEAD` or `OPTIONS` in any case, as the PHP
+/// package's `signsOut()`: a page load never signs out, nor a link from
+/// another site.
+fn signs_out(request: &Request, config: &KeyringConfig) -> bool {
+    use laravel::http::Method;
+
+    let method = request.method().as_str();
+    if ["GET", "HEAD", "OPTIONS"]
+        .iter()
+        .any(|safe| method.eq_ignore_ascii_case(safe))
+    {
+        return false;
+    }
+    let Some(route) = request.current_route() else {
+        return false;
+    };
+    if request.method() == Method::POST
+        && crate::urls::is_route(
+            route.uri(),
+            route.handler(),
+            &crate::urls::path_in(&config.prefix, "/logout"),
+        )
+    {
+        return true;
+    }
+
+    let path = request.path();
+    config
+        .impersonation
+        .sign_out_routes
+        .iter()
+        .filter(|route| !route.is_empty())
+        .any(|route| match route.strip_suffix('*') {
+            Some(prefix) => path.starts_with(prefix),
+            None => path == route,
+        })
+}
+
+/// End the session the impersonator's parked one has become by now, where
+/// another request went back to it, for a sign out that lost the end to
+/// that request, as the PHP package's `endWhereItWent()`: the browser may
+/// keep that one's session cookie. Under the impersonator's lock, so a move
+/// still on its way lands first and is followed, or finds its record ended.
+async fn end_where_it_went<U>(
+    own: &str,
+    impersonator: Option<&U>,
+    config: &KeyringConfig,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let now = unix_now();
+
+    match impersonator {
+        Some(impersonator) => {
+            if let Some(parked) = sessions::find(own).await? {
+                sessions::end_latest(
+                    &Account::of(impersonator, config)?,
+                    &parked,
+                    EndReason::LoggedOut,
+                    now,
+                )
+                .await?;
+            }
+        }
+        None => {
+            if let Some(latest) = sessions::latest(own).await? {
+                sessions::end(&latest.id, EndReason::LoggedOut, now).await?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Give up a claim this request couldn't see through, so the next request
@@ -1588,6 +1783,7 @@ mod tests {
         assert_eq!(ImpersonationRefusal::NoCallback.key(), "no_callback");
         assert_eq!(ImpersonationRefusal::NotFound.key(), "not_found");
         assert_eq!(ImpersonationRefusal::Unregistered.key(), "unregistered");
+        assert_eq!(ImpersonationRefusal::Bearer.key(), "bearer");
     }
 
     #[test]
@@ -1598,6 +1794,27 @@ mod tests {
         assert!(!returns(ImpersonationEndReason::Lost));
         assert!(!returns(ImpersonationEndReason::SignedOut));
         assert!(!returns(ImpersonationEndReason::ImpersonatorSessionEnded));
+    }
+
+    // Only a request one of the application's routes matched signs out: a
+    // listed path, or Keyring's `/logout`, with no route matched doesn't.
+    #[test]
+    fn a_request_no_route_matched_doesnt_sign_out() {
+        let mut config = KeyringConfig::default();
+        config.impersonation.sign_out_routes = vec!["/own/*".into()];
+
+        for path in ["/own/nowhere", "/logout"] {
+            let request = Request::from_http(
+                laravel::axum::http::Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .body(laravel::axum::body::Body::empty())
+                    .unwrap(),
+            );
+
+            assert!(request.current_route().is_none());
+            assert!(!signs_out(&request, &config), "POST {path} signs out");
+        }
     }
 
     #[test]

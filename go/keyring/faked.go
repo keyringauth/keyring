@@ -65,7 +65,7 @@ func init() {
 // proves at at, as the session keeps it, or nil when there's none.
 func (k *Keyring[U]) proofOf(ctx context.Context, id string, at int64) (map[string]any, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
 		Where("id", "=", id).
 		Get[storedAuthenticator](ctx)
 	if err != nil || len(rows) == 0 || rows[0].ConfirmedAt == nil {
@@ -81,10 +81,15 @@ func (k *Keyring[U]) proofOf(ctx context.Context, id string, at int64) (map[stri
 	return proof, json.Unmarshal(encoded, &proof)
 }
 
+// startingTimebox runs as a timebox starts, for a test to see what a
+// request does before it.
+var startingTimebox = func(context.Context) {}
+
 // startTimebox starts the timebox for a request that checks a sign in:
 // Timebox long, or one that never waits where a test asked for refusals to
 // answer at once. Timebox itself stays as it is, for a check of it.
 func (k *Keyring[U]) startTimebox(ctx context.Context) timebox {
+	startingTimebox(ctx)
 	if faked.Instant(ctx, k) {
 		return timebox{started: time.Now()}
 	}

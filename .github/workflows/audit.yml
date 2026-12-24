@@ -28,6 +28,14 @@ jobs:
       # today would get.
       - run: composer install --no-interaction --prefer-dist
       - run: composer audit --abandoned=report
+      # And the oldest versions composer.json allows, as the "lowest" job in
+      # tests.yml does on every pull request, where a new advisory would
+      # otherwise turn up first.
+      - run: |
+          composer remove --dev calebdw/phpstan-laravel --no-update --no-interaction
+          composer config audit.block-insecure false
+          composer update --prefer-lowest --prefer-stable --no-install --no-interaction
+          composer audit --locked --no-dev --abandoned=report
 
   js:
     runs-on: ubuntu-latest
@@ -45,3 +53,51 @@ jobs:
       - run: npm install -g bun@1
       - run: bun install --frozen-lockfile
       - run: bun audit
+      # The starter kits' frontends, which apps copy along with their lock
+      # files. Auditing reads the lock file, so the package doesn't need
+      # building first.
+      - run: bun install --frozen-lockfile
+        working-directory: go/starter-kit
+      - run: bun audit
+        working-directory: go/starter-kit
+      - run: bun install --frozen-lockfile
+        working-directory: rust/starter-kit
+      - run: bun audit
+        working-directory: rust/starter-kit
+      # The test suites' own tools. Only their lock files are read.
+      - run: bun audit
+        working-directory: contract
+      - run: bun audit
+        working-directory: e2e
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+        working-directory: rust
+
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/*/go.sum
+      - run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - run: govulncheck ./...
+        working-directory: go/keyring
+      - run: govulncheck ./...
+        working-directory: go/contract-app
+      - run: govulncheck ./...
+        working-directory: go/starter-kit

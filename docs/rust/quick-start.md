@@ -33,8 +33,8 @@ To add Keyring to an application of your own, add the crate from crates.io. Pick
 
 ```toml
 [dependencies]
-laravel-rust = "=0.2.0"
-laravel-keyring = { version = "0.2", features = ["inertia", "postgres"] }
+laravel-rust = "=0.4.0"
+laravel-keyring = { version = "0.8", features = ["inertia", "postgres"] }
 ```
 
 Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
@@ -57,9 +57,9 @@ laravel::Application::configure()
     .with_services(|app| {
         app.singleton(|_| async { Ok(Users) });
     })
-    .with_auth(|auth, _| {
+    .with_auth(|auth, config| {
         auth.session::<Users>();
-        laravel_keyring::http::verification_page::<User>(auth);
+        laravel_keyring::http::auth_pages::<User>(auth, config.section::<KeyringConfig>());
     })
     .with_config(|config, _| {
         let features = &mut config.section_mut::<KeyringConfig>().features;
@@ -159,7 +159,7 @@ The test helpers are behind the crate's `testing` feature. Add it to your dev-de
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { version = "0.2", features = ["testing", "postgres"] }
+laravel-keyring = { version = "0.8", features = ["testing", "postgres"] }
 ```
 
 `InteractsWithKeyring` adds `with_assurance`, `verified_with` and `with_proofs` to Laravel for Rust's `TestRequest`, and `testing::instant_timebox(&app)` skips the timing delay on failed checks. `KeyringConformance` checks that your setup keeps Keyring's guarantees. See [Testing](testing.md).
@@ -191,6 +191,7 @@ features.impersonation = true;
 | `email_changes` | Email changes, confirmed from the new address, through your `ChangesEmails` action. The address becomes protected. | [Protected Changes](protected-changes.md#changing-the-email-address) |
 | `sso` | Signing in with identity providers in `sso.providers`. | [Single Sign-On](sso.md) |
 | `impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`. Nobody may impersonate until you give the provider `allow_impersonation_when()`. | [Impersonation](impersonation.md) |
+| `last_login_method` | A cookie naming how the browser last signed in, and the `login` page's `lastLoginMethod` prop, for a "Last used" hint. | [Last Login Method](last-login-method.md) |
 
 The security log isn't a feature: it's `security_log.enabled`, on by default. A few settings live outside the list:
 

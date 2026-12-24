@@ -1333,6 +1333,23 @@ describe('ending other sessions along with a change to how the user signs in', f
         ($this->expectOnlyThisSessionLeft)();
     });
 
+    it('still ends them, and moves this session on, when a listener hits a unique constraint once the authenticator is added', function () {
+        ($this->signInTwice)();
+        Event::listen(function (AuthenticatorAdded $event) {
+            DB::transaction(fn () => User::query()->insert([
+                'name' => 'Duplicate',
+                'email' => $this->user->email,
+                'password' => 'secret',
+            ]));
+        });
+
+        $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret), 'sign_out_others' => true])->assertServerError();
+
+        expect($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1);
+        ($this->expectOnlyThisSessionLeft)();
+    });
+
     it('still ends them when a listener fails once the authenticator is removed', function () {
         ($this->signInTwice)();
         Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();

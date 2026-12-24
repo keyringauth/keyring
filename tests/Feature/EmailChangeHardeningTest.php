@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\EmailChanges;
+use Keyring\Contracts\LocatesIps;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\EmailConfirmation;
@@ -43,6 +44,7 @@ use Keyring\Rules\UnreservedAddress;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\MailText;
+use Keyring\Testing\FakeLocator;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\SoftDeletingUser;
 use Keyring\Tests\Fixtures\User;
@@ -491,7 +493,7 @@ it('asks the current address to confirm when the second factor was only just add
     expect(PendingChange::query()->latest('id')->first()->current_token)->not->toBeNull();
 });
 
-it('waives the current address confirmation for a second factor that predates the session', function () {
+it('asks the current address to confirm, also where a second factor predates the session', function () {
     $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
 
     $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
@@ -499,7 +501,7 @@ it('waives the current address confirmation for a second factor that predates th
 
     $this->postJson(route('keyring.email.store'), ['email' => 'new@example.com'])->assertOk();
 
-    expect(PendingChange::query()->latest('id')->first()->current_token)->toBeNull();
+    expect(PendingChange::query()->latest('id')->first()->current_token)->not->toBeNull();
 });
 
 it('still asks the current address when the second factor is too new to be the owner\'s for certain', function () {
@@ -571,16 +573,6 @@ it('treats an address a soft deleted account still holds as taken', function () 
     Notification::assertNotSentTo(new AnonymousNotifiable, ConfirmEmailChange::class);
 });
 
-it('waives it in a test acting as a session verified with that second factor', function () {
-    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
-
-    $this->actingAs($this->user)->verifiedWith($totp)->postJson(route('keyring.email.store'), ['email' => 'new@example.com'])->assertOk();
-    expect(PendingChange::query()->latest('id')->first()->current_token)->toBeNull();
-
-    $this->actingAs($this->user)->withAssurance(Assurance::AAL2)->postJson(route('keyring.email.store'), ['email' => 'newer@example.com'])->assertOk();
-    expect(PendingChange::query()->latest('id')->first()->current_token)->not->toBeNull();
-});
-
 it('keeps the revert link working after signing out everywhere else cancels the change', function () {
     $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
     $this->postJson(route('keyring.email.store'), ['email' => 'attacker@example.com'])->assertOk();
@@ -604,9 +596,9 @@ it('keeps the revert link working after signing out everywhere else cancels the 
 it('keeps the revert link working after the change is cancelled', function () {
     $change = requestChange($this->user, 'attacker@example.com');
     $tokens = tokensFor('attacker@example.com', 'taylor@example.com');
-    $planted = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create();
+    $planted = Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['meta' => [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]]);
 
-    $this->deleteJson(route('keyring.email.destroy'))->assertOk();
+    $this->withAssurance(Assurance::AAL1)->deleteJson(route('keyring.email.destroy'))->assertOk();
 
     expect(confirmBoth($change->fresh(), $tokens))->toBe(EmailConfirmation::Invalid)
         ->and(app(EmailChanges::class)->revert($change->fresh(), $tokens['revert']))->toBeTrue()
@@ -638,10 +630,11 @@ it('puts the address back from the link for an earlier change that a later one r
 });
 
 it('ends a sign in that was waiting for a code sent to the address the undo takes away', function () {
+    $change = requestChange($this->user, 'attacker@example.com', Assurance::AAL2);
+
     Keyring::factors([PasswordFactor::class, EmailCode::asExtraStep()]);
     $this->travelTo(now()->subMonth(), fn () => Authenticator::factory()->for($this->user, 'authenticatable')->create(['factor' => 'email-code', 'name' => 'Email', 'secret' => null]));
 
-    $change = requestChange($this->user, 'attacker@example.com', Assurance::AAL2);
     confirmBoth($change, $tokens = tokensFor('attacker@example.com', 'taylor@example.com'));
     $this->post('/logout');
     $this->flushSession();
@@ -1025,6 +1018,21 @@ describe('applying a change', function () {
             && $notice->device === null);
     });
 
+    it('leaves where the owner was out of the copy for the address that may have taken the account', function () {
+        sendNotifications();
+        app()->instance(LocatesIps::class, new FakeLocator(['city' => 'Leeds', 'country' => 'GB']));
+        $change = requestChange($this->user, 'new@example.com');
+        $tokens = tokensFor('new@example.com', 'taylor@example.com');
+        confirmBoth($change, $tokens);
+
+        app(EmailChanges::class)->revert($change->fresh(), $tokens['revert']);
+
+        Notification::assertSentTo($this->user, EmailChangeReverted::class, fn (EmailChangeReverted $notice) => $notice->place() === 'near Leeds, United Kingdom');
+        Notification::assertSentTo(new AnonymousNotifiable, EmailChangeReverted::class, fn (EmailChangeReverted $notice, $channels, $to) => $to->routes['mail'] === 'new@example.com'
+            && $notice->location === null
+            && ! str_contains(renderedMail($notice->toMail($to))['text'], 'Location'));
+    });
+
     it('sends the app\'s own notice to the address that has no user, too', function () {
         Keyring::notifications(['email_changed' => OwnEmailChanged::class, 'email_change_reverted' => null]);
         $change = requestChange($this->user, 'new@example.com');
@@ -1085,6 +1093,56 @@ it('asks the current address too when the request comes from a session keyring n
     $change = app(EmailChanges::class)->request($this->user, 'new@example.com', $request);
 
     expect($change->current_token)->not->toBeNull();
+});
+
+it('cancels cleanly when a concurrent save claims the new address inside apply()', function () {
+    $this->actingAs($this->user)->withAssurance(Assurance::AAL1)
+        ->postJson(route('keyring.email.store'), ['email' => 'raced@example.com'])->assertOk();
+
+    $change = PendingChange::query()->sole();
+    $tokens = tokensFor('raced@example.com', 'taylor@example.com');
+
+    app(EmailChanges::class)->confirm($change, $tokens['current']);
+
+    // Claim the address right as User::save() runs inside apply()'s savepoint.
+    $claimed = false;
+    User::updating(function (User $saving) use (&$claimed) {
+        if (! $claimed && $saving->email === 'raced@example.com') {
+            $claimed = true;
+            User::query()->insert([
+                'name' => 'Racer',
+                'email' => 'raced@example.com',
+                'password' => 'secret',
+            ]);
+        }
+    });
+
+    expect(app(EmailChanges::class)->confirm($change->fresh(), $tokens['confirm']))->toBe(EmailConfirmation::Invalid)
+        ->and($change->fresh()->cancelled_at)->not->toBeNull()
+        ->and($change->fresh()->applied_at)->toBeNull()
+        ->and($this->user->fresh()->email)->toBe('taylor@example.com');
+});
+
+it('keeps recovery codes on revert when an unregistered factor remains', function () {
+    $codes = Authenticator::factory()->recoveryCodes()->established()->for($this->user, 'authenticatable')->create();
+
+    $change = requestChange($this->user, 'new@example.com');
+    $tokens = tokensFor('new@example.com', 'taylor@example.com');
+    confirmBoth($change, $tokens);
+
+    Authenticator::factory()->for($this->user, 'authenticatable')->established()->create([
+        'factor' => 'made-up',
+        'name' => 'Unknown key',
+        'credential_id' => 'unknown-cred',
+    ]);
+
+    // Add a TOTP after the email change; reverting removes it, but recovery codes must stay for the unregistered factor.
+    $added = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['created_at' => now()->addMinute()]);
+
+    app(EmailChanges::class)->revert($change->fresh(), $tokens['revert']);
+
+    expect($added->fresh())->toBeNull()
+        ->and($codes->fresh())->not->toBeNull();
 });
 
 /**

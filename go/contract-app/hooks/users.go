@@ -14,6 +14,8 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+
+	"app/services"
 )
 
 // defaultPassword is the password of a user the test names none for.
@@ -40,7 +42,8 @@ func (f *NewUser) Rules() validation.Rules {
 }
 
 // CreateUser answers POST /_keyring-test/users: a new user with a verified
-// address, who can sign in with a password.
+// address, who can sign in with a password, or in passwordless mode one
+// with no password, whose "password" is null.
 func CreateUser(r *web.Request) *web.Response {
 	input, err := r.Validate[NewUser]()
 	if err != nil {
@@ -68,8 +71,12 @@ func CreateUser(r *web.Request) *web.Response {
 		return conflict()
 	}
 
-	hashed, err := hash.Make(r, password)
-	if err != nil {
+	// In passwordless mode, nobody has one.
+	var hashed any
+	var answered any = password
+	if services.Passwordless() {
+		answered = nil
+	} else if hashed, err = hash.Make(r, password); err != nil {
 		return web.Fail(err)
 	}
 
@@ -91,7 +98,7 @@ func CreateUser(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	return web.JSON(map[string]any{"id": id, "email": email, "password": password}).WithStatus(http.StatusCreated)
+	return web.JSON(map[string]any{"id": id, "email": email, "password": answered}).WithStatus(http.StatusCreated)
 }
 
 // conflict answers a test that names an address that already has an

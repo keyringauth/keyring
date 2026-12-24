@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"go.laravel.com/date"
@@ -62,6 +63,18 @@ type verification struct {
 	// Keyring's own. They count toward nothing.
 	ProviderAMR []string `json:"provider_amr,omitempty"`
 	ProviderACR *string  `json:"provider_acr,omitempty"`
+	// SignsIn marks a proof that signs in without being a factor: an
+	// emailed code while emailed codes sign in (EmailCodesAsSignIn). Its
+	// category is address, so it counts toward no factor, and a
+	// requirement for one factor of any kind takes it as that one
+	// (isMetBy): it stands in for the password the inbox could reset, and
+	// for nothing more. As the PHP package's Verification::$signsIn.
+	SignsIn bool `json:"signs_in,omitempty"`
+	// OfReplacedCodes marks a recovery code of an established set that was
+	// used in this session before it made other codes, as the PHP package's
+	// Verification::$ofReplacedCodes: it goes on counting for replacedCodesFor
+	// seconds while the replacement set is still on the account.
+	OfReplacedCodes bool `json:"of_replaced_codes,omitempty"`
 }
 
 // unknownProvedAt is the AuthenticatedAt of a verification whose factor
@@ -69,6 +82,33 @@ type verification struct {
 // package's Verification::UNKNOWN: it still counts toward the session's
 // level from At, and never toward a fresh verification.
 const unknownProvedAt int64 = 0
+
+// replacedCodesFor is how many seconds a recovery code of a replaced set
+// goes on counting, as the PHP package's Verification::REPLACED_FOR.
+const replacedCodesFor int64 = 900
+
+// isOf reports whether v is a verification of a: by ID for stored
+// authenticators, or by factor for virtual ones like the password, as the
+// PHP package's Verification::isOf().
+func (v verification) isOf(a authenticator) bool {
+	if v.Authenticator == nil {
+		return v.Factor == a.Factor
+	}
+
+	return !a.virtual && *v.Authenticator == a.ID
+}
+
+// provedAtIfKnown returns when the user really proved v, or nil when that
+// time is unknown (unknownProvedAt), as the PHP package's
+// Verification::provedAtIfKnown().
+func (v verification) provedAtIfKnown() *int64 {
+	at := v.provedAt()
+	if at == unknownProvedAt {
+		return nil
+	}
+
+	return &at
+}
 
 // passwordProof is the password, proved now.
 func passwordProof(ctx context.Context) verification {
@@ -79,17 +119,17 @@ func passwordProof(ctx context.Context) verification {
 // package's Requirement, kept as its toArray() keeps it.
 type requirement struct {
 	Factors                      int      `json:"factors"`
-	Steps                        int      `json:"steps"`
+	Steps                        int      `json:"steps,omitempty"`
 	Categories                   []string `json:"categories"`
 	PhishingResistant            bool     `json:"phishing_resistant"`
-	DeviceBound                  bool     `json:"device_bound"`
-	AttestedKey                  bool     `json:"attested_key"`
+	DeviceBound                  bool     `json:"device_bound,omitempty"`
+	AttestedKey                  bool     `json:"attested_key,omitempty"`
 	IfEnrolled                   bool     `json:"if_enrolled"`
-	NoDowngrade                  bool     `json:"no_downgrade"`
-	DowngradeExceptions          []string `json:"downgrade_exceptions"`
-	PhishingResistanceExceptions []string `json:"phishing_resistance_exceptions"`
+	NoDowngrade                  bool     `json:"no_downgrade,omitempty"`
+	DowngradeExceptions          []string `json:"downgrade_exceptions,omitempty"`
+	PhishingResistanceExceptions []string `json:"phishing_resistance_exceptions,omitempty"`
 	AcceptsRecoveryCodes         bool     `json:"accepts_recovery_codes"`
-	Fresh                        bool     `json:"fresh"`
+	Fresh                        bool     `json:"fresh,omitempty"`
 }
 
 // aal1 asks for one factor of any kind.
@@ -127,7 +167,7 @@ func (r requirement) isMetBy(verifications []verification) bool {
 	verifications = r.counted(verifications)
 	verified := categoriesIn(verifications)
 
-	return len(authenticating(verified)) >= r.Factors &&
+	return r.factorsIn(verifications, verified) >= r.Factors &&
 		len(verified) >= r.Steps &&
 		!slices.ContainsFunc(r.Categories, func(category string) bool { return !slices.Contains(verified, category) }) &&
 		(!r.PhishingResistant || r.hasPhishingResistant(verifications)) &&
@@ -136,9 +176,15 @@ func (r requirement) isMetBy(verifications []verification) bool {
 
 // limitedTo is the requirement brought down to what the provable
 // verifications could meet, as the PHP package's limitedTo(): no more
-// factors or steps than they cover, and only the categories they have.
+// factors or steps than they cover, and only the categories they have. An
+// emailed code that signs in stands in for a password, never for a factor
+// of another kind the user has.
 func (r requirement) limitedTo(provable []verification) requirement {
-	provable = r.recent(provable)
+	// What signs in without being a factor is never planned for: it stands
+	// in for the one factor the user signs in with, and asks nothing more
+	// of anyone.
+	signsIn := slices.ContainsFunc(r.recent(provable), func(v verification) bool { return v.SignsIn })
+	provable = slices.DeleteFunc(slices.Clone(r.recent(provable)), func(v verification) bool { return v.SignsIn })
 	limited := r
 	limited.PhishingResistant = r.PhishingResistant && slices.ContainsFunc(provable, func(v verification) bool { return v.PhishingResistant })
 	limited.DeviceBound = r.DeviceBound && slices.ContainsFunc(provable, func(v verification) bool { return v.PhishingResistant && v.DeviceBound })
@@ -159,6 +205,17 @@ func (r requirement) limitedTo(provable []verification) requirement {
 	for _, category := range r.Categories {
 		if slices.Contains(categories, category) {
 			limited.Categories = append(limited.Categories, category)
+		}
+	}
+
+	// It stands in only for a password, which the inbox could reset. A user
+	// whose one factor is something else (an authenticator app) gives that
+	// factor beside it.
+	if signsIn && factors == 1 && !slices.Contains(categories, knowledge) {
+		for _, category := range authenticating(categories) {
+			if !slices.Contains(limited.Categories, category) {
+				limited.Categories = append(limited.Categories, category)
+			}
 		}
 	}
 
@@ -198,6 +255,21 @@ func (r requirement) hasPhishingResistant(verifications []verification) bool {
 
 func (r requirement) hasDeviceBoundKey(verifications []verification) bool {
 	return slices.ContainsFunc(verifications, func(v verification) bool { return v.PhishingResistant && v.DeviceBound || r.standsIn(v) })
+}
+
+// factorsIn is how many factors the verifications prove, as the PHP
+// package's Requirement::factorsIn(): their authenticating categories, or,
+// when they prove none and one factor is all that's asked, one for a proof
+// that signs in without being a factor (verification.SignsIn). NIST doesn't
+// take an emailed code as an authenticator, so beside a factor it adds
+// nothing, and alone it's AAL1.
+func (r requirement) factorsIn(verifications []verification, verified []string) int {
+	factors := len(authenticating(verified))
+	if factors == 0 && r.Factors == 1 && slices.ContainsFunc(verifications, func(v verification) bool { return v.SignsIn }) {
+		return 1
+	}
+
+	return factors
 }
 
 // categoriesIn is the kinds of proof the verifications cover, each once.
@@ -250,21 +322,30 @@ type authenticator struct {
 	IsDefault bool `db:"is_default"`
 	// virtual is whether it has no row of its own, as the password.
 	virtual bool
-	// CredentialID is a passkey's credential ID, base64url without
-	// padding, and Transports the JSON list of the ways the browser said
-	// it can reach it. Nil for any other factor.
+	// CredentialID is a WebAuthn key's credential ID, base64url without
+	// padding, Transports the JSON list of the ways the browser said it can
+	// reach it, and Attestation the verified attestation type (such as
+	// "basic") kept when enrolled under a factor requiring attestation. Nil
+	// for any other factor.
 	CredentialID *string `db:"credential_id"`
 	Transports   *string `db:"transports"`
+	Attestation  *string `db:"attestation"`
 	// remaining is how many codes a set of recovery codes has left, and
 	// codeUsed whether one of them has been used, read from its secret and
 	// meta as it's loaded. Nothing for any other factor.
 	remaining int
 	codeUsed  bool
-	// verifiesUser is whether a passkey counts as something the user is
+	// isKey is whether this authenticator belongs to an enabled WebAuthn key
+	// factor (passkey, security-key, or custom WebAuthn.Keys).
+	isKey bool
+	// verifiesUser is whether a WebAuthn key counts as something the user is
 	// as well as something they have, as the PHP package's WebAuthn
 	// categories(): when the factor asks the key to verify the user, or
 	// the key did when it was added. Read as it's loaded.
 	verifiesUser bool
+	// attested is whether this key counts as attested right now: its factor
+	// requires attestation and its stored attestation column is non-empty.
+	attested bool
 	// unknown is whether it's of a factor this application doesn't have:
 	// one Keyring for Go can't check yet, passkeys or emailed codes turned
 	// off, or a code factor the application doesn't have.
@@ -278,21 +359,38 @@ type authenticator struct {
 	// hint is how an emailed code's sign-in method shows the address it
 	// goes to (Keyring.hinted), or "".
 	hint string
+	// signsIn is whether its proof signs in without being a factor: the
+	// emailed code every user has while emailed codes sign in.
+	signsIn bool
 	// freshness is how much a link to an identity provider counts toward a
 	// fresh verification: its provider's, read as it's loaded, or "" when
 	// that provider isn't configured or can't be built, as the PHP
 	// package's SingleSignOn::freshnessOf() reads it.
 	freshness SSOFreshness
+	// ssoProvider is the configured provider name resolved for a link by
+	// SSO.nameOf(meta.provider, meta.issuer, false), and ssoMayHaveProvider
+	// whether SSO.nameOf(..., true) != "" (for what an account counts on).
+	ssoProvider        string
+	ssoMayHaveProvider bool
+}
+
+// isWebAuthnKey reports whether a belongs to an enabled WebAuthn key factor.
+func (a authenticator) isWebAuthnKey() bool {
+	return !a.unknown && (a.isKey || a.Factor == "passkey" || a.Factor == "security-key")
 }
 
 // categories is what verifying it proves, as the PHP package's factors'
 // categories(): a set of recovery codes that's used up proves nothing,
-// so it isn't offered, nor counted as a factor.
+// so it isn't offered, nor counted as a factor. An authenticator of a
+// factor this application doesn't have proves nothing either.
 func (a authenticator) categories() []string {
+	if a.unknown {
+		return []string{}
+	}
 	if a.Factor == "recovery" && a.remaining == 0 {
 		return []string{}
 	}
-	if a.Factor == "passkey" && !a.verifiesUser {
+	if a.isWebAuthnKey() && !a.verifiesUser {
 		return []string{possession}
 	}
 
@@ -301,8 +399,12 @@ func (a authenticator) categories() []string {
 
 // baseCategories is what its factor proves, before what's particular to
 // it (a used-up set of recovery codes, a passkey that doesn't verify the
-// user).
+// user). An authenticator of a factor this application doesn't have proves
+// nothing.
 func (a authenticator) baseCategories() []string {
+	if a.unknown {
+		return nil
+	}
 	if a.proves != nil {
 		return a.proves
 	}
@@ -360,8 +462,43 @@ type storedAuthenticator struct {
 // the PHP side writes, and reading none would sign a user with a second
 // factor in on the password alone.
 func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassword bool) ([]authenticator, error) {
+	return loadStored(ctx, cfg, owner, hasPassword, true)
+}
+
+// loadUnconfirmed is the user's unconfirmed authenticators, which nothing
+// signs in with or counts, read as loadAuthenticators reads the confirmed
+// ones, for a forced removal to take away too.
+func loadUnconfirmed(ctx context.Context, cfg Config, owner account) ([]authenticator, error) {
+	return loadStored(ctx, cfg, owner, false, false)
+}
+
+// loadAllStored returns every row the user has in keyring_authenticators,
+// confirmed or unconfirmed and including dormant email-code rows when
+// emailed codes sign in, for forced removal to take away too.
+func loadAllStored(ctx context.Context, cfg Config, owner account) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
+		Where("authenticatable_id", "=", owner.id).
+		OrderBy("id").
+		Get[storedAuthenticator](ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var stored []authenticator
+	for _, row := range rows {
+		if row.Type != owner.kind {
+			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
+		}
+		stored = append(stored, row.read(ctx, cfg))
+	}
+
+	return stored, nil
+}
+
+func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, confirmed bool) ([]authenticator, error) {
+	rows, err := db.Table("keyring_authenticators").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports", "attestation").
 		Where("authenticatable_id", "=", owner.id).
 		OrderBy("id").
 		Get[storedAuthenticator](ctx)
@@ -380,16 +517,36 @@ func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassw
 		}
 		stored = append(stored, authenticator{ID: "password", Factor: "password", Name: "Password", CreatedAt: setAt, virtual: true})
 	}
+	// Every user's while emailed codes sign in, with no row of its own, as
+	// the PHP package's EmailCode::asSignIn() gives each user a virtual
+	// one: it goes to the address the account has.
+	signsIn := cfg.emailSignsIn()
+	if signsIn && confirmed {
+		stored = append(stored, emailSignInAuthenticator())
+	}
 	for _, row := range rows {
 		if row.Type != owner.kind {
 			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
 		}
-		if row.ConfirmedAt != nil {
+		// Rows added while emailed codes were a step count for nothing
+		// while they sign in: every user has the one above.
+		if signsIn && row.Factor == "email-code" {
+			continue
+		}
+		if (row.ConfirmedAt != nil) == confirmed {
 			stored = append(stored, row.read(ctx, cfg))
 		}
 	}
 
 	return stored, nil
+}
+
+// emailSignInAuthenticator is the emailed code every user signs in with
+// while emailed codes sign in ([EmailCodesAsSignIn]): proof of the
+// address, never a factor, which a requirement for one factor of any kind
+// takes as that one (verification.SignsIn).
+func emailSignInAuthenticator() authenticator {
+	return authenticator{ID: "email-code", Factor: "email-code", Name: "Email", virtual: true, proves: []string{address}, sendsCodes: true, signsIn: true}
 }
 
 // read is the row as an authenticator, with what's read from its secret
@@ -401,8 +558,10 @@ func (row storedAuthenticator) read(ctx context.Context, cfg Config) authenticat
 		row.remaining = len(recoveryHashes(ctx, row.Secret))
 		row.codeUsed = metaValue(row.Meta, recoveryUsedAt) != nil
 	}
-	if row.Factor == "passkey" {
-		row.verifiesUser = cfg.WebAuthn.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
+	if profile, _, ok := cfg.webAuthnProfile(row.Factor); ok {
+		row.isKey = true
+		row.verifiesUser = profile.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
+		row.attested = profile.RequireAttestation && row.Attestation != nil && strings.TrimSpace(*row.Attestation) != ""
 	}
 	proves, known := cfg.categoriesOf(row.Factor)
 	row.unknown = !known
@@ -411,8 +570,15 @@ func (row storedAuthenticator) read(ctx context.Context, cfg Config) authenticat
 	}
 	_, row.sendsCodes = cfg.codeSettingsOf(row.Factor)
 	if row.Factor == "sso" && known {
+		sso := cfg.SSO.forContext(ctx)
 		provider, _ := metaValue(row.Meta, "provider").(string)
-		row.freshness = cfg.SSO.freshnessOf(provider)
+		var issuer *string
+		if raw, ok := metaValue(row.Meta, "issuer").(string); ok {
+			issuer = &raw
+		}
+		row.ssoProvider = sso.nameOf(provider, issuer, false)
+		row.ssoMayHaveProvider = sso.nameOf(provider, issuer, true) != ""
+		row.freshness = sso.freshnessOf(row.ssoProvider)
 	}
 
 	return row.authenticator
@@ -433,35 +599,81 @@ func unregistered(authenticators []authenticator) []string {
 
 // wouldProve is what verifying the authenticator would prove, now.
 func (a authenticator) wouldProve(now int64) verification {
-	v := verification{Factor: a.Factor, Categories: a.categories(), At: now}
-	if a.Factor == "passkey" {
+	v := verification{Factor: a.Factor, Categories: a.categories(), At: now, SignsIn: a.signsIn}
+	if a.isWebAuthnKey() {
 		// Bound to the origin by the browser, so phishing resistant, and
 		// unable to leave its device when it said it may not sync.
-		// Unknown counts as synced. Attested only for a factor that asks
-		// for attestation, which passkeys don't.
+		// Unknown counts as synced. Attested only when the factor requires
+		// attestation and the key was enrolled with a verified attestation.
 		v.PhishingResistant = true
 		v.DeviceBound = metaValue(a.Meta, "backup_eligible") == false
+		v.Attested = a.attested
 	}
 	if !a.virtual {
 		id := a.ID
 		v.Authenticator = &id
 	}
-	// A link whose sign ins are never fresh, or whose provider isn't
-	// configured, proves a time nobody knows, as the PHP package's
-	// SingleSignOn::wouldProve(): it counts toward the level alone.
-	if a.Factor == "sso" && (a.freshness == "" || a.freshness == Never) {
-		unknown := unknownProvedAt
-		v.AuthenticatedAt = &unknown
+	// A link whose sign ins are never fresh proves a time nobody knows, as
+	// the PHP package's SingleSignOn::wouldProve(); one whose provider the
+	// app no longer has (or can't build) proves nothing at all, as
+	// UserKeyring::wouldProve().
+	if a.Factor == "sso" {
+		switch {
+		case !a.hasProvider():
+			unknown := unknownProvedAt
+			v.Categories = []string{}
+			v.AuthenticatedAt = &unknown
+		case a.freshness == Never:
+			unknown := unknownProvedAt
+			v.AuthenticatedAt = &unknown
+		}
 	}
 
 	return v
+}
+
+// hasProvider reports whether a link's identity provider is configured and
+// can be built, as the PHP package's SingleSignOn::hasProvider().
+func (a authenticator) hasProvider() bool {
+	return a.Factor == "sso" && !a.unknown && a.freshness != ""
+}
+
+// startsSignIn reports whether this authenticator can start a sign in on
+// its own, as the PHP package's UserKeyring::startsSignIn(): not an
+// account at an identity provider the app no longer has or can't build.
+func (a authenticator) startsSignIn() bool {
+	if a.unknown {
+		return false
+	}
+	if a.Factor == "sso" {
+		return a.hasProvider()
+	}
+
+	return startsSignIn(a.Factor) || (a.virtual && a.Factor == "email-code")
+}
+
+// isWayIn reports whether the account has this as a way in, also when its
+// identity provider can't be built just now or might still be configured
+// (ssoMayHaveProvider), as the PHP package's UserKeyring::isWayIn().
+func (a authenticator) isWayIn() bool {
+	return a.startsSignIn() || (a.Factor == "sso" && !a.unknown && a.ssoMayHaveProvider)
+}
+
+// presentedProvider is the configured provider name for a link, falling
+// back to what its meta keeps, as the PHP package's SingleSignOn::present().
+func (a authenticator) presentedProvider() any {
+	if a.ssoProvider != "" {
+		return a.ssoProvider
+	}
+
+	return metaValue(a.Meta, "provider")
 }
 
 // confirms reports whether the confirm page can offer a link to an
 // identity provider, as the PHP package's SingleSignOn::confirms(): its
 // provider is configured and can be built.
 func (a authenticator) confirms() bool {
-	return a.Factor == "sso" && a.freshness != ""
+	return a.hasProvider()
 }
 
 // answers reports whether a challenge (purposeLogin) or a step-up
@@ -584,7 +796,12 @@ func reachable(ctx context.Context, cfg Config, required requirement, authentica
 		}
 	}
 
-	if required.isMetBy(provable) {
+	// Whether the user can meet it in full goes by their factors alone: an
+	// emailed code that signs in would count as a step there, and asking
+	// for it beside them. It's still left to limitedTo, which takes it in
+	// place of the one factor it stands in for.
+	withoutSignIn := slices.DeleteFunc(slices.Clone(provable), func(v verification) bool { return v.SignsIn })
+	if required.isMetBy(withoutSignIn) {
 		return required
 	}
 
@@ -694,6 +911,12 @@ func (r requirement) atLeast(other requirement) requirement {
 func (r requirement) wouldProgress(verifications []verification, next verification) bool {
 	if len(r.counted([]verification{next})) == 0 {
 		return false
+	}
+
+	// A sign in that isn't a factor helps only where it would be the one
+	// factor asked for.
+	if next.SignsIn && !r.isMetBy(verifications) && r.isMetBy(append(slices.Clone(verifications), next)) {
+		return true
 	}
 
 	verifications = r.counted(verifications)

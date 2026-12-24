@@ -588,3 +588,365 @@ async fn remember_me_ticked_with_the_password_is_kept_through_the_challenge(
 
     Ok(())
 }
+
+fn moved_under_the_limit() -> Application {
+    app()
+}
+
+fn moved_at_the_limit() -> Application {
+    let app = support::configure(|keyring| keyring.devices.limit = Some(2)).create();
+    app.freeze_second();
+    app
+}
+
+fn moved_under_the_limit_on_the_cache() -> Application {
+    let app = support::configure(|keyring| keyring.sessions.driver = "cache".to_owned()).create();
+    app.freeze_second();
+    app
+}
+
+fn moved_at_the_limit_on_the_cache() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.sessions.driver = "cache".to_owned();
+        keyring.devices.limit = Some(2);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// A copy of the cookies of a browser that ticked "remember me" comes back
+/// twice from a browser that keeps nothing, so its session moves off the
+/// device it signed in on, and then again: to devices of its own, or with
+/// `at_the_limit` to none. Then the owner revokes or reports the device it
+/// was taken from, from another browser of theirs, and the copy is signed
+/// out with it, while that browser stays.
+async fn the_device_a_session_was_taken_from_goes(
+    app: &Application,
+    at_the_limit: bool,
+    reported: bool,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(app, "Browser 1");
+    remember_me(&mut browser).await;
+    let original = db::query!("SELECT id FROM keyring_devices")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let mut own = Browser::new(app, "Browser 2");
+    own.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut copy = Browser::new(app, "Browser 3");
+    for name in [GUARDS_COOKIE, KEYRINGS_COOKIE] {
+        copy.hold(name, browser.cookie(name).unwrap());
+    }
+    assert!(copy.signed_in().await);
+    lose_the_session(&mut copy);
+    copy.drop_cookie("known_device");
+    assert!(copy.signed_in().await);
+
+    let listed = copy.get("/user/sessions").await.json();
+    let mine = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["current"] == true)
+        .unwrap()
+        .clone();
+    if at_the_limit {
+        assert_eq!(mine["device"], serde_json::Value::Null);
+    } else {
+        assert!(mine["device"].is_string());
+        assert_ne!(mine["device"], original.as_str());
+    }
+
+    if reported {
+        let url = laravel_keyring::events::NewDeviceSignedIn {
+            user: (),
+            device: laravel_keyring::events::Device {
+                id: original.clone(),
+                name: None,
+                location: None,
+            },
+        }
+        .revoke_url(None)?;
+        let link = url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|at| rest[at..].to_owned()))
+            .unwrap();
+        let props = Browser::new(app, "Mail").get(&link).await.json()["props"].clone();
+        let answer = Browser::new(app, "Mail")
+            .post(
+                props["url"].as_str().unwrap(),
+                json!({ "expires": props["expires"], "signature": props["signature"] }),
+            )
+            .await
+            .json();
+        assert_eq!(answer["status"], "device-reported");
+    } else {
+        own.delete(&format!("/user/devices/{original}"))
+            .await
+            .assert_ok();
+    }
+
+    assert!(!copy.signed_in().await);
+    assert!(own.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_the_device_a_session_was_taken_from_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_a_session_was_taken_from_goes(&app, false, false).await
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn reporting_the_device_a_session_was_taken_from_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_a_session_was_taken_from_goes(&app, false, true).await
+}
+
+#[laravel::test(app = moved_at_the_limit)]
+async fn at_the_limit_revoking_the_device_a_session_was_taken_from_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_a_session_was_taken_from_goes(&app, true, false).await
+}
+
+#[laravel::test(app = moved_at_the_limit)]
+async fn at_the_limit_reporting_the_device_a_session_was_taken_from_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_a_session_was_taken_from_goes(&app, true, true).await
+}
+
+#[laravel::test(app = moved_under_the_limit_on_the_cache)]
+async fn on_the_cache_revoking_the_device_a_session_was_taken_from_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_a_session_was_taken_from_goes(&app, false, false).await
+}
+
+#[laravel::test(app = moved_at_the_limit_on_the_cache)]
+async fn on_the_cache_at_the_limit_reporting_the_device_a_session_was_taken_from_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_a_session_was_taken_from_goes(&app, true, true).await
+}
+
+/// The device the browser's session is on, from its sessions list.
+async fn current_device(browser: &mut Browser<'_>) -> serde_json::Value {
+    let listed = browser.get("/user/sessions").await.json();
+
+    listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["current"] == true)
+        .unwrap()["device"]
+        .clone()
+}
+
+/// A copy of the cookies of a browser that ticked "remember me" comes back
+/// twice from a browser that keeps nothing, so its session moves to a
+/// device of its own, then to another. Then the owner revokes the device it
+/// passed through, neither the one it signed in on nor the one it's on now,
+/// and the copy is signed out with it.
+async fn a_device_a_session_moved_through_goes(app: &Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(app, "Browser 1");
+    remember_me(&mut browser).await;
+    let original = db::query!("SELECT id FROM keyring_devices")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let mut own = Browser::new(app, "Browser 2");
+    own.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut copy = Browser::new(app, "Browser 3");
+    for name in [GUARDS_COOKIE, KEYRINGS_COOKIE] {
+        copy.hold(name, browser.cookie(name).unwrap());
+    }
+    assert!(copy.signed_in().await);
+    let passed = current_device(&mut copy).await;
+    lose_the_session(&mut copy);
+    copy.drop_cookie("known_device");
+    assert!(copy.signed_in().await);
+    let now = current_device(&mut copy).await;
+
+    let passed = passed.as_str().expect("a device of its own").to_owned();
+    assert!(now.is_string());
+    assert_ne!(now, passed.as_str());
+    assert_ne!(now, original.as_str());
+    assert_ne!(passed, original);
+
+    own.delete(&format!("/user/devices/{passed}"))
+        .await
+        .assert_ok();
+
+    assert!(!copy.signed_in().await);
+    assert!(own.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_a_device_a_session_moved_through_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    a_device_a_session_moved_through_goes(&app).await
+}
+
+#[laravel::test(app = moved_under_the_limit_on_the_cache)]
+async fn on_the_cache_revoking_a_device_a_session_moved_through_signs_it_out(
+    app: Application,
+) -> laravel::Result<()> {
+    a_device_a_session_moved_through_goes(&app).await
+}
+
+/// A copy of the cookies carried on in a browser of its own signs out the
+/// device the session was taken from, and with it this browser, which is
+/// answered as signing out its own device is.
+async fn the_device_this_session_was_taken_from_goes_from_it(
+    app: &Application,
+    html: bool,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(app, "Browser 1");
+    remember_me(&mut browser).await;
+    let original = db::query!("SELECT id FROM keyring_devices")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    let mut own = Browser::new(app, "Browser 2");
+    own.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut copy = Browser::new(app, "Browser 3");
+    for name in [GUARDS_COOKIE, KEYRINGS_COOKIE] {
+        copy.hold(name, browser.cookie(name).unwrap());
+    }
+    assert!(copy.signed_in().await);
+    copy.get("/confirm").await.assert_ok();
+    copy.post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok();
+
+    let path = format!("/user/devices/{original}");
+    if html {
+        let request = app.delete(&path).header("accept", "text/html");
+        copy.send_for_page(request)
+            .await
+            .assert_redirect_to(laravel::url::to("/login"))
+            .assert_session_has("status", "device-revoked");
+    } else {
+        let answer = copy.delete(&path).await;
+        answer.assert_ok();
+        let body = answer.json();
+        assert_eq!(body["status"], "device-revoked");
+        assert_eq!(body["page"], "login");
+        assert!(body["redirect"].as_str().unwrap().ends_with("/login"));
+    }
+
+    assert!(!copy.signed_in().await);
+    assert!(own.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_the_device_this_session_was_taken_from_signs_this_browser_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_this_session_was_taken_from_goes_from_it(&app, false).await
+}
+
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_the_device_this_session_was_taken_from_sends_a_browser_to_log_in(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_this_session_was_taken_from_goes_from_it(&app, true).await
+}
+
+#[laravel::test(app = moved_under_the_limit_on_the_cache)]
+async fn on_the_cache_revoking_the_device_this_session_was_taken_from_signs_this_browser_out(
+    app: Application,
+) -> laravel::Result<()> {
+    the_device_this_session_was_taken_from_goes_from_it(&app, false).await
+}
+
+/// More sessions that signed in on a device and moved off it than one
+/// statement names, so the database looks for them a chunk at a time.
+#[laravel::test(app = moved_under_the_limit)]
+async fn revoking_a_device_ends_more_moved_sessions_than_one_statement_names(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let (record, device) =
+        db::query!("SELECT id, device_id FROM keyring_sessions ORDER BY authenticated_at, id")
+            .select()
+            .await?
+            .first()
+            .map(|row| {
+                (
+                    row.try_get::<String>("id").unwrap(),
+                    row.try_get::<String>("device_id").unwrap(),
+                )
+            })
+            .unwrap();
+    let mut own = Browser::new(&app, "Browser 2");
+    own.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    const MOVED: usize = 260;
+    for i in 0..MOVED {
+        let (started, now) = (format!("started-{i:03}"), format!("moved-{i:03}"));
+        db::query!(
+            "INSERT INTO keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+                ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
+                replaced_by, replaced_at)
+            SELECT {started}, NULL, user_id, user_type, guard, device_id, assurance, ip, user_agent,
+                authenticated_at, last_activity_at, expires_at, remembered, {now}, last_activity_at
+            FROM keyring_sessions WHERE id = {record}"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+                ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered)
+            SELECT {now}, {started}, user_id, user_type, guard, NULL, 0, ip, user_agent,
+                authenticated_at, last_activity_at, expires_at, remembered
+            FROM keyring_sessions WHERE id = {record}"
+        )
+        .insert()
+        .await?;
+    }
+
+    own.delete(&format!("/user/devices/{device}"))
+        .await
+        .assert_ok();
+
+    let open = db::query!(
+        "SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL AND replaced_by IS NULL"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(open, Some(1), "only the owner's other browser is left");
+    for i in [0, 249, 250, MOVED - 1] {
+        let id = format!("moved-{i:03}");
+        let reason = db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
+            .scalar::<String>()
+            .await?;
+        assert_eq!(
+            reason.as_deref(),
+            Some("device_revoked"),
+            "moved session {i}"
+        );
+    }
+    assert!(own.signed_in().await);
+
+    Ok(())
+}

@@ -19,6 +19,8 @@ import (
 )
 
 func TestTheLoginPageAnswersJSONWithItsNameAndProps(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, keyring.New[user]())
 
 	client.GetJSON("/login").
@@ -27,15 +29,19 @@ func TestTheLoginPageAnswersJSONWithItsNameAndProps(t *testing.T) {
 		AssertExactJSON(map[string]any{
 			"page": "login",
 			"props": map[string]any{
-				"canResetPassword": false,
-				"canRegister":      false,
-				"status":           nil,
-				"providers":        []any{},
+				"canResetPassword":      false,
+				"canRegister":           false,
+				"canSignInWithPassword": true,
+				"emailSignIn":           nil,
+				"status":                nil,
+				"providers":             []any{},
 			},
 		})
 }
 
 func TestTheLoginPageShowsAFlashedStatusAsItsMessage(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, keyring.New[user](), webRoutes(func(route *routing.Router) {
 		route.Get("/flash", func(r *web.Request) *web.Response {
 			return web.Redirect("/login").With("status", r.URL.Query().Get("status"))
@@ -66,6 +72,8 @@ func TestTheLoginPageShowsAFlashedStatusAsItsMessage(t *testing.T) {
 }
 
 func TestTheLoginPageOffersWhatTheApplicationHasRoutesFor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, keyring.New[user](), webRoutes(func(route *routing.Router) {
 		route.Get("/register", ok).Name("register")
 		route.Get("/forgot-password", ok).Name("password.request")
@@ -78,6 +86,8 @@ func TestTheLoginPageOffersWhatTheApplicationHasRoutesFor(t *testing.T) {
 }
 
 func TestKeyringsAnswersAreKeptOutOfCachesAndFrames(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, keyring.New[user]())
 
 	client.GetJSON("/login").
@@ -89,6 +99,8 @@ func TestKeyringsAnswersAreKeptOutOfCachesAndFrames(t *testing.T) {
 }
 
 func TestAnAnswerThatSaysHowItMayBeFramedKeepsItsSay(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, keyring.New[user](), webRoutes(func(route *routing.Router) {
 		route.Middleware(keyring.SecurityHeaders{}).Group(func(route *routing.Router) {
 			route.Get("/own-frame-options", func(r *web.Request) *web.Response {
@@ -115,6 +127,8 @@ func TestAnAnswerThatSaysHowItMayBeFramedKeepsItsSay(t *testing.T) {
 }
 
 func TestAnInertiaAppLeavingAnEmailedLinksPageForAnotherSiteIsRedirectedAsUsual(t *testing.T) {
+	parallel(t)
+
 	// An application's own reset form, under Keyring's headers, sending
 	// the browser on wherever it's told.
 	client := newApp(t, keyring.New[user](), webRoutes(func(route *routing.Router) {
@@ -141,6 +155,8 @@ func TestAnInertiaAppLeavingAnEmailedLinksPageForAnotherSiteIsRedirectedAsUsual(
 }
 
 func TestAPageForAFrontendOfItsOwnIsA404WithPagesOff(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Pages = false
 	}))
@@ -150,6 +166,8 @@ func TestAPageForAFrontendOfItsOwnIsA404WithPagesOff(t *testing.T) {
 }
 
 func TestTheRoutesGoUnderThePrefix(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Prefix = "/account"
 	}))
@@ -159,6 +177,8 @@ func TestTheRoutesGoUnderThePrefix(t *testing.T) {
 }
 
 func TestAnApplicationCanPlaceTheRoutesItself(t *testing.T) {
+	parallel(t)
+
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Routes = false
 	})
@@ -171,6 +191,8 @@ func TestAnApplicationCanPlaceTheRoutesItself(t *testing.T) {
 }
 
 func TestTheLoginAndChallengeURLsAreWhereTheApplicationPlacedTheRoutes(t *testing.T) {
+	parallel(t)
+
 	k := quick(func(cfg *keyring.Config) {
 		cfg.Routes = false
 	})
@@ -193,6 +215,8 @@ func TestTheLoginAndChallengeURLsAreWhereTheApplicationPlacedTheRoutes(t *testin
 }
 
 func TestFromReturnsTheInstalledKeyring(t *testing.T) {
+	parallel(t)
+
 	k := keyring.New[user]()
 	client := newApp(t, k)
 
@@ -243,6 +267,8 @@ func cameBackTo(t testing.TB, client *laraveltest.Client, intended string) strin
 }
 
 func TestARequestWithNoHostTakesNoOtherSitesIntendedURL(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(intending))
 	createUser(t, client, "taylor@example.test")
 
@@ -269,6 +295,8 @@ func TestARequestWithNoHostTakesNoOtherSitesIntendedURL(t *testing.T) {
 }
 
 func TestAnIntendedPathOfTheApplicationsOwnIsMadeAFullURL(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), webRoutes(intending))
 	createUser(t, client, "taylor@example.test")
 

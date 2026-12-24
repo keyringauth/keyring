@@ -88,11 +88,14 @@ pub struct KeyringConfig {
     /// `webauthn.security_keys` and `sso`), and the application's own
     /// factors by giving them to the provider.
     pub factors: Factors,
-    /// Emailed codes, the PHP package's `EmailCode::asExtraStep()`: off
-    /// (`None`) until the application turns them on, as the PHP package's
-    /// is only registered when asked for. Whoever controls the inbox can
-    /// reset the password too, so an emailed code is a step at sign in and
-    /// never a second factor: it counts toward no assurance level.
+    /// Emailed codes, the PHP package's `EmailCode::asExtraStep()` or
+    /// `EmailCode::asSignIn()`: off (`None`) until the application turns
+    /// them on, as the PHP package's is only registered when asked for.
+    /// Whoever controls the inbox can reset the password too, so an emailed
+    /// code is never a factor: as a step at sign in it counts toward no
+    /// assurance level, and as a sign in of its own
+    /// ([`EmailCodes::as_sign_in`]) it's AAL1 alone and adds nothing beside
+    /// a factor.
     pub email_codes: Option<EmailCodes>,
     /// The application's own code factors, as the provider was given them
     /// with [`code_factor`](crate::KeyringServiceProvider::code_factor):
@@ -213,6 +216,10 @@ pub struct KeyringConfig {
     /// Signing in as another user, the PHP package's `impersonation`
     /// section, for `features.impersonation`.
     pub impersonation: Impersonation,
+    /// The cookie that remembers how each browser last signed in, the PHP
+    /// package's `last_login_method` section, for
+    /// `features.last_login_method`.
+    pub last_login_method: LastLoginMethod,
     /// When `keyring:prune` runs each day, `HH:MM` in UTC (Laravel for Rust's
     /// scheduler reads every time in UTC, where the PHP package's uses
     /// the app's timezone), as the PHP package's `prune_at`. A time that
@@ -467,6 +474,52 @@ pub struct Features {
     /// with [`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when).
     /// Off, as the PHP package's config starts it.
     pub impersonation: bool,
+    /// Bearer session tokens, `Features::bearerTokens()`: a client that
+    /// sends `Authorization: Bearer <token>` with a token of the app's, or
+    /// `Keyring-Session: bearer` to be given one, has its session from the
+    /// token rather than the cookie, and its new tokens in
+    /// `Keyring-Session-Token` (see
+    /// [`BearerTokens`](crate::http::BearerTokens)). It needs a session
+    /// driver that keeps sessions on the server. Off, as the PHP package's
+    /// config starts it: then those headers are ignored.
+    pub bearer_tokens: bool,
+    /// Remembering in a cookie how each browser last signed in, for a
+    /// "Last used" hint on the login page, which gets it as the
+    /// `lastLoginMethod` prop: `Features::lastLoginMethod()`. See
+    /// [`last_login_method`](crate::last_login_method). The application can
+    /// ask for consent first with
+    /// [`remember_last_login_method_when`](crate::KeyringServiceProvider::remember_last_login_method_when).
+    /// Off, as the PHP package's config starts it.
+    pub last_login_method: bool,
+}
+
+/// The cookie that remembers how each browser last signed in, as the PHP
+/// package's `last_login_method` section has it.
+#[derive(Debug, Clone)]
+pub struct LastLoginMethod {
+    /// The cookie's name. `None` names it `last_login_method` over plain
+    /// HTTP, and prefixes it over HTTPS as the device cookie is:
+    /// `__Host-last_login_method`, or `__Secure-last_login_method` when the
+    /// session cookie is shared with subdomains or kept to a path. The
+    /// cookie is never encrypted, so leave it out of `EncryptCookies` (see
+    /// [`unencrypted_cookies`](crate::last_login_method::unencrypted_cookies)).
+    pub cookie: Option<String>,
+    /// How long the browser keeps it after each sign in: 30 days. Anything
+    /// under a minute stops the application booting while the feature is on.
+    pub cookie_lifetime: Duration,
+    /// Whether the cookie is kept from the page's scripts, leaving only the
+    /// login page's prop with it: off, so they can read it.
+    pub http_only: bool,
+}
+
+impl Default for LastLoginMethod {
+    fn default() -> Self {
+        Self {
+            cookie: None,
+            cookie_lifetime: Duration::from_secs(30 * 24 * 60 * 60),
+            http_only: false,
+        }
+    }
 }
 
 /// Signing in as another user, as the PHP package's `impersonation`
@@ -494,6 +547,15 @@ pub struct Impersonation {
     pub redirect_url: Option<String>,
     /// Where stopping, or running out, goes back to, `home` when `None`.
     pub return_url: Option<String>,
+    /// Paths of the application's own routes that sign out, a trailing `*`
+    /// matching the rest, where the PHP package's `sign_out_routes` names
+    /// routes. They match a request one of the application's routes
+    /// answers, on any method but `GET`, `HEAD` and `OPTIONS`.
+    /// Keyring's `POST /logout`, and such a request to one of these, sign
+    /// the browser out even when the impersonation is over by the time they
+    /// arrive: they never go back, so a broad path signs out every such
+    /// request under it.
+    pub sign_out_routes: Vec<String>,
 }
 
 impl Default for Impersonation {
@@ -506,6 +568,7 @@ impl Default for Impersonation {
             fresh_for: Some(Duration::from_secs(15 * 60)),
             redirect_url: None,
             return_url: None,
+            sign_out_routes: Vec::new(),
         }
     }
 }
@@ -722,6 +785,11 @@ pub struct SecurityLog {
 pub struct Notifications {
     pub new_device: bool,
     pub password_changed: bool,
+    pub password_removed: bool,
+    /// A reset's or change's action was stopped early, so the password may
+    /// have changed: the ports' own notice, as the PHP package has no
+    /// deadline.
+    pub password_outcome_unknown: bool,
     pub authenticator_added: bool,
     pub authenticator_removed: bool,
     pub second_factor_failed: bool,
@@ -744,6 +812,9 @@ pub struct Notifications {
     /// The application's own flow emails, such as
     /// [`reset_link`](Self::reset_link).
     pub(crate) flow: crate::notifications::flow::FlowMail,
+    /// What to call who each email is for, from
+    /// [`greet_using`](Self::greet_using).
+    pub(crate) greeter: Option<crate::notifications::greeting::Greeter>,
 }
 
 /// The application's own email for one kind of notice, for
@@ -760,6 +831,8 @@ impl Notifications {
         match kind {
             NoticeKind::NewDevice => self.new_device,
             NoticeKind::PasswordChanged => self.password_changed,
+            NoticeKind::PasswordRemoved => self.password_removed,
+            NoticeKind::PasswordOutcomeUnknown => self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => self.authenticator_removed,
             NoticeKind::SecondFactorFailed => self.second_factor_failed,
@@ -779,6 +852,8 @@ impl Notifications {
         match kind {
             NoticeKind::NewDevice => &mut self.new_device,
             NoticeKind::PasswordChanged => &mut self.password_changed,
+            NoticeKind::PasswordRemoved => &mut self.password_removed,
+            NoticeKind::PasswordOutcomeUnknown => &mut self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => &mut self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => &mut self.authenticator_removed,
             NoticeKind::SecondFactorFailed => &mut self.second_factor_failed,
@@ -853,6 +928,8 @@ impl std::fmt::Debug for Notifications {
         f.debug_struct("Notifications")
             .field("new_device", &self.new_device)
             .field("password_changed", &self.password_changed)
+            .field("password_removed", &self.password_removed)
+            .field("password_outcome_unknown", &self.password_outcome_unknown)
             .field("authenticator_added", &self.authenticator_added)
             .field("authenticator_removed", &self.authenticator_removed)
             .field("second_factor_failed", &self.second_factor_failed)
@@ -873,6 +950,7 @@ impl std::fmt::Debug for Notifications {
                     .collect::<Vec<_>>(),
             )
             .field("flow", &self.flow.replaced())
+            .field("greeter", &self.greeter.is_some())
             .finish()
     }
 }
@@ -1071,6 +1149,17 @@ pub struct WebAuthn {
     /// digits and dashes, or that another factor has, stops the application
     /// booting. None to start.
     pub keys: Vec<KeyFactor>,
+    /// More WebAuthn passkey factors that can sign in alone, each under a key
+    /// of its own, as the PHP package's `WebAuthn::passkeys()->as('staff-passkey')`:
+    /// a second kind of passkey with its own attestation or model rules, say.
+    /// Each is enrolled at `/user/authenticators/{key}` as a discoverable
+    /// passkey, signs in at `GET /login/{key}/options` and `POST /login/{key}`
+    /// (and [`sign_in::attempt`](crate::sign_in::attempt) with
+    /// [`SignInWith::Factor`](crate::sign_in::SignInWith::Factor)), and
+    /// answers on the challenge and confirm pages. A key that isn't lowercase
+    /// letters, digits and dashes, or that another factor has, stops the
+    /// application booting. None to start.
+    pub passkeys: Vec<KeyFactor>,
     /// The root certificates a key's attestation has to chain to, for a
     /// factor that asks for attestation: PEM certificates, trusted for
     /// every model, as the PHP package's `ConfiguredRoots`. Unused once
@@ -1082,13 +1171,10 @@ pub struct WebAuthn {
     /// date, say. `None` trusts `attestation_roots` for every model.
     pub trusts: Option<std::sync::Arc<dyn TrustsAuthenticators>>,
     /// The signatures keys may use, in order of preference: `ES256` and
-    /// `RS256`, and the post-quantum `ML-DSA-44`, `ML-DSA-65` and
-    /// `ML-DSA-87` (FIPS 204), each offered only once it's listed. The PHP
-    /// package's default also lists `EdDSA`, which this crate can't check,
-    /// so it's left out of what browsers are offered and an Ed25519 key is
-    /// refused. With `RS256`, an RSA key shorter than `minimum_rsa_bits` is
-    /// refused, and an ML-DSA key whose public key isn't as long as its
-    /// algorithm's is refused always.
+    /// `EdDSA` by default, and `RS256` and the post-quantum `ML-DSA-44`,
+    /// `ML-DSA-65` and `ML-DSA-87` (FIPS 204) once listed. With `RS256`, an
+    /// RSA key shorter than `minimum_rsa_bits` is refused, and an ML-DSA key
+    /// whose public key isn't as long as its algorithm's is refused always.
     pub algorithms: Vec<String>,
     /// The shortest RSA key RS256 takes, in bits: never under 2048.
     pub minimum_rsa_bits: usize,
@@ -1194,6 +1280,16 @@ impl KeyProfile {
             aaguids: None,
         }
     }
+
+    /// Passkeys as `WebAuthn::passkeys()` sets them up: user verification
+    /// required, no attestation.
+    pub fn passkeys() -> Self {
+        Self {
+            require_user_verification: true,
+            require_attestation: false,
+            aaguids: None,
+        }
+    }
 }
 
 impl KeyringConfig {
@@ -1212,8 +1308,12 @@ impl KeyringConfig {
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
             crate::login::Factor::Key(key) => {
                 self.webauthn.keys.iter().any(|keys| &keys.key == key)
+                    || self.webauthn.passkeys.iter().any(|keys| &keys.key == key)
             }
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
+            // Also without a provider left: a link is at one that's gone then,
+            // as it is in the PHP package, and keeps nobody out.
+            crate::login::Factor::Sso => self.features.sso,
             crate::login::Factor::Code(key) => self
                 .code_factors
                 .iter()
@@ -1226,7 +1326,6 @@ impl KeyringConfig {
                 .second_factors
                 .iter()
                 .any(|settings| &settings.key == key),
-            _ => true,
         }
     }
 }
@@ -1257,9 +1356,12 @@ impl KeyringConfig {
 /// ```
 #[derive(Debug, Clone)]
 pub struct Factors {
-    /// The password, the PHP package's `Password`. Off, `POST /login`
-    /// answers `404` and nobody's password signs them in or answers a
-    /// challenge, though the users table keeps it.
+    /// The password, the PHP package's `Password`. Off, `POST /login`,
+    /// `PUT` and `DELETE /user/password` and the reset routes answer `404`,
+    /// the login page offers no reset, nobody's password signs them in or
+    /// answers a challenge, though the users table keeps it, and nobody is
+    /// held until they change it. Registration then takes no password, and
+    /// needs [`EmailCodes::as_sign_in`] for new users to sign in with.
     pub password: bool,
     /// Authenticator apps, the PHP package's `Totp`. `None` leaves them out.
     pub totp: Option<Totp>,
@@ -1383,6 +1485,10 @@ pub struct EmailCodes {
     /// Whether a sign in's email also carries a "Sign in" button beside the
     /// code, as the PHP package's `withLink()`. Off unless it's set.
     pub link: bool,
+    /// Whether the codes sign users in on their own, in place of a
+    /// password, as the PHP package's `EmailCode::asSignIn()`, rather than
+    /// being a step beside one. See [`EmailCodes::as_sign_in`].
+    pub sign_in: bool,
 }
 
 impl EmailCodes {
@@ -1395,6 +1501,22 @@ impl EmailCodes {
             max_guesses: 5,
             mail_using: None,
             link: false,
+            sign_in: false,
+        }
+    }
+
+    /// Emailed codes that sign users in on their own, as the PHP package's
+    /// `EmailCode::asSignIn()`: `POST /login/email-code/send` mails a code
+    /// to the address typed, and `POST /login/email-code` signs in with it.
+    /// Every user has the factor, without adding it. NIST doesn't take email
+    /// as an authenticator, so it's never a factor: alone it's AAL1,
+    /// standing in for the password the inbox could reset, and beside a
+    /// factor only that factor counts. The same limits as
+    /// [`as_extra_step`](Self::as_extra_step).
+    pub fn as_sign_in() -> Self {
+        Self {
+            sign_in: true,
+            ..Self::as_extra_step()
         }
     }
 
@@ -1413,6 +1535,25 @@ impl EmailCodes {
     pub(crate) fn sends_links(config: &KeyringConfig) -> bool {
         config.email_codes.as_ref().is_some_and(|email| email.link)
     }
+
+    /// Whether the codes sign users in on their own
+    /// ([`as_sign_in`](Self::as_sign_in)), so the email sign-in routes are
+    /// there.
+    pub(crate) fn signs_in(config: &KeyringConfig) -> bool {
+        config
+            .email_codes
+            .as_ref()
+            .is_some_and(|email| email.sign_in)
+    }
+
+    /// The same, from the application's config, or `false` outside an
+    /// application, as a proof's categories are asked anywhere.
+    pub(crate) fn signs_in_now() -> bool {
+        laravel::context::Context::current().is_some()
+            && laravel::config()
+                .get::<KeyringConfig>()
+                .is_some_and(Self::signs_in)
+    }
 }
 
 impl WebAuthn {
@@ -1429,9 +1570,20 @@ impl WebAuthn {
             crate::login::Factor::Key(key) => self
                 .keys
                 .iter()
+                .chain(self.passkeys.iter())
                 .find(|keys| &keys.key == key)
                 .map(|keys| keys.profile.clone()),
             _ => None,
+        }
+    }
+
+    /// Whether the factor is a discoverable passkey factor that can sign in
+    /// alone: the built-in `passkey` or one of `webauthn.passkeys`.
+    pub(crate) fn is_passkey(&self, factor: &crate::login::Factor) -> bool {
+        match factor {
+            crate::login::Factor::Passkey => true,
+            crate::login::Factor::Key(key) => self.passkeys.iter().any(|keys| &keys.key == key),
+            _ => false,
         }
     }
 }
@@ -1510,8 +1662,9 @@ pub struct Limits {
     /// `None` for no limit.
     pub forms: Option<u32>,
     /// The same from one IP address while signed out (registering, asking
-    /// for a reset link, resetting the password): the other half of the
-    /// `keyring` limiter, six a minute. `None` for no limit.
+    /// for a reset link or an emailed sign-in code, resetting the
+    /// password): the other half of the `keyring` limiter, six a minute.
+    /// `None` for no limit.
     pub guest_forms: Option<u32>,
     /// Opening an emailed link's page (the email verification link's, an
     /// email change's, a device report's and an emailed code's sign-in
@@ -1633,6 +1786,9 @@ pub struct Sessions {
     /// #     fn auth_id(&self) -> i64 { 1 }
     /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
     /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # impl laravel::notification::ReceivesMail for User {
+    /// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
     /// # }
     /// # struct Users;
     /// # impl laravel::auth::UserProvider for Users {
@@ -1815,9 +1971,10 @@ impl KeyringConfig {
                 aaguids: None,
                 security_keys: None,
                 keys: Vec::new(),
+                passkeys: Vec::new(),
                 attestation_roots: Vec::new(),
                 trusts: None,
-                algorithms: vec!["ES256".to_owned()],
+                algorithms: vec!["ES256".to_owned(), "EdDSA".to_owned()],
                 minimum_rsa_bits: 2048,
             },
             devices: Devices {
@@ -1859,6 +2016,8 @@ impl KeyringConfig {
             notifications: Notifications {
                 new_device: true,
                 password_changed: true,
+                password_removed: true,
+                password_outcome_unknown: true,
                 authenticator_added: true,
                 authenticator_removed: true,
                 second_factor_failed: true,
@@ -1872,6 +2031,7 @@ impl KeyringConfig {
                 mail_using: None,
                 mail_for: Vec::new(),
                 flow: Default::default(),
+                greeter: None,
             },
             support_contact: None,
             authenticators_url: None,
@@ -1913,6 +2073,7 @@ impl KeyringConfig {
             protected: Vec::new(),
             sso: crate::sso::SsoConfig::default(),
             impersonation: Impersonation::default(),
+            last_login_method: LastLoginMethod::default(),
             prune_at: Some("03:00".to_owned()),
         }
     }
@@ -1929,5 +2090,52 @@ impl KeyringConfig {
 impl Default for KeyringConfig {
     fn default() -> Self {
         Self::from_env(&Env::default())
+    }
+}
+
+#[cfg(feature = "testing")]
+tokio::task_local! {
+    static CONFIG_OVERRIDE: std::sync::Arc<KeyringConfig>;
+}
+
+/// The active [`KeyringConfig`], respecting a task-local test override when
+/// one is in scope (used by the contract app's `X-Keyring-Test-Provider`
+/// middleware so concurrent requests never race).
+pub(crate) fn current() -> KeyringConfig {
+    #[cfg(feature = "testing")]
+    if let Ok(config) = CONFIG_OVERRIDE.try_with(|config| (**config).clone()) {
+        return config;
+    }
+
+    laravel::config().section::<KeyringConfig>().clone()
+}
+
+/// Run `future` with `config` as the active [`KeyringConfig`] for this task.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub async fn with_config_override<F: std::future::Future>(
+    config: KeyringConfig,
+    future: F,
+) -> F::Output {
+    CONFIG_OVERRIDE
+        .scope(std::sync::Arc::new(config), Box::pin(future))
+        .await
+}
+
+/// Carry an active task-local [`KeyringConfig`] override across a spawned
+/// task when the `testing` feature is enabled.
+pub(crate) async fn propagate<F: std::future::Future>(
+    _config: KeyringConfig,
+    future: F,
+) -> F::Output {
+    #[cfg(feature = "testing")]
+    {
+        CONFIG_OVERRIDE
+            .scope(std::sync::Arc::new(_config), Box::pin(future))
+            .await
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        future.await
     }
 }

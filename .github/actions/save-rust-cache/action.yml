@@ -14,8 +14,13 @@ runs:
   steps:
     # The workspace's own crates change with every commit, so what they
     # built is left out of the cache, which keeps only the dependencies:
-    # it grows by what a new Cargo.lock adds, and starts again with each
-    # toolchain. The packaged crate's build and the incremental state go too.
+    # what this Cargo.lock builds, as main saves a cache from a build of its
+    # own (see setup-rust). The packaged crate's build and the incremental
+    # state go too. The build directory's newer layout, which the runner's
+    # toolchain uses, keeps a package's units in build/<package>/<hash>, and
+    # the older one in deps, .fingerprint and build/<package>-<hash>: both
+    # are cleared, as clearing only the older one left the workspace's test
+    # binaries in the cache.
     - name: Leave the workspace's own builds out of the cache
       shell: bash
       working-directory: rust
@@ -24,8 +29,9 @@ runs:
         find target/debug -maxdepth 1 -type f -delete
         for name in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | .name, .targets[].name' | sort -u); do
           crate=${name//-/_}
-          rm -rf target/debug/.fingerprint/"$name"-* target/debug/build/"$name"-* target/debug/deps/"$crate"-* target/debug/deps/lib"$crate"-*
+          rm -rf target/debug/build/"$name" target/debug/.fingerprint/"$name"-* target/debug/build/"$name"-* target/debug/deps/"$crate"-* target/debug/deps/lib"$crate"-*
         done
+        du -sh target
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

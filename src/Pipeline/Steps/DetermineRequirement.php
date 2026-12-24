@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Keyring\Pipeline\Steps;
 
 use Closure;
+use Keyring\Enums\Confirms;
 use Keyring\Enums\Purpose;
 use Keyring\Enums\RefusalReason;
 use Keyring\Exceptions\Refused;
@@ -19,7 +20,8 @@ use Keyring\Pipeline\Context;
  *
  * A user with authenticators for a factor that isn't registered is refused:
  * Keyring can't check those, and skipping them would let the password alone
- * through.
+ * through. Not one who confirms to take something away: that goes by what
+ * the account counts on, which those are no part of.
  */
 class DetermineRequirement
 {
@@ -31,7 +33,7 @@ class DetermineRequirement
     {
         $attempt = $context->attempt();
 
-        if (($unregistered = $attempt->keyring()->unregistered()) !== []) {
+        if ($attempt->confirms !== Confirms::TakeAway && ($unregistered = $attempt->keyring()->unregistered()) !== []) {
             report(UnregisteredFactor::for($attempt->user(), $unregistered));
 
             throw Refused::because(RefusalReason::Unavailable, [$context->errorKey() => __('keyring::keyring.unavailable')]);
@@ -41,7 +43,9 @@ class DetermineRequirement
             $requirement = $this->keyring->requirementFor($attempt->user(), $attempt);
 
             // Risk asked for more: a second factor when the user has one,
-            // or the step they have in its place (an emailed code).
+            // or else an emailed code where the app sends codes as a step.
+            // A code that signs in is never asked for here: it's already
+            // how the user signed in, or it isn't offered at all.
             if ($attempt->stepUp) {
                 $requirement = $requirement->atLeast($attempt->keyring()->reachable(Requirement::aal2()));
             }

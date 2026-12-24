@@ -48,7 +48,7 @@ laravel::Application::configure()
 
 The migration that adds the impersonation columns always runs with the provider's others, so there's no `MissingMigration`.
 
-Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. Laravel for Rust has no middleware names for a setting to list, so it's two settings instead: `impersonation.requires_aal2` (what `RequireAssurance::aal2()` asks) and `impersonation.fresh_for`. For an application that only signs in with a password:
+Starting needs AAL2 with two counted factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. A second factor added this week beside an identity provider doesn't count until it's a week old. Laravel for Rust has no middleware names for a setting to list, so it's two settings instead: `impersonation.requires_aal2` and `impersonation.fresh_for`. For an application that only signs in with a password:
 
 ```rust
 let impersonation = &mut config.section_mut::<KeyringConfig>().impersonation;
@@ -56,14 +56,12 @@ impersonation.requires_aal2 = false;
 impersonation.fresh_for = Some(std::time::Duration::from_secs(15 * 60)); // or None for nothing more
 ```
 
-The confirm for AAL2 asks for both factors afresh, where the PHP package's builds on what still counts toward it.
-
 > [!WARNING]
 > Every server must share the default cache store. An impersonation's end is claimed there, so servers with separate caches can each log it.
 
 ## Who May Impersonate Whom
 
-Until you give the provider `allow_impersonation_when()`, nobody may (`no_callback`, with a warning in the application's log). It's given the impersonator and then the user, as the PHP closure is. Whatever it says, Keyring refuses yourself, a user who may not sign in, an ID nobody has, a second impersonation, and a session with no record.
+Until you give the provider `allow_impersonation_when()`, nobody may (`no_callback`, with a warning in the application's log). It's given the impersonator and then the user, as the PHP closure is. Whatever it says, Keyring refuses yourself, a user who may not sign in, an ID nobody has, a second impersonation, a session with no record, and a session signed in with a [bearer token](headless.md#bearer-tokens) (`bearer`): impersonating parks the impersonator's session and counts on the browser's cookies to come back, so it's kept to cookie sessions. A bearer request is refused before `requires_aal2` and `fresh_for` are asked, on Keyring's route and in `impersonate()`, so the client is never asked to confirm first.
 
 The closure runs on every request of a running impersonation, so decide from its two arguments alone. When it needs to look something up, implement `laravel_keyring::AuthorizesImpersonation` instead: an error then counts as a no while it runs, and is a server error before it starts.
 
@@ -82,7 +80,7 @@ They're there while `features.impersonation` is on, in the `web` group with its 
 
 ### Starting
 
-The browser package's `impersonate(user.id)` works with the crate unchanged. One who hasn't proved what `requires_aal2` and `fresh_for` ask is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`. A refusal is a `403` `impersonation-refused`, the same for every reason. Success goes to `impersonation.redirect_url`, `home` when `None`. Keyring's start and stop send `Clear-Site-Data`, and an Inertia visit loads the next page in full.
+The browser package's `impersonate(user.id)` works with the crate unchanged. One who hasn't proved what `requires_aal2` and `fresh_for` ask is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`, and one whose only second factor is too new to count gets `403` `cannot-confirm`. A refusal is a `403` `impersonation-refused`, the same for every reason. Success goes to `impersonation.redirect_url`, `home` when `None`. Keyring's start and stop send `Clear-Site-Data: "storage"`, leaving out `"cache"` as the [PHP package](../impersonation.md#how-it-works) does, and an Inertia visit loads the next page in full. What the browser cached of your application's own answers isn't cleared on a switch, so send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`: `no-cache` still lets the browser show a copy again on back and forward.
 
 ### Stopping
 
@@ -98,26 +96,32 @@ use laravel::http::{IntoResponse, Redirect, Request, Response};
 use laravel::session::Session;
 use laravel_keyring::impersonation::{self, ImpersonationStart};
 
+/// A redirect that clears what the browser keeps for the site.
+fn clearing(to: &str, types: &'static str) -> Response {
+    Redirect::to(to).into_response().with_header("clear-site-data", types)
+}
+
 async fn start(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Response> {
     let user = find_user(&request).await?;
 
     // Fails with ImpersonationRefused, a 403, whose reason() says why.
     match impersonation::impersonate(&auth, &session, &request, &user).await? {
-        ImpersonationStart::Started => Ok(Redirect::to("/dashboard").into_response()),
+        ImpersonationStart::Started => Ok(clearing("/dashboard", "\"storage\"")),
         // The step-up first: the confirm page, or enroll-first.
         ImpersonationStart::StepUp(answer) => Ok(answer),
     }
 }
 
-async fn stop(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Redirect> {
+async fn stop(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Response> {
     if !impersonation::active(&session) {
-        return Ok(Redirect::to("/admin/users")); // back already: a second stop, from a stale tab say
+        return Ok(Redirect::to("/admin/users").into_response()); // back already: a second stop, from a stale tab say
     }
 
     // None when it signed out instead.
-    let impersonator = impersonation::stop_impersonating(&auth, &session, &request).await?;
-
-    Ok(Redirect::to(if impersonator.is_none() { "/login" } else { "/admin/users" }))
+    Ok(match impersonation::stop_impersonating(&auth, &session, &request).await? {
+        None => clearing("/login", "\"cache\", \"storage\""), // signed out, as on sign out
+        Some(_) => clearing("/admin/users", "\"storage\""),
+    })
 }
 ```
 
@@ -129,7 +133,7 @@ use laravel::http::Method;
 config.section_mut::<KeyringConfig>().sessions.block.push((Method::POST, "/admin/users/{user}/impersonate".to_owned()));
 ```
 
-`impersonate()` asks what Keyring's route asks first, and returns `ImpersonationStart::StepUp` with the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. Send `Clear-Site-Data: "cache", "storage"` yourself, as Keyring's routes do.
+`impersonate()` asks what Keyring's route asks first, and returns `ImpersonationStart::StepUp` with the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. A bearer request isn't asked: it's refused as `bearer` straight away. Send `Clear-Site-Data: "storage"` with a start or a stop that went back, and `"cache", "storage"` with a stop that signed the browser out, as Keyring's routes do.
 
 ## What Happens to the Sessions
 
@@ -149,6 +153,16 @@ A user's password changing while they're impersonated sends the admin back, but 
 ### Signing Out While Impersonating
 
 Keyring's `POST /logout` signs the browser out of both sessions, and leaves every remember token as it is. Keyring empties the session and takes back Laravel for Rust's remember cookie itself, since `Auth::logout` would change the impersonated user's token for something the impersonator did. In your own code, use `Sessions::sign_out()`, which does the same while impersonating, rather than `auth.logout()`.
+
+As in the PHP package, Keyring's `POST /logout` always signs out, even when the impersonation is over by the time the request arrives: it never goes back to the impersonator, and it ends the session another request went back to. A sign-out route of your own gets the same once its path is in `impersonation.sign_out_routes` (a trailing `*` matching the rest), where the PHP package names routes:
+
+```rust
+config.section_mut::<KeyringConfig>().impersonation.sign_out_routes = vec!["/account/sign-out".to_owned()];
+```
+
+That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
+
+As in the PHP package, a listed path signs out on any method but `GET`, `HEAD` and `OPTIONS`, so a page load, or a link from another site, never signs out, and only when one of your routes answers the request. A path ending in `*` covers everything under it: each `POST`, `PUT`, `PATCH` or `DELETE` to a route there that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
 
 ## What's Refused While Impersonating
 

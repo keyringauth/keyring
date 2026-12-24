@@ -17,11 +17,14 @@ import (
 
 // ForceRemoveAuthenticator, ForceRemoveAuthenticators and
 // ForceRemoveAllAuthenticators, the PHP package's
-// AuthenticatorChanges::forceRemove() and forceRemoveAll(): the
+// AuthenticatorChanges::forceRemove(), forceRemoveFactor() and
+// forceRemoveAll(): the
 // application's own code removing sign-in methods as Keyring's own removal
 // does, whatever the policy, the freeze or the password would say.
 
 func TestForcingOneOffDoesWhatKeyringsOwnRemovalDoes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	fake := mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -64,6 +67,8 @@ func TestForcingOneOffDoesWhatKeyringsOwnRemovalDoes(t *testing.T) {
 }
 
 func TestForcingOffOneThatIsntTheUsersRemovesNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	theirs := addTotp(t, client, createUser(t, client, "other@example.test"), 0)
@@ -82,6 +87,8 @@ func TestForcingOffOneThatIsntTheUsersRemovesNothing(t *testing.T) {
 }
 
 func TestForcingOffEveryOneOfAFactorOrEveryOneTheUserHas(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -125,16 +132,55 @@ func TestForcingOffEveryOneOfAFactorOrEveryOneTheUserHas(t *testing.T) {
 }
 
 func TestForcingOffEveryOneOfNoFactorIsRefusedRatherThanRemovingEveryOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	addTotp(t, client, id, 0)
 
 	removed, err := keyring.From[user](client.Context()).ForceRemoveAuthenticators(client.Context(), taylor(t, client), "")
 
-	if err == nil || len(removed) != 0 {
-		t.Errorf("it removed %+v (%v), want it refused", removed, err)
+	if err == nil || !strings.Contains(err.Error(), "ForceRemoveAllAuthenticators") || len(removed) != 0 {
+		t.Errorf("it removed %+v (%v), want it refused, naming ForceRemoveAllAuthenticators", removed, err)
 	}
 	if left := factorsOf(t, client, id); !slices.Equal(left, []string{"totp"}) {
+		t.Errorf("the user has %v left", left)
+	}
+	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 0 {
+		t.Errorf("the log has %d removals", len(logged))
+	}
+}
+
+func TestForcingOffUnconfirmedOnesTakesThemToo(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick())
+	mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	addTotp(t, client, id, 0)
+	app := addAuthenticator(t, client, id, db.Values{"factor": "totp", "name": "Unconfirmed", "confirmed_at": nil})
+	addAuthenticator(t, client, id, db.Values{"factor": "passkey", "name": "Unconfirmed", "confirmed_at": nil})
+	k := keyring.From[user](client.Context())
+
+	removed, err := k.ForceRemoveAuthenticator(client.Context(), taylor(t, client), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0].ID != app {
+		t.Errorf("it removed %+v, want the unconfirmed app", removed)
+	}
+	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 1 {
+		t.Errorf("the log has %d removals", len(logged))
+	}
+
+	rest, err := k.ForceRemoveAllAuthenticators(client.Context(), taylor(t, client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rest) != 2 {
+		t.Errorf("it removed %+v, want the app and the unconfirmed passkey", rest)
+	}
+	if left := factorsOf(t, client, id); len(left) != 0 {
 		t.Errorf("the user has %v left", left)
 	}
 }
@@ -176,6 +222,8 @@ func TestForcingOffFromTheApplicationsResetActionDoesntWaitOnTheResetsLock(t *te
 }
 
 func TestForcingOneOffStopsTrustingTheUsersDevices(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -209,6 +257,8 @@ func subjectsTo(fake *mailtest.Fake, address string) []string {
 }
 
 func TestForcingOffOneOfAFactorKeyringForGoCantCheckCountsAsOneItCountsOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	mailtest.New(client)
 	id := createUser(t, client, "taylor@example.test")
@@ -228,5 +278,27 @@ func TestForcingOffOneOfAFactorKeyringForGoCantCheckCountsAsOneItCountsOn(t *tes
 	}
 	if changed, _ := db.Table("keyring_sign_in_changes").Count(client.Context()); changed != 1 {
 		t.Error("taking one Keyring can't check didn't start the freeze over")
+	}
+}
+
+func TestForceRemoveDeletesDormantEmailCodeRowsWhenCodesSignIn(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn()
+	}))
+	mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	dormant := addAuthenticator(t, client, id, db.Values{"factor": "email-code", "name": "Email"})
+
+	removed, err := keyring.From[user](client.Context()).ForceRemoveAuthenticators(client.Context(), taylor(t, client), "email-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0].ID != dormant {
+		t.Fatalf("removed %+v, want dormant email-code row %s", removed, dormant)
+	}
+	if left := factorsOf(t, client, id); len(left) != 0 {
+		t.Errorf("the user still has %v left", left)
 	}
 }

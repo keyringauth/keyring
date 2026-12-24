@@ -69,7 +69,7 @@ func (k *Keyring[U]) StartSSO(r *web.Request, provider, purpose, redirectURI str
 }
 
 func (k *Keyring[U]) startSSO(r *web.Request, provider, purpose, redirectURI string, start SSOStart) (string, error) {
-	built, err := k.config.SSO.provider(provider)
+	built, err := k.sso(r).provider(provider)
 	if err != nil {
 		return "", err
 	}
@@ -126,7 +126,7 @@ func (k *Keyring[U]) CompleteSSO(r *web.Request, provider string) (*Identity, er
 }
 
 func (k *Keyring[U]) completeSSO(r *web.Request, provider string) (*Identity, error) {
-	built, err := k.config.SSO.provider(provider)
+	built, err := k.sso(r).provider(provider)
 	if err != nil {
 		return nil, err
 	}

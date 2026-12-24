@@ -10,6 +10,7 @@
 - [Virtual Authenticators](#virtual-authenticators)
     - [Keys That Attest](#keys-that-attest)
 - [Identity Providers](#identity-providers)
+- [Locations](#locations)
 - [The Conformance Suite](#the-conformance-suite)
 
 ## Introduction
@@ -68,7 +69,7 @@ expect($this->sessionErrors()->first('email'))->toBe(__('auth.failed'));
 
 ## Acting With Real Authenticators
 
-`withAssurance` only pretends, so its verifications aren't tied to any authenticator. Code that looks up the authenticator behind a verification, such as the [email change](protected-changes.md#confirming) check for an established second factor, finds none. Tell the test which authenticator the session verified:
+`withAssurance` only pretends, so its verifications aren't tied to any authenticator. `withAssurance(Assurance::AAL2)` stands for a password and an authenticator app, and doesn't start an impersonation or pass `keyring.fresh` unless the user has those counted on their account. For a user with a passkey or a specific authenticator, tell the test which authenticator the session verified:
 
 ```php
 use Keyring\Models\Authenticator;
@@ -88,7 +89,7 @@ Authenticator::factory()->passkey()->established()->for($user, 'authenticatable'
 
 ## Impersonating
 
-[Starting an impersonation](impersonation.md#starting) takes two factors proved in the last 15 minutes by default. So act at AAL2 to start one, once your callback says who may:
+[Starting an impersonation](impersonation.md#starting) takes two counted factors proved in the last 15 minutes by default. Give the admin an established second factor and act with `verifiedWith()` (or `withAssurance(Assurance::AAL2)` for an admin with a password and an established authenticator app), once your callback says who may:
 
 ```php
 use Keyring\Enums\Assurance;
@@ -280,6 +281,26 @@ Keyring only registers the `/auth` routes when `sso.providers` lists a provider 
 
 The fake's ID tokens carry `auth_time`, except the fake Google's (only when the request asks) and the fake Microsoft's (only after `withAuthTimeClaim()`). See [Testing](sso.md#testing) in Single Sign-On for `signedInAt()` and freshness.
 
+## Locations
+
+`Keyring\Testing\FakeLocator` is a [locator](devices-and-sessions.md#locations) that places each request where you say, so a test needs no locator of its own. Give it one location for every request, or several to take in turn, one for each request Keyring locates:
+
+```php
+use Keyring\Contracts\LocatesIps;
+use Keyring\Testing\FakeLocator;
+
+$this->app->instance(LocatesIps::class, new FakeLocator(
+    ['city' => 'Leeds', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55],
+    ['country' => 'BR', 'latitude' => -23.55, 'longitude' => -46.63],
+));
+
+$this->post('/login', $credentials);   // Leeds
+$this->post('/logout');                // not located
+$this->post('/login', $credentials);   // Brazil
+```
+
+Each location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. Keyring asks the locator once for each request it needs a location for, not for every request: a sign in is located, `/logout` isn't. So each location goes to the next request Keyring locates. A sign in with a second factor can take two: with a location signal on, the login request is assessed with one location, and the device is saved with the next, from the request that verifies the code. So does any other request that sends a [security email](security-log-and-emails.md#where-a-sign-in-came-from), such as a password change: with Leeds then Brazil, a password change between two sign ins takes Brazil, and the second sign in is back in Leeds. To keep a test in one place, give the locator one location. `randomly()` picks one at random instead of in turn. Outside the `local` and `testing` environments (whatever the case of `APP_ENV`), it asks the locator `devices.locator` names instead. `FakeLocator::fromString('city=Leeds,country=GB;country=BR')` reads the same from text, as for [local development](devices-and-sessions.md#locations-in-local-development).
+
 ## The Conformance Suite
 
 The `Keyring\Testing\KeyringConformance` trait provides tests that check your setup still keeps Keyring's guarantees. They cover your policy, factors, swapped responses and pipeline changes. A check for a feature you've turned off is skipped, with the reason. A skip isn't a pass, so it means your setup doesn't use that feature. To start, add the trait to a test class and tell it how to make a user:
@@ -326,6 +347,7 @@ The suite checks that:
 - signing out announces the ended session once, with a [`RegisteredSessionEnded`](devices-and-sessions.md#hearing-about-ended-sessions).;
 - the `database` driver's table has the columns that record which ended sessions were announced, so [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) can run (skipped on other drivers);
 - the registry keeps the `origin` a session started on when the session moves, so its [handle](devices-and-sessions.md#listing-and-ending-sessions) holds;
+- the registry's `find()` still returns a record a session moved off, with its `replacedBy` and `deviceId`, so revoking or reporting a device ends a session that [moved to another browser](devices-and-sessions.md#remember-me) since it signed in there;
 - every route that uses the `auth` middleware for Keyring's guard also runs [`keyring.session`](devices-and-sessions.md#the-session-middleware);
 - passwords of 64 characters are allowed: `passwords.max` is at least 64, and the hasher isn't bcrypt, which stops at 72 bytes;
 - the password broker has a `throttle`, so one account can't be sent [a reset link](protected-changes.md#resetting-the-password) as often as anyone asks (skipped without `Features::resetPasswords()`);

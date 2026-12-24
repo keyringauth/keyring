@@ -17,13 +17,17 @@ pub enum Factor {
     /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
     /// second factor only, registered when `webauthn.security_keys` is set.
     SecurityKey,
-    /// Another WebAuthn factor that only comes second, under a key of its
-    /// own, as the PHP package's `WebAuthn::securityKeys()->as('backup-key')`:
-    /// one of [`webauthn.keys`](crate::config::WebAuthn::keys).
+    /// Another WebAuthn factor under a key of its own: a second-factor
+    /// security key in [`webauthn.keys`](crate::config::WebAuthn::keys) (as
+    /// `WebAuthn::securityKeys()->as('backup-key')`), or a standalone passkey
+    /// factor in [`webauthn.passkeys`](crate::config::WebAuthn::passkeys) (as
+    /// `WebAuthn::passkeys()->as('work-passkey')`).
     Key(String),
     /// A code emailed to the user's address, the PHP package's
     /// `EmailCode`: a step at sign in, never a factor, registered when
-    /// `email_codes` is set.
+    /// `email_codes` is set, or a sign in of its own, AAL1 alone and never a
+    /// factor, with
+    /// [`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in).
     EmailCode,
     /// A code factor of the application's own, such as a text message,
     /// given to the provider with
@@ -95,10 +99,23 @@ impl Factor {
     /// coming second. Its rate limits are then the account's sign-in limits:
     /// `lock_after` holds it, and a password reset clears it.
     pub fn starts_sign_in(&self) -> bool {
-        matches!(
-            self,
-            Self::Password | Self::Passkey | Self::Sso | Self::Primary(_)
-        )
+        match self {
+            Self::Password | Self::Passkey | Self::Sso | Self::Primary(_) => true,
+            Self::Key(key) => super::key_factors::is_passkey(key),
+            // While the codes sign in on their own.
+            Self::EmailCode => crate::config::EmailCodes::signs_in_now(),
+            _ => false,
+        }
+    }
+
+    /// Whether this factor is a discoverable passkey factor (`passkey` or one
+    /// of `webauthn.passkeys`).
+    pub(crate) fn is_passkey(&self) -> bool {
+        match self {
+            Self::Passkey => true,
+            Self::Key(key) => super::key_factors::is_passkey(key),
+            _ => false,
+        }
     }
 
     /// Whether the challenge step can check this factor's proof. A factor
@@ -190,6 +207,7 @@ impl Factor {
     pub fn priority(&self) -> i32 {
         match self {
             Self::Passkey => 100,
+            Self::Key(key) if super::key_factors::is_passkey(key) => 100,
             Self::SecurityKey | Self::Key(_) => 90,
             Self::Totp => 60,
             Self::Password => 40,
@@ -306,6 +324,22 @@ pub struct Proof {
     /// again what sessions already proved. `None` for a proof made now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recorded: Option<Categories>,
+    /// Whether it signs in without being a factor: an emailed code while
+    /// the codes sign in
+    /// ([`EmailCodes::as_sign_in`](crate::config::EmailCodes::as_sign_in)),
+    /// as the PHP package's `Verification::$signsIn`. Its category is
+    /// `Address`, so it counts toward no factor, and a requirement for one
+    /// factor of any kind takes it as that one: it stands in for the
+    /// password the inbox could reset, and for nothing more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signs_in: bool,
+    /// Whether this recovery code proof came from an established set that
+    /// this session has since replaced with a new one, as the PHP package's
+    /// `Verification::$ofReplacedCodes`. Kept for [`Proof::REPLACED_FOR`]
+    /// seconds so the owner can finish taking off a lost phone right after
+    /// generating new recovery codes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_replaced_codes: bool,
 }
 
 impl Proof {
@@ -314,7 +348,15 @@ impl Proof {
     /// `Verification::UNKNOWN`.
     pub const UNKNOWN: i64 = 0;
 
+    /// How long a proof of a replaced recovery-code set keeps counting in
+    /// the session that replaced it, in seconds, as the PHP package's
+    /// `Verification::REPLACED_FOR`.
+    pub const REPLACED_FOR: i64 = 900;
+
     pub fn new(factor: Factor) -> Self {
+        let factor_signs_in =
+            factor == Factor::EmailCode && crate::config::EmailCodes::signs_in_now();
+
         Self {
             phishing_resistant: factor.phishing_resistant(),
             device_bound: factor.device_bound(),
@@ -327,6 +369,17 @@ impl Proof {
             provider_amr: Vec::new(),
             provider_acr: None,
             recorded: None,
+            signs_in: factor_signs_in,
+            of_replaced_codes: false,
+        }
+    }
+
+    /// Whether this proof is of `authenticator`: by its ID, or by its factor
+    /// for one that names none, as the PHP package's `Verification::isOf()`.
+    pub(crate) fn is_of(&self, authenticator: &super::authenticators::Authenticator) -> bool {
+        match self.authenticator.as_deref() {
+            None => self.factor == authenticator.factor,
+            Some(id) => id == authenticator.id,
         }
     }
 
@@ -498,7 +551,7 @@ impl Proof {
             // It stands in for the password, so it's the same kind of proof.
             Factor::Sso => &[Category::Knowledge],
             // Proof that the inbox can be read, not of something the user
-            // has.
+            // has, even when it signs in on its own (see `signs_in`).
             Factor::EmailCode => &[Category::Address],
             // Something the user has, as the PHP package's `CodeFactor`
             // says, unless the factor said otherwise, such as that its codes

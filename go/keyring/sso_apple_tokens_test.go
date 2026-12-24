@@ -16,6 +16,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
 	"go.laravel.com/queuetest"
 	"go.laravel.com/webtest"
 
@@ -120,6 +121,31 @@ func TestAppleRefreshTokensAreKeptAndRevoked(t *testing.T) {
 					t.Errorf("revoked %v of %v", revoked, apple.RefreshTokens())
 				}
 			})
+		}
+	})
+	t.Run("revoked only once a permanent account deletion commits", func(t *testing.T) {
+		client, apple, _ := appleApp(t)
+		id := createUser(t, client, "taylor@example.test")
+		appleLink(t, client, id)
+		signInAtApple(t, client, apple, browser(client, "Apple")).AssertOK()
+		taylor := loadUser(t, client, id)
+		rollback := errors.New("keep the account")
+		err := db.Transaction(client.Context(), func(ctx context.Context) error {
+			if err := model.Delete(ctx, taylor); err != nil {
+				return err
+			}
+
+			return rollback
+		})
+		if !errors.Is(err, rollback) || len(apple.Revoked()) != 0 || len(ssoRows(t, client)) != 1 {
+			t.Fatalf("rolled-back account deletion lost the grant: %v", err)
+		}
+
+		if err := model.Delete(client.Context(), loadUser(t, client, id)); err != nil {
+			t.Fatal(err)
+		}
+		if len(apple.RefreshTokens()) != 1 || !slices.Equal(apple.Revoked(), apple.RefreshTokens()) || len(ssoRows(t, client)) != 0 {
+			t.Error("deleting the account should remove the link and revoke its refresh token exactly once")
 		}
 	})
 	t.Run("revoked from the queue, encrypted, tried five times further apart", func(t *testing.T) {
@@ -316,7 +342,7 @@ func TestAppleNotifications(t *testing.T) {
 
 				logged := loggedOf(t, client, "provider_unlinked")
 				if len(ssoRows(t, client)) != 0 || len(apple.Revoked()) != 0 || len(logged) != 1 || logged[0].Severity != "notice" ||
-					*logged[0].Meta != `{"name":"Apple (taylor@example.com)","provider":"apple","reason":"account-delete"}` {
+					!sameJSON(client.Context(), text(logged[0].Meta), `{"name":"Apple (taylor@example.com)","provider":"apple","reason":"account-delete"}`) {
 					t.Errorf("%s: rows %v, revoked %v, logged %+v", kind, ssoRows(t, client), apple.Revoked(), logged)
 				}
 				if signedIn(t, b) {

@@ -2,9 +2,11 @@
 //! `ImpersonationController`, and refusing what a browser that's
 //! impersonating someone may not do, as its `keyring.not-impersonating`.
 //!
-//! Starting and stopping both clear what the browser cached and stored for
-//! the site, as signing out does: none of one account's pages stay for the
-//! other to see. An Inertia visit is told to load the next page in full.
+//! Starting and stopping both clear what the browser stored for the site,
+//! though not its HTTP cache, which would hold the answer and its new
+//! session cookie back in Chromium (see `respond::clear_site_storage`):
+//! none of one account's data stays for the other's pages. An Inertia visit
+//! is told to load the next page in full.
 
 use std::marker::PhantomData;
 
@@ -16,7 +18,7 @@ use laravel::http::{
 use laravel::session::Session;
 use serde_json::json;
 
-use super::respond::{clear_site_data, load_in_full};
+use super::respond::{clear_site_storage, load_in_full};
 use super::{config, forms};
 use crate::config::KeyringConfig;
 use crate::events::ImpersonationEndReason;
@@ -67,6 +69,10 @@ pub(crate) fn refuse(request: &Request) -> laravel::Result<Response> {
 /// What starting asks of the impersonator's session, the PHP package's
 /// `impersonation.middleware`: AAL2 reached, and a fresh verification,
 /// as `impersonation.requires_aal2` and `impersonation.fresh_for` have it.
+/// A bearer request skips it, as starting refuses it whatever the session
+/// proved ([`ImpersonationRefusal::Bearer`](crate::impersonation::ImpersonationRefusal::Bearer)):
+/// the client is told so, rather than asked to confirm first and refused
+/// after.
 pub(super) struct ImpersonationGate<P>(PhantomData<fn() -> P>);
 
 impl<P> ImpersonationGate<P> {
@@ -100,6 +106,10 @@ where
                 "starting an impersonation needs the session: put it in the web group",
             ));
         };
+
+        if super::carries_bearer(&request) {
+            return Ok(next.run(request).await);
+        }
 
         let (request, auth) = super::session::auth_of::<P::User>(request).await?;
         let Some(user) = auth.user().await? else {
@@ -137,6 +147,7 @@ where
             user,
             2,
             crate::Requirement::aal2(),
+            true,
         )
         .await?
     {
@@ -291,7 +302,7 @@ fn not_impersonating(request: &Request, session: &Session, url: &str) -> Respons
 }
 
 /// An impersonation's start or end as its answer, as the PHP package's
-/// `StatusResponse`, with nothing the browser cached for the other account
+/// `StatusResponse`, with nothing the browser stored for the other account
 /// left.
 fn answer(
     request: &Request,
@@ -307,7 +318,7 @@ fn answer(
         super::status(request, status, Some(url.to_owned()))?
     };
 
-    Ok(clear_site_data(response))
+    Ok(clear_site_storage(response))
 }
 
 /// An impersonation the session middleware found over, with the browser
@@ -329,7 +340,7 @@ pub(super) fn ended(
     let url = where_to(&config, config.impersonation.return_url.as_deref());
 
     if super::wants_json(request) {
-        return Ok(clear_site_data(
+        return Ok(clear_site_storage(
             Response::new(Json(json!({
                 "status": "impersonation-ended",
                 "message": ENDED,
@@ -341,7 +352,7 @@ pub(super) fn ended(
 
     session.flash("status", "impersonation-ended");
 
-    Ok(clear_site_data(load_in_full_or_redirect(request, &url)))
+    Ok(clear_site_storage(load_in_full_or_redirect(request, &url)))
 }
 
 fn load_in_full_or_redirect(request: &Request, url: &str) -> Response {

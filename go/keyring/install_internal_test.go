@@ -8,6 +8,8 @@ import (
 // Each feature keyring:install takes prints a Config.Features switch, so
 // each must be one.
 func TestEveryFeatureInstallingTakesIsASwitch(t *testing.T) {
+	t.Parallel()
+
 	features := reflect.TypeFor[Features]()
 	for _, feature := range installFeatures {
 		field, found := features.FieldByName(feature.field)

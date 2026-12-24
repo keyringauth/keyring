@@ -46,18 +46,40 @@ where
     super::forms::limit(&config, &request, Some(&*user), "keyring.email.store").await?;
 
     let actions = actions::of::<P::User>().await?;
+    let has_address = !actions.address(&*user).unwrap_or_default().is_empty();
 
     // A change waits for the current address to confirm, and one nobody has
     // verified never has. Asking would only send mail, to whoever was typed
     // at registration and whoever is typed now. Asked of the user type, as
     // the PHP package asks `MustVerifyEmail`, whether or not the provider
-    // was told with `verify_emails()`.
-    if !crate::notifications::address_proven(&*user) {
+    // was told with `verify_emails()`. An account with no address yet skips
+    // this and requires a freeze-skip proof below.
+    if has_address && !crate::notifications::address_proven(&*user) {
         return Err(InvalidInput::new().with(&config.email, VERIFY_FIRST).into());
     }
 
     let input: Input = request.parse().unwrap_or_default();
+    let proof_input = input.clone();
     let email = actions.validate_email_change(&user, input).await?;
+
+    let proved = crate::changes::skips::proves(
+        &*user,
+        &session,
+        &request,
+        &proof_input,
+        "email",
+        &email,
+        None,
+        &config,
+    )
+    .await?;
+
+    if !has_address && !proved {
+        return Err(crate::changes::invalid(
+            "proof",
+            crate::changes::skips::NOT_ESTABLISHED,
+        ));
+    }
 
     // Every request mails two addresses, so they're counted like the
     // notices they are, not just by the form's own limit.
@@ -82,6 +104,7 @@ where
         Asked {
             session: &session,
             signed_in_at,
+            proved,
         },
     )
     .await?;
@@ -292,11 +315,12 @@ where
     )
     .await?;
 
-    let redirect = if config.features.reset_passwords {
-        crate::urls::url("/forgot-password")
-    } else {
-        login()
-    };
+    let redirect =
+        if config.features.reset_passwords && config.registers(&crate::login::Factor::Password) {
+            crate::urls::url("/forgot-password")
+        } else {
+            login()
+        };
 
     super::status(&request, "email-change-reverted", Some(redirect))
 }

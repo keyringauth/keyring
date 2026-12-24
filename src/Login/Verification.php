@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Keyring\Login;
 
 use Keyring\Enums\Category;
+use Keyring\Factors\EmailCode;
 use Keyring\Models\Authenticator;
 
 /**
@@ -29,6 +30,18 @@ use Keyring\Models\Authenticator;
  * claim, kept for an app that reports it on, and never Keyring's own. They
  * count toward nothing: not the categories, the session's level, phishing
  * resistance or freshness, however strong they sound.
+ *
+ * signsIn marks a proof that signs in without being a factor: a code sent
+ * to the address (EmailCode::asSignIn()). Its category is Address, so it
+ * counts toward no factor, and a requirement for one factor of any kind
+ * takes it as that one (Requirement::isMetBy()): it stands in for the
+ * password the inbox could reset, and for nothing more.
+ *
+ * ofReplacedCodes marks a recovery code of an established set that was used
+ * in this session before it made other codes. That took nothing from what
+ * the code showed, so it goes on counting, for REPLACED_FOR and no longer,
+ * and for as long as the set that took its place is there: "authenticator"
+ * is that one (SessionAssurance::recoveryCodesReplaced()).
  */
 final readonly class Verification
 {
@@ -39,6 +52,14 @@ final readonly class Verification
      * toward the session's assurance level from "at".
      */
     public const int UNKNOWN = 0;
+
+    /**
+     * How many seconds a code of a replaced set goes on counting: as long
+     * as a confirm does by default.
+     *
+     * @internal
+     */
+    public const int REPLACED_FOR = 900;
 
     /**
      * @param  list<Category>  $categories
@@ -56,6 +77,8 @@ final readonly class Verification
         public ?int $authenticatedAt = null,
         public array $providerAmr = [],
         public ?string $providerAcr = null,
+        public bool $signsIn = false,
+        public bool $ofReplacedCodes = false,
     ) {}
 
     /**
@@ -105,14 +128,28 @@ final readonly class Verification
             authenticatedAt: $authenticatedAt,
             providerAmr: $providerAmr,
             providerAcr: $providerAcr,
+            signsIn: $factor instanceof EmailCode && $factor->signsIn(),
         );
+    }
+
+    /**
+     * Whether it's of this authenticator: by its ID, or by its factor for
+     * one that names none, as a password's does.
+     *
+     * @internal
+     */
+    public function isOf(Authenticator $authenticator): bool
+    {
+        return $this->authenticator === null
+            ? $this->factor === $authenticator->factor
+            : $this->authenticator === $authenticator->id;
     }
 
     /**
      * The provider's claims are only there when it made them, so a
      * verification of any other factor keeps the shape it always had.
      *
-     * @return array{factor: string, authenticator: ?string, categories: list<string>, phishing_resistant: bool, at: int, device_bound: bool, attested: bool, authenticated_at?: int, provider_amr?: list<string>, provider_acr?: string}
+     * @return array{factor: string, authenticator: ?string, categories: list<string>, phishing_resistant: bool, at: int, device_bound: bool, attested: bool, authenticated_at?: int, provider_amr?: list<string>, provider_acr?: string, signs_in?: true, of_replaced_codes?: true}
      */
     public function toArray(): array
     {
@@ -127,6 +164,8 @@ final readonly class Verification
             ...($this->authenticatedAt === null ? [] : ['authenticated_at' => $this->authenticatedAt]),
             ...($this->providerAmr === [] ? [] : ['provider_amr' => $this->providerAmr]),
             ...($this->providerAcr === null ? [] : ['provider_acr' => $this->providerAcr]),
+            ...($this->signsIn ? ['signs_in' => true] : []),
+            ...($this->ofReplacedCodes ? ['of_replaced_codes' => true] : []),
         ];
     }
 
@@ -148,13 +187,15 @@ final readonly class Verification
         $this->authenticatedAt = $data['authenticatedAt'] ?? null;
         $this->providerAmr = $data['providerAmr'] ?? [];
         $this->providerAcr = $data['providerAcr'] ?? null;
+        $this->signsIn = $data['signsIn'] ?? false;
+        $this->ofReplacedCodes = $data['ofReplacedCodes'] ?? false;
     }
 
     /**
      * One saved before a key was added, such as by a session from an
      * earlier release, loads with that key's default.
      *
-     * @param  array{factor: string, authenticator: ?string, categories: list<string>, phishing_resistant?: bool, at?: int, device_bound?: bool, attested?: bool, authenticated_at?: int, provider_amr?: list<string>, provider_acr?: string}  $data
+     * @param  array{factor: string, authenticator: ?string, categories: list<string>, phishing_resistant?: bool, at?: int, device_bound?: bool, attested?: bool, authenticated_at?: int, provider_amr?: list<string>, provider_acr?: string, signs_in?: bool, of_replaced_codes?: bool}  $data
      */
     public static function fromArray(array $data): self
     {
@@ -169,6 +210,8 @@ final readonly class Verification
             authenticatedAt: $data['authenticated_at'] ?? null,
             providerAmr: $data['provider_amr'] ?? [],
             providerAcr: $data['provider_acr'] ?? null,
+            signsIn: $data['signs_in'] ?? false,
+            ofReplacedCodes: $data['of_replaced_codes'] ?? false,
         );
     }
 }

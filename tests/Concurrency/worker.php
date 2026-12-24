@@ -15,7 +15,9 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Sleep;
+use Illuminate\Support\Timebox;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\EmailChanges;
@@ -27,16 +29,21 @@ use Keyring\Enums\SessionEndReason;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Events\RememberMeReused;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
+use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
+use Keyring\Factors\WebAuthn;
 use Keyring\Login\Attempt;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PendingChange;
+use Keyring\Notifications\VerificationCode;
 use Keyring\Sessions\CacheSessionRegistry;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\Throttle;
 use Keyring\Testing\FakeIdentityProvider;
+use Keyring\Testing\InstantTimebox;
 use Keyring\Tests\Fixtures\User;
 use Keyring\Tests\TestCase;
 
@@ -76,6 +83,33 @@ $worker = new class('worker') extends TestCase
             $response->status() === 401 => 'signed out',
             default => "{$response->status()}: {$response->content()}",
         };
+    }
+
+    /**
+     * Sign in as the user with a code emailed to their address: ask for one,
+     * then type it, where an unverified address is verified under the
+     * user's row. What the sign in answered, as the race sees it.
+     */
+    public function signInByEmail(User $user): string
+    {
+        // As in a test: a request isn't held for the timebox, so the sign
+        // in gets to the lock while the race still holds it.
+        app()->bind(Timebox::class, InstantTimebox::class);
+        Notification::fake();
+        $this->postJson(route('keyring.login.email.send'), ['email' => $user->email])->assertOk();
+
+        $code = null;
+        Notification::assertSentTo($user, VerificationCode::class, function (VerificationCode $notification) use (&$code) {
+            $code = $notification->code;
+
+            return true;
+        });
+
+        $response = $this->postJson(route('keyring.login.email'), ['code' => $code]);
+
+        return $response->status() === 200 && $response->json('status') === 'authenticated'
+            ? 'signed in'
+            : "{$response->status()}: {$response->content()}";
     }
 }->boot();
 useRaceFactors();
@@ -270,6 +304,12 @@ try {
             reloadRoutes();
 
             return $worker->linkAccount(User::findOrFail($id), $value, $idp);
+        })(),
+        'sign-in-by-email' => (function () use ($worker, $id) {
+            Keyring::factors([WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()]);
+            reloadRoutes();
+
+            return $worker->signInByEmail(User::findOrFail($id));
         })(),
         'reset-password' => (function () use ($id) {
             $user = User::findOrFail($id);

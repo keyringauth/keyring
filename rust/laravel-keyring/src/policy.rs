@@ -219,7 +219,7 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let config = laravel::config().section::<KeyringConfig>().clone();
+    let config = crate::config::current();
     let account = Account::of(user, &config)?;
 
     device_of(request, &account, &config).await
@@ -289,11 +289,11 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let config = laravel::config().section::<KeyringConfig>().clone();
+    let config = crate::config::current();
     let authenticators = crate::login::authenticators::load(
         &config,
         user.auth_id().to_i64()?,
-        user.auth_password().is_some(),
+        crate::passwords::has_password(user),
     )
     .await?;
 
@@ -319,11 +319,10 @@ pub(crate) fn sign_in<U: Authenticatable>(
     Requirement::sign_in_with(authenticators, config, &asked, seen.step_up)
 }
 
-/// What a fresh verification asks of the signed-in user, as the PHP
-/// package's `StepUp::freshRequirement()`: the policy asked about this
-/// browser and about one nothing is known of, the stricter standing, and at
-/// least the strongest the account can give.
-pub(crate) async fn fresh<U>(
+/// What signing in would ask of the signed-in user, as far as they can, as
+/// the PHP package's `StepUp::policyFor()`: asked twice (about this browser
+/// and about an unknown one) with the stricter standing.
+pub(crate) async fn for_confirm<U>(
     user: &U,
     request: &Request,
     authenticators: &[Authenticator],
@@ -336,33 +335,8 @@ where
     let here = Attempt::here(request, &Account::of(user, config)?, config).await?;
     let unknown = Attempt::unknown(events::Purpose::Login);
 
-    Ok(Requirement::fresh_with(
-        authenticators,
-        config,
-        &[ask(user, &here), ask(user, &unknown)],
-    ))
-}
+    let first = Requirement::requirement_for(&ask(user, &here), authenticators, config, true);
+    let second = Requirement::requirement_for(&ask(user, &unknown), authenticators, config, true);
 
-/// [`fresh`], and with a level, that level's requirement as well, as the
-/// PHP package's `StepUp::freshRequirement($request, $level)`.
-pub(crate) async fn fresh_at_level<U>(
-    user: &U,
-    request: &Request,
-    authenticators: &[Authenticator],
-    config: &KeyringConfig,
-    level: Option<u8>,
-) -> laravel::Result<Requirement>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    let here = Attempt::here(request, &Account::of(user, config)?, config).await?;
-    let unknown = Attempt::unknown(events::Purpose::Login);
-
-    Ok(Requirement::fresh_at_level(
-        authenticators,
-        config,
-        &[ask(user, &here), ask(user, &unknown)],
-        level,
-    ))
+    Ok(first.at_least(&second))
 }

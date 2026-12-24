@@ -11,9 +11,11 @@ import type { SsoEnrollment } from './types.js'
  * `remember` is kept for when the provider sends the user back.
  */
 export async function signInWithProvider(provider: string, { remember = false }: { remember?: boolean } = {}): Promise<void> {
-  const { url } = await json<{ url: string }>('GET', `${routes.ssoRedirect(provider)}${remember ? '?remember=1' : ''}`)
+  const base = routes.ssoRedirect(provider)
+  const target = remember ? `${base}${base.includes('?') ? '&' : '?'}remember=1` : base
+  const { url } = await json<{ url: string }>('GET', target)
 
-  location.assign(url)
+  redirectTo(url)
 }
 
 /**
@@ -27,7 +29,7 @@ export async function signInWithProvider(provider: string, { remember = false }:
 export async function confirmWithProvider(authenticator: string): Promise<void> {
   const { url } = await json<{ url: string }>('GET', routes.ssoConfirm(authenticator))
 
-  location.assign(url)
+  redirectTo(url)
 }
 
 /**
@@ -43,5 +45,26 @@ export async function confirmWithProvider(authenticator: string): Promise<void> 
 export async function linkProvider(provider: string, { password }: { password?: string } = {}): Promise<void> {
   const { enrollment } = await beginEnrollment('sso', { provider, ...(password !== undefined && { password }) })
 
-  location.assign((enrollment as SsoEnrollment).url)
+  redirectTo((enrollment as SsoEnrollment | undefined)?.url)
+}
+
+/** Only send the browser to an http or https URL the server gave back. */
+function redirectTo(url: unknown): void {
+  if (typeof url !== 'string') {
+    throw new TypeError('Keyring did not receive a provider URL to redirect to.')
+  }
+
+  let parsed: URL
+
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new TypeError(`Keyring won't redirect to [${url}], which isn't an http or https URL.`)
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new TypeError(`Keyring won't redirect to [${url}], which isn't an http or https URL.`)
+  }
+
+  location.assign(parsed.href)
 }

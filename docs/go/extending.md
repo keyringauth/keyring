@@ -28,7 +28,7 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | How a user is found | Your `auth.Users` given to `Keyring.FindUsersWith`, and its `FindForLogin` | [Finding the User](sign-in-flow.md#finding-the-user) |
 | The field users sign in with, and the one holding their address | `Config.Username` and `Config.Email` | [Guard and Users](configuration.md#guard-and-users) |
 | Creating users, resetting and changing passwords, changing the address | Your `CreatesNewUsers`, `ResetsUserPasswords`, `UpdatesUserPasswords` and `ValidatesEmailChanges`, given with `CreateUsersWith`, `ResetPasswordsWith`, `UpdatePasswordsWith` and `ValidateEmailChangesWith` | [Protected Changes](protected-changes.md) |
-| Every email: wording, template, or whether it's sent | `Config.Notifications`: `Off`, `Mail` and `AccountMail`, and `Factors.EmailCodes.Mail` | [Security Emails](security-log-and-emails.md#security-emails) |
+| Every email: wording, template, or whether it's sent | `Config.Notifications`: `On`, `Off`, `Mail` and `AccountMail`, and `Factors.EmailCodes.Mail` | [Security Emails](security-log-and-emails.md#security-emails) |
 | What a page renders | `Config.Page` and `Config.RenderPage` | [Pages](sign-in-flow.md#pages) |
 | What Keyring answers with | Not available | [Responses](sign-in-flow.md#responses) |
 | Validation and status messages | Not available: English only | [Messages and Translations](configuration.md#messages-and-translations) |
@@ -39,6 +39,7 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | Who may sign in at all | `Keyring.AllowSignInWhen` | [Who May Sign In](sign-in-flow.md#who-may-sign-in) |
 | Who may add a sign-in method | `Keyring.AllowEnrollmentWhen` | [Who May Enroll](authenticators.md#who-may-enroll) |
 | Who may impersonate whom | `Keyring.AllowImpersonationWhen` | [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom) |
+| Whether to remember the last login method, such as only with consent | `Keyring.RememberLastLoginMethodWhen` | [Asking for Consent](last-login-method.md#asking-for-consent) |
 | Whether registration says when an address is taken | `Config.Registration.RevealTaken` | [Registration](sign-in-flow.md#registration) |
 | Risk signals and what they do | `Keyring.RiskSignals`, `Keyring.RespondToRisk`, your own `Signal` | [Risk](risk.md) |
 | Where a request is located | `Config.Devices.Locator`, your own `LocatesIPs` | [Locations](devices-and-sessions.md#locations) |
@@ -64,6 +65,6 @@ There's no `Detours` to override: the page a user was going to is saved for a pa
 
 ## What Stays Fixed
 
-As in the [PHP docs](../extending.md#what-stays-fixed): email codes are only the extra step, a user can't remove their last way to sign in, an email change is confirmed from the new address and announced to the old one, trusting a device takes a real second factor, the pipeline's mandatory steps can only be changed dangerously, and emailed links are never built from the request's host. `EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` can't be changed even dangerously, and your steps only go between the last two.
+As in the [PHP docs](../extending.md#what-stays-fixed): emailed codes are only ever the extra step or a sign-in (`EmailCodesAsSignIn()`), and never a factor, a user can't remove their last way to sign in, an email change is confirmed from the new address and announced to the old one, trusting a device takes a real second factor, the pipeline's mandatory steps can only be changed dangerously, and emailed links are never built from the request's host. `EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` can't be changed even dangerously, and your steps only go between the last two.
 
-Keyring also needs a user type with an integer `ID`, an `Email`, a `Password` and a `RememberToken`, which `Register` checks, Laravel for Go's session guard, and one user type per application. The form field names, the paths, the route names and the status slugs are fixed, as the browser package relies on them.
+Keyring also needs a user type that implements `auth.Authenticatable`, with an integer `ID` and an `Email`, which `Register` checks, Laravel for Go's session guard, and one user type per application. The form field names, the paths, the route names and the status slugs are fixed, as the browser package relies on them.

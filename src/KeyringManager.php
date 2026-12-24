@@ -34,11 +34,14 @@ use Keyring\Enums\Purpose;
 use Keyring\Exceptions\EmailVerificationRequired;
 use Keyring\Exceptions\ImpersonationRefused;
 use Keyring\Exceptions\MissingTrait;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\FactorRegistry;
 use Keyring\Factors\Password;
 use Keyring\Impersonation\Impersonation;
+use Keyring\LastLoginMethod\LastLoginMethod;
 use Keyring\Login\Attempt;
 use Keyring\Login\AttemptStore;
+use Keyring\Login\EmailSignIns;
 use Keyring\Login\Requirement;
 use Keyring\Login\VerificationLink;
 use Keyring\Models\SecurityEvent;
@@ -77,8 +80,14 @@ class KeyringManager
     /** @var (Closure(Authenticatable&Model): bool)|null */
     protected ?Closure $enrollmentGate = null;
 
+    /** @var (Closure(Authenticatable&Model): bool)|null */
+    protected ?Closure $passwordGate = null;
+
     /** @var (Closure(Authenticatable&Model, Authenticatable&Model): bool)|null */
     protected ?Closure $impersonationGate = null;
+
+    /** @var (Closure(Request, Authenticatable&Model, string): bool)|null */
+    protected ?Closure $lastLoginMethodGate = null;
 
     /** @var (Closure(Request): (string|null))|null */
     protected ?Closure $ipRecorder = null;
@@ -303,6 +312,7 @@ class KeyringManager
         abort_unless($factor instanceof PrimaryFactor && $factor->startsLogin(), 404);
 
         app(AttemptStore::class)->forget(Purpose::Login);
+        app(EmailSignIns::class)->forget();
 
         return app(Verifier::class)->respond(new Context($request, Purpose::Login, $factor));
     }
@@ -416,18 +426,85 @@ class KeyringManager
      * verified their address when registration hides who has an account.
      * There, a password that worked straight away would tell whoever just
      * registered an address that it was free. Until then they can only sign
-     * in from the browser that followed their verification link.
+     * in from the browser that followed their verification link, or, when
+     * the account has no password, with a code emailed to the address
+     * ($provesAddress, an email sign-in), which verifies it.
+     *
+     * An unverified account with any other sign-in method stored never
+     * signs in by email, whether or not registration hides who has an
+     * account: a password, one the app lets it have or not, a linked
+     * identity provider, a passkey or any other authenticator. Whoever
+     * registered the address chose it, and the owner signing in by email
+     * would leave it working.
      */
-    public function allowsSignIn(Authenticatable&Model $user): bool
+    public function allowsSignIn(Authenticatable&Model $user, bool $provesAddress = false): bool
     {
-        if ($this->hidesRegisteredAddresses()
-            && $user instanceof MustVerifyEmail
-            && ! $user->hasVerifiedEmail()
-            && ! app(VerificationLink::class)->followedFor($user)) {
+        $unverified = $user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail();
+
+        if ($provesAddress && $unverified && $this->hasSignInMethodStored($user)) {
+            return false;
+        }
+
+        if ($this->hidesRegisteredAddresses() && $unverified && ! $provesAddress && ! app(VerificationLink::class)->followedFor($user)) {
             return false;
         }
 
         return $this->signInGate === null || ($this->signInGate)($user);
+    }
+
+    /**
+     * Whether the account has a way in stored besides the emailed code: a
+     * password, or any confirmed authenticator but an emailed code's own
+     * (left aside while codes sign in), of a factor registered or not.
+     */
+    protected function hasSignInMethodStored(Authenticatable&Model $user): bool
+    {
+        return filled($user->getAuthPassword())
+            || $this->authenticatorModel()::query()->ownedBy($user)->confirmed()->where('factor', '!=', EmailCode::KEY)->exists();
+    }
+
+    /**
+     * Decide who may have a password, for a user or a group the app wants
+     * without one. A user it refuses has no password as far as Keyring is
+     * concerned, whatever the users table holds: it doesn't sign them in,
+     * they can't set or remove one, and a reset sends them nothing and
+     * refuses their link. Saying yes again lets a password that's still
+     * stored work again. PasswordChanges::forceRemove() removes it for good.
+     *
+     * @param  Closure(Authenticatable&Model): bool  $callback
+     */
+    public function allowPasswordsWhen(Closure $callback): static
+    {
+        $this->passwordGate = $callback;
+
+        return $this;
+    }
+
+    /**
+     * Whether the user may have a password: the app registers the password
+     * factor, and allowPasswordsWhen() doesn't refuse them.
+     */
+    public function allowsPassword(Authenticatable&Model $user): bool
+    {
+        return $this->hasFactor(Password::KEY) && ($this->passwordGate === null || ($this->passwordGate)($user));
+    }
+
+    /**
+     * Whether the user has a password to sign in with: one is stored, and
+     * they may have it (allowsPassword()).
+     */
+    public function hasPassword(Authenticatable&Model $user): bool
+    {
+        return filled($user->getAuthPassword()) && $this->allowsPassword($user);
+    }
+
+    /**
+     * Whether users can reset a forgotten password: the feature is on and
+     * the app has the password factor.
+     */
+    public function resetsPasswords(): bool
+    {
+        return Route::has('password.request') && $this->hasFactor(Password::KEY);
     }
 
     /**
@@ -557,6 +634,54 @@ class KeyringManager
     public function stopImpersonating(Request $request): (Authenticatable&Model)|null
     {
         return app(Impersonation::class)->stop($request);
+    }
+
+    /**
+     * Decide whether to remember how the browser signed in, with
+     * Features::lastLoginMethod(): given the request, the user, and the
+     * method, such as by asking the app's own consent records. Anything but
+     * true sets no cookie and takes back the one the browser has. Until
+     * this is called, every sign in is remembered.
+     *
+     *     Keyring::rememberLastLoginMethodWhen(fn (Request $request) => $request->cookie('consent') === 'all');
+     *
+     * A consent cookie set by the page's scripts reads as null unless it's
+     * listed in encryptCookies(except:).
+     *
+     * @param  Closure(Request, Authenticatable&Model, string): bool  $callback
+     */
+    public function rememberLastLoginMethodWhen(Closure $callback): static
+    {
+        $this->lastLoginMethodGate = $callback;
+
+        return $this;
+    }
+
+    /**
+     * Whether to remember this sign in's method, as
+     * rememberLastLoginMethodWhen() decides.
+     */
+    public function remembersLastLoginMethod(Request $request, Authenticatable&Model $user, string $method): bool
+    {
+        return $this->lastLoginMethodGate === null || ($this->lastLoginMethodGate)($request, $user, $method) === true;
+    }
+
+    /**
+     * The method the browser last signed in with, such as "passkey" or
+     * "sso:google", or null when it has none the login page offers.
+     */
+    public function lastLoginMethod(?Request $request = null): ?string
+    {
+        return app(LastLoginMethod::class)->for($request ?? request());
+    }
+
+    /**
+     * Have the browser drop the last login method cookie, such as when the
+     * user declines consent.
+     */
+    public function forgetLastLoginMethod(?Request $request = null): void
+    {
+        app(LastLoginMethod::class)->forget($request ?? request());
     }
 
     /**

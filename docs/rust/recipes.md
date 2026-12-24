@@ -74,8 +74,10 @@ use laravel_keyring::location::HeaderLocator;
 config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Arc::new(HeaderLocator::cloudflare()));
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies), so trust Cloudflare's addresses with `middleware.trust_proxies([...])` first. A request from anywhere else is placed nowhere. The city, region and coordinates only come with the "Add visitor location headers" managed transform turned on. Turn it on: without it, a `CF-IPCity` the client sent may reach your application.
+
 > [!WARNING]
-> Anyone can send these headers. Only use `HeaderLocator` when every request reaches your application through Cloudflare, and the origin can't be reached directly. The city, region and coordinates only come with the "Add visitor location headers" Managed Transform turned on.
+> Only use this when your origin accepts traffic from Cloudflare's addresses alone, so the headers your application reads are always Cloudflare's. Anyone who can get a request to it some other way can send these headers and choose their own location.
 
 ## Emails With Maizzle
 

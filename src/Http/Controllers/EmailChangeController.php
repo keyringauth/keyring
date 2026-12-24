@@ -7,9 +7,9 @@ namespace Keyring\Http\Controllers;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
 use Keyring\Changes\EmailChanges;
+use Keyring\Changes\FreezeSkips;
 use Keyring\Contracts\Responses\StatusResponse;
 use Keyring\Contracts\ValidatesEmailChanges;
 use Keyring\Enums\EmailConfirmation;
@@ -34,20 +34,30 @@ class EmailChangeController
 
     /**
      * Ask to change the email. Always answers the same way, whether or not
-     * the address belongs to someone else.
+     * the address belongs to someone else. The current address has to agree
+     * as well, unless a "proof" of an established passkey or security key
+     * says so ("email", with the new address as its target, see
+     * FreezeSkips). An account without an address has nobody to agree, and
+     * takes such a proof.
      */
-    public function store(Request $request, ValidatesEmailChanges $validator, Throttle $throttle): StatusResponse
+    public function store(Request $request, ValidatesEmailChanges $validator, Throttle $throttle, FreezeSkips $skips): StatusResponse
     {
         $user = $this->keyring->user();
+        $hasAddress = filled($user->getAttribute($this->keyring->email()));
 
         // A change waits for the current address to confirm, and one nobody
         // has verified never has. Asking would only send mail, to whoever
         // was typed at registration and whoever is typed now.
-        if ($user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail()) {
+        if ($hasAddress && $user instanceof MustVerifyEmail && ! $user->hasVerifiedEmail()) {
             throw ValidationException::withMessages([$this->keyring->email() => __('keyring::keyring.verify_email_to_change')]);
         }
 
         $email = $validator->validate($user, $request->all());
+        $proved = $skips->proves($user, $request, FreezeSkips::EMAIL, $email);
+
+        if (! $hasAddress && ! $proved) {
+            throw ValidationException::withMessages(['proof' => __('keyring::keyring.freeze_proof_not_established')]);
+        }
 
         // Every request mails two addresses, so they're counted like the
         // notices they are, not just by the form's own limit.
@@ -55,7 +65,7 @@ class EmailChangeController
             throw Throttle::exception($this->keyring->email(), $wait);
         }
 
-        $this->changes->request($user, $email, $request);
+        $this->changes->request($user, $email, $request, $proved);
 
         return $this->status('email-change-requested');
     }
@@ -122,7 +132,7 @@ class EmailChangeController
 
         // Send them to reset their password, when the app has that flow.
         return $this->changes->revert($change, Input::text($request, 'token'))
-            ? $this->status('email-change-reverted', redirect: route(Route::has('password.request') ? 'password.request' : 'login'))
+            ? $this->status('email-change-reverted', redirect: route($this->keyring->resetsPasswords() ? 'password.request' : 'login'))
             : $this->status('email-change-invalid', redirect: route('login'));
     }
 }

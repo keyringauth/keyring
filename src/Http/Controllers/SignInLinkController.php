@@ -10,6 +10,7 @@ use Keyring\Events\LinkRefused;
 use Keyring\Factors\EmailCode;
 use Keyring\KeyringManager;
 use Keyring\Login\AttemptStore;
+use Keyring\Login\EmailSignIns;
 use Keyring\Support\Input;
 
 /**
@@ -42,7 +43,10 @@ class SignInLinkController
             LinkRefused::dispatch('sign_in_link', 'token');
         }
 
+        // A sign in by email (EmailCode::asSignIn()) waits on its code as a
+        // sign in's next step does.
         $attempt = app(AttemptStore::class)->current(Purpose::Login)?->id;
+        $attempt ??= app(EmailSignIns::class)->current()['id'] ?? null;
 
         // A browser that has started signing in again holds a newer attempt,
         // which the link's code can't finish, so for it the link has ended

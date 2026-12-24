@@ -217,7 +217,7 @@ describe('signing in', function () {
         $this->assertAuthenticatedAs($this->user);
         expect(app(SessionAssurance::class)->all()[0]->authenticatedAt)->toBe(Verification::UNKNOWN);
         // With nothing else, there's nothing to confirm with.
-        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
     });
 
     it('asks an OpenID Connect provider for auth_time with the claims parameter only where its discovery takes one', function (?bool $supported, bool $asked) {
@@ -316,6 +316,16 @@ describe('confirming', function () {
         $this->google->signIn(['sub' => '42'])->signedInAt(now()->subDay());
         signedInLongAgo($this->user);
     });
+
+    it('takes only the account that\'s linked through a provider under another name, and keeps the new one', function (string $subject, bool $confirms) {
+        $link = $this->link;
+        config(['keyring.sso.providers' => ['renamed' => config('keyring.sso.providers.google')]]);
+
+        $this->get($this->google->signIn(['sub' => $subject])->approve(confirmAtProvider()));
+
+        expect(collect(app(SessionAssurance::class)->provedSince(now()->subMinute()->getTimestamp()))->contains('authenticator', $link->id))->toBe($confirms)
+            ->and($link->fresh()->meta('provider'))->toBe($confirms ? 'renamed' : 'google');
+    })->with(['theirs' => ['42', true], 'another account there' => ['43', false]]);
 
     it('offers the link on the confirm page, with where to send the user', function () {
         $this->get('/settings/danger')->assertRedirect(route('keyring.confirm.challenge'));
@@ -669,18 +679,18 @@ describe('a link at a provider that can\'t be asked for a new sign in', function
         $this->get('/settings/danger')->assertOk();
     });
 
-    it('isn\'t offered when its provider can\'t be built, and the user is sent to enroll', function () {
+    it('isn\'t offered when its provider can\'t be built, and the user hears that nothing can confirm', function () {
         config(['keyring.sso.providers.github.client_id' => null]);
         $link = githubLink($this->user);
         signedInLongAgo($this->user);
 
         expect(Keyring::factor('sso')->confirms($link))->toBeFalse()
             ->and(Keyring::factor('sso')->reauthenticates($link))->toBeFalse();
-        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
 
         // Nor can they add another method, as docs/sso.md says: that needs
         // a confirm, which the confirm page can't give them.
-        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
     });
 });
 
@@ -699,7 +709,7 @@ describe('a link whose sign ins are never fresh', function () {
         $this->assertAuthenticatedAs($this->user);
         expect(app(SessionAssurance::class)->level())->toBe(Assurance::AAL1)
             ->and(app(SessionAssurance::class)->all()[0]->authenticatedAt)->toBe(Verification::UNKNOWN);
-        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
     })->with(['google', 'github']);
 
     it('isn\'t offered on the confirm page beside a password', function () {
@@ -715,12 +725,12 @@ describe('a link whose sign ins are never fresh', function () {
         $this->get(route('keyring.sso.confirm', ['authenticator' => $link->id]))->assertNotFound();
     });
 
-    it('sends a user with nothing else to enroll straight away, who can\'t add a method either', function () {
+    it('tells a user with nothing else straight away, who can\'t add a method either', function () {
         githubLink($this->user);
         signedInLongAgo($this->user);
 
-        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'enroll-first');
-        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->getJson('/settings/danger')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
+        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
         expect(app(AttemptStore::class)->current(Purpose::Confirm))->toBeNull();
     });
 
@@ -783,7 +793,7 @@ describe('a link whose sign ins are never fresh', function () {
         expect($proved->authenticatedAt)->toBe(Verification::UNKNOWN);
     });
 
-    it('doesn\'t satisfy password.confirm, and sends a user with nothing else to enroll from the confirm page', function () {
+    it('doesn\'t satisfy password.confirm, and tells a user with nothing else on the confirm page', function () {
         Route::get('/legacy', fn () => 'legacy')->middleware(['web', 'auth', 'password.confirm:keyring.confirm.challenge']);
         githubLink($this->user);
         signedInLongAgo($this->user);
@@ -792,7 +802,7 @@ describe('a link whose sign ins are never fresh', function () {
 
         // password.confirm asks for a recent proof, and a round trip to
         // GitHub can't be one, so the bare confirm page doesn't offer it.
-        $this->getJson(route('keyring.confirm.challenge'))->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->getJson(route('keyring.confirm.challenge'))->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
         expect(app(AttemptStore::class)->current(Purpose::Confirm))->toBeNull();
 
         expect(session()->has('auth.password_confirmed_at'))->toBeFalse();
@@ -898,14 +908,14 @@ describe('a link whose sign ins are never fresh', function () {
         expect($meets())->toBeTrue();
     });
 
-    it('still sends a user who can give neither in turn to enroll', function () {
+    it('still tells a user who can give neither in turn', function () {
         githubLink($this->user);
         signedInLongAgo($this->user);
 
         Route::get('/authorize', fn (Request $request, StepUp $stepUp) => $stepUp->unlessMet($request, Assurance::AAL1, now()->subMinutes(5)) ?? 'authorized')->middleware(['web', 'auth']);
 
         expect(app(StepUp::class)->meets(request(), Assurance::AAL1, now()->subMinutes(5)))->toBeFalse();
-        $this->getJson('/authorize')->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->getJson('/authorize')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
     });
 
     it('links an account as a verification that is never recent', function () {
@@ -928,7 +938,7 @@ describe('a link whose sign ins are never fresh', function () {
         $this->assertAuthenticatedAs($this->user);
 
         // Signed in, but nothing they have makes a protected change.
-        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'enroll-first');
+        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
 
         // Signed out, they ask for a reset link and choose a password.
         $this->post(route('logout'));
@@ -1113,10 +1123,10 @@ describe('the factor', function () {
         expect($verification->authenticatedAt)->toBe($stamped ? now()->subHour()->getTimestamp() : null)
             ->and($link->meta('provider'))->toBe($kept);
     })->with([
-        // The link keeps its provider while that's configured, and takes
-        // the one it came through once it isn't.
+        // The link keeps its provider while that has its issuer, and takes
+        // the one it came through once it hasn't.
         'stored can be asked' => ['google', 'github', true, 'google'],
-        'came through one that can be asked' => ['github', 'google', true, 'github'],
+        'came through one that can be asked' => ['github', 'google', true, 'google'],
         'removed, came through one that can be asked' => ['gone', 'google', true, 'google'],
         'neither' => ['gone', 'github', false, 'github'],
     ]);
@@ -1166,7 +1176,8 @@ describe('the factor', function () {
         'made with a round trip, came through never' => ['round-trip', 'never', 'never', 'never'],
         'made with never, came through one that reauthenticates' => ['never', 'reauthenticates', 'never', 'never'],
         'removed, came through a round trip' => ['gone', 'round-trip', 'now', 'now'],
-        'removed, came through one that reauthenticates' => ['gone', 'reauthenticates', 'auth_time', false],
+        // With the same issuer it's the same provider, under another name.
+        'renamed to one that reauthenticates' => ['gone', 'reauthenticates', 'auth_time', 'now'],
         'removed, came through never' => ['gone', 'never', 'never', 'never'],
         'neither configured' => ['gone', 'also gone', 'never', 'never'],
     ]);

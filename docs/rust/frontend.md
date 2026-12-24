@@ -73,7 +73,7 @@ See the [PHP docs](../frontend.md#react), and the starter kit's `resources/js/pa
 
 ### Factor Components
 
-Each factor key needs a component in your factor map, as in the [PHP docs](../frontend.md#factor-components). The starter kit's is `resources/js/keyring/factors.tsx`: add a line there for a factor of your own, or for a key in `webauthn.keys`.
+Each factor key needs a component in your factor map, as in the [PHP docs](../frontend.md#factor-components). The starter kit's is `resources/js/keyring/factors.tsx`: add a line there for a factor of your own, or for a key in `webauthn.keys` or `webauthn.passkeys`.
 
 ## Signing In With a Passkey
 
@@ -109,7 +109,7 @@ As in the [PHP docs](../frontend.md#handling-step-up-in-javascript): a JSON requ
 
 ## WebAuthn Helpers
 
-As in the [PHP docs](../frontend.md#webauthn-helpers). The crate never offers EdDSA, so the browser never creates an Ed25519 key for it.
+As in the [PHP docs](../frontend.md#webauthn-helpers). The crate offers `ES256` and `EdDSA` by default, matching the PHP package.
 
 ## Changing Routes
 
@@ -151,7 +151,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 
 ### Cookies and CSRF
 
-As in the [PHP docs](../frontend.md#cookies-and-csrf): the session cookie needs `credentials: 'include'` and CORS that allows credentials, and a route that sets the `XSRF-TOKEN` cookie for `csrfCookie`. See [Headless Frontends](headless.md#csrf).
+As in the [PHP docs](../frontend.md#cookies-and-csrf): the session cookie needs `credentials: 'include'` and CORS that allows credentials, and a route that sets the `XSRF-TOKEN` cookie for `csrfCookie`. A missing or wrong token is a `403` with `X-CSRF-Error: token-mismatch` here, where the PHP docs say `419`. See [Headless Frontends](headless.md#csrf).
 
 ### Headless Vue and React
 

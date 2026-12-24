@@ -303,6 +303,9 @@ func ssoRows(t testing.TB, client *laraveltest.Client) []ssoRow {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range rows {
+		rows[i].Meta = compactJSON(client.Context(), rows[i].Meta)
+	}
 
 	return rows
 }
@@ -321,6 +324,8 @@ func linkedUser(t testing.TB, client *laraveltest.Client, p *idp, email string, 
 }
 
 func TestTheLoginPageOffersEachProviderThatCanBeBuilt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) {
 		broken := keyring.OIDCProvider("broken", "http://idp.example.test", "client", "")
 		cfg.SSO.Providers = append(cfg.SSO.Providers, broken, keyring.GitHubProvider("octo", "client", "secret"))
@@ -340,6 +345,8 @@ func TestTheLoginPageOffersEachProviderThatCanBeBuilt(t *testing.T) {
 }
 
 func TestTheRedirectSendsTheBrowserWithAStateANonceAndAPKCEChallenge(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) {
 		cfg.SSO.Providers[0].Parameters = []keyring.SSOParameter{{Name: "prompt", Value: "consent"}, {Name: "ui_locales", Value: "en fr"}}
 	}))
@@ -376,6 +383,8 @@ func TestTheRedirectSendsTheBrowserWithAStateANonceAndAPKCEChallenge(t *testing.
 }
 
 func TestAProviderThatIsntConfiguredIsntThere(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	b := browser(client, "Browser")
 
@@ -384,6 +393,8 @@ func TestAProviderThatIsntConfiguredIsntThere(t *testing.T) {
 }
 
 func TestWithoutTheFactorTheRoutesArentThere(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) { cfg.Factors.SingleSignOn = false }))
 	b := browser(client, "Browser")
 
@@ -421,6 +432,8 @@ func TestALinkedAccountSignsItsUserIn(t *testing.T) {
 }
 
 func TestLinkingStoresThePHPPackagesRow(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	createUser(t, client, "taylor@example.test")
@@ -442,7 +455,7 @@ func TestLinkingStoresThePHPPackagesRow(t *testing.T) {
 	rows := ssoRows(t, client)
 	sum := sha256.Sum256([]byte(idpIssuer + "\x00sub-1"))
 	if len(rows) != 1 || rows[0].IsDefault || *rows[0].CredentialID != "sso:"+hexOf(sum[:]) ||
-		*rows[0].Meta != `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor\/1@idp.test"}` {
+		!sameJSON(client.Context(), text(rows[0].Meta), `{"provider":"idp","issuer":"https:\/\/idp.example.test","subject":"sub-1","email":"taylor\/1@idp.test"}`) {
 		t.Errorf("rows %+v", rows)
 	}
 	if types := loggedTypes(t, client); count(types, "authenticator_added") != 1 {
@@ -461,6 +474,8 @@ func hexOf(b []byte) string {
 }
 
 func TestAnAccountNobodyLinkedSignsNobodyIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	b := browser(client, "Browser")
@@ -476,6 +491,8 @@ func TestAnAccountNobodyLinkedSignsNobodyIn(t *testing.T) {
 }
 
 func TestAUserWithASecondFactorIsStillAskedForIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	id, _ := linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -493,6 +510,8 @@ func TestAUserWithASecondFactorIsStillAskedForIt(t *testing.T) {
 }
 
 func TestRememberOnTheRedirectRemembersTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -515,6 +534,8 @@ func TestRememberOnTheRedirectRemembersTheSignIn(t *testing.T) {
 }
 
 func TestSayingNoAtTheProviderIsNoFailure(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	b := browser(client, "Browser")
@@ -533,6 +554,8 @@ func TestSayingNoAtTheProviderIsNoFailure(t *testing.T) {
 }
 
 func TestABrowserIsSentBackToTheLoginPageWithTheError(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	b := client.NewBrowser().WithoutRedirects()
@@ -545,6 +568,8 @@ func TestABrowserIsSentBackToTheLoginPageWithTheError(t *testing.T) {
 }
 
 func TestTheCallbacksState(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -587,4 +612,29 @@ func TestTheCallbacksState(t *testing.T) {
 		callback := p.signIn(startSSO(t, b, ""), account{subject: "sub-1"})
 		b.GetJSON(strings.Replace(callback, "/auth/idp/", "/auth/other/", 1)).AssertNotFound()
 	})
+}
+
+func TestSSOProvidersReturnsBuildableProvidersInOrder(t *testing.T) {
+	parallel(t)
+
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Factors.SingleSignOn = true
+		cfg.SSO.Providers = []keyring.SSOProvider{
+			keyring.GoogleProvider("google", "google-client", "google-secret"),
+			// Missing ClientID: cannot be built, reported and left out.
+			keyring.GitHubProvider("broken", "", "github-secret"),
+			keyring.GitHubProvider("github", "github-client", "github-secret"),
+		}
+	}))
+
+	providers := keyring.From[user](client.Context()).SSOProviders(client.Context())
+	if len(providers) != 2 {
+		t.Fatalf("got %d providers (%+v), want 2", len(providers), providers)
+	}
+	if providers[0].Name != "google" || providers[0].Label != "Google" || providers[0].Freshness != keyring.Never {
+		t.Errorf("first provider: %+v", providers[0])
+	}
+	if providers[1].Name != "github" || providers[1].Label != "GitHub" || providers[1].SupportsReauthentication {
+		t.Errorf("second provider: %+v", providers[1])
+	}
 }

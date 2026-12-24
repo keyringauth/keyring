@@ -5,7 +5,7 @@ import { fakeBrowser } from './hooks'
 // Inertia's router here, so its visits stay empty.
 export type Call = { method: string, url: string, body: any, headers: Record<string, string> }
 
-type Reply = [status: number, body?: unknown] | Promise<[status: number, body?: unknown]>
+type Reply = [status: number, body?: unknown, headers?: Record<string, string>] | Promise<[status: number, body?: unknown, headers?: Record<string, string>]>
 
 export function fakeServer(globals: Record<string, unknown> = {}) {
   const calls: Call[] = []
@@ -26,9 +26,9 @@ export function fakeServer(globals: Record<string, unknown> = {}) {
       // A reply is used once, unless it's the last one for its request.
       const queue = replies.get(key) ?? []
       const reply = queue.length > 1 ? queue.shift()! : queue[0]
-      const [status, data] = reply ? await reply(body) : key.endsWith('/options') ? [200, { options: { challenge: 'login' } }] : [404, { message: `No reply for ${key}` }]
+      const [status, data, headers] = reply ? await reply(body) : key.endsWith('/options') ? [200, { options: { challenge: 'login' } }] : [404, { message: `No reply for ${key}` }]
 
-      return new Response(data === undefined ? null : JSON.stringify(data), { status })
+      return new Response(data === undefined ? null : JSON.stringify(data), { status, headers })
     },
     ...globals,
   })

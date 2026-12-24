@@ -17,7 +17,8 @@ type Fields = Record<string, any>
  * `navigate`, it goes where an answer says, as an Inertia form follows a
  * redirect: a 202 challenge, a 423 for step-up, or the page after. `error`
  * holds a failure that's neither a field's nor a page to go to, such as a
- * 419 or a network failure, until the next submit or clearErrors().
+ * refused CSRF token (an expired session) or a network failure, until the
+ * next submit or clearErrors().
  */
 export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?: Navigate } = {}) {
   const [defaults] = useState(initial)

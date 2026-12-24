@@ -392,7 +392,10 @@ async fn an_account_with_an_established_second_factor_adds_another_without_the_p
     assert_eq!(options["attestation"], "none");
     assert_eq!(
         options["pubKeyCredParams"],
-        json!([{ "type": "public-key", "alg": -7 }])
+        json!([
+            { "type": "public-key", "alg": -7 },
+            { "type": "public-key", "alg": -8 },
+        ])
     );
 
     let added = browser
@@ -446,6 +449,81 @@ async fn an_account_with_an_established_second_factor_adds_another_without_the_p
         )
         .await
         .assert_unprocessable();
+
+    Ok(())
+}
+
+/// With single sign-on, as `SingleSignOn` registers it.
+fn with_sso() -> Application {
+    let app = support::configure(support::idp::configure).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_sso)]
+async fn a_new_passkey_excludes_the_users_keys_but_not_a_linked_single_sign_on_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    support::idp::link(id, "taylor").await?;
+    added_days_ago(id, 8).await?;
+    let mut browser = signed_in_with_totp(&app).await;
+
+    // Only the link has a credential ID so far.
+    let mut key = VirtualPasskey::new();
+    let options = browser
+        .post("/user/authenticators/passkey", json!({}))
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+    assert_eq!(options["excludeCredentials"], json!([]));
+    let credential = key.attest(&options);
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": credential }),
+        )
+        .await
+        .assert_ok();
+
+    // An unconfirmed security key the PHP package began adding, though
+    // security keys are off here, is a key all the same (matching Go's test,
+    // since confirmed unregistered factors fail step-up closed).
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    let record = "{}";
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'security-key', 'Security key', 'c2VjdXJpdHkta2V5',
+            {record}, NULL, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    added_days_ago(id, 8).await?;
+
+    let options = browser
+        .post("/user/authenticators/passkey", json!({}))
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+    let mut excluded: Vec<&str> = options["excludeCredentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|descriptor| descriptor["id"].as_str())
+        .collect();
+    excluded.sort_unstable();
+    let mut expected = vec![credential["id"].as_str().unwrap(), "c2VjdXJpdHkta2V5"];
+    expected.sort_unstable();
+    assert_eq!(excluded, expected);
 
     Ok(())
 }
@@ -717,6 +795,21 @@ async fn renaming_and_choosing_the_default(app: Application) -> laravel::Result<
         "The default field is prohibited."
     );
 
+    for target in [&app_id, &codes] {
+        let null_default = patch(
+            &mut browser,
+            &app,
+            &format!("/user/authenticators/{target}"),
+            json!({ "default": null }),
+        )
+        .await;
+        null_default.assert_unprocessable();
+        assert_eq!(
+            error(null_default, "default"),
+            "The default field must be true or false."
+        );
+    }
+
     let too_long = patch(
         &mut browser,
         &app,
@@ -759,6 +852,104 @@ async fn keeps_the_default_the_default_when_it_is_picked_again(
     };
     assert_eq!(default(first).await?, Some(true));
     assert_eq!(default(second).await?, Some(false));
+
+    Ok(())
+}
+
+/// An authenticator whose enrollment was never confirmed, with a credential
+/// ID when it's a key.
+async fn unconfirmed(id: i64, factor: &str, credential: Option<&str>) -> laravel::Result<String> {
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    // A key's row has its public key as well as its credential ID.
+    let record = credential.map(|_| "{}");
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Unconfirmed', {credential}, {record}, {now},
+            {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
+}
+
+#[laravel::test(app = app)]
+async fn an_unconfirmed_one_is_the_users_to_rename(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let row = unconfirmed(id, "totp", None).await?;
+    let mut browser = signed_in(&app).await;
+
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{row}"),
+        json!({ "name": "Renamed" }),
+    )
+    .await
+    .assert_ok()
+    .assert_json_path("authenticator.name", "Renamed");
+
+    assert_eq!(
+        db::query!("SELECT name FROM keyring_authenticators WHERE id = {row}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("Renamed")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_new_passkey_excludes_an_unconfirmed_key_too(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    unconfirmed(id, "passkey", Some("dW5jb25maXJtZWQta2V5")).await?;
+    let mut browser = signed_in(&app).await;
+
+    let options = browser
+        .post(
+            "/user/authenticators/passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+
+    assert_eq!(
+        options["excludeCredentials"][0]["id"],
+        "dW5jb25maXJtZWQta2V5"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_unconfirmed_one_is_the_users_to_remove_too(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let row = unconfirmed(id, "totp", None).await?;
+    let mut browser = signed_in(&app).await;
+
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{row}"),
+        json!({}),
+    )
+    .await
+    .assert_ok();
+
+    assert!(factors(id).await?.is_empty());
+    assert!(
+        logged()
+            .await?
+            .contains(&"authenticator_removed".to_owned())
+    );
 
     Ok(())
 }
@@ -892,6 +1083,12 @@ async fn the_only_way_to_sign_in_cant_be_removed(app: Application) -> laravel::R
     let id = user_without_password(EMAIL).await?;
     let mut key = VirtualPasskey::new();
     let row = key.add_to(id).await?;
+    let older = laravel::time::tz::Offset::UTC.to_datetime(laravel::time::Timestamp::from_second(
+        laravel::now().timestamp().as_second() - 8 * 24 * 60 * 60,
+    )?);
+    db::query!("UPDATE keyring_authenticators SET created_at = {older} WHERE id = {row}")
+        .update()
+        .await?;
 
     let mut browser = Browser::new(&app, "Browser 1");
     let options = browser.get("/login/passkey/options").await.json()["options"].clone();
@@ -2183,6 +2380,71 @@ async fn an_ml_dsa_key_whose_public_key_isnt_its_algorithms_length_is_refused(
     Ok(())
 }
 
+#[laravel::test(app = taking_ml_dsa)]
+async fn an_ml_dsa_key_is_refused_with_a_none_statement_that_says_something_or_bytes_after_it(
+    app: Application,
+) -> laravel::Result<()> {
+    use serde_cbor_2::Value as Cbor;
+
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    type Change = (&'static str, fn(&mut VirtualPasskey));
+    let changes: [Change; 4] = [
+        ("a statement in `none`", |key| {
+            key.none_statement
+                .insert(Cbor::Text("sig".into()), Cbor::Bytes(vec![1; 64]));
+        }),
+        ("a byte after the key", |key| key.after_key = vec![0]),
+        ("extensions without their flag", |key| {
+            key.after_key = vec![0xa0];
+        }),
+        ("a byte after the extensions", |key| {
+            key.extensions = true;
+            key.after_key = vec![0xa0, 0];
+        }),
+    ];
+
+    for (what, change) in changes {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        let options = passkey_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        key.cose_key = Some(support::passkey::ml_dsa_key(-49, 1952));
+        change(&mut key);
+        let refused = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": key.attest(&options) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(
+            error(refused, "credential"),
+            "That didn't work. Check it and try again.",
+            "{what}"
+        );
+    }
+
+    // Extensions are taken when the flag says they're there.
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.cose_key = Some(support::passkey::ml_dsa_key(-49, 1952));
+    key.extensions = true;
+    key.after_key = vec![0xa0];
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
 async fn failing_listener(
     _: laravel::event::Event<laravel_keyring::events::AuthenticatorAdded<support::User>>,
 ) -> laravel::Result<()> {
@@ -2438,6 +2700,231 @@ async fn the_emailed_sign_in_methods_link_starts_from_the_link_root_not_the_host
             .unwrap_or_else(|| panic!("no {kind:?} notice with a link"));
         assert_eq!(url, expected);
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_passkey_with_a_key_twice_or_bytes_after_its_key_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    type Change = (&'static str, fn(&mut VirtualPasskey));
+    let changes: [Change; 5] = [
+        // The ES256 key's five labels, then its algorithm again.
+        ("a label twice in the COSE key", |key| {
+            key.change_key = |cose| [vec![0xa6], cose[1..].to_vec(), vec![0x03, 0x26]].concat();
+        }),
+        // `fmt` again at the end of the attestation object.
+        ("a key twice in the attestation object", |key| {
+            key.change_object = |object| {
+                [
+                    vec![0xa4],
+                    object[1..].to_vec(),
+                    b"\x63fmt\x64none".to_vec(),
+                ]
+                .concat()
+            };
+        }),
+        ("a key twice in the extensions", |key| {
+            key.extensions = true;
+            key.after_key = b"\xa2\x61a\x01\x61a\x02".to_vec();
+        }),
+        ("a byte after the key", |key| key.after_key = vec![0]),
+        ("extensions without their flag", |key| {
+            key.after_key = vec![0xa0]
+        }),
+    ];
+
+    for (what, change) in changes {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        let options = passkey_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        change(&mut key);
+        let refused = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": key.attest(&options) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(
+            error(refused, "credential"),
+            "That didn't work. Check it and try again.",
+            "{what}"
+        );
+    }
+
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": VirtualPasskey::new().attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_passkey_nested_deeper_than_the_other_ports_read_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    // The ES256 key's five labels, then -5 holding arrays in arrays: 16
+    // deep, so the 0 in the innermost is 17 levels below the key's map.
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.change_key = |cose| {
+        [
+            vec![0xa6],
+            cose[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 16],
+            vec![0],
+        ]
+        .concat()
+    };
+    let refused = browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(
+        error(refused, "credential"),
+        "That didn't work. Check it and try again."
+    );
+
+    // One fewer, 16 levels down, is as deep as they read.
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.change_key = |cose| {
+        [
+            vec![0xa6],
+            cose[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 15],
+            vec![0],
+        ]
+        .concat()
+    };
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+fn without_changes_fresh() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.changes_fresh_for = None;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = without_changes_fresh)]
+async fn unregistered_factor_freezes_account_returns_404_and_keeps_recovery_codes(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let app_id = totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    added_days_ago(id, 8).await?;
+
+    let mut browser = signed_in_with_totp(&app).await;
+
+    // A newly added unregistered factor freezes the account and is hidden from
+    // sign-in management.
+    let (unknown_id, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id,
+                is_default, confirmed_at, created_at, updated_at)
+        VALUES ({unknown_id}, {MORPH_CLASS}, {id}, 'made-up', 'Unknown', 'unknown-cred',
+                false, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let methods = sign_in_methods(id).await?;
+    assert_eq!(methods["frozen"]["reason"], json!("new-authenticator"));
+    let listed: Vec<&str> = methods["authenticators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["factor"].as_str())
+        .collect();
+    assert!(!listed.contains(&"made-up"));
+
+    // Managing the unregistered row directly returns 404.
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{unknown_id}"),
+        json!({ "name": "Renamed" }),
+    )
+    .await
+    .assert_status(404);
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{unknown_id}"),
+        json!({}),
+    )
+    .await
+    .assert_status(404);
+
+    // Renaming the established TOTP is refused while frozen by the new unregistered factor.
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{app_id}"),
+        json!({ "name": "Hijacked" }),
+    )
+    .await
+    .assert_unprocessable();
+
+    // Once established, removing the TOTP succeeds and keeps recovery codes
+    // because the unregistered factor remains; recovery stays enrollable.
+    added_days_ago(id, 8).await?;
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{app_id}"),
+        json!({ "password": PASSWORD }),
+    )
+    .await
+    .assert_ok();
+
+    assert_eq!(factors(id).await?, ["made-up", "recovery"]);
+    let after = sign_in_methods(id).await?;
+    let enrollable: Vec<&str> = after["enrollable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(enrollable.contains(&"recovery"));
 
     Ok(())
 }

@@ -13,6 +13,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Changes\PasswordChanges;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Models\Authenticator;
@@ -46,7 +48,8 @@ class TestHooksController
         ]);
 
         $email = Str::lower($input['email'] ?? 'user-'.Str::lower(Str::random(16)).'@example.test');
-        $password = $input['password'] ?? 'correct horse battery staple';
+        // In passwordless mode, nobody has one.
+        $password = ContractServiceProvider::passwordless() ? null : $input['password'] ?? 'correct horse battery staple';
 
         if (User::query()->where('email', $email)->exists()) {
             return new JsonResponse(['message' => 'That address already has an account.'], 409);
@@ -83,12 +86,18 @@ class TestHooksController
 
     /**
      * An emailed code as a sign-in method, confirmed, as if the user had
-     * added it.
+     * added it, or with "unconfirmed" a row left unconfirmed, as an app's
+     * own code might leave one.
      */
     public function emailCode(Request $request): JsonResponse
     {
+        $request->validate(['unconfirmed' => ['sometimes', 'boolean']]);
         $user = $this->owner($request);
         $authenticator = $this->add($user, ['factor' => 'email-code', 'name' => 'Email']);
+
+        if ($request->boolean('unconfirmed')) {
+            $authenticator->forceFill(['confirmed_at' => null])->save();
+        }
 
         return new JsonResponse(['id' => $authenticator->id], 201);
     }
@@ -249,6 +258,49 @@ class TestHooksController
         $reason = $request->validate(['reason' => ['nullable', 'string']])['reason'] ?? null;
 
         return new JsonResponse(['held' => Keyring::requirePasswordChange($user, $reason)], 201);
+    }
+
+    /**
+     * What a support tool does to an account: take sign-in methods off it,
+     * and set a password without the one there was.
+     */
+    public function support(Request $request): JsonResponse
+    {
+        $input = $request->validate(['removes' => ['nullable', 'string'], 'setsPassword' => ['sometimes', 'boolean']]);
+        $user = $this->owner($request);
+        $password = $request->boolean('setsPassword') ? 'support-'.Str::lower(Str::random(10)).' orchard' : null;
+
+        match ($input['removes'] ?? null) {
+            null => null,
+            'all' => app(AuthenticatorChanges::class)->forceRemoveAll($user),
+            default => app(AuthenticatorChanges::class)->forceRemoveFactor($user, $input['removes']),
+        };
+
+        if ($password !== null) {
+            app(PasswordChanges::class)->change($user, function () use ($user, $password): void {
+                $user->forceFill(['password' => $password])->save();
+            }, null);
+        }
+
+        return new JsonResponse(['password' => $password], 201);
+    }
+
+    /**
+     * Give the user a new name, which is what the app's own rules (who may
+     * sign in, who may have a password, the policy) go by.
+     */
+    public function name(Request $request): JsonResponse
+    {
+        // Both fields first, then the address, as the Rust and Go apps check them.
+        $name = $request->validate([
+            'email' => ['required', 'string'],
+            'name' => ['required', 'string', 'max:255'],
+        ])['name'];
+        $user = $this->owner($request);
+
+        $user->forceFill(['name' => $name])->save();
+
+        return new JsonResponse(['name' => $name], 201);
     }
 
     /**

@@ -9,6 +9,8 @@ import (
 )
 
 func TestCodesHaveTheirLengthWithZerosKept(t *testing.T) {
+	t.Parallel()
+
 	seen := map[byte]bool{}
 	for range 500 {
 		code := generateCode(8)
@@ -27,6 +29,8 @@ func TestCodesHaveTheirLengthWithZerosKept(t *testing.T) {
 }
 
 func TestCodesAreThePHPPackagesKeyedHashOfTheFactorAndTheCode(t *testing.T) {
+	t.Parallel()
+
 	// hash_hmac('sha256', 'email-code|01234567', hash_hkdf('sha256',
 	// str_repeat("\x07", 32), 32, 'keyring:one-time-codes'))
 	hashed, err := keyedHash([]byte(strings.Repeat("\x07", 32)), oneTimeCodes, "email-code|01234567")
@@ -36,6 +40,8 @@ func TestCodesAreThePHPPackagesKeyedHashOfTheFactorAndTheCode(t *testing.T) {
 }
 
 func TestTheSentCodeIsKeptAsThePHPPackagesJSONUnderItsKeys(t *testing.T) {
+	t.Parallel()
+
 	// sha1('attempt|email-code|abc'), as SentCodes::key() hashes an owner.
 	if got := codeKey("sent", attemptCodes("email-code", "abc")); got != "keyring:sent:8df3341b7bdd5612b2c56a4caa1dfc7b8f541ca6" {
 		t.Errorf("the key is %s", got)
@@ -53,6 +59,8 @@ func TestTheSentCodeIsKeptAsThePHPPackagesJSONUnderItsKeys(t *testing.T) {
 }
 
 func TestAnAddressIsHintedAtByItsFirstCharacterAndDomain(t *testing.T) {
+	t.Parallel()
+
 	for address, want := range map[string]string{
 		"taylor@example.com": "t•••@example.com",
 		"élan@example.com":   "é•••@example.com",
@@ -66,6 +74,8 @@ func TestAnAddressIsHintedAtByItsFirstCharacterAndDomain(t *testing.T) {
 }
 
 func TestCodesTooShortOrTooLongLivedAreRefused(t *testing.T) {
+	t.Parallel()
+
 	for _, settings := range []codeSettings{
 		{key: "short", length: 5, ttl: time.Minute, maxGuesses: 5},
 		{key: "long", length: 19, ttl: time.Minute, maxGuesses: 5},
@@ -83,6 +93,8 @@ func TestCodesTooShortOrTooLongLivedAreRefused(t *testing.T) {
 }
 
 func TestACodeFactorsZerosAreTheDefaults(t *testing.T) {
+	t.Parallel()
+
 	settings := CodeFactor[struct{}]{Key: "sms", DefaultName: "Text message"}.settings()
 	if settings.length != 8 || settings.ttl != 10*time.Minute || settings.maxGuesses != 5 || !settings.multiple || fmt.Sprint(settings.categories) != "[possession]" {
 		t.Errorf("the defaults are %+v", settings)
@@ -95,6 +107,8 @@ func TestACodeFactorsZerosAreTheDefaults(t *testing.T) {
 }
 
 func TestAStepToAnAddressOfItsOwnIsGuardedAsAFactorAndAnEmailedCodeIsnt(t *testing.T) {
+	t.Parallel()
+
 	cfg := Config{Factors: Factors{EmailCodes: EmailCodesAsExtraStep()}}
 	cfg.codeFactors = []codeSettings{
 		CodeFactor[struct{}]{Key: "text", SentToAnAddress: true}.settings(),
@@ -128,6 +142,8 @@ func TestAStepToAnAddressOfItsOwnIsGuardedAsAFactorAndAnEmailedCodeIsnt(t *testi
 }
 
 func TestTheCodeEmailHasTheCodeAsOneRunOfDigitsBesideTheWordCode(t *testing.T) {
+	t.Parallel()
+
 	message := VerificationCode{Code: "01234567", Minutes: 10}.Build()
 	if message.Subject != "Your verification code" || !strings.Contains(message.Text, "Your verification code is 01234567\n") || !strings.Contains(message.HTML, "<p>Your verification code is 01234567</p>") {
 		t.Errorf("the email is %+v", message)
@@ -139,6 +155,21 @@ func TestTheCodeEmailHasTheCodeAsOneRunOfDigitsBesideTheWordCode(t *testing.T) {
 	enrolling := VerificationCode{Code: "012345678", Minutes: 5, Enrolling: true, Contact: "help@example.test"}.Build()
 	if !strings.Contains(enrolling.Text, "Your verification code is 012345678\n") || !strings.Contains(enrolling.Text, "add this email as a sign-in method") || !strings.Contains(enrolling.HTML, "mailto:help@example.test") {
 		t.Errorf("the email is %+v", enrolling)
+	}
+
+	signingIn := VerificationCode{Code: "01234567", Minutes: 10, SigningIn: true}.Build()
+	if !strings.Contains(signingIn.Text, "you can ignore this email. Nobody can sign in without this code.") || strings.Contains(signingIn.Text, "know your password") {
+		t.Errorf("the sign-in email says %q", signingIn.Text)
+	}
+
+	// Someone with no password is told to sign the other sessions out,
+	// unless the code signs in, whose line comes first.
+	withoutPassword := VerificationCode{Code: "01234567", Minutes: 10, Enrolling: true, WithoutPassword: true}.Build()
+	if !strings.Contains(withoutPassword.Text, "Please sign out of your other sessions and check your sign-in methods.") || strings.Contains(withoutPassword.Text, "password") {
+		t.Errorf("the email to someone with no password says %q", withoutPassword.Text)
+	}
+	if both := (VerificationCode{Code: "01234567", Minutes: 10, SigningIn: true, WithoutPassword: true}).Build(); !strings.Contains(both.Text, "you can ignore this email") {
+		t.Errorf("the sign-in email to someone with no password says %q", both.Text)
 	}
 
 	// Neither the code nor a recipient's secret reaches a log.
@@ -155,6 +186,8 @@ func TestTheCodeEmailHasTheCodeAsOneRunOfDigitsBesideTheWordCode(t *testing.T) {
 }
 
 func TestACodeFactorOfTheApplicationsOwnIsRefusedWhereItCantWork(t *testing.T) {
+	t.Parallel()
+
 	type user struct{}
 	var sender SendsCodes[user]
 	cfg := Config{Limits: Limits{Codes: 3, CodesPer: time.Minute}}

@@ -1,26 +1,37 @@
 package keyring
 
-import "testing"
+import (
+	"net/http/httptest"
+	"testing"
+
+	"go.laravel.com/web"
+)
 
 type (
 	pointerNamed struct {
+		authenticatable
 		Name  *string
 		Email string
 	}
 	plainlyNamed struct {
+		authenticatable
 		Name  string
 		Email string
 	}
 	nameless struct {
+		authenticatable
 		Email string
 	}
 	nothingToGoBy struct {
+		authenticatable
 		ID   int64
 		Name int
 	}
 )
 
 func TestADisplayNameIsTheNameElseWhatTheUserSignsInWith(t *testing.T) {
+	t.Parallel()
+
 	text := func(name *string) string {
 		if name == nil {
 			return "<nil>"
@@ -48,5 +59,35 @@ func TestADisplayNameIsTheNameElseWhatTheUserSignsInWith(t *testing.T) {
 		if text(c.got) != c.want {
 			t.Errorf("%s: named %q, want %q", c.named, text(c.got), c.want)
 		}
+	}
+}
+
+// The route named "logout", Keyring's or the application's own with
+// Keyring's routes off, and a listed route sign out only on a method that
+// isn't GET, HEAD or OPTIONS, in any case: a page load, or a link from
+// another site, never signs out.
+func TestOnlyAnUnsafeMethodSignsOutInAnyCase(t *testing.T) {
+	t.Parallel()
+
+	k := &Keyring[nameless]{config: Config{Impersonation: Impersonation{SignOutRoutes: []string{"own.sign-out"}}}}
+
+	for _, route := range []string{"logout", "own.sign-out"} {
+		for method, want := range map[string]bool{
+			"POST": true, "post": true, "DELETE": true, "Put": true,
+			"GET": false, "get": false, "Get": false, "HEAD": false, "head": false, "OPTIONS": false, "options": false,
+		} {
+			r := web.NewRequest(httptest.NewRequest(method, "/", nil))
+			r.SetRoute(web.Route{Name: route})
+
+			if got := k.signsOut(r); got != want {
+				t.Errorf("%s to %q signs out: %v, want %v", method, route, got, want)
+			}
+		}
+	}
+
+	r := web.NewRequest(httptest.NewRequest("POST", "/", nil))
+	r.SetRoute(web.Route{Name: "own.elsewhere"})
+	if k.signsOut(r) {
+		t.Error("a POST to a route that isn't listed signs out")
 	}
 }

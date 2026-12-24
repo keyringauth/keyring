@@ -16,6 +16,13 @@
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
     - [Getting Past the Freeze](#getting-past-the-freeze)
 - [Signing Out Other Sessions](#signing-out-other-sessions)
+- [Accounts Without a Password](#accounts-without-a-password)
+    - [Creating One](#creating-one)
+    - [What They Can Do](#what-they-can-do)
+    - [Adding a Password Later](#adding-a-password-later)
+    - [Removing a Password](#removing-a-password)
+    - [Getting Back In](#getting-back-in)
+    - [Apps Without Passwords](#apps-without-passwords)
 - [From JavaScript](#from-javascript)
 - [From PHP](#from-php)
 - [Routes](#routes)
@@ -164,7 +171,7 @@ To show a banner, share the value through your `HandleInertiaRequests` middlewar
 'replaceRecoveryCodes' => fn () => (bool) $request->user()?->keyring->shouldReplaceRecoveryCodes(),
 ```
 
-Until the user makes a new set, a used code is spent and nothing replaces it. A session that signed in a moment ago with a recovery code and its password is fresh enough to make the new set straight away.
+Until the user makes a new set, a used code is spent and nothing replaces it. A session that signed in with an established recovery code and password is fresh enough to make a new set. That used code keeps counting in that session for 15 minutes after the set is replaced.
 
 ## Renaming and Choosing the Default
 
@@ -185,20 +192,22 @@ Renaming an [established](#established-authenticators) authenticator is refused 
 
 Removing the last extra factor also removes the recovery codes, since they're only useful while there's a factor to recover. Removing an authenticator stops trusting all of the user's devices. See [Trusted Devices](devices-and-sessions.md#trusted-devices).
 
-Removing the last second factor (beyond recovery codes, email codes and [identity provider](sso.md) links) also needs the current password, sent as `password`:
+Removing the last second factor (beyond recovery codes, email codes and [identity provider](sso.md) links) also needs the current password, sent as `password`, when the account counts on that password:
 
 - A missing or wrong password gets an error on `password` with `keyring::keyring.password_to_remove_last_factor`.
-- A password too short to stand alone, which is below `min_without_mfa` characters, gets `keyring::keyring.password_too_short_alone`. The password may have been as short as `min_with_mfa` while the second factor was there. The user must change it first.
+- A password too short to stand alone, which is below `min_without_mfa` characters, gets `keyring::keyring.password_too_short_alone` when the account counted on what's being removed. The password may have been as short as `min_with_mfa` while that second factor was there, so the user must change it first. If the account didn't count on the removed factor yet, a short password is accepted once typed right.
 - A wrong password counts against the password's [rate limits](security.md#rate-limiting), as at a step-up. Too many get a `429` on `password`.
-- A user with no password has none to type, so the removal goes ahead on the other checks.
+- A user with no password, or only a new password set without typing the one before it, has none to type, so the removal goes ahead on the other checks.
 
 An authenticator that failed too many times in a row is refused until it's set up again (see [At the Cap](security.md#at-the-cap)). Removing it clears those failures. The password isn't an authenticator, so it can't be removed this way.
+
+An authenticator whose `confirmed_at` is empty, such as a row your own code saved without confirming it, is never asked for at sign-in or counted toward the policy, but it's still the user's, so they can rename or remove it by its ID like any other.
 
 Removing an [established](#established-authenticators) authenticator is refused while the account is [frozen](#frozen-sign-in-methods), unless the request proves an established key for it.
 
 ### Removing From Your Own Code
 
-Your own code may need to take sign-in methods away once it knows who it's dealing with, such as after a password reset that should take away every other way in, or from a support tool. `forceRemove()` removes one of the user's authenticators, and `forceRemoveAll()` every one, or every one of a factor:
+Your own code may need to take sign-in methods away once it knows who it's dealing with, such as after a password reset that should take away every other way in, or from a support tool. `forceRemove()` removes one of the user's authenticators, `forceRemoveFactor()` every one of a factor, and `forceRemoveAll()` every one:
 
 ```php
 use Keyring\Changes\AuthenticatorChanges;
@@ -206,15 +215,15 @@ use Keyring\Changes\AuthenticatorChanges;
 $changes = app(AuthenticatorChanges::class);
 
 $changes->forceRemove($user, $authenticatorId);
-$changes->forceRemoveAll($user, 'sso');   // every account linked at an identity provider
-$changes->forceRemoveAll($user);          // every sign-in method but the password
+$changes->forceRemoveFactor($user, 'sso'); // every account linked at an identity provider
+$changes->forceRemoveAll($user);           // every sign-in method but the password
 ```
 
-They skip the policy, the [freeze](#frozen-sign-in-methods) and the password, and do everything else a removal does: the failures in a row counted against each go with it, recovery codes go once there's no factor left for them, the user's devices stop being trusted, and removing an established one starts the freeze over. One of a factor your app doesn't register goes too, and always starts the freeze over, since Keyring can't tell whether it was counted on. Each removal dispatches `AuthenticatorRemoved` once, as the user's own does, so it goes in the [security log](security-log-and-emails.md) and the user is emailed, and recovery codes that went with it aren't announced on their own. `forceRemoveAll()` removes one at a time, each under the user's lock on its own, so the user gets an email for each sign-in method it removes, up to [`limits.notices`](configuration.md) an hour.
+They skip the policy, the [freeze](#frozen-sign-in-methods) and the password, and do everything else a removal does: the failures in a row counted against each go with it, recovery codes go once there's no factor left for them, the user's devices stop being trusted, and removing an established one starts the freeze over. One of a factor your app doesn't register goes too, and always starts the freeze over, since Keyring can't tell whether it was counted on. Each removal dispatches `AuthenticatorRemoved` once, as the user's own does, so it goes in the [security log](security-log-and-emails.md) and the user is emailed, and recovery codes that went with it aren't announced on their own. `forceRemoveFactor()` and `forceRemoveAll()` remove one at a time, each under the user's lock on its own, so the user gets an email for each sign-in method they remove, up to [`limits.notices`](configuration.md) an hour.
 
-To lock someone out, sign the user out everywhere first. A session still signed in could add a sign-in method while `forceRemoveAll()` works through the list, and it would be left.
+To lock someone out, sign the user out everywhere first. A session still signed in could add a sign-in method while `forceRemoveAll()` works through the list, and it would be left. Taking a counted second factor off freezes the account's other methods for up to a week. Support should first review the methods with the owner, remove any they don't recognize, and only then remove the lost one.
 
-Both return the `Authenticator` models removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. Call `$user->keyring->refresh()` before reading the keyring again in the same request.
+Each returns the `Authenticator` models removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. An authenticator whose `confirmed_at` is empty goes too, though nothing signs in with it. A factor matches exactly, so `'SSO'` isn't `'sso'`. `forceRemoveFactor()` throws an `InvalidArgumentException` for an empty factor rather than removing every one. Call `$user->keyring->refresh()` before reading the keyring again in the same request.
 
 > [!WARNING]
 > Never call these for a user's say-so. They let anything go, the last way to sign in included. `DELETE /user/authenticators/{authenticator}` is the user's way to remove one.
@@ -225,18 +234,18 @@ Signing in counts as a fresh verification, so a stolen copy of a session that ha
 
 So Keyring freezes an account's sign-in methods for a while. The account is frozen while either of these is true:
 
-- It has an authenticator that isn't [established](#established-authenticators). That's one added in the last 7 days (an emailed code never counts), a newly linked [identity provider](sso.md#linking-and-unlinking), or a first password set from a session in the last 7 days.
-- In the last 7 days, it removed or replaced an established authenticator, or replaced recovery codes that still had codes left.
+- It has an authenticator that isn't [established](#established-authenticators). That's one added in the last 7 days (an emailed code never counts), a newly linked [identity provider](sso.md#linking-and-unlinking), or a password set from a session without typing the one before it in the last 7 days.
+- In the last 7 days, it removed or replaced a method the account counted on, replaced a counted password without typing it, or replaced recovery codes that still had codes left.
 
 While it's frozen, these are refused:
 
-- Removing an established authenticator, including unlinking an established identity provider or removing an established sign-in step sent to an address of its own. An emailed code is never held back.
-- Renaming an established authenticator.
-- Replacing an established authenticator, or a set of recovery codes with codes left. Beginning is refused too, so the user isn't shown codes that can't be saved.
+- Removing a method the account counts on, including what a younger account began with, unlinking a counted identity provider, or removing a counted sign-in step sent to an address of its own. An emailed code is never held back.
+- Renaming a counted authenticator.
+- Replacing a counted authenticator, or a set of recovery codes with codes left. Beginning is refused too, so the user isn't shown codes that can't be saved.
 
-Everything else still works. The user can add sign-in methods, rename newer ones, choose the default, and remove or replace anything that isn't established. Removing a passkey someone else added is allowed. A refused change ends no sessions. New recovery codes don't freeze the account on their own.
+Everything else still works. The user can add sign-in methods, rename newer ones, choose the default, and remove or replace anything the account doesn't count on. Removing a passkey someone else added is allowed. A refused change ends no sessions. New recovery codes don't freeze the account on their own.
 
-A change that goes through and takes something established freezes the account for 7 days from then. Undoing an email change ([Reverting](protected-changes.md#reverting)) isn't subject to the freeze, and neither is the unlinking a [password reset](sso.md#password-resets-and-email-changes) does.
+A change that goes through and takes something counted freezes the account for 7 days from then. Undoing an email change ([Reverting](protected-changes.md#reverting)) isn't subject to the freeze, and neither is what a [password reset](protected-changes.md#resetting-the-password) removes.
 
 A refusal is a validation error on `authenticator`, saying how long is left. JSON gets a `422` with the usual `errors`, and `frozen`, which holds the `reason` (`new-authenticator` or `recent-change`), the `until` time as ISO 8601, and `skip`. `skip` lists the factors, by key, that could make this change now. It's empty when none can:
 
@@ -271,9 +280,9 @@ The 7 days come from `authenticator_changes.established_after`. Setting it to `0
 
 ### Established Authenticators
 
-An authenticator is established once the account has had it for `authenticator_changes.established_after` (7 days by default), counted from when it was added. Recovery codes count from when the set was made. An emailed code is always established. So is the password, except a first one set from a session, which is established 7 days after it was set, or once a password reset proves the address. Any other sign-in step sent to an address, such as a code by text message to a number given at enrollment, counts from when it was added, as a factor does: whoever added it chose where its codes go (see [Writing a Code Factor](factors.md#writing-a-code-factor)).
+An authenticator is established once the account has had it for `authenticator_changes.established_after` (7 days by default), counted from when it was added. Recovery codes count from when the set was made. An emailed code is always established. So is the password, except one set from a session without typing the one before it, which is established 7 days after it was set, or once a password reset proves the address. Any other sign-in step sent to an address, such as a code by text message to a number given at enrollment, counts from when it was added, as a factor does: whoever added it chose where its codes go (see [Writing a Code Factor](factors.md#writing-a-code-factor)).
 
-An authenticator that isn't established still signs the user in, and it can be used for a fresh verification. It just doesn't raise the bar yet:
+An authenticator that isn't established still signs the user in, but doesn't confirm a change by itself or raise the bar yet:
 
 - [`noDowngrade()`](policies.md#no-downgrade) only asks for a passkey or security key once the account has an established one.
 - Under a policy with [`ifEnrolled()`](policies.md#only-when-enrolled), only established authenticators decide what's asked. A newer one counts when it's used, but it never counts as phishing resistant, device bound or attested.
@@ -287,21 +296,21 @@ The owner's own new key follows the same rules for its first 7 days. Keyring can
 
 ### Making a Change With an Established Key
 
-While frozen, the owner can still make one change by proving a passkey or security key in the same request. The key must be established, and added before this session signed in. A key added in this session never counts. The proof answers for that change alone. A recent sign-in or step-up doesn't count, even with the same key, so a copy of the session cookie can't make the change.
+While frozen, the owner can still make one change by proving a passkey or security key in the same request. This isn't allowed if the change would leave the account resting on something new alone, such as removing the only old key beside a new one. The key must be established, and added before this session signed in. A key added in this session never counts. The proof answers for that change alone. A recent sign-in or step-up doesn't count, even with the same key, so a copy of the session cookie can't make the change.
 
 It takes two requests. First, ask for the options:
 
-1. `POST /user/authenticators/{factor}/proof-options`, where `{factor}` is the key's factor, such as `passkey`. Send `action` (`remove`, `rename` or `replace`) and `target`: the authenticator's ID for `remove` and `rename`, or the factor's key for `replace` (`recovery` for new recovery codes). A `rename` also sends the new `name`, and the proof works only for that name.
+1. `POST /user/authenticators/{factor}/proof-options`, where `{factor}` is the key's factor, such as `passkey`. Send `action` (`remove`, `rename`, `replace` or `email`) and `target`. The target is the authenticator's ID (or `password`) for `remove`, the ID for `rename`, the factor key for `replace`, or the new address for `email`. A `rename` also sends the new `name`, and the proof works only for that name.
 
 The answer is `{ "options": {...} }`, WebAuthn request options that list only the keys that can make the change. With none, it's a `422` on `proof`.
 
 Then run the ceremony, and send the change's own request again with `proof`:
 
-2. The proof is `{ "factor": "passkey", "credential": {...} }`. That's the `DELETE` for a removal, the `PATCH` with the same `name` for a rename, and the `POST` that begins them for new recovery codes.
+2. The proof is `{ "factor": "passkey", "credential": {...} }`. Send it with `DELETE` for a removal, `PATCH` with the same `name` for a rename, or `POST` for new recovery codes. For `POST /user/email`, it skips confirming from the current address.
 
 The challenge lasts `webauthn.login_options_for` (5 minutes) and works once. A wrong answer is a `422` on `proof`, and it counts against the factor's rate limits.
 
-An authenticator app can do the same when `authenticator_changes.skip_with_totp` is `true`. Its six-digit codes can be phished as they're typed, so it's off by default. When it's on, `skip` lists `totp` too. Send `{ "factor": "totp", "code": "123456" }` as `proof`, with no options request. With more than one app, add `authenticator` with the ID of the one the code is from.
+An authenticator app can do the same for freeze skips when `authenticator_changes.skip_with_totp` is `true`, though never for `email`. Its six-digit codes can be phished as they're typed, so it's off by default. When it's on, `skip` lists `totp` too. Send `{ "factor": "totp", "code": "123456" }` as `proof`, with no options request. With more than one app, add `authenticator` with the ID of the one the code is from.
 
 Recovery codes, email codes and the password can never make the change, since whoever holds the session may have them. A factor of your own can, when its `phishingResistant()` returns `true`. Its `challenge()` and `verify()` do the work, and its challenge must bind the answer to the change.
 
@@ -334,6 +343,75 @@ await removeAuthenticator(id, undefined, { signOutOthers: true })
 ```
 
 It's off unless the request asks for it, so you can offer it as a checkbox. A value that isn't a boolean is an error on `sign_out_others`, before the enrollment is spent.
+
+## Accounts Without a Password
+
+A user doesn't need a password. One whose `password` column is empty signs in with a passkey, through [single sign-on](sso.md), or with an [emailed code](factors.md#signing-in-with-an-emailed-code), and manages their sign-in methods through the same routes as everyone else. So does one your app [doesn't let have a password](protected-changes.md#who-may-have-a-password). Make the column nullable.
+
+### Creating One
+
+[Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password, links it to the provider, and signs the new user in. That sign-in counts as a fresh verification, so send them to your settings page to add a passkey straight away. A link at a provider whose sign-ins are never fresh, such as Google or GitHub by default, can't confirm a change later, so an account with only that link can't add anything once the sign-up has gone stale (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
+
+In an [app without passwords](#apps-without-passwords), `POST /register` creates one too, and the new user signs in with an emailed code, which verifies their address. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password). Where the app has passwords, Keyring's registration asks for one, as the published `CreateNewUser` action does.
+
+### What They Can Do
+
+- **Sign in.** A passkey verifies the user, so it reaches [AAL2](policies.md#assurance-levels) alone. A security key is only ever a second factor, so it can't sign in on its own. A provider sign-in is one proof, like a password, so it's AAL1 until the user proves a second factor. An emailed code is AAL1 too, but isn't a factor: with one second factor after it the session is still AAL1, so these users need a passkey for AAL2.
+- **Confirm a change.** A [fresh verification](step-up.md#fresh-verification) or step-up takes a passkey, an emailed code with `EmailCode::asSignIn()`, or a link at a provider whose sign-ins can be fresh. A recovery code never stands in alone.
+- **Add sign-in methods.** There's no password to type, so a [first second factor](#the-password-for-a-first-second-factor) needs the fresh verification alone. Recovery codes come with the first passkey or authenticator app, as for anyone.
+- **Remove sign-in methods.** Removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `ifEnrolled()` needs, is still refused with `last_factor`.
+- **Meet a policy.** Under [`ifEnrolled()`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
+
+`Keyring::requirePasswordChange()` returns `false` and does nothing for them, and the `BreachedPassword` signal never holds them. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
+
+> [!NOTE]
+> Since such an account has no password to ask for, a copy of a session that has just signed in can add a sign-in method or set a password too. See [Other Limits](security.md#other-limits).
+
+### Adding a Password Later
+
+`PUT /user/password` sets a first password with the fresh verification alone, without `current_password`. A password set this way isn't [established](#established-authenticators) for 7 days: until then it freezes the account's sign-in methods, an `ifEnrolled()` policy doesn't ask for it, and it doesn't count when adding a second factor. A password reset makes it established at once. See [Changing the Password](protected-changes.md#changing-the-password).
+
+### Removing a Password
+
+A user with another way to sign in can remove their password with `DELETE /user/password`, typing it once more, as long as what's left can still sign in and meet the policy. Your app can remove anyone's with `PasswordChanges::forceRemove()`. See [Removing the Password](protected-changes.md#removing-the-password).
+
+### Getting Back In
+
+With `Features::resetPasswords()` on, a user who loses their passkey can [reset the password](protected-changes.md#resetting-the-password) by email, which gives them one. The reset unlinks every identity provider and keeps second factors, so they sign in with the new password and, if the policy asks, a recovery code, then remove the lost passkey and link their providers again. With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code), they can sign in with an emailed code instead, which unlinks nothing.
+
+In an app without passwords, or for a user your app doesn't let have one, there's no reset. Their way back in is an emailed code, a recovery code beside a second factor, or your support team. `Keyring::resetsPasswords()` says whether resets are on at all, with the feature and the `Password` factor, as the login page's `canResetPassword` prop does.
+
+### Apps Without Passwords
+
+To stop anyone signing in with a password, leave `Password` out of the factors, and register [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code) so everyone has a way in:
+
+```php
+use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
+use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
+use Keyring\Factors\WebAuthn;
+
+Keyring::factors([
+    WebAuthn::passkeys(),
+    EmailCode::asSignIn()->withLink(),
+    SingleSignOn::class,
+    RecoveryCodes::class,
+]);
+```
+
+Then:
+
+- `POST /login` answers `404`, and nobody's password counts, even one still in the users table.
+- The reset routes, `PUT /user/password` and `DELETE /user/password` answer `404`, whatever the features say. A reset would save a password nobody can sign in with, and unlink every identity provider, which may be someone's only way in.
+- The login page gets `canSignInWithPassword: false` and `canResetPassword: false`.
+- `POST /register` creates accounts with no password, which sign in with an emailed code. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
+- Adding or removing a sign-in method never asks for a password.
+
+> [!WARNING]
+> A factor refused [at the cap](security.md#at-the-cap), or [until a reset](security.md#locking-until-a-reset), stays refused until a password reset, and without passwords there's none. Give your support team a way to call `Keyring::unlock()`.
+
+To turn passwords off for some users only, such as one group, see [Who May Have a Password](protected-changes.md#who-may-have-a-password).
 
 ## From JavaScript
 

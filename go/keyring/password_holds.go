@@ -51,8 +51,9 @@ type holdClear struct {
 // as the PHP package's Keyring::requirePasswordChange(), for evidence that
 // someone else knows it: their sessions are kept to changing it
 // ([RequirePasswordChange]) until they have, with a change or a reset. It
-// reports whether they're held: a user without a password isn't, as a hold
-// would only lock them out. One hold is enough, however often the evidence
+// reports whether they're held: a user without a password isn't, nor one
+// who may not have one ([Keyring.AllowPasswordsWhen], Factors.Password
+// off), as a hold would only lock them out. One hold is enough, however often the evidence
 // turns up; reason, what it was placed for, or "" for nothing, is kept
 // with a new one. PasswordChangeRequired is dispatched when the hold is
 // new, or a lifted one is put back in force over the password the user has
@@ -62,7 +63,7 @@ type holdClear struct {
 // minute is up. Given the request (a *web.Request is a context.Context),
 // its own session finds it straight away.
 func (k *Keyring[U]) RequirePasswordChange(ctx context.Context, user *U, reason string) (bool, error) {
-	password := passwordOf(user)
+	password := k.passwordOf(ctx, user)
 	if password == "" {
 		return false, nil
 	}
@@ -135,7 +136,7 @@ func (k *Keyring[U]) RequirePasswordChange(ctx context.Context, user *U, reason 
 // Keyring::requiresPasswordChange(): they have a password, and a hold in
 // force.
 func (k *Keyring[U]) RequiresPasswordChange(ctx context.Context, user *U) (bool, error) {
-	return holdsUser(ctx, accountOf(k.config, user), passwordOf(user))
+	return holdsUser(ctx, accountOf(k.config, user), k.passwordOf(ctx, user))
 }
 
 // PasswordChangeReason is why the user is held, as the PHP package's
@@ -183,7 +184,7 @@ func holdsUser(ctx context.Context, owner account, password string) (bool, error
 		return false, nil
 	}
 
-	return inForce(owner).On(db.Writer(ctx)).Exists(ctx)
+	return inForce(owner).Exists(db.Writer(ctx))
 }
 
 // holdsSession reports whether the signed-in user is held, asked on every
@@ -198,7 +199,7 @@ func (k *Keyring[U]) holdsSession(r *web.Request, user *U) (bool, error) {
 		return false, nil
 	}
 
-	held, err := holdsUser(r, accountOf(k.config, user), passwordOf(user))
+	held, err := holdsUser(r, accountOf(k.config, user), k.passwordOf(r, user))
 	if err != nil || held {
 		return held, err
 	}
@@ -291,7 +292,7 @@ func (k *Keyring[U]) restoreHold(ctx context.Context, user *U) error {
 // a browser impersonating the user: only they can choose their password.
 // Keyring appends it to the web group after [AuthenticateSession], unless
 // [Sessions.Middleware] is off: then add both, this one inside.
-type RequirePasswordChange[U any] struct{}
+type RequirePasswordChange[U auth.Authenticatable] struct{}
 
 // passwordChangeExcept are the routes a held user still needs, as the PHP
 // package's RequirePasswordChange::$except. A browser impersonating
@@ -525,11 +526,11 @@ func (k *Keyring[U]) pullDetour(r *web.Request, user *U, key string) (string, er
 		return "", nil
 	}
 
-	authenticators, err := k.authenticatorsOf(r, user)
+	u, err := k.keyringOf(r, user)
 	if err != nil {
 		return "", err
 	}
-	if canConfirm(r, required, nil, answering(withoutFallbacks(managedOf(authenticators)), purposeConfirm)) {
+	if u.withoutFallbacks().canConfirm(required, nil) {
 		return saved.URL, nil
 	}
 	r.Session().Put(key, raw)

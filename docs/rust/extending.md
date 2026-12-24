@@ -38,6 +38,7 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | Who may sign in at all | The provider's `allow_sign_in_when()` | [Who May Sign In](sign-in-flow.md#who-may-sign-in) |
 | Who may add a sign-in method | The provider's `allow_enrollment_when()` | [Who May Enroll](authenticators.md#who-may-enroll) |
 | Who may impersonate whom | The provider's `allow_impersonation_when()` | [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom) |
+| Whether to remember the last login method, such as only with consent | The provider's `remember_last_login_method_when()` | [Asking for Consent](last-login-method.md#asking-for-consent) |
 | Whether registration says when an address is taken | `registration.reveal_taken` | [Registration](sign-in-flow.md#registration) |
 | Whether registering signs the user in | The provider's `sign_in_after_registering()` | [Saying When an Address Is Taken](sign-in-flow.md#saying-when-an-address-is-taken) |
 | Risk signals and what they do | `risk.signals`, `risk.respond`, your own `Signal` | [Risk](risk.md) |
@@ -65,6 +66,6 @@ There's no `Detours` to override: the page a user was going to is saved for a pa
 
 ## What Stays Fixed
 
-As in the [PHP docs](../extending.md#what-stays-fixed): email codes are only the extra step, a user can't remove their last way to sign in, an email change is confirmed from the new address and announced to the old one, trusting a device takes a real second factor, the pipeline's mandatory steps can only be changed dangerously, and emailed links are never built from the request's host.
+As in the [PHP docs](../extending.md#what-stays-fixed): email codes are an extra step or a sign in that counts as a password ([`as_sign_in()`](factors.md#signing-in-with-an-emailed-code)), never a second factor, a user can't remove their last way to sign in, an email change is confirmed from the new address and announced to the old one, trusting a device takes a real second factor, the pipeline's mandatory steps can only be changed dangerously, and emailed links are never built from the request's host.
 
 Keyring also needs a user provider with integer IDs and Laravel for Rust's session guard, and one user type per application. The form field names, the paths and the status slugs are fixed, as the browser package relies on them.

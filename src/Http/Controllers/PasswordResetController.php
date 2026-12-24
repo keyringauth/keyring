@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Keyring\Http\Controllers;
 
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Auth\CanResetPassword;
 use Illuminate\Contracts\Auth\PasswordBroker;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -54,7 +55,14 @@ class PasswordResetController
 
         // After the response, so how long it takes doesn't give away whether
         // the address has an account.
-        defer(fn () => $this->broker()->sendResetLink($this->credentials($request)));
+        // Nothing goes to someone the app doesn't let have a password
+        // (Keyring::allowPasswordsWhen()): the reset would give them one,
+        // and unlink every identity provider, which may be their only way in.
+        defer(fn () => $this->broker()->sendResetLink($this->credentials($request), function (CanResetPassword $user, #[\SensitiveParameter] string $token) {
+            if ($user instanceof Authenticatable && $user instanceof Model && $this->keyring->allowsPassword($user)) {
+                $user->sendPasswordResetNotification($token);
+            }
+        }));
 
         return $this->status('reset-link-sent');
     }
@@ -86,14 +94,28 @@ class PasswordResetController
         // a long-lived worker keeps. So every refusal is held for Keyring's
         // timebox, like a refused sign in, on a timebox of its own.
         $status = Refusal::timed(function () use ($request, $input, $resetter) {
+            // A link someone the app no longer lets have a password still
+            // holds is refused as a bad one would be.
+            $refused = false;
+
             $status = $this->broker()->reset([
                 ...$this->credentials($request),
                 ...Arr::only($input, ['token', 'password']),
-            ], fn (Authenticatable&Model $user) => $this->passwords->reset(
-                $user,
-                fn () => $resetter->reset($user, PasswordRules::normalizeInput(Input::all($request))),
-                new: $input['password'],
-            ));
+            ], function (Authenticatable&Model $user) use ($request, $input, $resetter, &$refused) {
+                if (! $this->keyring->allowsPassword($user)) {
+                    $refused = true;
+
+                    return;
+                }
+
+                $this->passwords->reset(
+                    $user,
+                    fn () => $resetter->reset($user, PasswordRules::normalizeInput(Input::all($request))),
+                    new: $input['password'],
+                );
+            });
+
+            $status = $refused ? PasswordBroker::INVALID_TOKEN : $status;
 
             return [$status, $status === PasswordBroker::PASSWORD_RESET];
         });

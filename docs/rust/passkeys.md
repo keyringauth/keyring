@@ -37,7 +37,7 @@ laravel::Application::configure().with_config(|config, _| {
 });
 ```
 
-The crate checks the ceremonies with webauthn-rs-core, where the PHP package uses `web-auth/webauthn-lib`. A key's stored record is the PHP package's, so a key added on either side works on the other, apart from Ed25519 keys (see [Signature Algorithms](#signature-algorithms)).
+The crate checks ES256 and RS256 ceremonies with webauthn-rs-core, and Ed25519 and ML-DSA ceremonies directly with `ed25519-dalek` and `ml-dsa`. A key's stored record matches the PHP package's, so a key added on either side works on the other.
 
 ## The Two Profiles
 
@@ -72,16 +72,16 @@ An origin that isn't a full URL, or a relying party ID that isn't each origin's 
 
 ## Signature Algorithms
 
-`webauthn.algorithms` lists the signature algorithms keys may use. It's `ES256` alone by default, where the PHP package's is ES256 and EdDSA:
+`webauthn.algorithms` lists the signature algorithms keys may use. It's `ES256` and `EdDSA` by default, matching the PHP package:
 
 | Name | Algorithm | |
 |---|---|---|
 | `ES256` | ECDSA with P-256 and SHA-256 | Nearly every authenticator supports it. |
-| `EdDSA` | Ed25519 | Never offered or accepted here. |
+| `EdDSA` | Ed25519 | Checked with `ed25519-dalek`, including `packed` attestation. |
 | `RS256` | RSASSA-PKCS1-v1_5 with SHA-256 | Off by default. See below. |
 | `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | ML-DSA (FIPS 204), post-quantum | Off by default. See below. |
 
-webauthn-rs-core 0.6.2, which checks the signatures, reads an Ed25519 key but can't verify with it. The crate now makes those checks itself for [ML-DSA keys](#ml-dsa-post-quantum), and Ed25519 keys could go through the same path later, but that hasn't been done. So `EdDSA` in the list is never offered to a browser, an Ed25519 key is never added, and one added on the PHP side is refused here like a wrong answer. If both sides serve the same users, leave `EdDSA` out on the PHP side too. A list with no algorithm the crate can check stops the application booting.
+The crate checks Ed25519 (`EdDSA`) registration and assertions outside webauthn-rs-core using `ed25519-dalek` with strict verification, rejecting non-canonical and small-order keys. Both `none` and `packed` attestation work with Ed25519 keys, and Ed25519 keys stored by the PHP or Go packages verify here too. A list with no algorithm the crate can check stops the application booting.
 
 ### RS256 and Windows Hello
 
@@ -110,7 +110,7 @@ keyring.webauthn.algorithms = vec![
 
 An authenticator picks the first algorithm in the list it supports, so keep `ES256` for everything else. Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are (1312, 1952 or 2592 bytes), when it's added and at every sign in.
 
-webauthn-rs-core can't read these keys, so the crate makes the checks webauthn-rs-core makes for the others itself: the client data's type, challenge and origin, the relying party's hash, the user's presence and verification, the backup flags, the signature (pure ML-DSA with an empty context, over the authenticator data and the client data's SHA-256 hash) and the count. It only reads `none` attestation for them, so ML-DSA isn't offered on a profile that [requires attestation](#requiring-attestation): an authenticator there makes an ES256 or RS256 key instead, and one that sends an ML-DSA key anyway is refused. A profile that requires attestation while the list has nothing but ML-DSA (and `EdDSA`) stops the application booting, since no key could ever be added.
+webauthn-rs-core can't read these keys, so the crate checks them directly: client data type, challenge and origin, relying party hash, user presence and verification, backup flags, pure ML-DSA signature and sign count. It only reads `none` attestation for ML-DSA keys, so ML-DSA isn't offered on a profile that [requires attestation](#requiring-attestation). An authenticator there makes an ES256, EdDSA or RS256 key instead, and an ML-DSA key sent anyway is refused. A profile that requires attestation while the list has nothing but ML-DSA stops the application booting, since no key could ever be added.
 
 ## Attestation and AAGUIDs
 
@@ -222,7 +222,7 @@ Use `@keyringjs/keyring`'s [`enroll`](frontend.md#managing-authenticators) and [
 
 ## Customising a Profile
 
-`webauthn.keys` adds more security key factors under keys of their own, as `WebAuthn::securityKeys()->as()`:
+`webauthn.keys` adds more second-factor security key factors under keys of their own, as `WebAuthn::securityKeys()->as()`:
 
 ```rust
 use laravel_keyring::config::{KeyFactor, KeyProfile};
@@ -233,7 +233,18 @@ keyring.webauthn.keys.push(KeyFactor::new(
 ));
 ```
 
-They only ever come second: a second passkey factor that signs in alone (`WebAuthn::passkeys()->as()`) isn't there. A key name other than `passkey` or `security-key` also needs a line in the frontend's [factor map](frontend.md#the-challenge-page). There's no profile class to subclass.
+`webauthn.passkeys` adds standalone passkey factors that can sign in alone without a username, as `WebAuthn::passkeys()->as()`:
+
+```rust
+use laravel_keyring::config::{KeyFactor, KeyProfile};
+
+keyring.webauthn.passkeys.push(KeyFactor::new(
+    "staff-passkey",
+    KeyProfile { require_attestation: true, ..KeyProfile::passkeys() },
+));
+```
+
+Each factor in `webauthn.passkeys` gets `GET /login/{factor}/options` and `POST /login/{factor}` for usernameless sign in, its own session option key, and priority 100. Credentials stay scoped to the factor they were registered under. A key name other than `passkey` or `security-key` also needs a line in the frontend's [factor map](frontend.md#the-challenge-page). There's no profile class to subclass.
 
 ## Stored Data
 

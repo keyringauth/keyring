@@ -6,6 +6,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
+use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Enums\Assurance;
+use Keyring\Enums\Category;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
@@ -135,10 +138,10 @@ it('refuses to confirm with a factor that can only start a sign in', function ()
 
 // Nothing changes for such a factor on a fresh verification: it still
 // counts toward what's asked, as it did before identity providers came
-// along. A user who can't give the rest on the confirm page is sent to
-// enroll before being asked for anything, rather than after proving what
-// they could.
-it('sends a user with nothing else the confirm page can ask for to enroll before they prove anything', function () {
+// along. A user who can't give the rest on the confirm page hears that
+// before being asked for anything, rather than after proving what they
+// could.
+it('tells a user with nothing else the confirm page can ask for before they prove anything', function () {
     Route::middleware(['web', 'auth', 'keyring.fresh:15m'])->get('/account', fn () => 'danger zone');
     $this->user->forceFill(['password' => null])->saveQuietly();
     $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
@@ -147,5 +150,38 @@ it('sends a user with nothing else the confirm page can ask for to enroll before
     $this->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertRedirect('/dashboard');
     $this->travel(16)->minutes();
 
-    $this->getJson('/account')->assertForbidden()->assertJsonPath('status', 'enroll-first');
+    $this->getJson('/account')->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
+});
+
+it('starts a confirm again once what it still waited for is off the account', function () {
+    $user = $this->user;
+    $new = Authenticator::factory()->totp()->for($user, 'authenticatable')->create(['meta' => [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]]);
+    $this->actingAs($user)->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
+    $this->postJson(route('keyring.authenticators.store', 'recovery'))->assertStatus(423);
+    $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertAccepted();
+    $this->getJson(route('keyring.confirm.challenge'))->assertJsonPath('props.factor', 'totp');
+    $new->delete();
+
+    $this->getJson(route('keyring.confirm.challenge'))->assertOk()->assertJsonPath('props.factor', 'password');
+    $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])->assertOk();
+});
+
+it('confirms beside a way in that shows the user has something, and that no page can ask for', function () {
+    Keyring::factors([Password::class, Totp::class, new class extends SingleSignOn
+    {
+        public function key(): string
+        {
+            return 'badge';
+        }
+
+        public function categories(Authenticator $authenticator): array
+        {
+            return [Category::Possession];
+        }
+    }]);
+    $user = $this->user;
+    $this->actingAs($user)->withAssurance(Assurance::AAL1);
+
+    $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk();
+    $this->putJson(route('user-password.update'), ['current_password' => 'password', 'password' => 'a much longer passphrase', 'password_confirmation' => 'a much longer passphrase'])->assertOk();
 });

@@ -13,11 +13,13 @@ use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Auth\CanResetPassword;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Http\Request;
@@ -42,11 +44,14 @@ use Keyring\Http\Middleware\RefuseWhileImpersonating;
 use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Http\Middleware\RequireEnrollment;
 use Keyring\Http\Middleware\RequireFreshVerification;
+use Keyring\Http\Middleware\RequireOwner;
 use Keyring\Http\Middleware\RequirePasswordChange;
+use Keyring\Http\Middleware\RequirePasswords;
 use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\Http\Middleware\ThrottleForms;
 use Keyring\Http\Middleware\ValidateSignature;
 use Keyring\Http\Responses as DefaultResponses;
+use Keyring\LastLoginMethod\LastLoginMethod;
 use Keyring\Login\VerificationLink;
 use Keyring\Notifications\SendSecurityNotifications;
 use Keyring\Risk\RiskLocks;
@@ -134,7 +139,14 @@ class KeyringServiceProvider extends ServiceProvider
         // A lifetime that isn't a duration would only show at the first
         // impersonation.
         if (Features::enabled(Features::impersonation())) {
-            $this->checkImpersonationLifetime();
+            $this->checkDuration('keyring.impersonation.lifetime', '1h', 1, 'Set it to a duration longer than nothing, such as "1h" or "30m", or to null for an hour.');
+        }
+
+        if (Features::enabled(Features::lastLoginMethod())) {
+            $this->checkDuration('keyring.last_login_method.cookie_lifetime', '30d', 60, 'Set it to a duration of a minute or more, such as "30d", or to null for 30 days.');
+            $this->checkLastLoginMethodCookie();
+
+            EncryptCookies::except(config('keyring.last_login_method.cookie') ?? [LastLoginMethod::COOKIE, '__Host-'.LastLoginMethod::COOKIE, '__Secure-'.LastLoginMethod::COOKIE]);
         }
 
         // Registration that hides who has an account leaves new users signed
@@ -174,12 +186,18 @@ class KeyringServiceProvider extends ServiceProvider
 
         $router->aliasMiddleware('keyring', RequireAssurance::class);
         $router->aliasMiddleware('keyring.fresh', RequireFreshVerification::class);
+        $router->aliasMiddleware('keyring.owner', RequireOwner::class);
         $router->aliasMiddleware('keyring.session', AuthenticateSession::class);
         $router->aliasMiddleware('keyring.enrolled', RequireEnrollment::class);
         $router->aliasMiddleware('keyring.password', RequirePasswordChange::class);
         $router->aliasMiddleware('keyring.signed', ValidateSignature::class);
         $router->aliasMiddleware('keyring.throttle', ThrottleForms::class);
         $router->aliasMiddleware('keyring.not-impersonating', RefuseWhileImpersonating::class);
+
+        // An app without passwords answers the password routes with a 404
+        // before anything asks who's signed in or how recently, as the
+        // other ports do: a guest gets the 404, not a 401.
+        $this->app->make(HttpKernel::class)->addToMiddlewarePriorityBefore(AuthenticatesRequests::class, RequirePasswords::class);
 
         if (config('keyring.sessions.middleware')) {
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);
@@ -191,23 +209,33 @@ class KeyringServiceProvider extends ServiceProvider
      * Keyring's StartSession in place of Laravel's, wherever it's resolved:
      * the "web" group, Sanctum's stateful API, and any package that lists
      * Laravel's class. So no route's session is saved by a request sent
-     * before another replaced it. An app's own subclass of Laravel's is
-     * left as it is, with a warning unless it runs SkipsReplacedSessions,
-     * as is Laravel's own with "overlapping_requests" off. An instance the
-     * app puts in the container itself skips both, and is only warned
-     * about once Keyring replaces a session it started (ReplacedSessions).
+     * before another replaced it, and bearer tokens work. An app's own
+     * subclass of Laravel's is left as it is, with a warning unless it runs
+     * SkipsReplacedSessions, as is Laravel's own with "overlapping_requests"
+     * and bearer tokens both off. An instance the app puts in the container
+     * itself skips both, and is only warned about once Keyring replaces a
+     * session it started (ReplacedSessions).
      */
     protected function registerSessionMiddleware(): void
     {
-        $this->app->extend(StartSession::class, fn (StartSession $middleware, Application $app) => $middleware::class === StartSession::class && config('keyring.sessions.overlapping_requests')
+        $this->app->extend(StartSession::class, fn (StartSession $middleware, Application $app) => $middleware::class === StartSession::class && $this->needsKeyringSessionMiddleware()
             ? new KeyringStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class))
             : $middleware);
 
         $this->app->afterResolving(StartSession::class, function (StartSession $middleware) {
-            if (config('keyring.sessions.overlapping_requests') && ! $this->skipsReplacedSessions($middleware)) {
+            if ($this->needsKeyringSessionMiddleware() && ! $this->skipsReplacedSessions($middleware)) {
                 $this->warnOfOwnSessionMiddleware($middleware);
             }
         });
+    }
+
+    /**
+     * Whether sessions need starting by Keyring's StartSession: to keep
+     * overlapping requests from undoing a sign in, or for bearer tokens.
+     */
+    protected function needsKeyringSessionMiddleware(): bool
+    {
+        return config('keyring.sessions.overlapping_requests') || Features::enabled(Features::bearerTokens());
     }
 
     /**
@@ -243,15 +271,20 @@ class KeyringServiceProvider extends ServiceProvider
 
     /**
      * Say in the log that the app starts its sessions with a StartSession
-     * of its own: once a day where the default cache store is shared by
-     * every process, and otherwise once in each process.
+     * of its own, once for what overlapping requests lose and once for
+     * bearer tokens: each once a day where the default cache store is
+     * shared by every process, and otherwise once in each process.
      */
     protected function warnOfOwnSessionMiddleware(StartSession $middleware): void
     {
         $class = $middleware::class;
 
-        if (rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
+        if (config('keyring.sessions.overlapping_requests') && rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
             rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it. Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
+        }
+
+        if (Features::enabled(Features::bearerTokens()) && rescue(fn () => cache()->add('keyring:own-start-session-bearer:'.sha1($class), true, 86400), true, report: false)) {
+            rescue(fn () => logger()->warning("Keyring's bearer session tokens are on, but the app starts sessions with its own {$class}, which doesn't read them, so a request that sends or asks for a token gets a cookie session and no token. Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Bearer Tokens\" in Keyring's headless frontends docs."), report: false);
         }
     }
 
@@ -297,6 +330,7 @@ class KeyringServiceProvider extends ServiceProvider
         Event::listen(Login::class, [Sessions::class, 'markRecalled']);
         Event::listen([Logout::class, CurrentDeviceLogout::class], [Sessions::class, 'signedOut']);
         Event::listen(Events\Authenticated::class, [VerificationLink::class, 'signedIn']);
+        Event::listen(Events\Authenticated::class, [LastLoginMethod::class, 'signedIn']);
         Event::listen(Events\PasswordReset::class, [VerificationLink::class, 'passwordReset']);
     }
 
@@ -406,16 +440,43 @@ class KeyringServiceProvider extends ServiceProvider
         });
     }
 
-    protected function checkImpersonationLifetime(): void
+    /**
+     * The last login method's cookie is left out of cookie encryption, so a
+     * name it shares with the session cookie or another of Keyring's would
+     * send that one unencrypted too, and its value would be overwritten.
+     */
+    protected function checkLastLoginMethodCookie(): void
     {
-        $lifetime = config('keyring.impersonation.lifetime') ?? '1h';
-        $seconds = is_string($lifetime) || is_int($lifetime) ? rescue(fn () => Duration::seconds($lifetime), 0, report: false) : 0;
+        $name = config('keyring.last_login_method.cookie');
 
-        if ($seconds < 1) {
+        if ($name === null) {
+            return;
+        }
+
+        $taken = collect([config('session.cookie'), config('keyring.devices.cookie'), 'known_device', config('keyring.sessions.remember_cookie'), 'remembered_session', 'known_browser'])
+            ->filter(fn (mixed $taken) => is_string($taken) && $taken !== '')
+            ->flatMap(fn (string $taken) => [$taken, '__Host-'.$taken, '__Secure-'.$taken]);
+
+        if ($taken->contains($name)) {
             throw new InvalidArgumentException(sprintf(
-                'Keyring\'s [keyring.impersonation.lifetime] option is %s. Set it to a duration longer than nothing, such as "1h" or "30m", or to null for an hour.',
-                json_encode($lifetime),
+                'Keyring\'s [keyring.last_login_method.cookie] option is %s, which another cookie has: the session\'s, the device\'s or "remember me"\'s. Set it to a name of its own, or to null for last_login_method.',
+                json_encode($name),
             ));
+        }
+    }
+
+    /**
+     * A duration that isn't one, or is shorter than it may be, would only
+     * show the first time its feature is used, so it's refused as the app
+     * boots instead.
+     */
+    protected function checkDuration(string $option, string $default, int $atLeast, string $advice): void
+    {
+        $duration = config($option) ?? $default;
+        $seconds = is_string($duration) || is_int($duration) ? rescue(fn () => Duration::seconds($duration), 0, report: false) : 0;
+
+        if ($seconds < $atLeast) {
+            throw new InvalidArgumentException(sprintf('Keyring\'s [%s] option is %s. %s', $option, json_encode($duration), $advice));
         }
     }
 

@@ -7,6 +7,7 @@ use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
@@ -944,7 +945,7 @@ describe('linking from a session', function () {
     it('doesn\'t take it beside an established second factor, or without a password to type', function (string $account) {
         match ($account) {
             'established app' => $this->verifiedWith(Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create()),
-            'no password' => $this->user->forceFill(['password' => null])->saveQuietly(),
+            'no password' => $this->verifiedWith(tap(Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create(), fn () => $this->user->forceFill(['password' => null])->saveQuietly())),
         };
 
         $url = $this->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'fake'])->assertOk()->json('enrollment.url');
@@ -976,6 +977,25 @@ describe('linking from a session', function () {
 
         // The session ID changes on every request here, so the registry
         // says whether the session rotated: its record moved on.
+        $link = $this->user->keyring->refresh()->of('sso')->sole();
+        expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))
+            ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
+    });
+
+    it('still counts the link as proved, on a new session record, when a listener hits a unique constraint once it\'s saved', function () {
+        Event::listen(function (AuthenticatorAdded $event) {
+            DB::transaction(fn () => User::query()->insert([
+                'name' => 'Duplicate',
+                'email' => $this->user->email,
+                'password' => 'secret',
+            ]));
+        });
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
         $link = $this->user->keyring->refresh()->of('sso')->sole();
         expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
             ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))
@@ -1064,7 +1084,8 @@ describe('unlinking', function () {
 
     it('keeps the last way in for a user whose only way in is the provider', function () {
         $this->user->forceFill(['password' => null])->saveQuietly();
-        $link = linkFor($this->user);
+        $link = Authenticator::factory()->sso('fake', SSO_SUBJECT)->established()->for($this->user, 'authenticatable')->create();
+        $this->verifiedWith($link);
 
         $this->deleteJson(route('keyring.authenticators.destroy', $link->id))->assertJsonValidationErrors(['authenticator' => __('keyring::keyring.last_factor')]);
 
@@ -1109,7 +1130,7 @@ describe('unlinking', function () {
 it('unlinks every provider when the password is reset, and keeps second factors', function () {
     Event::fake([AuthenticatorRemoved::class]);
     $link = linkFor($this->user);
-    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
 
     $this->post(route('password.update'), [
         'token' => PasswordBroker::broker()->createToken($this->user),
@@ -1408,7 +1429,7 @@ describe('a session that sets the first password or adds a factor', function () 
         Keyring::require(Requirement::aal2()->ifEnrolled());
         $this->user->forceFill(['password' => null])->saveQuietly();
         $this->link = Authenticator::factory()->sso()->established()->for($this->user, 'authenticatable')->create();
-        $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+        $this->actingAs($this->user)->verifiedWith($this->link);
     });
 
     it('sets a password that adding a factor doesn\'t take, so the app it adds is never asked for', function () {
@@ -1421,16 +1442,17 @@ describe('a session that sets the first password or adds a factor', function () 
         $this->assertAuthenticatedAs($this->user);
         leaveSession();
 
-        // A reset unlinks the provider, and the new password is enough.
+        // A reset unlinks the provider and takes the new app off, and the
+        // new password is enough.
         resetPasswordWithLink($this->user);
         expect($this->user->keyring->refresh()->of('sso'))->toBeEmpty()
-            ->and($this->user->keyring->of('totp'))->toHaveCount(1);
+            ->and($this->user->keyring->of('totp'))->toBeEmpty();
 
         $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'the owner\'s passphrase'])->assertRedirect('/dashboard');
         $this->assertAuthenticatedAs($this->user);
     });
 
-    it('adds an app no password took, which the owner\'s reset doesn\'t make them asked for', function () {
+    it('adds an app no password took, which the owner\'s reset takes off', function () {
         enrollAppThroughRoutes();
         leaveSession();
 
@@ -1445,7 +1467,7 @@ describe('a session that sets the first password or adds a factor', function () 
         // With the password the reset gave, the owner's own new factor takes
         // it, and is asked for at once.
         $this->withAssurance(Assurance::AAL1);
-        $this->user->keyring->refresh()->of('totp')->each->delete();
+        expect($this->user->keyring->refresh()->of('totp'))->toBeEmpty();
         enrollAppThroughRoutes('the owner\'s passphrase');
 
         $user = $this->user->fresh();

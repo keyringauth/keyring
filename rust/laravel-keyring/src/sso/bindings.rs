@@ -43,7 +43,6 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::AuthorizationRequest;
-use crate::config::KeyringConfig;
 use crate::login::unix_now;
 
 /// How long a held callback waits for the browser to come back for it,
@@ -147,11 +146,9 @@ pub fn cookie_name(state: &str) -> String {
     } else {
         ""
     };
-    let name = config
-        .section::<KeyringConfig>()
+    let name = crate::config::current()
         .sso
         .cookie
-        .clone()
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| COOKIE.to_owned());
 

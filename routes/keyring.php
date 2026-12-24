@@ -5,7 +5,6 @@ declare(strict_types=1);
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Session\Middleware\AuthenticateSession;
 use Illuminate\Session\Middleware\StartSession;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Route;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Keyring\Features;
@@ -14,6 +13,7 @@ use Keyring\Http\Controllers\AuthenticatorController;
 use Keyring\Http\Controllers\ChallengeController;
 use Keyring\Http\Controllers\DeviceController;
 use Keyring\Http\Controllers\EmailChangeController;
+use Keyring\Http\Controllers\EmailSignInController;
 use Keyring\Http\Controllers\EmailVerificationController;
 use Keyring\Http\Controllers\ImpersonationController;
 use Keyring\Http\Controllers\PasswordController;
@@ -23,9 +23,14 @@ use Keyring\Http\Controllers\SessionController;
 use Keyring\Http\Controllers\SignInLinkController;
 use Keyring\Http\Controllers\SingleSignOnController;
 use Keyring\Http\Middleware\AuthenticateSession as KeyringAuthenticateSession;
+use Keyring\Http\Middleware\ConfirmChange;
+use Keyring\Http\Middleware\RequireEmailSignIn;
 use Keyring\Http\Middleware\RequirePasswordChange;
+use Keyring\Http\Middleware\RequirePasswords;
 use Keyring\Http\Middleware\RequireSignInLinks;
+use Keyring\Http\Middleware\StepUpToImpersonate;
 use Keyring\Http\Middleware\ValidatePostedSignature;
+use Keyring\Support\ChangesMiddleware;
 
 $guard = config('keyring.guard');
 
@@ -73,11 +78,14 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
         Route::post('/register', [RegisteredUserController::class, 'store'])->middleware('keyring.throttle')->name('register.store');
     }
 
+    // A 404 while the app has no password factor (RequirePasswords).
     if (Features::enabled(Features::resetPasswords())) {
-        Route::get('/forgot-password', [PasswordResetController::class, 'create'])->name('password.request');
-        Route::post('/forgot-password', [PasswordResetController::class, 'store'])->middleware('keyring.throttle')->name('password.email');
-        Route::get('/reset-password/{token}', [PasswordResetController::class, 'edit'])->name('password.reset');
-        Route::post('/reset-password', [PasswordResetController::class, 'update'])->middleware('keyring.throttle')->name('password.update');
+        Route::middleware(RequirePasswords::class)->group(function () {
+            Route::get('/forgot-password', [PasswordResetController::class, 'create'])->name('password.request');
+            Route::post('/forgot-password', [PasswordResetController::class, 'store'])->middleware('keyring.throttle')->name('password.email');
+            Route::get('/reset-password/{token}', [PasswordResetController::class, 'edit'])->name('password.reset');
+            Route::post('/reset-password', [PasswordResetController::class, 'update'])->middleware('keyring.throttle')->name('password.update');
+        });
     }
 
     Route::get('/login', [AuthenticatedSessionController::class, 'create'])->name('login');
@@ -93,6 +101,14 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
         ->middleware(RequireSignInLinks::class)
         ->block()
         ->name('keyring.login.link.store');
+
+    // Sign in with a code emailed to the address (EmailCode::asSignIn()):
+    // ask for one, then type it. A 404 unless the factor signs in. Ahead of
+    // /login/{factor}, which would take the second.
+    Route::middleware(RequireEmailSignIn::class)->group(function () {
+        Route::post('/login/email-code/send', [EmailSignInController::class, 'send'])->middleware('keyring.throttle')->block()->name('keyring.login.email.send');
+        Route::post('/login/email-code', [EmailSignInController::class, 'store'])->block()->name('keyring.login.email');
+    });
 
     // Sign in with another primary factor, like a passkey: /login/passkey
     Route::get('/login/{factor}/options', [AuthenticatedSessionController::class, 'options'])
@@ -133,17 +149,24 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
     // Changing how someone signs in needs a recent verification. The
     // refusal goes in the same list: a second middleware() call would
     // replace it rather than add to it.
-    Route::middleware(['keyring.not-impersonating', ...Arr::wrap(config('keyring.changes_middleware'))])->group(function () {
+    Route::middleware(['keyring.not-impersonating', ...ChangesMiddleware::toChange()])->group(function () {
         if (Features::enabled(Features::manageAuthenticators())) {
             Route::prefix('/user/authenticators')->name('keyring.authenticators.')->group(function () {
                 Route::post('/{factor}', [AuthenticatorController::class, 'store'])->block()->name('store');
                 Route::post('/{factor}/confirm', [AuthenticatorController::class, 'confirm'])->middleware('keyring.throttle')->block()->name('confirm');
-                Route::post('/{factor}/proof-options', [AuthenticatorController::class, 'proofOptions'])->middleware('keyring.throttle')->name('proof-options');
+                Route::post('/{factor}/proof-options', [AuthenticatorController::class, 'proofOptions'])->middleware('keyring.throttle')->block()->name('proof-options');
                 Route::patch('/{authenticator}', [AuthenticatorController::class, 'update'])->block()->name('update');
-                Route::delete('/{authenticator}', [AuthenticatorController::class, 'destroy'])->middleware('keyring.throttle')->block()->name('destroy');
             });
         }
 
+        if (Features::enabled(Features::emailChanges())) {
+            Route::post('/user/email', [EmailChangeController::class, 'store'])->middleware('keyring.throttle')->name('keyring.email.store');
+        }
+    });
+
+    // What only ends something takes less (ChangesMiddleware::toTakeAway()):
+    // an owner has to be able to, whatever somebody else may have added.
+    Route::middleware(['keyring.not-impersonating', ConfirmChange::class.':ending'])->group(function () {
         // Sessions are kept whatever the features, so ending them is always there.
         Route::delete('/user/sessions', [SessionController::class, 'destroyOthers'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('keyring.sessions.destroy-others');
         // Only something shaped like a handle gets as far as being looked for
@@ -155,12 +178,26 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
             Route::delete('/user/devices/{device}', [DeviceController::class, 'destroy'])->name('keyring.devices.destroy');
         }
 
-        if (Features::enabled(Features::updatePasswords())) {
-            Route::put('/user/password', [PasswordController::class, 'update'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('user-password.update');
+        // Any session may have asked for it, so a copy of one mustn't be
+        // all it takes to keep the owner from another address.
+        if (Features::enabled(Features::emailChanges())) {
+            Route::delete('/user/email', [EmailChangeController::class, 'destroy'])->name('keyring.email.destroy');
+        }
+    });
+
+    // Where that depends on what it's about, ConfirmChange picks between
+    // the two: a sign-in method or a password that's new goes like a
+    // session does.
+    Route::middleware('keyring.not-impersonating')->group(function () {
+        if (Features::enabled(Features::manageAuthenticators())) {
+            Route::delete('/user/authenticators/{authenticator}', [AuthenticatorController::class, 'destroy'])->middleware([ConfirmChange::class.':authenticator', 'keyring.throttle'])->block()->name('keyring.authenticators.destroy');
         }
 
-        if (Features::enabled(Features::emailChanges())) {
-            Route::post('/user/email', [EmailChangeController::class, 'store'])->middleware('keyring.throttle')->name('keyring.email.store');
+        if (Features::enabled(Features::updatePasswords())) {
+            Route::middleware([RequirePasswords::class, ConfirmChange::class.':password'])->group(function () {
+                Route::put('/user/password', [PasswordController::class, 'update'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('user-password.update');
+                Route::delete('/user/password', [PasswordController::class, 'destroy'])->middleware('keyring.throttle:keyring-session-changes')->block()->name('user-password.destroy');
+            });
         }
     });
 
@@ -172,7 +209,6 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
 
     if (Features::enabled(Features::emailChanges())) {
         Route::get('/user/email', [EmailChangeController::class, 'show'])->name('keyring.email.show');
-        Route::delete('/user/email', [EmailChangeController::class, 'destroy'])->middleware('keyring.not-impersonating')->name('keyring.email.destroy');
     }
 
     // The verification link is an emailed link like the ones below: its GET
@@ -188,11 +224,12 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
 
     // Signing in as another user takes what impersonation.middleware asks,
     // by default two factors proved in the last 15 minutes, and isn't
-    // offered to a browser that's impersonating already. Stopping is for
-    // anyone who is.
+    // offered to a browser that's impersonating already. A bearer request
+    // skips the step-up, to be refused as bearer rather than asked to
+    // confirm first (StepUpToImpersonate). Stopping is for anyone who is.
     if (Features::enabled(Features::impersonation())) {
         Route::post('/impersonate/{user}', [ImpersonationController::class, 'store'])
-            ->middleware(['keyring.not-impersonating', ...(array) config('keyring.impersonation.middleware'), 'keyring.throttle'])
+            ->middleware(['keyring.not-impersonating', StepUpToImpersonate::class, 'keyring.throttle'])
             ->block()
             ->name('keyring.impersonation.store');
         Route::match(['POST', 'DELETE'], '/impersonate', [ImpersonationController::class, 'destroy'])->block()->name('keyring.impersonation.destroy');

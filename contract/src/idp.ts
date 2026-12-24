@@ -86,6 +86,12 @@ let keys: { signing: CryptoKey, jwk: JsonWebKey } | null = null
 /** The stand-in for Apple: whether its keys answer a 503, and the refresh tokens it gave and was asked to revoke. */
 export const apple = { keysDown: false, refreshTokens: [] as string[], revoked: [] as string[] }
 
+// Each run makes a key of its own, so its ID is new too. The bearer pass of
+// contract/bin/run-* is a second run against the same app and provider URL,
+// and an app that kept the first run's keys only reads them again for a key
+// ID it hasn't seen: under the same ID, the new key's tokens are refused.
+const KEY_ID = `contract-${crypto.randomUUID()}`
+
 async function signingKey() {
   if (keys === null) {
     const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
@@ -101,7 +107,7 @@ function base64url(bytes: Uint8Array | string): string {
   return Buffer.from(bytes).toString('base64url')
 }
 
-async function sign(claims: Record<string, unknown>, kid = 'contract-1', key?: CryptoKey): Promise<string> {
+async function sign(claims: Record<string, unknown>, kid = KEY_ID, key?: CryptoKey): Promise<string> {
   const signing = key ?? (await signingKey()).signing
   const header = base64url(JSON.stringify({ alg: 'ES256', typ: 'JWT', kid }))
   const payload = base64url(JSON.stringify(claims))
@@ -230,7 +236,7 @@ export function serve(): void {
       }
 
       if (request.method === 'GET' && path === '/jwks') {
-        return json({ keys: [{ ...(await signingKey()).jwk, kid: 'contract-1', alg: 'ES256', use: 'sig' }] })
+        return json({ keys: [{ ...(await signingKey()).jwk, kid: KEY_ID, alg: 'ES256', use: 'sig' }] })
       }
 
       if (request.method === 'POST' && path === '/token') {
@@ -256,7 +262,7 @@ export function serve(): void {
       if (request.method === 'GET' && path === '/apple/auth/keys') {
         return apple.keysDown
           ? json({ error: 'unavailable' }, 503)
-          : json({ keys: [{ ...(await signingKey()).jwk, kid: 'contract-1', alg: 'ES256', use: 'sig' }] })
+          : json({ keys: [{ ...(await signingKey()).jwk, kid: KEY_ID, alg: 'ES256', use: 'sig' }] })
       }
 
       if (request.method === 'POST' && path === '/apple/auth/token') {

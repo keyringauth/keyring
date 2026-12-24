@@ -44,8 +44,6 @@ Each modifier takes the requirement and returns a new one. The [requirement refe
 
 Keyring works out a level from what the user proved in their session, exactly as the PHP package does. The levels are `laravel_keyring::Assurance`: `None`, `Aal1`, `Aal2` and `Aal3`. The table of what reaches each level, and why, is in the [PHP docs](../policies.md#assurance-levels), and holds here.
 
-One difference: an Ed25519 passkey can't be verified by the crate, so it reaches no level here. See [Signature Algorithms](passkeys.md#signature-algorithms).
-
 Without attestation, no session reaches AAL3, and `RequireAssurance::aal3()` sends users to your enrollment page. A phishing-resistant key that stays on its device still counts at AAL2, through `Requirement::aal2().device_bound()` or `RequireAssurance::aal2().device_bound()`.
 
 > [!WARNING]

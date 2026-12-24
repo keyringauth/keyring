@@ -167,6 +167,8 @@ func (p *idp) granting(req *httpclienttest.Request) httpclienttest.Answer {
 // 1. The ID token's checks.
 
 func TestAnIDTokenThatFailsACheckSignsNobodyIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	client.FreezeSecond()
 	p := newIdP(t, client)
@@ -224,6 +226,8 @@ func TestAnIDTokenThatFailsACheckSignsNobodyIn(t *testing.T) {
 }
 
 func TestAnIDTokenWithinTheLeewayOrNamingThisAppAsItsPartySignsIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	client.FreezeSecond()
 	p := newIdP(t, client)
@@ -257,6 +261,8 @@ func TestAnIDTokenWithinTheLeewayOrNamingThisAppAsItsPartySignsIn(t *testing.T) 
 }
 
 func TestTheCallbacksIssHasToBeTheProviders(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -285,6 +291,8 @@ func TestTheCallbacksIssHasToBeTheProviders(t *testing.T) {
 }
 
 func TestACallbackWithoutTheIssItsDiscoverySaysItSendsIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	p.discovery["authorization_response_iss_parameter_supported"] = true
@@ -300,6 +308,8 @@ func TestACallbackWithoutTheIssItsDiscoverySaysItSendsIsRefused(t *testing.T) {
 // 2. The token endpoint.
 
 func TestWhatTheTokenEndpointRefusesOrDoesntSendFailsTheSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -367,6 +377,8 @@ func exchanged(t *testing.T, configure func(provider *keyring.SSOProvider), disc
 }
 
 func TestTheCodeIsExchangedWithTheVerifierAndTheClientsCredentials(t *testing.T) {
+	parallel(t)
+
 	keep := func(map[string]any) {}
 
 	t.Run("client_secret_basic, each half form-encoded", func(t *testing.T) {
@@ -424,6 +436,8 @@ func TestTheCodeIsExchangedWithTheVerifierAndTheClientsCredentials(t *testing.T)
 // 3. Discovery and keys.
 
 func TestADiscoveryDocumentForAnotherIssuerIsRefusedAndNotKept(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	client.FreezeSecond()
 	p := newIdP(t, client)
@@ -453,6 +467,8 @@ func TestADiscoveryDocumentForAnotherIssuerIsRefusedAndNotKept(t *testing.T) {
 }
 
 func TestEndpointsTheServerShouldntCallAreRefused(t *testing.T) {
+	parallel(t)
+
 	inside := func(cfg *keyring.Config) {
 		cfg.SSO.ResolveHosts = func(_ context.Context, host string) []string {
 			if host == "inside.example.test" {
@@ -516,6 +532,8 @@ func TestEndpointsTheServerShouldntCallAreRefused(t *testing.T) {
 }
 
 func TestDiscoveryAndKeysAreKeptForCacheFor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -537,6 +555,8 @@ func TestDiscoveryAndKeysAreKeptForCacheFor(t *testing.T) {
 }
 
 func TestANewKeyIsReadOnceAndMadeUpKeyIDsAtMostOnceAMinute(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	client.FreezeSecond()
 	p := newIdP(t, client)
@@ -588,6 +608,8 @@ func TestANewKeyIsReadOnceAndMadeUpKeyIDsAtMostOnceAMinute(t *testing.T) {
 }
 
 func TestAKeySetWithoutKeysIsRefusedAndNotKept(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -743,7 +765,7 @@ func TestGoogle(t *testing.T) {
 		client, google := setUp(t)
 
 		answered(linkedAt(t, client, google, "google", "taylor@example.test", account{subject: "42", email: "taylor@gmail.test", claims: map[string]any{"iss": "accounts.google.com"}})).AssertOK()
-		if got := lastLinkMeta(t, client); got != `{"provider":"google","issuer":"https:\/\/accounts.google.com","subject":"42","email":"taylor@gmail.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"google","issuer":"https:\/\/accounts.google.com","subject":"42","email":"taylor@gmail.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 		b := browser(client, "Elsewhere")
@@ -771,7 +793,7 @@ func TestGoogle(t *testing.T) {
 			t.Errorf("asked %s", authorize)
 		}
 		b.GetJSON(google.signIn(authorize, account{subject: "42", authTime: unix(nowOf(client))})).AssertOK()
-		assertConfirmRequired(t, b.DeleteJSON("/user/sessions", nil))
+		assertConfirmRequired(t, b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}))
 	})
 	t.Run("always takes the claims parameter", func(t *testing.T) {
 		client, _ := setUp(t, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.Reauthenticate })
@@ -866,7 +888,7 @@ func TestMicrosoft(t *testing.T) {
 		client, ms := setUp(t, "")
 		answered(linkedAt(t, client, ms, "ms", "taylor@example.test", asTenant("42", contoso, nil), inContoso)).AssertOK()
 
-		if got := lastLinkMeta(t, client); got != `{"provider":"ms","issuer":"https:\/\/login.microsoftonline.com\/`+contoso+`\/v2.0","subject":"42","email":"taylor@contoso.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"ms","issuer":"https:\/\/login.microsoftonline.com\/`+contoso+`\/v2.0","subject":"42","email":"taylor@contoso.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 		signInAs(t, client, ms, asTenant("42", contoso, nil), contoso).AssertOK()
@@ -1049,6 +1071,8 @@ func (gh *gitHub) signIn(authorize string) string {
 }
 
 func TestGitHub(t *testing.T) {
+	parallel(t)
+
 	setUp := func(t *testing.T, configure ...func(provider *keyring.SSOProvider)) (*laraveltest.Client, *idp, *gitHub) {
 		client := newApp(t, quick(ssoOn, unlimited, func(cfg *keyring.Config) {
 			github := keyring.GitHubProvider("gh", "gh-client", "gh-secret")
@@ -1078,7 +1102,7 @@ func TestGitHub(t *testing.T) {
 
 		res, _ := link(t, client, gh)
 		res.AssertOK()
-		if got := lastLinkMeta(t, client); got != `{"provider":"gh","issuer":"https:\/\/github.com","subject":"583231","email":"taylor@example.test"}` {
+		if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"gh","issuer":"https:\/\/github.com","subject":"583231","email":"taylor@example.test"}`) {
 			t.Errorf("meta %s", got)
 		}
 		p.fake.AssertSent(func(req *httpclienttest.Request) bool {
@@ -1090,7 +1114,7 @@ func TestGitHub(t *testing.T) {
 		b := browser(client, "Elsewhere")
 		b.GetJSON(gh.signIn(startSSOAt(t, b, "gh"))).AssertOK().AssertJSONPath("status", "authenticated")
 		// Its sign ins are never fresh.
-		assertConfirmRequired(t, b.DeleteJSON("/user/sessions", nil))
+		assertConfirmRequired(t, b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}))
 	})
 	t.Run("keeps the public address without user:email", func(t *testing.T) {
 		client, p, gh := setUp(t)
@@ -1098,7 +1122,7 @@ func TestGitHub(t *testing.T) {
 
 		res, _ := link(t, client, gh)
 		res.AssertOK()
-		if got := lastLinkMeta(t, client); !strings.HasSuffix(got, `"email":"public@example.test"}`) {
+		if got := lastLinkMeta(t, client); !strings.Contains(got, `"email":"public@example.test"`) {
 			t.Errorf("meta %s", got)
 		}
 		if n := p.sent("https://api.github.com/user/emails"); n != 0 {
@@ -1220,7 +1244,7 @@ func TestWhatAnApplicationsDriverSaysIsHeldToWhatKeyringKnows(t *testing.T) {
 	client := newApp(t, quick(corpOn(forging)), listening(&accepted))
 	corpLinked(t, client, "ada")
 
-	if got := lastLinkMeta(t, client); got != `{"provider":"corp","issuer":"https:\/\/corp.test","subject":"ada","email":null}` {
+	if got := lastLinkMeta(t, client); !sameJSON(client.Context(), got, `{"provider":"corp","issuer":"https:\/\/corp.test","subject":"ada","email":null}`) {
 		t.Errorf("meta %s", got)
 	}
 	b := browser(client, "Elsewhere")
@@ -1233,6 +1257,8 @@ func TestWhatAnApplicationsDriverSaysIsHeldToWhatKeyringKnows(t *testing.T) {
 }
 
 func TestAnApplicationsDriverHasToNameTheAccount(t *testing.T) {
+	parallel(t)
+
 	for name, identity := range map[string]keyring.Identity{
 		"no issuer":  {Provider: "corp", Subject: "ada"},
 		"no subject": {Provider: "corp", Issuer: "https://corp.test"},
@@ -1254,6 +1280,8 @@ func TestAnApplicationsDriverHasToNameTheAccount(t *testing.T) {
 }
 
 func TestAnApplicationsDriverThatCantBeBuiltIsLeftOff(t *testing.T) {
+	parallel(t)
+
 	for name, c := range map[string]struct {
 		built     corp
 		configure func(provider *keyring.SSOProvider)
@@ -1281,6 +1309,8 @@ func TestAnApplicationsDriverThatCantBeBuiltIsLeftOff(t *testing.T) {
 }
 
 func TestAnApplicationsDriversFreshnessCountsUnlessTheProviderSaysOtherwise(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name      string
 		driver    keyring.SSOFreshness
@@ -1299,7 +1329,7 @@ func TestAnApplicationsDriversFreshnessCountsUnlessTheProviderSaysOtherwise(t *t
 			b := browser(client, "Elsewhere")
 			b.GetJSON(corpSignIn(t, startSSOAt(t, b, "corp"), "ada")).AssertOK()
 
-			res := b.DeleteJSON("/user/sessions", nil)
+			res := b.PostJSON("/user/authenticators/totp", map[string]any{"password": password})
 			if c.fresh {
 				res.AssertOK()
 			} else {
@@ -1312,6 +1342,8 @@ func TestAnApplicationsDriversFreshnessCountsUnlessTheProviderSaysOtherwise(t *t
 // 6. Freshness.
 
 func TestASignInsFreshnessIsTheProvidersSay(t *testing.T) {
+	parallel(t)
+
 	hourAgo := func(client *laraveltest.Client) *int64 { return unix(nowOf(client) - 3600) }
 	justNow := func(client *laraveltest.Client) *int64 { return unix(nowOf(client)) }
 
@@ -1335,7 +1367,7 @@ func TestASignInsFreshnessIsTheProvidersSay(t *testing.T) {
 			b := browser(client, "Elsewhere")
 			b.GetJSON(p.signIn(startSSO(t, b, ""), account{subject: "sub-1", authTime: c.authTime(client)})).AssertOK()
 
-			res := b.DeleteJSON("/user/sessions", nil)
+			res := b.PostJSON("/user/authenticators/totp", map[string]any{"password": password})
 			if c.fresh {
 				res.AssertOK()
 			} else {
@@ -1346,6 +1378,8 @@ func TestASignInsFreshnessIsTheProvidersSay(t *testing.T) {
 }
 
 func TestALinkThatsNeverFreshIsOnlyOfferedTowardALevel(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.Never }), webRoutes(func(route *routing.Router) {
 		route.Middleware(keyring.RequireAssurance[user]{Level: keyring.AAL1}).Get("/aal1", noContent)
 		route.Post("/own-sign-in", ownSignIn)
@@ -1419,6 +1453,8 @@ func confirming(t *testing.T, configure ...func(cfg *keyring.Config)) (*laravelt
 }
 
 func TestTheConfirmPageOffersTheLink(t *testing.T) {
+	parallel(t)
+
 	_, _, b, link := confirming(t)
 	assertConfirmRequired(t, b.DeleteJSON("/user/sessions", nil))
 
@@ -1430,6 +1466,8 @@ func TestTheConfirmPageOffersTheLink(t *testing.T) {
 }
 
 func TestConfirmingSignsInAgainAtTheProvider(t *testing.T) {
+	parallel(t)
+
 	client, p, b, _ := confirming(t)
 
 	authorize := confirmAt(t, b, "")
@@ -1447,6 +1485,8 @@ func TestConfirmingSignsInAgainAtTheProvider(t *testing.T) {
 }
 
 func TestARoundTripConfirmAsksForNoNewSignIn(t *testing.T) {
+	parallel(t)
+
 	client, p, b, _ := confirming(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.RoundTrip })
 
 	authorize := confirmAt(t, b, "")
@@ -1459,6 +1499,8 @@ func TestARoundTripConfirmAsksForNoNewSignIn(t *testing.T) {
 }
 
 func TestAConfirmIsRefused(t *testing.T) {
+	parallel(t)
+
 	t.Run("a sign in at the provider from before the request", func(t *testing.T) {
 		client, p, b, _ := confirming(t)
 
@@ -1519,6 +1561,8 @@ func TestAConfirmIsRefused(t *testing.T) {
 }
 
 func TestAHeldUserConfirmsAtTheProviderButCantLink(t *testing.T) {
+	parallel(t)
+
 	client, p, b, _ := confirming(t, func(cfg *keyring.Config) { cfg.SSO.RequestFor = time.Hour })
 	client.TravelBack()
 	linking := beginLink(t, b, "idp")
@@ -1570,6 +1614,8 @@ func linkingApp(t *testing.T) (*laraveltest.Client, *idp, *laraveltest.Client) {
 const linkFailedOnIdP = "That IdP account couldn't be linked. Please try again, or use another account."
 
 func TestBeginningALinkTakesAProviderAndThePassword(t *testing.T) {
+	parallel(t)
+
 	_, _, b := linkingApp(t)
 
 	for _, c := range []struct {
@@ -1594,6 +1640,8 @@ func TestBeginningALinkTakesAProviderAndThePassword(t *testing.T) {
 }
 
 func TestAnAccountLinkedToSomeoneElseIsRefusedWithoutSayingWhose(t *testing.T) {
+	parallel(t)
+
 	client, p, b := linkingApp(t)
 	linkedUser(t, client, p, "abigail@example.test", account{subject: "sub-1"})
 
@@ -1613,6 +1661,8 @@ func TestAnAccountLinkedToSomeoneElseIsRefusedWithoutSayingWhose(t *testing.T) {
 }
 
 func TestLinkingTheSameAccountAgainBringsItUpToDate(t *testing.T) {
+	parallel(t)
+
 	client, p, b := linkingApp(t)
 	b.GetJSON(p.signIn(beginLink(t, b, "idp"), account{subject: "sub-1", email: "old@idp.test"})).AssertOK()
 
@@ -1620,12 +1670,14 @@ func TestLinkingTheSameAccountAgainBringsItUpToDate(t *testing.T) {
 
 	res.AssertJSONPath("status", "authenticator-updated").AssertJSONPath("authenticator.email", "new@idp.test")
 	rows := ssoRows(t, client)
-	if len(rows) != 1 || !strings.HasSuffix(*rows[0].Meta, `"email":"new@idp.test"}`) {
+	if len(rows) != 1 || !strings.Contains(text(rows[0].Meta), `"email":"new@idp.test"`) {
 		t.Errorf("rows %+v", rows)
 	}
 }
 
 func TestAnUnconfirmedRowOfTheAccountKeepsItFromBeingLinked(t *testing.T) {
+	parallel(t)
+
 	client, p, b := linkingApp(t)
 	other := createUser(t, client, "abigail@example.test")
 	sum := sha256.Sum256([]byte(idpIssuer + "\x00sub-1"))
@@ -1648,6 +1700,8 @@ func TestAnUnconfirmedRowOfTheAccountKeepsItFromBeingLinked(t *testing.T) {
 }
 
 func TestALinkSomeoneElseFinishesIsRefused(t *testing.T) {
+	parallel(t)
+
 	client, p, b := linkingApp(t)
 	callback := p.signIn(beginLink(t, b, "idp"), account{subject: "sub-1"})
 	createUser(t, client, "abigail@example.test")
@@ -1664,6 +1718,8 @@ func TestALinkSomeoneElseFinishesIsRefused(t *testing.T) {
 }
 
 func TestALinkWhoseEnrollmentWasReplacedIsRefused(t *testing.T) {
+	parallel(t)
+
 	client, p, b := linkingApp(t)
 	first := p.signIn(beginLink(t, b, "idp"), account{subject: "sub-1"})
 	second := p.signIn(beginLink(t, b, "idp"), account{subject: "sub-2"})
@@ -1677,6 +1733,8 @@ func TestALinkWhoseEnrollmentWasReplacedIsRefused(t *testing.T) {
 }
 
 func TestALinkIsOnlyConfirmedByItsCallback(t *testing.T) {
+	parallel(t)
+
 	client, _, b := linkingApp(t)
 	beginLink(t, b, "idp")
 
@@ -1689,6 +1747,8 @@ func TestALinkIsOnlyConfirmedByItsCallback(t *testing.T) {
 }
 
 func TestALinkIsASignInMethodButNeverTheDefaultNorAsked(t *testing.T) {
+	parallel(t)
+
 	client, p, b := linkingApp(t)
 	res := b.GetJSON(p.signIn(beginLink(t, b, "idp"), account{subject: "sub-1", email: "taylor@idp.test"})).AssertOK()
 	if strings.Contains(res.Body, "recoveryCodes") || strings.Contains(res.Body, `"codes"`) {
@@ -1718,6 +1778,8 @@ func TestALinkIsASignInMethodButNeverTheDefaultNorAsked(t *testing.T) {
 }
 
 func TestTheChallengeNeverAsksForALink(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	id, _ := linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -1782,6 +1844,8 @@ func TestThePolicyAndTheStepsSeeASignInWithAProvider(t *testing.T) {
 }
 
 func TestAStepThatFailsASignInWithAProviderRefusesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, piped(func(s keyring.Steps[user]) keyring.Steps[user] {
 		return s.Before("DetermineRequirement", refusing(func(c *keyring.StepContext[user]) bool { return c.Factor == "sso" }))
 	}, ssoOn))
@@ -1801,6 +1865,8 @@ func TestAStepThatFailsASignInWithAProviderRefusesIt(t *testing.T) {
 }
 
 func TestRiskIsAssessedAtASignInWithAProvider(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn).RiskSignals(found{signal: "critical", score: 90, asked: true}))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -1818,6 +1884,8 @@ func TestRiskIsAssessedAtASignInWithAProvider(t *testing.T) {
 }
 
 func TestARiskLockRefusesASignInWithAProvider(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn))
 	p := newIdP(t, client)
 	id, _ := linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -1833,6 +1901,8 @@ func TestARiskLockRefusesASignInWithAProvider(t *testing.T) {
 }
 
 func TestSomeoneTheApplicationKeepsOutIsNobodyAtAProvider(t *testing.T) {
+	parallel(t)
+
 	allowed := true
 	client := newApp(t, quick(ssoOn).AllowSignInWhen(func(context.Context, *user) bool { return allowed }))
 	p := newIdP(t, client)
@@ -1850,6 +1920,8 @@ func TestSomeoneTheApplicationKeepsOutIsNobodyAtAProvider(t *testing.T) {
 }
 
 func TestSignInsWithAProviderCountAgainstTheAddresssLimit(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, func(cfg *keyring.Config) { cfg.Limits.PerIP = 2 }))
 	client.FreezeSecond()
 	p := newIdP(t, client)
@@ -1876,6 +1948,8 @@ func TestSignInsWithAProviderCountAgainstTheAddresssLimit(t *testing.T) {
 // 10. The pending requests.
 
 func TestABrowserKeepsFiveSignInsGoingAndDropsTheOldest(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited))
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -1894,6 +1968,8 @@ func TestABrowserKeepsFiveSignInsGoingAndDropsTheOldest(t *testing.T) {
 }
 
 func TestARequestTheApplicationStartedIsntKeyringsToFinish(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn), owning())
 	p := newIdP(t, client)
 	linkedUser(t, client, p, "taylor@example.test", account{subject: "sub-1"})
@@ -1917,6 +1993,8 @@ func TestARequestTheApplicationStartedIsntKeyringsToFinish(t *testing.T) {
 }
 
 func TestAMaxAgeHoldsTheSignInToWhenTheUserWasSent(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(ssoOn, unlimited), owning())
 	client.FreezeSecond()
 	p := newIdP(t, client)
@@ -1969,6 +2047,8 @@ func TestAMaxAgeHoldsTheSignInToWhenTheUserWasSent(t *testing.T) {
 // 11. The config's checks.
 
 func TestSingleSignOnSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name, saying string
 		change       func(cfg *keyring.Config)

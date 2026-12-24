@@ -12,7 +12,7 @@ import (
 // objects and the extensions in authenticator data. A value decodes to an
 // int64 (or a uint64 past it), a negative int64 (or a bigNegative past it),
 // []byte, string, []any, cborMap, bool, nil, a float64, or a tagged
-// value's content.
+// value's content (a cborTag, where the decoder keeps tags).
 
 // errCBOR is CBOR that isn't well formed, or nests too deep.
 var errCBOR = errors.New("webauthn: CBOR that isn't well formed")
@@ -49,20 +49,38 @@ func decodeCBOR(data []byte) (any, []byte, error) {
 
 // decodeAllCBOR decodes data as exactly one value, with nothing after it.
 func decodeAllCBOR(data []byte) (any, error) {
-	value, rest, err := decodeCBOR(data)
+	return (&cborDecoder{data: data}).all()
+}
+
+// decodeAllCBORKeepingTags is decodeAllCBOR with each tagged value kept as
+// a cborTag, for a reader that refuses a tag where cbor-php's caller
+// checks a value's type before normalizing it.
+func decodeAllCBORKeepingTags(data []byte) (any, error) {
+	return (&cborDecoder{data: data, keepTags: true}).all()
+}
+
+// cborTag is a tagged value, where the decoder keeps tags.
+type cborTag struct {
+	number  uint64
+	content any
+}
+
+type cborDecoder struct {
+	data     []byte
+	at       int
+	keepTags bool
+}
+
+func (d *cborDecoder) all() (any, error) {
+	value, err := d.value(0)
 	if err != nil {
 		return nil, err
 	}
-	if len(rest) != 0 {
+	if d.at != len(d.data) {
 		return nil, errors.New("webauthn: CBOR with more after its value")
 	}
 
 	return value, nil
-}
-
-type cborDecoder struct {
-	data []byte
-	at   int
 }
 
 func (d *cborDecoder) take(n uint64) ([]byte, error) {
@@ -251,7 +269,12 @@ func (d *cborDecoder) value(depth int) (any, error) {
 		return pairs, nil
 	case 6:
 		// The tag says how to read its content, which is kept as it is.
-		return d.value(depth + 1)
+		content, err := d.value(depth + 1)
+		if err != nil || !d.keepTags {
+			return content, err
+		}
+
+		return cborTag{number: argument, content: content}, nil
 	}
 
 	// Major type 7: simple values and floats. False, true, null and

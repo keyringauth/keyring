@@ -16,6 +16,9 @@
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
     - [Getting Past the Freeze](#getting-past-the-freeze)
 - [Signing Out Other Sessions](#signing-out-other-sessions)
+- [Accounts Without a Password](#accounts-without-a-password)
+    - [Apps Without Passwords](#apps-without-passwords)
+    - [Passwords for Some Users](#passwords-for-some-users)
 - [From JavaScript](#from-javascript)
 - [From Go](#from-go)
 - [Routes](#routes)
@@ -34,7 +37,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 Without it, users can't set up a sign-in method beyond their password. The rules for adding, removing and freezing are the PHP package's `AuthenticatorChanges`, so an account behaves the same on either side.
 
-The factors a user can add are an authenticator app (`totp`), recovery codes (`recovery`), passkeys (`passkey`, while `Factors.Passkeys` is on), emailed codes (`email-code`, while `Factors.EmailCodes` is set), your own [code factors](factors.md#writing-a-code-factor), and links to identity providers (`sso`, while `Factors.SingleSignOn` is on, see [Single Sign-On](sso.md)). There are no security keys yet.
+The factors a user can add are an authenticator app (`totp`), recovery codes (`recovery`), passkeys (`passkey`, while `Factors.Passkeys` is on), emailed codes (`email-code`, while `Factors.EmailCodes` is a step after the password, [`EmailCodesAsExtraStep`](factors.md#email-codes)), your own [code factors](factors.md#writing-a-code-factor), and links to identity providers (`sso`, while `Factors.SingleSignOn` is on, see [Single Sign-On](sso.md)). There are no security keys yet.
 
 A sign-in method of a factor Keyring for Go doesn't have, such as a security key a PHP application added, isn't listed, renamed or removed here: its routes are a `404`, as the PHP package's are for a factor it doesn't register. It still counts against the account: added recently, it freezes the account, and removing the last factor Go knows keeps the recovery codes. See [Differences From PHP](differences.md#managing-authenticators).
 
@@ -94,11 +97,11 @@ Making the default the default again keeps it. The PHP package unsets it there, 
 
 ## Removing Authenticators
 
-`DELETE /user/authenticators/{authenticator}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `IfEnrolled()` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`Passwords.MinWithoutMFA`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went. If the devices can't be distrusted, nothing is removed and nothing is announced.
+`DELETE /user/authenticators/{authenticator}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `IfEnrolled()` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`Passwords.MinWithoutMFA`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went. An unconfirmed one (`confirmed_at` empty), which nothing asks for or counts, can be renamed or removed too, as in PHP. If the devices can't be distrusted, nothing is removed and nothing is announced.
 
 ### Removing From Your Own Code
 
-`ForceRemoveAuthenticator`, `ForceRemoveAllAuthenticators` and `ForceRemoveAuthenticators` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+`ForceRemoveAuthenticator`, `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` are the PHP package's [`forceRemove()`, `forceRemoveFactor()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one of a factor, or every one, whatever the policy, the freeze and the password would say, and do everything else a removal does:
 
 ```go
 k := keyring.From[models.User](r)
@@ -108,9 +111,9 @@ removed, err = k.ForceRemoveAuthenticators(r, user, "sso") // every account link
 removed, err = k.ForceRemoveAllAuthenticators(r, user)     // every sign-in method but the password
 ```
 
-Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `ForceRemoveAuthenticators` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
+Each returns an `AuthenticatorRemoved` for each authenticator removed, recovery codes that went with one included, and dispatches it once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. An unconfirmed one goes too, as in PHP. One of a factor Keyring for Go can't check goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `ForceRemoveAuthenticators` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
 
-To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself with the `ctx` it was given. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it. Make each call from the action itself, one after another: removals run at once in goroutines aren't kept apart from each other, and one still running once the action has returned takes the lock again.
+To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself with the `ctx` it was given. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it. Make each call from the action itself, one after another: removals run at once in goroutines aren't kept apart from each other, and one still running once the action has returned, or once the lock has lapsed (an action that ignores `ctx` past its deadline), takes the lock again.
 
 > [!WARNING]
 > A removal inside the action dispatches `AuthenticatorRemoved`, and so emails the user, before the reset or change has committed. If the action then fails, the removal rolls back with it on PostgreSQL and MySQL, but the email may already have gone. Remove from a `PasswordReset` listener to email only once the reset has gone through.
@@ -134,6 +137,47 @@ As in the [PHP docs](../authenticators.md#getting-past-the-freeze): wait it out,
 ## Signing Out Other Sessions
 
 Confirming an enrollment and removing an authenticator both take `sign_out_others`. When it's `true` and the change goes through, Keyring signs the user out everywhere else, as [`DELETE /user/sessions`](devices-and-sessions.md#listing-and-ending-sessions) does.
+
+## Accounts Without a Password
+
+As in the [PHP docs](../authenticators.md#accounts-without-a-password), a user doesn't need a password. One whose `Password` is `""` or a nil `*string` signs in with a passkey, through [single sign-on](sso.md) or with an [emailed code](factors.md#signing-in-with-an-emailed-code), and manages their sign-in methods through the same routes. Make `Password` a `*string`, as [Installation](installation.md) does, so the column can be `NULL`.
+
+- **Creating one.** [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password and signs it in, fresh enough to add a passkey straight away. With email sign-in on, [registration without a password](sign-in-flow.md#registering-without-a-password) does too, once the new user signs in with their first code.
+- **Signing in and confirming.** A passkey reaches [AAL2](policies.md#assurance-levels) alone. A provider sign-in is one proof, like a password. An emailed code is AAL1 too, but isn't a factor: with one second factor after it the session is still AAL1, so these users need a passkey for AAL2. A [fresh verification](step-up.md#fresh-verification) takes a passkey, an emailed code while they sign in, or a link at a provider whose sign-ins can be fresh, never a recovery code alone. A user whose only way in is a link that's never fresh gets `enroll-first` (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
+- **Adding and removing.** A first second factor needs the fresh verification alone, and removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `IfEnrolled()` needs, is still refused with `last_factor`. While emailed codes sign in, every user can sign in with one, so that refusal only comes from the policy. Under [`IfEnrolled()`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
+- **Adding a password later.** `PUT /user/password` sets a first password with the fresh verification alone, without `current_password`. It isn't established for 7 days and freezes the account until then, as in the PHP package. See [Changing the Password](protected-changes.md#changing-the-password).
+- **Removing a password.** `DELETE /user/password` removes it, with the password typed again, while what's left can sign in. `ForceRemovePassword` removes one from your own code. See [Removing the Password](protected-changes.md#removing-the-password).
+- **Getting back in.** With `Features.ResetPasswords` on, a [reset](protected-changes.md#resetting-the-password) gives the user a password, unlinks every identity provider and keeps second factors.
+- **Holds.** `RequirePasswordChange` reports `false` and does nothing for them, and `BreachedPassword` never holds them.
+
+A copy of a session that has just signed in can add a sign-in method or set a password on such an account, since there's no password to ask for. See [Other Limits](security.md#other-limits).
+
+### Apps Without Passwords
+
+To stop anyone signing in with a password, turn `Factors.Password` off. Users then sign in with passkeys, single sign-on, an emailed code or a primary factor of your own:
+
+```go
+k := keyring.New[models.User](func(cfg *keyring.Config) {
+	cfg.Factors.Password = false
+	cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+})
+```
+
+Nobody's password counts anywhere then, even where the users table still has a hash. `POST /login`, the [password resets](protected-changes.md#resetting-the-password) and `PUT` and `DELETE /user/password` are a `404`, whatever `Features` says. A reset would save a password nobody can sign in with, and unlink every identity provider, which may be the user's only way in. The login page's `canSignInWithPassword` and `canResetPassword` are `false`, and [registration](sign-in-flow.md#registering-without-a-password) takes no password.
+
+### Passwords for Some Users
+
+To turn passwords off for some users only, such as a group that signs in with passkeys, decide who has one with `AllowPasswordsWhen`:
+
+```go
+k.AllowPasswordsWhen(func(ctx context.Context, user *models.User) bool {
+	return !user.PasskeysOnly
+})
+```
+
+For a user it refuses, the password counts for nothing. Signing in with it is refused as a wrong password is, and takes as long. `PUT` and `DELETE /user/password` are a `404`. `POST /forgot-password` answers as always but sends nothing, and a reset link sent before is refused as a bad token. Holds don't apply. `k.AllowsPassword(ctx, user)` asks it from your own code.
+
+The hash stays where it was, so once the function says yes again, the password works again. One taken away with [`ForceRemovePassword`](protected-changes.md#removing-a-password-from-your-own-code) is gone, and the user sets a new one with `PUT /user/password` or a reset. It's asked wherever Keyring looks at a password, so answer from the user you're given rather than with a query.
 
 ## From JavaScript
 
@@ -160,7 +204,7 @@ func security(r *web.Request) *web.Response {
 
 | Field | Key | |
 |---|---|---|
-| `Authenticators` | `authenticators` | The user's authenticators, the password left out, each a `SignInMethod` as the routes present one (`factor`, `id`, `name`, `createdAt`, `lastUsedAt`, and `remaining`, `replace` or `hint` where the factor has them), with `isDefault`, and `frozen` when the freeze holds it. |
+| `Authenticators` | `authenticators` | The user's authenticators, the password left out, each a `SignInMethod` as the routes present one (`factor`, `id`, `name`, `createdAt`, `lastUsedAt`, and `remaining`, `replace`, `hint`, `provider` or `email` where the factor has them), with `isDefault`, and `frozen` when the freeze holds it. |
 | `Enrollable` | `enrollable` | The keys of the factors the user can add. Recovery codes only once the account has a factor for them to stand in for. |
 | `PasswordToAdd` | `passwordToAdd` | The keys of those that take the current password to add. |
 | `Frozen` | `frozen` | The freeze's `reason`, `until` (ISO 8601) and `message`, or `null`. |

@@ -108,6 +108,10 @@ pub struct Verification {
     /// Whether the key's maker vouched for it when it was added, as the PHP
     /// package's `Verification::$attested`.
     pub attested: bool,
+    /// Whether it signed in without being a factor, an emailed code while
+    /// the codes sign in, as the PHP package's `Verification::$signsIn`: a
+    /// requirement for one factor takes it as that one.
+    pub signs_in: bool,
 }
 
 impl Verification {
@@ -149,6 +153,7 @@ impl Verification {
             authenticated_at: self.authenticated_at,
             provider_amr: self.provider_amr.clone(),
             provider_acr: self.provider_acr.clone(),
+            signs_in: self.signs_in,
             ..Proof::new(Factor::from_key(&self.factor))
         }
     }
@@ -172,6 +177,7 @@ impl From<&Proof> for Verification {
             phishing_resistant: proof.phishing_resistant,
             device_bound: proof.device_bound,
             attested: proof.attested,
+            signs_in: proof.signs_in,
         }
     }
 }
@@ -643,11 +649,65 @@ pub struct PasswordChanged<U> {
     pub user: U,
 }
 
+/// The user removed their password, with `DELETE /user/password`, or the
+/// application took it away with
+/// [`force_remove_password`](crate::force_remove_password).
+#[derive(Clone)]
+pub struct PasswordRemoved<U> {
+    pub user: U,
+}
+
+/// The password was kept: removing it would have left the user unable to
+/// sign in as their policy requires (`last_factor`), or their sign-in
+/// methods are frozen (`frozen`).
+#[derive(Clone)]
+pub struct PasswordRemovalRefused<U> {
+    pub user: U,
+    pub reason: String,
+}
+
 /// The password was reset from a reset link. Laravel for Rust has no
-/// `PasswordReset` of Laravel's own to dispatch beside it.
+/// `PasswordReset` of Laravel's own to dispatch beside it. Made with
+/// [`new`](Self::new).
 #[derive(Clone)]
 pub struct PasswordReset<U> {
     pub user: U,
+    /// Whether the account still has the address the link went to, so the
+    /// reset proves it: not when Keyring says a reset stopped early only
+    /// once the account had moved to another address.
+    pub(crate) address_proven: bool,
+}
+
+impl<U> PasswordReset<U> {
+    /// A reset of `user`'s password, from a link sent to the address they
+    /// have.
+    pub fn new(user: U) -> Self {
+        Self {
+            user,
+            address_proven: true,
+        }
+    }
+
+    /// A reset whose link went to an address the account no longer has.
+    pub(crate) fn unproven(user: U) -> Self {
+        Self {
+            user,
+            address_proven: false,
+        }
+    }
+}
+
+/// A password reset's or change's action was stopped early, at its deadline
+/// or because the client went away, so it may still save the new password:
+/// Keyring has taken away what a saved password would, and the reset or
+/// change failed. `via` is `reset` or `change`. If the password turns out to
+/// have changed, [`PasswordReset`] or [`PasswordChanged`] follows once
+/// Keyring next loads the user and sees it. The PHP package has no deadline,
+/// and no such event.
+#[derive(Clone)]
+pub struct PasswordOutcomeUnknown<U> {
+    pub user: U,
+    pub via: String,
 }
 
 /// A user was held until they choose a new password, with

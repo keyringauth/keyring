@@ -89,7 +89,7 @@ func markedRemembered(r *web.Request) bool {
 // lets "remember me" bring it back, naming the record, for as long as the
 // record lasts (expiresAt).
 func (k *Keyring[U]) bindRecord(r *web.Request, id string, remembered bool, expiresAt int64) error {
-	r.Session().Put(sessionKey, id)
+	putRecord(r, id)
 	if !remembered {
 		r.Session().Forget(rememberedKey)
 
@@ -108,14 +108,14 @@ func (k *Keyring[U]) bindRecord(r *web.Request, id string, remembered bool, expi
 // swapRecord() binds it.
 func (k *Keyring[U]) rebindMoved(r *web.Request, moved string) error {
 	if !markedRemembered(r) {
-		r.Session().Put(sessionKey, moved)
+		putRecord(r, moved)
 
 		return nil
 	}
 
 	record, err := findSession(r, moved)
 	if err != nil || record == nil {
-		r.Session().Put(sessionKey, moved)
+		putRecord(r, moved)
 
 		return err
 	}
@@ -273,7 +273,8 @@ func (k *Keyring[U]) resume(r *web.Request, user *U, retry bool) *web.Response {
 	// proved nothing, so it never makes room for one under Devices.Limit:
 	// at the limit, a browser the account hasn't used gets none, its
 	// session is on no device rather than the one its record named, and
-	// the owner is told all the same.
+	// the owner is told all the same. Signing out or reporting the device
+	// it signed in on still ends it (endOnDevices).
 	device, err := k.recordDevice(r, owner, deviceProof{})
 	if err != nil {
 		return web.Fail(err)
@@ -496,6 +497,8 @@ func resumeRecord(ctx context.Context, owner account, id string, ip, userAgent *
 					return false, err
 				}
 
+				resumingRecord(ctx)
+
 				_, err = db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id,
 						assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
 						impersonator_id, impersonator_type, impersonator_session)
@@ -520,100 +523,94 @@ func resumeRecord(ctx context.Context, owner account, id string, ip, userAgent *
 	return moved, nil
 }
 
-// rememberRegistered gives a session the application's own auth.Login
-// signed in with "remember me" (recorded at the end of its request,
-// registerSignedIn) Keyring's cookie next to auth.Session's, as the PHP
-// package's AuthenticateSession registers it remembered when the guard
-// queued its cookie: its record is marked remembered, held to
-// Sessions.RememberIdle, and "remember me" can bring it back.
-func (k *Keyring[U]) rememberRegistered(r *web.Request, id string) error {
-	if _, err := db.Table("keyring_sessions").Where("id", "=", id).Update(r, db.Values{"remembered": true}); err != nil {
-		return err
-	}
-
-	record, err := findSession(r, id)
-	if err != nil || record == nil {
-		return err
-	}
-
-	return k.bindRecord(r, id, true, record.ExpiresAt)
-}
-
-// queuesGuardsRememberCookie reports whether the response gives the browser
-// auth.Session's remember cookie, as a sign in that ticked "remember me"
-// does. Signing out sets one too, with nothing in it.
-func queuesGuardsRememberCookie(res *web.Response) bool {
-	for _, c := range res.Cookies() {
-		if c != nil && c.Name == rememberCookie && c.Value != "" && c.MaxAge >= 0 {
-			return true
-		}
-	}
-
-	return false
-}
+// resumingRecord runs in resumeRecord once the old record names the new
+// one, before the new one is stored, for a test to act meanwhile.
+var resumingRecord = func(context.Context) {}
 
 // signOutThisBrowser signs this browser out alone, as the PHP package's
 // AuthenticateSession signs out a session that ended (SignIn::out with
-// onlyThisBrowser, logoutCurrentDevice()): its record ends for reason, the
-// session is emptied and moved to a new ID, and both remember cookies are
-// taken back, without auth.Logout, which would give the user a new remember
-// token and sign out every other browser they ticked "remember me" in.
-// Laravel for Go has no logoutCurrentDevice(), so the guard isn't told: it
-// still holds the user for the rest of the request, which ends with the
-// signed-out answer.
+// onlyThisBrowser, logoutCurrentDevice()): its record ends for reason,
+// auth.LogoutCurrentDevice clears the guard, empties the session on a new
+// ID and takes back the guard's remember cookie without changing the user's
+// remember token (so their other remembered browsers stay signed in), and
+// Keyring takes back its own remember cookie, and any copy of the guard's
+// it had kept for the browser this request (unkeepGuardsCookie).
 //
 // When the record can't be ended, its "remember me" cookies would still
 // bring it back, so the user's remember token changes instead, as the PHP
 // package's Logout listener does for logoutCurrentDevice(). The browser is
 // signed out whatever happens to either.
 func (k *Keyring[U]) signOutThisBrowser(r *web.Request, reason endReason) error {
+	return k.signOutBrowser(r, reason, func(string) (*U, error) {
+		return auth.User[U](r), nil
+	})
+}
+
+// signOutUndoneLogin is signOutThisBrowser for a login of the application's
+// own that couldn't be recorded. The guard's user is whoever just logged in
+// by then, while the record the session is still on, if it's on one, is of
+// whoever was signed in before. So when that record can't be ended, the
+// remember token that changes is its owner's, looked up from the record,
+// and never that of the user who just logged in: their token brings nothing
+// back. Nobody's changes for a record an impersonator was on, whose cookies
+// weren't the user's.
+func (k *Keyring[U]) signOutUndoneLogin(r *web.Request, reason endReason) error {
+	return k.signOutBrowser(r, reason, func(id string) (*U, error) {
+		record, err := findSession(r, id)
+		if err != nil || record == nil || record.ImpersonatorID != nil {
+			return nil, err
+		}
+
+		return k.loadAs(r, record.UserID, record.UserType)
+	})
+}
+
+// signOutBrowser signs the browser out as signOutThisBrowser says. owner is
+// whose remember token changes when the record id can't be ended.
+func (k *Keyring[U]) signOutBrowser(r *web.Request, reason endReason, owner func(id string) (*U, error)) error {
 	// Before the record ends, which would sign out a copy of a cookie
 	// session sent alongside, and before the session is emptied.
 	replaceSession(r)
 
 	var ended error
-	if id := recordOf(r); id != "" {
+	id := recordOf(r)
+	if id != "" {
 		_, ended = endSession(r, id, reason, unixNow(r))
 	}
 	if ended != nil {
-		if user := auth.User[U](r); user != nil {
-			if err := k.cycleRememberToken(r, user); err != nil {
-				ended = errors.Join(ended, fmt.Errorf("keyring: the record couldn't be ended, nor the remember token changed in its place: %w", err))
-			}
+		user, err := owner(id)
+		if err == nil && user != nil {
+			err = k.cycleRememberToken(r, user)
+		}
+		if err != nil {
+			ended = errors.Join(ended, fmt.Errorf("keyring: the record couldn't be ended, nor the remember token changed in its place: %w", err))
 		}
 	}
 
-	r.Session().Invalidate()
+	unkeepGuardsCookie(r)
+	loggedOut := logOutCurrentDevice(r)
+	if loggedOut != nil {
+		r.Session().Invalidate()
+	}
+	noteRequestRecord(r, "")
+	noteRequestParked(r, nil)
 
-	return errors.Join(ended, forgetGuardsCookie(r), k.forgetRemembered(r))
+	return errors.Join(ended, loggedOut, k.forgetRemembered(r))
 }
 
-// forgetGuardsCookie has the browser drop auth.Session's remember cookie,
-// if it sent one, made exactly as the guard makes it (cookie.Forget, with
-// its path, domain, Secure and SameSite left to the session's when the
-// response is written), so the browser takes it as the one it holds. One
-// made as Keyring's own cookies are would be Secure wherever APP_URL is
-// HTTPS, which a browser on plain HTTP ignores, keeping the guard's.
-func forgetGuardsCookie(r *web.Request) error {
-	if r.CookieValue(rememberCookie) == "" {
-		return nil
-	}
+// logOutCurrentDevice is auth.LogoutCurrentDevice wrapped in inOwnLogout,
+// with a panic returned as an error so the session is emptied and saved
+// signed out before the request fails.
+func logOutCurrentDevice(r *web.Request) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("keyring: auth.LogoutCurrentDevice panicked: %v", p)
+		}
+	}()
 
-	return takeBackGuardsCookie(r)
-}
-
-// takeBackGuardsCookie has the browser drop auth.Session's remember cookie,
-// whether it sent one or not: the guard queued one this request that it's
-// not to have. Made as the guard makes it, it replaces the guard's on the
-// response, as Keyring's cookie jar sets its cookies once the guard has.
-func takeBackGuardsCookie(r *web.Request) error {
-	jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar)
-	if !ok {
-		return errNoCookieJar
-	}
-	jar.queue(cookie.Forget(rememberCookie))
-
-	return nil
+	return inOwnLogout(r, func() error {
+		return auth.LogoutCurrentDevice(r)
+	})
 }
 
 // keepGuardsCookie has the browser keep auth.Session's remember cookie as
@@ -635,6 +632,17 @@ func keepGuardsCookie(r *web.Request, lifetime int64) error {
 	jar.queue(kept)
 
 	return nil
+}
+
+// unkeepGuardsCookie takes keepGuardsCookie's cookie back out of Keyring's
+// cookie jar, for a browser that's signed out after all, as when going
+// back fails once the cookie was kept. The jar sets its cookies on the
+// response after the guard has set its own, so one left there would be
+// set after the guard's forgetting of it, and the browser would keep it.
+func unkeepGuardsCookie(r *web.Request) {
+	if jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar); ok {
+		jar.unqueue(rememberCookie)
+	}
 }
 
 // sameText reports whether two optional strings are the same.

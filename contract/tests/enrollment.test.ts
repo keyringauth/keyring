@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { Browser, cookiesOnly } from '../src/browser'
 import { baseUrl } from '../src/config'
 import { codeFor, signInWithPassword } from '../src/flows'
 import { addEmailCode, addRecoveryCodes, addTotp, createUser, latestCodeTo } from '../src/hooks'
@@ -177,7 +177,7 @@ describe('carrying on afterwards', () => {
 })
 
 describe('a browser impersonating someone', () => {
-  test('goes through, as it can\'t add anything for them', async () => {
+  test.if(cookiesOnly)('goes through, as it can\'t add anything for them', async () => {
     const admin = await createUser({ name: 'Admin Ada' })
     const { secret } = await addTotp(admin)
     const user = await createUser({ name: 'Taylor' })

@@ -8,13 +8,13 @@
 //! `/user/authenticators`, `/user/sessions` and `/user/devices` from
 //! `@keyringjs/keyring`.
 
-use laravel::auth::Authenticated;
+use laravel::auth::{Authenticate, Authenticated, RequireVerifiedEmail};
 use laravel::db;
 use laravel::http::{Middleware, Next, Redirect, Request, Response};
 use laravel::inertia::{self, Page, props};
 use laravel::validation::InvalidInput;
 use laravel_keyring::Input;
-use laravel_keyring::http::RequireFreshVerification;
+use laravel_keyring::http::{RefuseWhileImpersonating, RequireFreshVerification};
 use serde_json::{Value, json};
 
 use crate::actions::text;
@@ -23,56 +23,58 @@ use crate::users::{User, Users, now};
 pub fn web(route: &mut laravel::routing::Router) {
     route.get("/", welcome);
 
-    route.middleware(RequireUser).group(|route| {
-        route.get("/dashboard", dashboard);
+    // A signed-in user whose email address is verified. A guest goes to
+    // the login page, which sends them back here once they've signed in,
+    // and a user who hasn't verified their address to /email/verify. A
+    // JSON request gets a 401 or 403 instead.
+    route
+        .middleware(Authenticate)
+        .middleware(RequireVerifiedEmail)
+        .group(|route| {
+            route.get("/dashboard", dashboard);
 
-        route.redirect("/settings", "/settings/profile");
-        route.get("/settings/profile", profile);
-        route.patch("/settings/profile", update_profile);
-        route.get("/settings/appearance", appearance);
+            route.redirect("/settings", "/settings/profile");
+            route.get("/settings/profile", profile);
+            // Only the user changes their profile: an admin impersonating them
+            // is refused, as on Keyring's own routes that change the account.
+            route
+                .patch("/settings/profile", update_profile)
+                .middleware(RefuseWhileImpersonating);
+            route.get("/settings/appearance", appearance);
 
-        // Pages that change how the user signs in ask for a recent
-        // verification as they load, so the requests they make to
-        // Keyring's routes, which ask for one too, don't stop halfway.
-        route
-            .middleware(RequireFreshVerification::<Users>::new())
-            .group(|route| {
-                route.get("/settings/password", password);
-                route.get("/settings/security", security);
-                route.get("/settings/sessions", sessions);
+            // Pages that change how the user signs in ask for a recent
+            // verification as they load, so the requests they make to
+            // Keyring's routes, which ask for one too, don't stop halfway.
+            // The password's page is only there while users have passwords,
+            // as Keyring's own password routes are.
+            route.middleware(RequirePasswords).group(|route| {
+                route
+                    .middleware(RequireFreshVerification::<Users>::new())
+                    .group(|route| {
+                        route.get("/settings/password", password);
+                    });
             });
-    });
+            route
+                .middleware(RequireFreshVerification::<Users>::new())
+                .group(|route| {
+                    route.get("/settings/security", security);
+                    route.get("/settings/sessions", sessions);
+                });
+        });
 }
 
-/// Lets through a signed-in user whose email address is verified. A guest
-/// goes to the login page, which sends them back here once they've signed
-/// in, and a user who hasn't verified their address to `/email/verify`.
-/// A JSON request gets a `401` or `403` instead.
-struct RequireUser;
+/// Answers `404` once Keyring's password factor is off
+/// (`PASSWORD_SIGN_IN=false`), and lets the request through otherwise.
+struct RequirePasswords;
 
-impl Middleware for RequireUser {
+impl Middleware for RequirePasswords {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        let Some(user) = request.user::<User>().await? else {
-            if request.expects_json() {
-                return Err(laravel::abort(401));
-            }
-
-            if request.method() == "GET" {
-                request.session()?.put("url.intended", request.full_url());
-            }
-
-            return Ok(Response::new(Redirect::to("/login")));
-        };
-
-        if !user.verified {
-            if request.expects_json() {
-                return Err(laravel::abort_with(
-                    403,
-                    "Your email address is not verified.",
-                ));
-            }
-
-            return Ok(Response::new(Redirect::to("/email/verify")));
+        if !laravel::config()
+            .section::<laravel_keyring::KeyringConfig>()
+            .factors
+            .password
+        {
+            return Err(laravel::abort(404));
         }
 
         Ok(next.run(request).await)
@@ -138,21 +140,42 @@ async fn appearance() -> Page {
     inertia::render("settings/appearance", props! {})
 }
 
-async fn password(user: Authenticated<User>) -> Page {
-    inertia::render(
+async fn password(user: Authenticated<User>) -> laravel::Result<Page> {
+    let has_password = user.password.is_some();
+    let takes_current = has_password
+        && laravel_keyring::UserKeyring::of(&*user)
+            .await?
+            .takes_current_password();
+
+    Ok(inertia::render(
         "settings/password",
-        props! { hasPassword => user.password.is_some() },
-    )
+        props! {
+            hasPassword => has_password,
+            takesCurrentPassword => takes_current,
+        },
+    ))
 }
 
 /// The user's sign-in methods, what they can add, which of those take their
-/// password, and whether the account's sign-in methods are frozen.
+/// password, whether the account's sign-in methods are frozen, and the
+/// configured identity providers when single sign-on can be linked.
 async fn security(user: Authenticated<User>) -> laravel::Result<Page> {
     let methods = laravel_keyring::sign_in_methods(&*user).await?;
+    let providers: Vec<Value> = if methods.enrollable.iter().any(|factor| factor == "sso") {
+        laravel_keyring::sso::providers()
+            .into_iter()
+            .map(|provider| json!({ "name": provider.name, "label": provider.label }))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     Ok(inertia::render(
         "settings/security",
-        props! { methods => serde_json::to_value(methods)? },
+        props! {
+            methods => serde_json::to_value(methods)?,
+            providers => providers,
+        },
     ))
 }
 

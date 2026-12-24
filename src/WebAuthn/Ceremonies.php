@@ -93,7 +93,7 @@ class Ceremonies
             user: PublicKeyCredentialUserEntity::create(
                 name: (string) $user->getAttribute($this->keyring->username()),
                 id: $this->userHandle($user),
-                displayName: (string) ($user->getAttribute('name') ?? $user->getAttribute($this->keyring->username())),
+                displayName: filled($name = $user->getAttribute('name')) ? (string) $name : (string) $user->getAttribute($this->keyring->username()),
             ),
             challenge: random_bytes(32),
             pubKeyCredParams: array_map(
@@ -168,6 +168,13 @@ class Ceremonies
                 return null;
             }
 
+            // Nested deeper than the Go module and the Rust crate read.
+            $attestation = $credential->response->attestationObject;
+
+            if (CborDepth::exceeded($attestation->rawAttestationObject) || CborDepth::exceededInAuthenticatorData($attestation->authData->authData)) {
+                return null;
+            }
+
             if ($attested && ! $this->vouchedFor($credential->response->attestationObject, $profile)) {
                 return null;
             }
@@ -210,6 +217,10 @@ class Ceremonies
                 return null;
             }
 
+            if (CborDepth::exceededInAuthenticatorData($credential->response->authenticatorData->authData)) {
+                return null;
+            }
+
             $record = AuthenticatorAssertionResponseValidator::create($this->steps()->requestCeremony())
                 ->check($record, $credential->response, $options, $this->relyingPartyId(), $record->userHandle);
 
@@ -237,6 +248,28 @@ class Ceremonies
     }
 
     /**
+     * The challenge named in an assertion's clientDataJSON, without validating
+     * the signature. Used to pick the matching issued challenge from a browser
+     * session that holds several (multiple login tabs or React StrictMode).
+     */
+    public function credentialChallenge(string $credential): ?string
+    {
+        return rescue(function () use ($credential): ?string {
+            $decoded = json_decode($credential, true, flags: JSON_THROW_ON_ERROR);
+            $raw = is_array($decoded) ? ($decoded['response']['clientDataJSON'] ?? null) : null;
+
+            if (! is_string($raw) || $raw === '') {
+                return null;
+            }
+
+            $clientData = json_decode(Base64UrlSafe::decodeNoPadding($raw), true, flags: JSON_THROW_ON_ERROR);
+            $challenge = is_array($clientData) ? ($clientData['challenge'] ?? null) : null;
+
+            return is_string($challenge) && $challenge !== '' ? $challenge : null;
+        }, report: false);
+    }
+
+    /**
      * An opaque, stable handle for the user. Never their real ID or email.
      * Taken from a key they already have, so one added after APP_KEY was
      * rotated doesn't show up as another account in their password manager.
@@ -247,9 +280,23 @@ class Ceremonies
      */
     public function userHandle(Authenticatable&Model $user): string
     {
-        $existing = $this->keyring->authenticatorModel()::query()->ownedBy($user)->whereNotNull('public_key')->oldest()->value('public_key');
+        $existing = $this->keyring->authenticatorModel()::query()
+            ->ownedBy($user)
+            ->confirmed()
+            ->whereNotNull('public_key')
+            ->oldest()
+            ->orderBy('id')
+            ->pluck('public_key');
 
-        return $this->record($existing)->userHandle ?? KeyedHash::make(KeyedHash::USER_HANDLES, $user->getMorphClass().':'.$user->getAuthIdentifier());
+        foreach ($existing as $json) {
+            $handle = $this->record($json)?->userHandle;
+
+            if ($handle !== null && $handle !== '') {
+                return $handle;
+            }
+        }
+
+        return KeyedHash::make(KeyedHash::USER_HANDLES, $user->getMorphClass().':'.$user->getAuthIdentifier());
     }
 
     /**
@@ -497,6 +544,10 @@ class Ceremonies
                 ]);
             }
 
+            if (CborDepth::exceeded($publicKey)) {
+                return null;
+            }
+
             $decoded = Decoder::create()->decode(StringStream::create($publicKey));
             $data = $decoded instanceof Normalizable ? $decoded->normalize() : null;
             $key = is_array($data) ? Key::create($data) : null;
@@ -625,6 +676,7 @@ class Ceremonies
         return $e instanceof WebauthnException
             || $e instanceof ExceptionInterface
             || $e instanceof \InvalidArgumentException
-            || $e instanceof \JsonException;
+            || $e instanceof \JsonException
+            || $e instanceof \TypeError;
     }
 }

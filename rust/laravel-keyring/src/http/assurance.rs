@@ -28,12 +28,12 @@ use crate::user::IntegerId;
 /// A session short of it begins a confirm and is answered as
 /// [`RequireFreshVerification`](super::RequireFreshVerification) answers:
 /// a `423` `{ "message", "page": "confirm", "redirect" }` for JSON, and a
-/// redirect to the confirm page otherwise. The confirm asks for the whole
-/// requirement afresh, where the PHP package's builds on what still counts
-/// toward the level. A user without the authenticators for it gets the
-/// `403` `enroll-first`, a browser impersonating the user the `403`
-/// `impersonating`, and a guest Laravel for Rust's `401` (a browser is sent to
-/// the login page), as the PHP package throws `AuthenticationException`.
+/// redirect to the confirm page otherwise. The confirm builds on what still
+/// counts toward the level, as the PHP package's `unlessReached()` does. A user
+/// without the authenticators for it gets the `403` `enroll-first`, a browser
+/// impersonating the user the `403` `impersonating`, and a guest Laravel for
+/// Rust's `401` (a browser is sent to the login page), as the PHP package
+/// throws `AuthenticationException`.
 ///
 /// It goes in the `web` group, after the session has started: without the
 /// session it fails closed, as a server error.
@@ -203,6 +203,7 @@ where
             &user,
             self.level,
             self.requirement.clone(),
+            false,
         )
         .await?
         {
@@ -220,14 +221,25 @@ mod tests {
     struct Users;
 
     #[test]
-    fn a_recovery_code_alone_never_reaches_aal1() {
-        let recovery = [Proof::new(Factor::Recovery)];
+    fn a_recovery_code_is_never_offered_alone_for_aal1() {
+        let config = crate::config::KeyringConfig::default();
+        let mut codes = crate::login::authenticators::Authenticator::password();
+        codes.id = "codes".to_owned();
+        codes.factor = Factor::Recovery;
+        codes.secret = Some(r#"["hash"]"#.to_owned());
+        let keyring = [
+            crate::login::authenticators::Authenticator::password(),
+            codes,
+        ];
 
-        assert!(
-            !RequireAssurance::<Users>::aal1()
-                .requirement
-                .is_met_by(&recovery)
+        let offered = RequireAssurance::<Users>::aal1().requirement.options(
+            &[],
+            &keyring,
+            &config,
+            crate::login::Purpose::Confirm,
         );
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].factor, Factor::Password);
         assert!(
             RequireAssurance::<Users>::aal1()
                 .requirement

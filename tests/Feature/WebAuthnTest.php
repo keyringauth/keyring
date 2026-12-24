@@ -14,6 +14,7 @@ use Keyring\Enums\Purpose;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
@@ -564,6 +565,29 @@ it('will not register the same key twice', function () {
         ->assertUnprocessable();
 });
 
+it('excludes only keys, not a linked single sign-on account, from a new key', function () {
+    Keyring::factors([Password::class, WebAuthn::passkeys(), WebAuthn::securityKeys(), RecoveryCodes::class, SingleSignOn::class]);
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+    Authenticator::factory()->sso()->for($this->user, 'authenticatable')->create();
+    // A key of a factor this app doesn't register, never confirmed, as
+    // another app sharing the database may have left one.
+    $other = Authenticator::factory()->securityKey()->unconfirmed()->for($this->user, 'authenticatable')->create(['factor' => 'backup-key']);
+
+    provedEveryKey();
+
+    foreach (['passkey', 'security-key'] as $factor) {
+        $options = $this->postJson(route('keyring.authenticators.store', $factor), ['password' => 'password'])
+            ->assertOk()
+            ->json('enrollment.options');
+
+        expect(array_column($options['excludeCredentials'], 'id'))->toEqualCanonicalizing([
+            $this->user->keyring->of('passkey')->first()->credential_id,
+            $other->credential_id,
+        ]);
+    }
+});
+
 it('lets a passkey satisfy a phishing resistant policy', function () {
     Keyring::require(Requirement::aal2()->phishingResistant());
     $key = new VirtualAuthenticator;
@@ -740,4 +764,145 @@ it('checks an assertion against the stored count, not a copy read before another
 
     expect($stored->sign_count)->toBe($first->sign_count)
         ->and($ceremonies->fromJson($stored->public_key, CredentialRecord::class)->counter)->toBe($first->sign_count);
+});
+
+it('only offers and accepts eligible keys on a device-bound challenge', function () {
+    $synced = new VirtualAuthenticator(synced: true);
+    $bound = new VirtualAuthenticator(synced: false);
+    enroll('passkey', $synced, 'Synced');
+    enroll('passkey', $bound, 'Bound');
+
+    $syncedRow = $this->user->keyring->refresh()->of('passkey')->firstWhere('name', 'Synced');
+    $boundRow = $this->user->keyring->of('passkey')->firstWhere('name', 'Bound');
+
+    $attempt = Attempt::start(Purpose::Confirm, $this->user, requirement: Requirement::aal2()->deviceBound());
+    $challenge = Keyring::factor('passkey')->challenge($attempt, $boundRow);
+
+    expect(array_column($challenge['options']['allowCredentials'], 'id'))->toBe([$boundRow->credential_id]);
+
+    // Answering the challenge with the ineligible synced passkey is refused.
+    $response = Keyring::factor('passkey')->verify(
+        $attempt,
+        $boundRow,
+        Request::create('/', 'POST', ['credential' => $synced->assert($challenge['options'])]),
+    );
+
+    expect($response)->toBeNull();
+});
+
+it('skips unconfirmed, unreadable or empty-handle rows when looking up a user handle', function () {
+    // An older unconfirmed row and a corrupt row must not mask the valid handle.
+    Authenticator::factory()->passkey()->unconfirmed()->for($this->user, 'authenticatable')->create([
+        'public_key' => json_encode(['userHandle' => Base64UrlSafe::encodeUnpadded('unconfirmed-handle')]),
+        'created_at' => now()->subDays(3),
+    ]);
+    Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create([
+        'public_key' => '{not-valid-json',
+        'created_at' => now()->subDays(2),
+    ]);
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+    $expected = app(Ceremonies::class)->record($this->user->keyring->refresh()->of('passkey')->last()->public_key)->userHandle;
+
+    expect(app(Ceremonies::class)->userHandle($this->user))->toBe($expected);
+});
+
+it('rejects invalid custom webauthn factor keys', function (string $key) {
+    expect(fn () => WebAuthn::passkeys()->as($key))->toThrow(InvalidArgumentException::class);
+})->with(['challenge', 'work_passkey', 'WorkKey', '']);
+
+it('keeps a bounded window of usernameless login options so multiple tabs do not clobber each other', function () {
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+
+    $issued = [];
+    for ($i = 0; $i < 6; $i++) {
+        $issued[] = $this->getJson(route('keyring.login.options', 'passkey'))->assertOk()->json('options');
+    }
+
+    // The 1st challenge was evicted once the 6th arrived (window holds 5).
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($issued[0])])
+        ->assertUnprocessable();
+
+    // The 2nd challenge is still valid even after 4 newer ones were issued, and
+    // answering it only spends that entry while keeping the others intact.
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($issued[1])])
+        ->assertOk();
+    $this->assertAuthenticatedAs($this->user);
+
+    // Replaying the spent 2nd challenge is refused.
+    $this->post('/logout');
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($issued[1])])
+        ->assertUnprocessable();
+});
+
+it('still accepts usernameless login options stored in the legacy single-slot session format', function () {
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+
+    $ceremonies = app(Ceremonies::class);
+    $options = $ceremonies->requestOptions([], 'required');
+    $browser = $ceremonies->toBrowser($options);
+
+    $this->withSession([
+        'keyring.webauthn.login.passkey' => [
+            'options' => $ceremonies->toJson($options),
+            'expires_at' => now()->addMinutes(5)->getTimestamp(),
+        ],
+    ]);
+
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $key->assert($browser)])
+        ->assertOk();
+    $this->assertAuthenticatedAs($this->user);
+});
+
+it('does not overwrite the previous url when login options are fetched without X-Requested-With', function () {
+    $this->get('/login');
+    $before = session()->previousUrl();
+
+    // Plain fetch() sends Accept: application/json without X-Requested-With.
+    $this->get(route('keyring.login.options', 'passkey'), ['Accept' => 'application/json'])
+        ->assertOk();
+
+    expect(session()->previousUrl())->toBe($before);
+});
+
+it('falls back to the username for displayName when the user name is blank', function () {
+    $this->user->forceFill(['name' => ''])->save();
+    provedEveryKey();
+
+    $options = $this->postJson(route('keyring.authenticators.store', 'passkey'), ['password' => 'password'])
+        ->assertOk()
+        ->json('enrollment.options');
+
+    expect($options['user']['displayName'])->toBe($this->user->email);
+});
+
+it('treats a malformed assertion payload that triggers TypeError as a refusal rather than reporting it', function () {
+    Exceptions::fake();
+
+    $key = new VirtualAuthenticator;
+    enroll('passkey', $key);
+
+    $options = $this->getJson(route('keyring.login.options', 'passkey'))->assertOk()->json('options');
+    $credential = $key->assert($options);
+    // Non-string response field causes deserialization to raise TypeError in strict PHP.
+    $credential['response']['userHandle'] = ['not', 'a', 'string'];
+
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $credential])
+        ->assertUnprocessable();
+
+    // Valid JSON missing clientDataJSON also fails cleanly without reporting.
+    $this->getJson(route('keyring.login.options', 'passkey'))->assertOk();
+    $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => ['response' => []]])
+        ->assertUnprocessable();
+
+    Exceptions::assertNothingReported();
+});
+
+it('locks the session on the proof-options route', function () {
+    $route = Route::getRoutes()->getByName('keyring.authenticators.proof-options');
+
+    expect($route)->not->toBeNull()
+        ->and($route->locksFor())->not->toBeNull();
 });

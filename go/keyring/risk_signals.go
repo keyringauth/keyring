@@ -271,7 +271,7 @@ type CredentialStuffing struct {
 func (s CredentialStuffing) Assess(a *Assessment) (*Finding, error) {
 	within := or(s.Within, time.Hour)
 	owner := a.owner
-	accounts := accountsFrom(a.Request, recordedIP(a.Request), "factor_failed", within, &owner)
+	accounts := accountsFrom(a.Request, a.recordedIP(), "factor_failed", within, &owner)
 	if accounts < or(s.Threshold, 5) {
 		return nil, nil
 	}

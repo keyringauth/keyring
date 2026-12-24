@@ -59,7 +59,7 @@ class RegisteredUserController
         }
 
         // They just chose their password, which counts as knowing it.
-        $signIn->as($request, $user, filled($user->getAuthPassword())
+        $signIn->as($request, $user, $this->keyring->hasPassword($user)
             ? [new Verification(Password::KEY, null, [Category::Knowledge], at: now()->getTimestamp())]
             : []);
 

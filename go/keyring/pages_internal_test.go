@@ -16,6 +16,8 @@ import (
 // literal, or the page variable challenge.go picks challenge or confirm
 // with.
 func TestEveryPageKeyringRendersIsOneItKnows(t *testing.T) {
+	t.Parallel()
+
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +65,8 @@ func TestEveryPageKeyringRendersIsOneItKnows(t *testing.T) {
 }
 
 func TestACopyOfTheSettingsKeepsItsOwnPages(t *testing.T) {
+	t.Parallel()
+
 	var original Config
 	original.Page("login", "Auth/Login")
 	copied := original

@@ -15,6 +15,8 @@ declare module '@inertiajs/core' {
       keyringResult: Record<string, any> | null
       /** The "was this you?" alerts the last sign in flashed. */
       keyringAlerts: KeyringAlert[]
+      /** Whether users have passwords: Keyring's password factor, which PASSWORD_SIGN_IN turns off. */
+      passwords: boolean
       errors: Record<string, string>
       [key: string]: unknown
     }

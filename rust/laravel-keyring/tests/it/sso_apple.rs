@@ -351,7 +351,8 @@ async fn the_post_sends_the_browser_on_with_a_one_time_key_and_nothing_it_posted
         .header("sec-fetch-site", "cross-site")
         .form(json!({}))
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
 
     Ok(())
 }

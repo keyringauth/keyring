@@ -70,7 +70,7 @@ Every provider sends the user back to the same URL, whether they're signing in, 
 | `GET` | `/confirm/sso/redirect` | `keyring.sso.confirm` | Sends a signed-in user to the provider of a link on the confirm page, given as `authenticator`. See [Step-Up](#step-up). |
 | `POST` | `/user/authenticators/sso` | `keyring.authenticators.store` | Begins a link, with `provider`. See [Linking and Unlinking](#linking-and-unlinking). |
 
-Keyring only registers the `/auth` and `/confirm/sso/redirect` routes when `sso.providers` lists a provider as the app boots, so an app without one keeps its own `/auth/...` routes. They answer `404` until the `SingleSignOn` factor is registered and for a provider that isn't configured. The two `POST` routes only match the providers configured, so a `POST` of your own under `/auth/{name}/` for another name isn't caught by them. If you cache routes, run `php artisan route:cache` again after adding, renaming or removing any provider: the two `POST` routes name the providers configured when the routes were cached, so a new one's `POST` isn't matched until you do.
+Keyring registers the `/auth` and `/confirm/sso/redirect` routes only when `sso.providers` lists a provider at boot. These routes return `404` until the `SingleSignOn` factor is registered and for unknown providers. The two `POST` routes match only configured names, so you can register your own `POST` routes for other names. If you cache routes, run `php artisan route:cache` again after adding, renaming or removing a provider. Otherwise the cached `POST` routes still match the old names.
 
 The callback tells Keyring's own requests apart by purpose. A request your own code started with [`Keyring::sso()`](#signing-up-with-a-provider) for another purpose is spent there and answered with a `404`. A guest's callback uses the `keyring-login-options` limiter. The link and confirm callbacks of a signed-in user use `keyring`, while the confirm redirect uses `keyring-login-options`.
 
@@ -185,7 +185,7 @@ These are the defaults:
 
 - **`providers`** lists the providers by name. Names may only hold letters, digits, `-`, and `_`, or building the provider throws an `InvalidArgumentException`. The login page lists them in this order.
 - **`request_for`** is how long a user sent to a provider has to come back, as a [duration](configuration.md#durations). Each browser keeps up to five at once, and a newer one pushes out the oldest.
-- **`cache_for`** is how long discovery documents and signing keys are cached. A token signed with an unknown key makes Keyring fetch the keys again, at most once a minute per provider. Within that minute such a token can't be checked, so it fails as `unavailable`, and the user can try again shortly. A discovery document or key set that couldn't be read isn't asked for again for 30 seconds (`Metadata::FAILURE_FOR`), so while a provider is down each sign-in or notification fails at once rather than making a request of its own.
+- **`cache_for`** sets the lifetime of cached discovery documents and signing keys. An unknown signing key triggers a refresh at most once a minute per provider. During that minute, another unknown key fails as `unavailable` and the user can retry shortly. Keyring waits 30 seconds (`Metadata::FAILURE_FOR`) before retrying an unreadable document or key set. Sign-ins and notifications fail immediately during that interval.
 - **`store`** is the cache store for them. `null` uses your default store.
 - **`cookie`** names the [binding cookie](sso-providers.md#how-the-callback-comes-back) of a provider that posts back, such as Apple. `null` is `sso_binding`, followed by part of the sign-in's state.
 
@@ -533,7 +533,7 @@ Each answer is the one a sign-in gives:
 
 See [Where Each Answer Goes](headless.md#where-each-answer-goes).
 
-Apple posts its callback back, and a page of the frontend can't take a `POST`. Its binding cookie is also kept to the host that set it, so on a frontend with a host of its own it never comes back with the `POST`. Use Apple only where the callback URL is on the host that answers the redirect route, with the frontend's server passing the `POST` and the `GET` after it straight on to Laravel's callback, with their cookies. See [How the Callback Comes Back](sso-providers.md#how-the-callback-comes-back).
+Apple posts its callback to the server. A frontend page can't handle that `POST`, and a separate frontend host won't receive the binding cookie. Keep the callback and the redirect route on the same host. Forward both the `POST` and the following `GET` to Laravel with their cookies. See [How the Callback Comes Back](sso-providers.md#how-the-callback-comes-back).
 
 ## Security Notes
 
@@ -599,7 +599,7 @@ The config's `freshness` wins over your driver's default, for any driver, and an
 
 ## Testing
 
-`Keyring\Testing\FakeIdentityProvider` stands in for a provider. It answers Keyring's requests through `Http::fake()`: discovery, signing keys, the token endpoint, and GitHub's API. `FakeIdentityProvider::apple()` is Apple: `approve()` gives the callback URL with what Apple would post in its query string, and the name only on a user's first approval, and its token endpoint only takes a client secret signed with its `privateKey()`. It hands out refresh tokens (`refreshTokens`), records the ones it's asked to revoke (`revoked`, or `failRevocation()` to refuse), and `notification($type)` gives the body of a server-to-server notification it signed. Its ID tokens are really signed, so every check Keyring makes runs in your tests. `register()` adds it to `sso.providers`, and the `sso()` factory state links an account to a user:
+`Keyring\Testing\FakeIdentityProvider` handles discovery, signing keys, the token endpoint and GitHub's API through `Http::fake()`. Use `FakeIdentityProvider::apple()` for Apple. Its `approve()` adds Apple's form fields to the callback URL's query string, including the name on first approval only. The token endpoint accepts only a client secret signed with its `privateKey()`. Inspect issued and revoked tokens with `refreshTokens` and `revoked`, or simulate a refusal with `failRevocation()`. `notification($type)` returns a signed server-to-server notification. The provider signs ID tokens, so your tests exercise every check. `register()` adds it to `sso.providers`. Use the `sso()` factory state to link an account to a user.
 
 ```php
 use Keyring\Enums\Assurance;
@@ -739,4 +739,4 @@ Inner workings, for when you need to know why something is refused.
 - **Addresses.** Keyring won't send its token and key requests to a private, loopback, link-local, or otherwise non-public address, unless it's on the issuer's own host and port. It checks a name when it looks it up, and the HTTP client looks it up again, so a DNS answer that changes between the two isn't caught. Keyring follows no redirects from a provider.
 - **Caching.** A discovery document is cached only once it names the configured issuer and HTTPS endpoints, and a key set only once it holds a key.
 - **Provider claims.** The provider's `amr` and `acr` are kept on the session's `Verification` as `providerAmr` and `providerAcr`, for an app that reports how the user signed in. At most 10 distinct `amr` values are kept, and an `acr` only if it's printable ASCII of up to 255 characters with no spaces. Neither counts toward the level.
-- **Link keys.** A link keeps its provider's key while that key is configured. Until the key is gone, a sign-in under another key with the same issuer counts for no more than the stricter of the two `freshness` values. Once it's gone, a sign-in through the new key moves the link to it.
+- **Link keys.** Keyring matches a link to its configured provider by its issuer before its name, so renaming a provider key in config keeps existing links working. For a custom driver, put its `issuer` in the provider config; for Microsoft, prefer the tenant ID over a domain name. A link whose provider can't be built still counts as what the account relies on, while one whose provider was dropped no longer does. Until the old key is gone, a sign-in under another key with the same issuer counts for no more than the stricter of the two `freshness` values. Once it's gone, a sign-in through the new key moves the link to it.

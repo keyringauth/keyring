@@ -56,8 +56,8 @@ it('counts the security emails Keyring sends and the risk signals a default inst
     preg_match('/^- (\w+) \[security emails\]\([^)]+\): (.+),$/m', $this->page, $emails);
     preg_match('/^- (\w+) \[risk signals\]\([^)]+\): (.+),$/m', $this->page, $risk);
 
-    expect($notices->all())->toBe(['new_device', 'password_changed', 'authenticator_added', 'authenticator_removed', 'second_factor_failed', 'recovery_code_used', 'recovery_codes_generated', 'suspicious_activity', 'account_locked', 'email_changed', 'email_change_reverted'])
-        ->and($emails[1])->toBe('eleven')
+    expect($notices->all())->toBe(['new_device', 'password_changed', 'password_removed', 'authenticator_added', 'authenticator_removed', 'second_factor_failed', 'recovery_code_used', 'recovery_codes_generated', 'suspicious_activity', 'account_locked', 'email_changed', 'email_change_reverted'])
+        ->and($emails[1])->toBe('twelve')
         // One phrase for each, in the order Keyring lists them.
         ->and(preg_split('/, (?:and )?/', $emails[2]))->toHaveCount($notices->count())
         ->and($signals->all())->toBe(['SessionFingerprintChanged', 'RepeatedFactorFailures', 'SuccessAfterFailures'])

@@ -172,6 +172,11 @@ pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
         return crate::sso::enabled(config);
     }
 
+    // Every user has it while the codes sign in, so there's nothing to add.
+    if *factor == Factor::EmailCode && crate::config::EmailCodes::signs_in(config) {
+        return false;
+    }
+
     config.registers(factor)
         && (matches!(
             factor,
@@ -206,7 +211,7 @@ pub(crate) fn name_from(input: &Map<String, Value>, default: &str) -> String {
 
 /// `Str::limit($value, $width, '')`: the text as it is when it fits, or as
 /// much of it as fits, with the spaces at its end trimmed.
-fn limit(value: &str, width: usize) -> String {
+pub(crate) fn limit(value: &str, width: usize) -> String {
     let columns = |character: char| {
         unicode_width::UnicodeWidthChar::width(character)
             .unwrap_or(1)
@@ -242,7 +247,6 @@ pub(crate) async fn begin<U>(
     user: &U,
     request: &laravel::http::Request,
     input: &Map<String, Value>,
-    authenticators: &[Authenticator],
     config: &KeyringConfig,
     encrypter: &laravel::crypt::Encrypter,
 ) -> laravel::Result<Begun>
@@ -320,18 +324,22 @@ where
             let handle = passkeys::user_handle(config, encrypter, user.auth_id().to_i64()?).await?;
             let display = address
                 .as_ref()
-                .and_then(|address| address.name().map(str::to_owned))
+                .and_then(|address| {
+                    address
+                        .name()
+                        .filter(|name| !name.trim().is_empty())
+                        .map(str::to_owned)
+                })
                 .unwrap_or_else(|| email.clone());
-            // Every key the user has, of any kind, so the browser doesn't
-            // make a second one on the same authenticator.
-            let exclude: Vec<&Authenticator> = authenticators
-                .iter()
-                .filter(|authenticator| authenticator.credential_id.is_some())
-                .collect();
+            // Every key the user has, unconfirmed ones too, so the browser
+            // doesn't make a second one on the same authenticator.
+            let keys =
+                crate::login::authenticators::load_keys(config, user.auth_id().to_i64()?).await?;
+            let exclude: Vec<&Authenticator> = keys.iter().collect();
             let issued = registration::creation_options(
                 config,
                 &profile,
-                *factor == Factor::Passkey,
+                config.webauthn.is_passkey(factor),
                 &Holder {
                     handle: &handle,
                     name: &email,
@@ -745,7 +753,7 @@ async fn confirm_key(
     meta.insert("backup_eligible".into(), json!(registered.backup_eligible));
     meta.insert("backed_up".into(), json!(registered.backed_up));
 
-    let default = if *factor == Factor::Passkey {
+    let default = if factor.is_passkey() {
         "Passkey"
     } else {
         "Security key"

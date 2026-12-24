@@ -72,7 +72,7 @@ func (j revokeProviderToken) Handle(ctx context.Context) error {
 		linked, err := db.Table("keyring_authenticators").
 			Where("factor", "=", "sso").
 			Where("credential_id", "=", j.CredentialID).
-			Exists(ctx)
+			Exists(db.Writer(ctx))
 		if err != nil {
 			return err
 		}
@@ -138,27 +138,30 @@ func (k *Keyring[U]) refreshTokenFor(identity *Identity) *string {
 	return &token
 }
 
-// linkRevocations are the revocations of the refresh tokens the links
-// among ids kept, read before they're deleted, for revokeLinkTokens to
-// queue once they are. Nothing here stops the deletion: a failure is
-// reported.
-func linkRevocations(ctx context.Context, ids []string) []revokeProviderToken {
-	if len(ids) == 0 {
-		return nil
+// deleteAuthenticatorRows queues revocations only for links removed by
+// this deletion. The query builder clones its filters for the earlier read.
+func deleteAuthenticatorRows(ctx context.Context, rows *db.Query) (int64, error) {
+	jobs := linkRevocations(ctx, rows)
+	removed, err := rows.Delete(ctx)
+	if err == nil && removed > 0 {
+		revokeLinkTokens(ctx, jobs)
 	}
 
+	return removed, err
+}
+
+// linkRevocations reads the encrypted tokens while the links still exist.
+// A failure is reported but does not block removing a sign-in method.
+func linkRevocations(ctx context.Context, rows *db.Query) []revokeProviderToken {
 	type link struct {
-		ID           string  `db:"id"`
 		Meta         *string `db:"meta"`
 		Secret       *string `db:"secret"`
 		CredentialID *string `db:"credential_id"`
 	}
-	links, err := db.Table("keyring_authenticators").
-		Select("id", "meta", "secret", "credential_id").
+	links, err := rows.Select("meta", "secret", "credential_id").
 		Where("factor", "=", "sso").
 		WhereNotNull("secret").
-		WhereIn("id", ids).
-		Get[link](ctx)
+		Get[link](db.Writer(ctx))
 	if err != nil {
 		laravel.Report(ctx, err)
 
@@ -193,18 +196,19 @@ func revokeLinkTokens(ctx context.Context, jobs []revokeProviderToken) {
 	}
 }
 
-// RevokeLinks revokes, from the queue, the refresh tokens the user's links
-// at providers that revoke kept, and deletes those links: what the PHP
-// package does as a user is deleted for good. Call it from the code that
-// deletes an account, as Keyring for Go doesn't tidy up after a deleted
-// user itself.
+// RevokeLinks removes the user's provider links and queues revocation of
+// their refresh tokens. [Keyring.UserDeleted] already does this when an
+// account is permanently deleted.
 func (k *Keyring[U]) RevokeLinks(ctx context.Context, user *U) error {
+	if user == nil {
+		return errNoUser
+	}
 	owner := accountOf(k.config, user)
 	ids, err := db.Table("keyring_authenticators").
 		Where("authenticatable_type", "=", owner.kind).
 		Where("authenticatable_id", "=", owner.id).
 		Where("factor", "=", "sso").
-		Pluck[string](ctx, "id")
+		Pluck[string](db.Writer(ctx), "id")
 	if err != nil {
 		return err
 	}

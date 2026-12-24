@@ -1,0 +1,7 @@
+# Sourced by each contract runner after it arranges cleanup of $tmp.
+# The app and the fake identity provider share this throwaway key.
+export KEYRING_CONTRACT_APPLE_KEY="$tmp/apple.p8"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$KEYRING_CONTRACT_APPLE_KEY" || {
+    echo "Could not make the key for the contract suite's Apple provider." >&2
+    exit 1
+}

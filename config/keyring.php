@@ -51,6 +51,8 @@ return [
         // Features::devices(),
         // Features::emailChanges(),
         // Features::impersonation(),
+        // Features::lastLoginMethod(),
+        // Features::bearerTokens(),
     ],
 
     /*
@@ -179,7 +181,7 @@ return [
     | anyone at a browser still signed in there gets a fresh verification.
     | It's "reauthenticate" for "oidc" and "microsoft" (add the auth_time
     | optional claim to the app registration), and "never" for "google",
-    | "github" and "apple": see docs/sso.md.
+    | "github" and "apple": see keyringauth.com/docs/0.x/sso.
     |
     | Every endpoint has to be HTTPS, except on localhost, and the token
     | endpoint and key set can't be on a private address other than the
@@ -219,11 +221,16 @@ return [
     | Extra middleware for the routes that change how someone signs in: their
     | authenticators, devices, password and email address (on top of being
     | signed in to Keyring's guard). By default they need a recent
-    | verification.
+    | verification. The routes that only end something, such as another
+    | session, use keyring.owner in place of keyring.fresh, for as long, also
+    | where that's in a middleware group of yours. Anything else you list
+    | holds for those too. With a level such as keyring:aal2, an owner has to
+    | reach it to take off what somebody else added.
     |
     | An authenticator, or a set of recovery codes, is established once the
     | account has had it for "established_after". Until then it signs in
-    | like any other, but doesn't make noDowngrade() ask for a passkey.
+    | like any other, but doesn't make noDowngrade() ask for a passkey, and
+    | doesn't confirm a change by itself. 0 turns all of this off.
     | While the account has a factor that isn't established yet, or lost or
     | replaced something that was within that time, it can't remove,
     | rename or replace established ones. So whoever got into a session
@@ -424,10 +431,14 @@ return [
     | With Features::impersonation(), whoever Keyring::allowImpersonationWhen()
     | lets can sign in as another user, and come back to their own account.
     | Starting takes the "middleware": by default, two factors proved in the
-    | last 15 minutes. An empty list asks for nothing more: any signed-in
-    | session the callback allows can start, with no step-up. It ends by
-    | itself after "lifetime". Nothing proved before carries over, and
-    | Keyring refuses every change to how the user signs in until it ends.
+    | last 15 minutes. From keyring:aal2 up, a level here takes sign-in
+    | methods that the account counts on: one added this week from a session
+    | gets nobody into another account. An empty list asks for nothing more: any signed-in
+    | session the callback allows can start, with no step-up. A bearer
+    | request skips the middleware, as starting is refused over one anyway.
+    | It ends by itself after "lifetime". Nothing proved before carries
+    | over, and Keyring refuses every change to how the user signs in until
+    | it ends.
     |
     | With "show_in_sessions" the user sees it in their sessions list, with
     | who is in it, and can end it. With "show_in_activity" its start and end
@@ -438,6 +449,12 @@ return [
     | Starting goes to "redirect_url". Stopping, or running out, goes back to
     | "return_url". Either is "home" when null.
     |
+    | Keyring's POST /logout always signs the browser out, even when the
+    | impersonation is over by the time it arrives: it never goes back. List
+    | routes of your own that sign out in "sign_out_routes" (names as
+    | routeIs() takes them) for the same, on any method but GET, HEAD and
+    | OPTIONS. A broad pattern signs out every such request it matches.
+    |
     */
 
     'impersonation' => [
@@ -447,6 +464,28 @@ return [
         'middleware' => ['keyring:aal2', 'keyring.fresh:15m'],
         'redirect_url' => null,
         'return_url' => null,
+        'sign_out_routes' => [],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Last Login Method
+    |--------------------------------------------------------------------------
+    |
+    | With Features::lastLoginMethod(), a cookie remembers how each browser
+    | last signed in, and the login page gets it as "lastLoginMethod", for a
+    | "Last used" hint. "cookie" names it: null is last_login_method,
+    | prefixed over HTTPS like the device cookie. The browser keeps it for
+    | "cookie_lifetime" after each sign in (null for 30 days). With
+    | "http_only" the page's scripts can't read it, and only the login
+    | page's prop has it.
+    |
+    */
+
+    'last_login_method' => [
+        'cookie' => null,
+        'cookie_lifetime' => '30d',
+        'http_only' => false,
     ],
 
     /*
@@ -461,9 +500,9 @@ return [
     |
     | An email change can be confirmed from its emailed link for
     | "confirmable_for", and undone from the old address for "revertable_for".
-    | A second factor only lets a change skip the old address's confirmation
-    | once the account has had it for "established_after", and undoing a
-    | change removes the sign-in methods newer than that.
+    | Undoing one removes the sign-in methods newer than the
+    | "established_after" of "authenticator_changes". The one here is
+    | deprecated: it only still counts where it's longer than that.
     |
     */
 

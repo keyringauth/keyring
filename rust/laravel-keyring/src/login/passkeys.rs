@@ -41,13 +41,18 @@ use webauthn_rs_core::proto::{
 };
 
 use super::authenticators::{self, Authenticator};
+use super::ed_dsa;
+use super::factor::Factor;
 use super::ml_dsa;
 use crate::config::KeyringConfig;
 
-/// Where the options of a sign in with a passkey alone are kept, with when
-/// they stop being good: the PHP package's `WebAuthn::LOGIN_OPTIONS` for
-/// the `passkey` factor.
-pub(crate) const LOGIN_OPTIONS: &str = "keyring.webauthn.login.passkey";
+/// The session key prefix where options of a sign in with a passkey alone
+/// are kept: the PHP package's `WebAuthn::LOGIN_OPTIONS`.
+const LOGIN_OPTIONS_PREFIX: &str = "keyring.webauthn.login";
+
+fn login_options_key(factor: &Factor) -> String {
+    format!("{LOGIN_OPTIONS_PREFIX}.{}", factor.key())
+}
 
 /// The keyed hash purpose of user handles, the PHP package's
 /// `KeyedHash::USER_HANDLES`.
@@ -122,12 +127,18 @@ fn timeout(config: &KeyringConfig) -> Duration {
     config.webauthn.timeout.max(Duration::from_millis(1))
 }
 
+/// How many pending usernameless challenges one browser session keeps at once,
+/// so multiple login tabs, React StrictMode double-mounts, or conditional
+/// autofill beside an explicit click do not overwrite each other.
+const MAX_LOGIN_OPTIONS: usize = 5;
+
 /// Options for a sign in with a passkey alone, kept in the session until
 /// they're answered or run out, as the PHP package's `loginOptions()`. The
 /// key always has to verify the user: that's what makes it enough alone.
 pub(crate) fn login_options(
     session: &Session,
     config: &KeyringConfig,
+    factor: &Factor,
     now: i64,
 ) -> laravel::Result<Value> {
     let issued = request_options(config, &[], true)?;
@@ -140,40 +151,206 @@ pub(crate) fn login_options(
     #[expect(clippy::cast_possible_truncation, reason = "a whole number of seconds")]
     let expires_at = now.saturating_add(lifetime as i64);
 
+    let key = login_options_key(factor);
+    let mut challenges = stored_login_options(session.get::<Value>(&key).as_ref(), now);
+    challenges.push((issued.kept.clone(), expires_at));
+    if challenges.len() > MAX_LOGIN_OPTIONS {
+        challenges.drain(..challenges.len() - MAX_LOGIN_OPTIONS);
+    }
+
+    let serialized: Vec<Value> = challenges
+        .into_iter()
+        .map(|(options, exp)| json!({ "options": options, "expires_at": exp }))
+        .collect();
+
     session.put(
-        LOGIN_OPTIONS,
-        json!({ "options": issued.kept, "expires_at": expires_at }),
+        &key,
+        json!({
+            "options": issued.kept,
+            "expires_at": expires_at,
+            "challenges": serialized,
+        }),
     );
 
     Ok(issued.browser)
 }
 
-/// Take the options of a sign in with a passkey alone out of the session,
-/// if they're still good, and use them up on the server too, as the PHP
-/// package's `pullLoginOptions()`. Taking them spends them whatever comes
+/// Take the matching options of a sign in with a passkey alone out of the
+/// session, if they're still good, and use them up on the server too, as the
+/// PHP package's `pullLoginOptions()`. Taking them spends them whatever comes
 /// of the answer, and before anyone is looked up.
 pub(crate) async fn pull_login_options(
     session: &Session,
+    factor: &Factor,
     now: i64,
+    incoming_challenge: Option<&str>,
 ) -> laravel::Result<Option<String>> {
-    let issued = session.get::<Value>(LOGIN_OPTIONS);
-    session.forget(LOGIN_OPTIONS);
-
-    let Some(issued) = issued else {
+    let key = login_options_key(factor);
+    let stored = session.get::<Value>(&key);
+    let Some(stored) = stored else {
         return Ok(None);
     };
-    let (Some(options), Some(expires_at)) = (
-        issued.get("options").and_then(Value::as_str),
-        issued.get("expires_at").and_then(Value::as_i64),
-    ) else {
-        return Ok(None);
-    };
-
-    if expires_at < now {
+    if !stored.is_object() {
+        session.forget(&key);
         return Ok(None);
     }
 
-    once(options, expires_at, now).await
+    let mut challenges = stored_login_options(Some(&stored), now);
+    if challenges.is_empty() {
+        session.forget(&key);
+        return Ok(None);
+    }
+
+    let idx = if let Some(challenge) = incoming_challenge {
+        let Some(pos) = challenges
+            .iter()
+            .rposition(|(options, _)| options_challenge(options).as_deref() == Some(challenge))
+        else {
+            return Ok(None);
+        };
+        pos
+    } else {
+        challenges.len() - 1
+    };
+
+    let entry = challenges.remove(idx);
+
+    if let Some((latest_options, latest_expires)) = challenges.last().cloned() {
+        let serialized: Vec<Value> = challenges
+            .into_iter()
+            .map(|(options, exp)| json!({ "options": options, "expires_at": exp }))
+            .collect();
+        session.put(
+            &key,
+            json!({
+                "options": latest_options,
+                "expires_at": latest_expires,
+                "challenges": serialized,
+            }),
+        );
+    } else {
+        session.forget(&key);
+    }
+
+    once(&entry.0, entry.1, now).await
+}
+
+fn stored_login_options(stored: Option<&Value>, now: i64) -> Vec<(String, i64)> {
+    let Some(stored) = stored.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+
+    if let Some(challenges) = stored.get("challenges").and_then(Value::as_array) {
+        return challenges
+            .iter()
+            .filter_map(|entry| {
+                let options = entry.get("options").and_then(Value::as_str)?;
+                let expires_at = entry.get("expires_at").and_then(Value::as_i64)?;
+                (expires_at >= now).then(|| (options.to_owned(), expires_at))
+            })
+            .collect();
+    }
+
+    if let (Some(options), Some(expires_at)) = (
+        stored.get("options").and_then(Value::as_str),
+        stored.get("expires_at").and_then(Value::as_i64),
+    ) && expires_at >= now
+    {
+        return vec![(options.to_owned(), expires_at)];
+    }
+
+    Vec::new()
+}
+
+fn options_challenge(options_json: &str) -> Option<String> {
+    let decoded: Value = serde_json::from_str(options_json).ok()?;
+    decoded
+        .get("challenge")
+        .and_then(Value::as_str)
+        .filter(|challenge| !challenge.is_empty())
+        .map(str::to_owned)
+}
+
+/// The challenge named in an incoming assertion's `clientDataJSON`, without
+/// verifying the signature.
+pub(crate) fn credential_challenge(input: &Value) -> Option<String> {
+    let owned: Value;
+    let object = match input {
+        Value::String(json) => {
+            owned = serde_json::from_str(json).ok()?;
+            owned.as_object()?
+        }
+        Value::Object(map) => map,
+        _ => return None,
+    };
+    let raw = object
+        .get("response")?
+        .as_object()?
+        .get("clientDataJSON")?
+        .as_str()?;
+    let decoded = URL_SAFE_NO_PAD.decode(raw).ok()?;
+    let client_data: Value = serde_json::from_slice(&decoded).ok()?;
+    client_data
+        .get("challenge")
+        .and_then(Value::as_str)
+        .filter(|challenge| !challenge.is_empty())
+        .map(str::to_owned)
+}
+
+/// Normalize real-world browser/extension WebAuthn JSON before handing it to
+/// `webauthn-rs-proto`: default `clientExtensionResults: null` to `{}` and
+/// accept padded/standard base64 on binary fields where PHP and Go do (`rawId`,
+/// `authenticatorData`, `signature`, `userHandle`, `attestationObject`), while
+/// keeping `id` and `clientDataJSON` strictly unpadded base64url.
+pub(crate) fn normalize_credential_json(input: &Value) -> Option<Value> {
+    let mut value = match input {
+        Value::String(json) => serde_json::from_str(json).ok()?,
+        other => other.clone(),
+    };
+    let object = value.as_object_mut()?;
+
+    if matches!(object.get("clientExtensionResults"), Some(Value::Null)) {
+        object.insert("clientExtensionResults".to_owned(), json!({}));
+    }
+
+    normalize_b64_field(object, "rawId", true);
+
+    if let Some(response) = object.get_mut("response").and_then(Value::as_object_mut) {
+        for field in ["authenticatorData", "signature", "userHandle"] {
+            normalize_b64_field(response, field, false);
+        }
+        normalize_b64_field(response, "attestationObject", true);
+    }
+
+    Some(value)
+}
+
+fn normalize_b64_field(map: &mut Map<String, Value>, key: &str, allow_standard: bool) {
+    let Some(Value::String(text)) = map.get_mut(key) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+
+    let mut normalized = text.clone();
+    if allow_standard && normalized.contains(['+', '/']) {
+        normalized = normalized.replace('+', "-").replace('/', "_");
+    }
+
+    if normalized.ends_with('=') {
+        let stripped = normalized.trim_end_matches('=');
+        let pad_len = normalized.len() - stripped.len();
+        if normalized.len().is_multiple_of(4)
+            && pad_len <= 2
+            && !stripped.contains('=')
+            && URL_SAFE_NO_PAD.decode(stripped).is_ok()
+        {
+            normalized = stripped.to_owned();
+        }
+    }
+
+    *text = normalized;
 }
 
 /// The options of a challenge nobody has answered yet, and `None` for one
@@ -223,10 +400,8 @@ impl Answer {
     /// its `rawId`, which isn't empty, base64url without padding, and client data that's JSON,
     /// no larger than [`MOST_ANSWER_BYTES`]. `None` for anything else.
     pub(crate) fn parse(input: &Value) -> Option<Self> {
-        let credential: PublicKeyCredential = match input {
-            Value::String(json) => serde_json::from_str(json).ok()?,
-            value => serde_json::from_value(value.clone()).ok()?,
-        };
+        let normalized = normalize_credential_json(input)?;
+        let credential: PublicKeyCredential = serde_json::from_value(normalized).ok()?;
 
         if credential.type_ != "public-key"
             || credential.raw_id.is_empty()
@@ -271,15 +446,17 @@ impl Answer {
 /// to another kind of account, so it's nobody's here.
 pub(crate) async fn identify(
     config: &KeyringConfig,
+    factor: &Factor,
     answer: &Answer,
 ) -> laravel::Result<Option<(Authenticator, i64)>> {
     let id = answer.credential_id();
+    let factor_key = factor.key();
 
     let row = db::query!(
         "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta,
             is_default, credential_id, transports, created_at, last_used_at, attestation
         FROM keyring_authenticators
-        WHERE factor = 'passkey' AND credential_id = {id} AND confirmed_at IS NOT NULL"
+        WHERE factor = {factor_key} AND credential_id = {id} AND confirmed_at IS NOT NULL"
     )
     .select_one()
     .await?;
@@ -332,143 +509,179 @@ impl Checked {
 /// and store what it changed (the sign count, the backup flags) under the
 /// row's lock, as the PHP package's `verify()` does with `consume()`, so
 /// two answers can't both pass one stored count.
+///
+/// Its work is on the heap so callers on the passkey sign-in and challenge
+/// paths keep small futures in debug builds.
 pub(crate) async fn verify(
     config: &KeyringConfig,
     authenticator: &Authenticator,
     answer: &Answer,
     options: &str,
 ) -> laravel::Result<Checked> {
-    let response = &answer.credential;
-    let Ok(options) = serde_json::from_str::<RequestOptions>(options) else {
-        return Ok(Checked::Wrong);
-    };
-
-    // webauthn-lib's `CheckTopOrigin`, with no top origin validator, refuses
-    // an answer from inside another page's frame.
-    if answer.cross_origin {
-        return Ok(Checked::Wrong);
-    }
-
-    let Some(core) = core(config) else {
-        // APP_URL, or every origin listed, isn't a full URL: nothing can be
-        // checked, as in the PHP package, which reports it.
-        laravel::report(laravel::Error::msg(
-            "Keyring has no origin to check passkey answers against. Set APP_URL to a full URL \
-             such as https://example.com, or list full URLs in KeyringConfig::webauthn.origins.",
-        ));
-
-        return Ok(Checked::Wrong);
-    };
-
-    // Options that name the keys they're for take only those, as
-    // webauthn-lib's `CheckAllowedCredentialList`.
-    if !options.allow_credentials.is_empty()
-        && !options
-            .allow_credentials
-            .iter()
-            .any(|allowed| decode(&allowed.id).is_some_and(|allowed| allowed == response.raw_id))
-    {
-        return Ok(Checked::Wrong);
-    }
-
-    let Some(state) = state(&options) else {
-        return Ok(Checked::Wrong);
-    };
-    let Some(challenge) = decode(&options.challenge) else {
-        return Ok(Checked::Wrong);
-    };
-
-    let mut checked = Checked::Wrong;
-
-    authenticators::consume(authenticator, |mut stored| {
-        let mut record: Map<String, Value> =
-            serde_json::from_str(stored.public_key.as_deref()?).ok()?;
-        let flags = Flags::of(response)?;
-
-        // The answer may name the user it's for. It has to be this key's,
-        // as webauthn-lib's `CheckUserHandle` checks: webauthn-rs leaves it
-        // to its caller.
-        let stored_handle = decode(record.get("userHandle")?.as_str()?)?;
-        if response
-            .response
-            .user_handle
-            .as_ref()
-            .is_some_and(|handle| !handle.is_empty() && !bool::from(handle.ct_eq(&stored_handle)))
-        {
-            return None;
-        }
-
-        // Any failure is refused alike. A count that didn't go up
-        // (`CredentialPossibleCompromise`) may be a copy of the key, which
-        // the caller says, as the PHP package's `CounterException` does.
-        let (counter, user_verified) = if ml_dsa::record_claims(&record) {
-            // webauthn-rs-core can't read an ML-DSA key: checked alike here.
-            match ml_dsa::assert(
-                &response.raw_id,
-                response.response.client_data_json.as_ref(),
-                response.response.authenticator_data.as_ref(),
-                response.response.signature.as_ref(),
-                &record,
-                &ml_dsa::listed(config),
-                &ml_dsa::Expected {
-                    client_data_type: "webauthn.get",
-                    challenge: &challenge,
-                    origins: core.get_allowed_origins(),
-                    relying_party_id: &relying_party_id(config),
-                    user_verification: options.user_verification == "required",
-                },
-            ) {
-                ml_dsa::Asserted::Right(found) => (found.counter, found.user_verified),
-                ml_dsa::Asserted::Cloned => {
-                    checked = Checked::Cloned;
-
-                    return None;
-                }
-                ml_dsa::Asserted::Wrong => return None,
-            }
-        } else {
-            let credential = from_record(&record, flags, config)?;
-
-            match core.authenticate_single_credential(response, &state, &credential) {
-                Ok(result) => (result.counter(), result.user_verified()),
-                Err(WebauthnError::CredentialPossibleCompromise) => {
-                    checked = Checked::Cloned;
-
-                    return None;
-                }
-                Err(_) => return None,
-            }
+    Box::pin(async move {
+        let response = &answer.credential;
+        let Ok(options) = serde_json::from_str::<RequestOptions>(options) else {
+            return Ok(Checked::Wrong);
         };
 
-        // As webauthn-lib updates a record after an assertion.
-        record.insert("counter".to_owned(), json!(counter));
-        if record.get("backupEligible").is_none_or(Value::is_null) {
-            record.insert("backupEligible".to_owned(), json!(flags.backup_eligible));
+        // webauthn-lib's `CheckTopOrigin`, with no top origin validator, refuses
+        // an answer from inside another page's frame. Authenticator data with
+        // anything but the extensions its flags say are there, or a key twice
+        // in them, is refused as the PHP and Go packages refuse it.
+        if answer.cross_origin
+            || !super::cbor::authenticator_data(response.response.authenticator_data.as_ref())
+        {
+            return Ok(Checked::Wrong);
         }
-        record.insert("backupStatus".to_owned(), json!(flags.backed_up));
-        if record.get("uvInitialized") == Some(&Value::Bool(false)) {
-            record.insert("uvInitialized".to_owned(), json!(user_verified));
+
+        let Some(core) = core(config) else {
+            // APP_URL, or every origin listed, isn't a full URL: nothing can be
+            // checked, as in the PHP package, which reports it.
+            laravel::report(laravel::Error::msg(
+                "Keyring has no origin to check passkey answers against. Set APP_URL to a full URL \
+             such as https://example.com, or list full URLs in KeyringConfig::webauthn.origins.",
+            ));
+
+            return Ok(Checked::Wrong);
+        };
+
+        // Options that name the keys they're for take only those, as
+        // webauthn-lib's `CheckAllowedCredentialList`.
+        if !options.allow_credentials.is_empty()
+            && !options.allow_credentials.iter().any(|allowed| {
+                decode(&allowed.id).is_some_and(|allowed| allowed == response.raw_id)
+            })
+        {
+            return Ok(Checked::Wrong);
         }
 
-        stored.public_key = Some(Value::Object(record).to_string());
-        stored.sign_count = i64::from(counter);
-        stored
-            .meta
-            .insert("backup_eligible".to_owned(), json!(flags.backup_eligible));
-        stored
-            .meta
-            .insert("backed_up".to_owned(), json!(flags.backed_up));
+        let Some(state) = state(&options) else {
+            return Ok(Checked::Wrong);
+        };
+        let Some(challenge) = decode(&options.challenge) else {
+            return Ok(Checked::Wrong);
+        };
 
-        checked = Checked::Right(Asserted {
-            user_verified,
-            backup_eligible: flags.backup_eligible,
-        });
+        let mut checked = Checked::Wrong;
 
-        Some(stored)
+        authenticators::consume(authenticator, |mut stored| {
+            let mut record: Map<String, Value> =
+                serde_json::from_str(stored.public_key.as_deref()?).ok()?;
+            let flags = Flags::of(response)?;
+
+            // The answer may name the user it's for. It has to be this key's,
+            // as webauthn-lib's `CheckUserHandle` checks: webauthn-rs leaves it
+            // to its caller.
+            let stored_handle = decode(record.get("userHandle")?.as_str()?)?;
+            if response
+                .response
+                .user_handle
+                .as_ref()
+                .is_some_and(|handle| {
+                    !handle.is_empty() && !bool::from(handle.ct_eq(&stored_handle))
+                })
+            {
+                return None;
+            }
+
+            // Any failure is refused alike. A count that didn't go up
+            // (`CredentialPossibleCompromise`) may be a copy of the key, which
+            // the caller says, as the PHP package's `CounterException` does.
+            let (counter, user_verified) = if ml_dsa::record_claims(&record) {
+                // webauthn-rs-core can't read an ML-DSA key: checked alike here.
+                match ml_dsa::assert(
+                    &response.raw_id,
+                    response.response.client_data_json.as_ref(),
+                    response.response.authenticator_data.as_ref(),
+                    response.response.signature.as_ref(),
+                    &record,
+                    &ml_dsa::listed(config),
+                    &ml_dsa::Expected {
+                        client_data_type: "webauthn.get",
+                        challenge: &challenge,
+                        origins: core.get_allowed_origins(),
+                        relying_party_id: &relying_party_id(config),
+                        user_verification: options.user_verification == "required",
+                    },
+                ) {
+                    ml_dsa::Asserted::Right(found) => (found.counter, found.user_verified),
+                    ml_dsa::Asserted::Cloned => {
+                        checked = Checked::Cloned;
+
+                        return None;
+                    }
+                    ml_dsa::Asserted::Wrong => return None,
+                }
+            } else if ed_dsa::record_claims(&record) {
+                // webauthn-rs-core 0.6.2 can't verify Ed25519 keys: checked alike here.
+                match ed_dsa::assert(
+                    &response.raw_id,
+                    response.response.client_data_json.as_ref(),
+                    response.response.authenticator_data.as_ref(),
+                    response.response.signature.as_ref(),
+                    &record,
+                    ed_dsa::listed(config),
+                    &ml_dsa::Expected {
+                        client_data_type: "webauthn.get",
+                        challenge: &challenge,
+                        origins: core.get_allowed_origins(),
+                        relying_party_id: &relying_party_id(config),
+                        user_verification: options.user_verification == "required",
+                    },
+                ) {
+                    ml_dsa::Asserted::Right(found) => (found.counter, found.user_verified),
+                    ml_dsa::Asserted::Cloned => {
+                        checked = Checked::Cloned;
+
+                        return None;
+                    }
+                    ml_dsa::Asserted::Wrong => return None,
+                }
+            } else {
+                let credential = from_record(&record, flags, config)?;
+
+                match core.authenticate_single_credential(response, &state, &credential) {
+                    Ok(result) => (result.counter(), result.user_verified()),
+                    Err(WebauthnError::CredentialPossibleCompromise) => {
+                        checked = Checked::Cloned;
+
+                        return None;
+                    }
+                    Err(_) => return None,
+                }
+            };
+
+            // As webauthn-lib updates a record after an assertion.
+            record.insert("counter".to_owned(), json!(counter));
+            if record.get("backupEligible").is_none_or(Value::is_null) {
+                record.insert("backupEligible".to_owned(), json!(flags.backup_eligible));
+            }
+            record.insert("backupStatus".to_owned(), json!(flags.backed_up));
+            if record.get("uvInitialized") == Some(&Value::Bool(false)) {
+                record.insert("uvInitialized".to_owned(), json!(user_verified));
+            }
+
+            stored.public_key = Some(Value::Object(record).to_string());
+            stored.sign_count = i64::from(counter);
+            stored
+                .meta
+                .insert("backup_eligible".to_owned(), json!(flags.backup_eligible));
+            stored
+                .meta
+                .insert("backed_up".to_owned(), json!(flags.backed_up));
+
+            checked = Checked::Right(Asserted {
+                user_verified,
+                backup_eligible: flags.backup_eligible,
+            });
+
+            Some(stored)
+        })
+        .await?;
+
+        Ok(checked)
     })
-    .await?;
-
-    Ok(checked)
+    .await
 }
 
 /// webauthn-rs's state for checking an answer, made from the options as
@@ -524,9 +737,8 @@ impl Flags {
 /// Only a key whose algorithm the application takes now is read, as the
 /// PHP package's `Ceremonies::canVerify()`: ES256, and RS256 when
 /// `webauthn.algorithms` lists it, with a key at least `minimum_rsa_bits`
-/// long. An ML-DSA key isn't one webauthn-rs-core reads: see
-/// [`ml_dsa`](super::ml_dsa). The PHP package also takes EdDSA (Ed25519) by default, which
-/// webauthn-rs-core can read but not verify with, so it's refused here.
+/// long. EdDSA (Ed25519) and ML-DSA keys aren't checked by webauthn-rs-core:
+/// see [`ed_dsa`](super::ed_dsa) and [`ml_dsa`](super::ml_dsa).
 fn from_record(
     record: &Map<String, Value>,
     flags: Flags,
@@ -568,6 +780,11 @@ fn from_record(
 /// check), and an RSA key is at least `minimum_rsa_bits` long.
 fn verifiable_key(record: &Map<String, Value>, config: &KeyringConfig) -> Option<COSEKey> {
     let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
+    // A label twice, which serde_cbor_2 would read as its last, is a key
+    // the PHP and Go packages can't read.
+    if !super::cbor::each_key_once(&key) {
+        return None;
+    }
     let key: serde_cbor_2::Value = serde_cbor_2::from_slice(&key).ok()?;
     let cred = COSEKey::try_from(&key).ok()?;
 
@@ -585,12 +802,15 @@ fn verifiable_key(record: &Map<String, Value>, config: &KeyringConfig) -> Option
 }
 
 /// Whether a passkey with this record could sign in here, as the PHP
-/// package's `Ceremonies::canVerify()` asks: an ML-DSA key of an algorithm
-/// `webauthn.algorithms` lists, with a public key as long as that
-/// algorithm's, or one webauthn-rs-core can check.
+/// package's `Ceremonies::canVerify()` asks: an ML-DSA or Ed25519 key of an
+/// algorithm `webauthn.algorithms` lists, or one webauthn-rs-core can check.
 pub(crate) fn can_verify(record: &Map<String, Value>, config: &KeyringConfig) -> bool {
     if ml_dsa::record_claims(record) {
         return ml_dsa::record_key(record, &ml_dsa::listed(config)).is_some();
+    }
+
+    if ed_dsa::record_claims(record) {
+        return ed_dsa::record_key(record, ed_dsa::listed(config)).is_some();
     }
 
     verifiable_key(record, config).is_some()
@@ -605,6 +825,9 @@ pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
     use serde_cbor_2::Value as Cbor;
 
     let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
+    if !super::cbor::each_key_once(&key) {
+        return None;
+    }
     let Cbor::Map(key) = serde_cbor_2::from_slice::<Cbor>(&key).ok()? else {
         return None;
     };
@@ -634,6 +857,11 @@ pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
         }
     }
 
+    if algorithm == ed_dsa::ALGORITHM {
+        return ed_dsa::read(&decode(record.get("credentialPublicKey")?.as_str()?)?)
+            .map(|_| "EdDSA".to_owned());
+    }
+
     if let Some(set) = ml_dsa::MlDsa::of(algorithm) {
         return ml_dsa::read(&decode(record.get("credentialPublicKey")?.as_str()?)?)
             .map(|_| set.name().to_owned());
@@ -641,7 +869,6 @@ pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
 
     Some(match algorithm {
         -7 => "ES256".to_owned(),
-        -8 => "EdDSA".to_owned(),
         -257 => "RS256".to_owned(),
         other => format!("COSE algorithm {other}"),
     })
@@ -801,6 +1028,14 @@ impl PasskeyRecord {
         key
     }
 
+    /// An Ed25519 public key as COSE: the key type (OKP), the algorithm
+    /// (EdDSA), the curve (Ed25519), then `x`.
+    pub fn eddsa_key(x: &[u8; 32]) -> Vec<u8> {
+        let mut key = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+        key.extend_from_slice(x);
+        key
+    }
+
     /// The JSON webauthn-lib writes for the record.
     pub fn to_json(&self) -> String {
         json!({
@@ -844,21 +1079,27 @@ pub(crate) async fn user_handle(
     {
         let kind = config.authenticatable_type.clone();
 
-        let existing = db::query!(
+        let rows = db::query!(
             "SELECT public_key FROM keyring_authenticators
             WHERE authenticatable_type = {kind} AND authenticatable_id = {user_id}
-                AND public_key IS NOT NULL
+                AND confirmed_at IS NOT NULL AND public_key IS NOT NULL
             ORDER BY created_at ASC, id ASC"
         )
-        .scalar::<String>()
+        .select()
         .await?;
 
-        let handle = existing
-            .and_then(|record| serde_json::from_str::<Value>(&record).ok())
-            .and_then(|record| decode(record.get("userHandle")?.as_str()?));
+        for row in &rows {
+            let Some(record) = row.try_get::<Option<String>>("public_key")? else {
+                continue;
+            };
+            let handle = serde_json::from_str::<Value>(&record)
+                .ok()
+                .and_then(|record| decode(record.get("userHandle")?.as_str()?))
+                .filter(|handle| !handle.is_empty());
 
-        if let Some(handle) = handle {
-            return Ok(handle);
+            if let Some(handle) = handle {
+                return Ok(handle);
+            }
         }
 
         let key = encrypter

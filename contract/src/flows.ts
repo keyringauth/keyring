@@ -1,6 +1,7 @@
 import { expect } from 'bun:test'
 import type { Answer, Browser } from './browser'
-import type { User } from './hooks'
+import { latestCodeTo, type User } from './hooks'
+import { type Account, signIn } from './idp'
 import { totp } from './totp'
 
 /**
@@ -16,6 +17,18 @@ export const RFC_3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2
  */
 export function sessionCookie(): string {
   return process.env.KEYRING_CONTRACT_SESSION_COOKIE ?? 'laravel_session'
+}
+
+/**
+ * Expect the answer to refuse the request's CSRF token: Laravel answers
+ * 419, and Laravel for Go and Laravel for Rust 403 with
+ * `X-CSRF-Error: token-mismatch`. A 403 without it, such as a denied
+ * ability, doesn't count.
+ */
+export function expectCsrfRefused(answer: Answer): void {
+  if (answer.status !== 419) {
+    expect({ status: answer.status, csrfError: answer.headers.get('X-CSRF-Error') }).toEqual({ status: 403, csrfError: 'token-mismatch' })
+  }
 }
 
 /** Whether the browser is signed in, asked the way a frontend would. */
@@ -75,4 +88,49 @@ export async function confirm(browser: Browser, proofs: { password?: string, tot
   }
 
   throw new Error('Confirming took more steps than any requirement has factors.')
+}
+
+/**
+ * Whether the suite runs against a contract app in passwordless mode
+ * (`KEYRING_CONTRACT_MODE=passwordless`), with no password factor and
+ * email sign-in on. The files in `tests/passwordless` run only there, and
+ * every file outside a mode's directory only in the normal mode.
+ */
+export const passwordless = process.env.KEYRING_CONTRACT_MODE === 'passwordless'
+
+/**
+ * Whether the suite runs against a contract app in email sign-in mode
+ * (`KEYRING_CONTRACT_MODE=email-sign-in`): the usual app, but with emailed
+ * codes that sign in beside the password, in place of the step after it.
+ * The files in `tests/email-sign-in` run only there.
+ */
+export const emailSignIn = process.env.KEYRING_CONTRACT_MODE === 'email-sign-in'
+
+/**
+ * Sign in with a code emailed to the address (`EmailCode::asSignIn()`):
+ * ask for one, then type the newest one sent there. `count` is how many
+ * codes the address will have been sent by then.
+ */
+export async function signInByEmail(browser: Browser, email: string, count = 1): Promise<Answer> {
+  const sent = await browser.post('/login/email-code/send', { email })
+
+  expect(sent.status).toBe(200)
+  expect(sent.body).toEqual({ status: 'code-sent', message: expect.any(String) })
+
+  return await browser.post('/login/email-code', { code: await latestCodeTo(email, count) })
+}
+
+/**
+ * Sign up through the contract app's own sign-up routes (`GET
+ * /contract/sign-up` and its callback) as the account at the fake identity
+ * provider, sending these headers to the callback. Someone new gets an
+ * account with no password, linked to the provider's, and signed in;
+ * someone who signed up already signs in through Keyring's pipeline.
+ */
+export async function signUpWithProvider(browser: Browser, as: Account, query = '', headers: Record<string, string> = {}): Promise<Answer> {
+  const started = await browser.get(`/contract/sign-up${query}`)
+
+  expect(started.status).toBe(200)
+
+  return browser.get(signIn(started.body.url, { ...as, clock: browser.clock }), headers)
 }

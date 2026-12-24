@@ -303,6 +303,7 @@ func TestActingAsAfterStartingAnImpersonationIsSignedOut(t *testing.T) {
 	client := newApp(t, k)
 	kt := keyringtest.New[user](t, client)
 	admin := createUser(t, client, email)
+	kt.Add(admin, keyringtest.TOTP().Established())
 	taylor := createUser(t, client, "other@example.test")
 	k.AllowImpersonationWhen(func(_ context.Context, impersonator, _ *user) bool { return impersonator.ID == admin.ID })
 

@@ -13,11 +13,11 @@
 
 This page takes a Laravel for Go application to a working sign-in: the install, the pages to build, your settings page, and the features and sign-in methods to add next.
 
-Signing in with a password, signing out, challenges and step-up are always on. Unlike the PHP package, registration, resets, password changes, email verification and email changes start off, since they run code of yours or need your user type to verify addresses. The security log is on.
+Signing in with a password (unless you turn [`Factors.Password`](authenticators.md#apps-without-passwords) off), signing out, challenges and step-up are always on. Unlike the PHP package, registration, resets, password changes, email verification and email changes start off, since they run code of yours or need your user type to verify addresses. The security log is on.
 
 ## Installing
 
-The quickest way in is the [starter kit](../../go/starter-kit/README.md): a Laravel for Go application with Inertia, React, TypeScript and Tailwind CSS on SQLite, laid out like Laravel's React starter kit, with a page for every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), settings pages for the email address, the password, sign-in methods, sessions and devices, and appearance, and a second factor required of everyone. Copy `go/starter-kit` out and follow its README:
+The quickest way in is the [starter kit](../../go/starter-kit/README.md): a Laravel for Go application with Inertia, React, TypeScript and Tailwind CSS on SQLite, laid out like Laravel's React starter kit, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, sessions and devices, and appearance, and a second factor required of everyone. Copy `go/starter-kit` out and follow its README:
 
 ```bash
 go run . key:generate
@@ -57,7 +57,7 @@ return laravel.Options{
 
 `models.User` is your user type, and the three actions are yours: see [Installation](installation.md#preparing-your-user-model) and [Registration](sign-in-flow.md#registration). The [contract app's actions](../../go/contract-app/actions/) are the PHP package's stubs written in Go, ready to copy. Keyring brings its migrations, so run `go run . migrate`.
 
-With `Features.EmailVerification` on, your user type needs an `EmailVerifiedAt` field, as a new Laravel for Go application's has. That keeps the registration form from revealing who has an account, since a new user stays signed out until they verify their address.
+With `Features.EmailVerification` on, your user type needs an `EmailVerifiedAt` field, as a new Laravel for Go application's has, and the `auth.MustVerifyEmail` methods. That keeps the registration form from revealing who has an account, since a new user stays signed out until they verify their address.
 
 > [!NOTE]
 > New users can't sign in until they follow the verification link, so your app must send mail. With `MAIL_MAILER=log`, the link is written to the log.
@@ -77,7 +77,7 @@ Keyring handles the requests, and you build the pages. It renders them as the In
 | `email-verification` | With `Features.EmailVerification`. The verification link opens it, with one button. Only needed if you set `Registration.RevealTaken`. |
 | `email-change` | With `Features.EmailChanges`. The confirm and undo links open it. |
 | `device-report` | With `Features.Devices`. The "this wasn't me" link opens it. |
-| `sign-in-link` | With `keyring.EmailCodesAsExtraStep().WithLink()`. The link beside the code in the sign-in email opens it. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
+| `sign-in-link` | With `keyring.EmailCodesAsExtraStep().WithLink()` or `keyring.EmailCodesAsSignIn().WithLink()`. The link beside the code in the sign-in email opens it. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 The login form posts `email`, `password` and an optional `remember` field to `/login`. Signed-in users go to `Home`, which is `/dashboard` by default (`KEYRING_HOME`). Every page's props are in [Pages](sign-in-flow.md#pages), and they're the PHP package's.
 
@@ -108,12 +108,22 @@ func Web(route *routing.Router, _ *config.Config) {
 
 func security(r *web.Request) *web.Response {
 	user := auth.User[models.User](r)
-	methods, err := keyring.From[models.User](r).SignInMethods(r, user)
+	k := keyring.From[models.User](r)
+
+	methods, err := k.SignInMethods(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	return inertia.Render("settings/security", inertia.Props{"methods": methods})
+	activity, err := k.Activity(r, user, 15)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return inertia.Render("settings/security", inertia.Props{
+		"methods":  methods,
+		"activity": activity,
+	})
 }
 ```
 
@@ -123,8 +133,7 @@ func security(r *web.Request) *web.Response {
 | `methods.enrollable` | The factors a user may add, such as `totp` and `passkey`. Recovery codes only once the account has a factor for them to stand in for. |
 | `methods.passwordToAdd` | Those that take the current password to add. |
 | `methods.frozen`, `methods.hasSecondFactor` | The freeze, and whether the account has a second factor. |
-
-There's no recent activity to show beside them yet: the PHP package's `Keyring::activity()` isn't ported. See [Differences From PHP](differences.md#the-security-log).
+| `activity` | Recent [security log](security-log-and-emails.md#showing-recent-activity) entries from `Keyring.Activity()`. |
 
 The page then uses [`/user/authenticators`](authenticators.md#routes), [`/user/devices`](devices-and-sessions.md#routes), [`/user/sessions`](devices-and-sessions.md#listing-and-ending-sessions), [`PUT /user/password`](protected-changes.md#changing-the-password) and [`POST /user/email`](protected-changes.md#changing-the-email-address). The [browser package](frontend.md#managing-authenticators) wraps the authenticator routes. There's no devices list to pass in: the page loads `GET /user/devices` itself.
 
@@ -155,12 +164,13 @@ cfg.Features.Impersonation = true
 |---|---|---|
 | `Registration` | `/register`, through your `CreatesNewUsers`, given with `CreateUsersWith`. Needs `EmailVerification` unless `Registration.RevealTaken` is on. | [Registration](sign-in-flow.md#registration) |
 | `ResetPasswords` | Forgot and reset password, through your `ResetsUserPasswords`, given with `ResetPasswordsWith`. | [Resetting the Password](protected-changes.md#resetting-the-password) |
-| `EmailVerification` | The verification routes, and the `verify-email` and `email-verification` pages. Needs an `EmailVerifiedAt` field on the user type. | [Email Verification](protected-changes.md#email-verification) |
+| `EmailVerification` | The verification routes, and the `verify-email` and `email-verification` pages. Needs a user type that's an `auth.MustVerifyEmail` with an `EmailVerifiedAt` field. | [Email Verification](protected-changes.md#email-verification) |
 | `UpdatePasswords` | `PUT /user/password`, through your `UpdatesUserPasswords`, given with `UpdatePasswordsWith`. The password becomes protected. | [Changing the Password](protected-changes.md#changing-the-password) |
 | `ManageAuthenticators` | Adding, renaming and removing sign-in methods. Required for users to set any up. | [Managing Authenticators](authenticators.md) |
 | `Devices` | A device cookie, "trust this device", the list of signed-in devices, and "this wasn't me" links. | [Devices & Sessions](devices-and-sessions.md) |
 | `EmailChanges` | Email changes, confirmed from both addresses, through your `ValidatesEmailChanges`, given with `ValidateEmailChangesWith`. The address becomes protected. | [Protected Changes](protected-changes.md#changing-the-email-address) |
 | `Impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`. Nobody may impersonate until you give Keyring `AllowImpersonationWhen`. | [Impersonation](impersonation.md) |
+| `LastLoginMethod` | A cookie naming how the browser last signed in, and the `login` page's `lastLoginMethod` prop, for a "Last used" hint. | [Last Login Method](last-login-method.md) |
 | `SecurityLog` | The security log in `keyring_events`. On by default. | [Security Log & Emails](security-log-and-emails.md) |
 
 Single sign-on is `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](sso.md).

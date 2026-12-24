@@ -6,6 +6,7 @@
 - [Routes](#routes)
     - [Starting](#starting)
     - [Stopping](#stopping)
+    - [Bearer Tokens](#bearer-tokens)
 - [From Your Own Code](#from-your-own-code)
 - [What Happens to the Sessions](#what-happens-to-the-sessions)
     - [Going Back](#going-back)
@@ -45,7 +46,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 The migration that adds the impersonation columns to `keyring_sessions` already runs with Keyring's others, so the table is ready, and sessions a PHP application impersonates on a shared database keep their columns.
 
-Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. In Go that's `Impersonation.Middleware`, a list of middleware values, which `Register` fills in with `RequireAssurance[U]{Level: keyring.AAL2}` and `RequireFreshVerification[U]{Within: 15 * time.Minute}` when you leave it `nil`. For an application that only signs in with a password:
+Starting needs AAL2 and two counted factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. A second factor added this week beside an identity provider doesn't count until it's a week old. In Go that's `Impersonation.Middleware`, a list of middleware values, which `Register` fills in with `RequireAssurance[U]{Level: keyring.AAL2}` and `RequireFreshVerification[U]{Within: 15 * time.Minute}` when you leave it `nil`. Keyring swaps direct `RequireAssurance` values (not wrapped ones) for counted assurance. For an application that only signs in with a password:
 
 ```go
 cfg.Impersonation.Middleware = []web.Middleware{
@@ -71,7 +72,7 @@ refusal, err := keyring.From[models.User](r).ImpersonationRefusal(r, admin, user
 // "" when they may, or keyring.RefusalDisabled, RefusalNoCallback, RefusalSelf or RefusalNotAllowed
 ```
 
-Its values are the PHP package's `ImpersonationRefusal` cases: `disabled`, `no_callback`, `self` and `not_allowed`, in that order. Starting can also be refused as `impersonating` (`RefusalImpersonating`) or `unregistered` (`RefusalUnregistered`), which depend on the session rather than the two users, and an ID nobody has is logged as `not_found` (`RefusalNotFound`) and answered as `not_allowed`. Neither method asks what `Impersonation.Middleware` asks. `err` is a callback that panicked, which `AllowsImpersonation` reports and counts as a no.
+Its values are the PHP package's `ImpersonationRefusal` cases: `disabled`, `no_callback`, `self` and `not_allowed`, in that order. Starting can also be refused as `impersonating` (`RefusalImpersonating`), `bearer` (`RefusalBearer`) or `unregistered` (`RefusalUnregistered`), which depend on the session rather than the two users, and an ID nobody has is logged as `not_found` (`RefusalNotFound`) and answered as `not_allowed`. Neither method asks what `Impersonation.Middleware` asks. `err` is a callback that panicked, which `AllowsImpersonation` reports and counts as a no.
 
 An admin without a second factor can still impersonate someone if your callback lets them and `Impersonation.Middleware` doesn't ask for AAL2, since `RequireEnrollment` doesn't stand in front of Keyring's `POST /impersonate/{user}`. If you require a second factor of admins, check it in your callback.
 
@@ -86,7 +87,7 @@ They're there while `Features.Impersonation` is on, in the `web` group with its 
 
 ### Starting
 
-The browser package's `impersonate(user.id)` works unchanged. One who hasn't proved what `Impersonation.Middleware` asks is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`. A refusal is a `403`, the same for every reason:
+The browser package's `impersonate(user.id)` works unchanged. One who hasn't proved what `Impersonation.Middleware` asks is sent to confirm, with a `423` for JSON. One with no second factor gets `enroll-first`, and one whose only second factor is too new to count gets `403` `cannot-confirm`. A refusal is a `403`, the same for every reason:
 
 ```json
 { "status": "impersonation-refused", "message": "You can't sign in as that user." }
@@ -102,7 +103,7 @@ A page visit gets the `403` page with the same message. Success answers `imperso
 }
 ```
 
-Keyring's start and stop send `Clear-Site-Data: "cache", "storage"`, and an Inertia visit loads the next page in full.
+Keyring's start and stop send `Clear-Site-Data: "storage"`, leaving out `"cache"` as the [PHP package](../impersonation.md#how-it-works) does, and an Inertia visit loads the next page in full. What the browser cached of your application's own answers isn't cleared on a switch, so send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`: `no-cache` still lets the browser show a copy again on back and forward.
 
 ### Stopping
 
@@ -117,6 +118,10 @@ A second stop, from a stale tab say, is a `409` for JSON, and a page visit goes 
   "redirect": "http://localhost:8000/dashboard"
 }
 ```
+
+### Bearer Tokens
+
+Starting over a [bearer token](headless.md#bearer-tokens) is refused as `bearer` (`RefusalBearer`), with the same `403` as every refusal, and logged as `impersonation_refused`. Going back relies on the browser's cookies, so impersonation is kept to cookie sessions for now. It's refused before `Impersonation.Middleware` is asked, so the client is never asked to confirm first. `k.Impersonate` from your own code refuses it the same way.
 
 ## From Your Own Code
 
@@ -161,7 +166,7 @@ func impersonate(r *web.Request) *web.Response {
 		return stepUp // the confirm's 423, or enroll-first: nothing started
 	}
 
-	return web.Redirect("/dashboard").WithHeader("Clear-Site-Data", `"cache", "storage"`)
+	return web.Redirect("/dashboard").WithHeader("Clear-Site-Data", `"storage"`)
 }
 
 func stopImpersonating(r *web.Request) *web.Response {
@@ -176,18 +181,19 @@ func stopImpersonating(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if impersonator == nil {
-		return web.Redirect("/login")
+		// Signed out, as on sign out.
+		return web.Redirect("/login").WithHeader("Clear-Site-Data", `"cache", "storage"`)
 	}
 
-	return web.Redirect("/admin/users").WithHeader("Clear-Site-Data", `"cache", "storage"`)
+	return web.Redirect("/admin/users").WithHeader("Clear-Site-Data", `"storage"`)
 }
 ```
 
-Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation, and `BlockSession`, so two starts sent at once take turns. `Impersonate` asks what `Impersonation.Middleware` asks first, and returns the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. It returns `nil, nil` once it has started. Send `Clear-Site-Data: "cache", "storage"` yourself, as Keyring's routes do.
+Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation, and `BlockSession`, so two starts sent at once take turns. `Impersonate` asks what `Impersonation.Middleware` asks first, and returns the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything, where the PHP package leaves that to the route's middleware. It returns `nil, nil` once it has started. Send `Clear-Site-Data: "storage"` with a start or a stop that went back, and `"cache", "storage"` with a stop that signed the browser out, as Keyring's routes do.
 
 A refusal is an `*keyring.ImpersonationRefusedError`, logged on the impersonator's account. Its `Reason` says why, for your own code, and its message and its answer are the same whatever the reason, so `web.Fail(err)` never tells the browser why. Find it with `errors.AsType[*keyring.ImpersonationRefusedError](err)`.
 
-`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, the session is emptied, but Laravel for Go has no way to make the guard forget a user without `auth.Logout`, which would change the user's remember token: `auth.User` still returns the impersonated user for the rest of the request. Answer straight away, with a redirect, rather than carry on as them.
+`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, it uses `auth.LogoutCurrentDevice` so `auth.User` returns `nil` for the rest of the request without rotating anyone's remember token. The exception is when another request ended the impersonation first: this request's session is emptied and nothing else is touched, cookies included, and Laravel for Go has no way to make the guard forget a user without taking back its remember cookie, so `auth.User` still returns the impersonated user for the rest of the request. `StopImpersonating` returns `nil` either way, so answer straight away on `nil`, with a redirect, rather than carry on as whoever `auth.User` returns.
 
 `k.Impersonator(r)` loads who is impersonating, or `nil`, as `Keyring::impersonator()`.
 
@@ -211,6 +217,16 @@ Put admin routes behind `RequireAssurance` or `RequireFreshVerification`, not `a
 ### Signing Out While Impersonating
 
 Keyring's `POST /logout` signs the browser out of both sessions, and leaves every remember token as it is: it signs this browser out alone, where it otherwise uses `auth.Logout`.
+
+As in the PHP package, it always signs out, even when the impersonation is over by the time the request arrives: it never goes back to the impersonator, and it ends the session another request went back to. A sign-out route of your own gets the same once its name is in `Impersonation.SignOutRoutes`, as `web.Request.RouteIs` takes them:
+
+```go
+cfg.Impersonation.SignOutRoutes = []string{"account.sign-out"}
+```
+
+That has to be the route, not a call in its handler: the session middleware ends an impersonation that's over before the handler runs.
+
+As in the PHP package, a listed route signs out on any method but `GET`, `HEAD` and `OPTIONS`, in any case, so a page load, or a link from another site, never signs out. The same goes for a route of your own named `logout`, with `Routes` off. A pattern like `account.*` covers every route it matches: each `POST`, `PUT`, `PATCH` or `DELETE` to one of them that finds the impersonation over signs the browser out rather than going back. List the sign-out routes themselves.
 
 Your own `auth.Logout` while impersonating also ends the impersonation and the parked session, but it gives the impersonated user a new remember token, which signs out every other browser where they ticked "remember me". Use Keyring's sign out while impersonating. Your own `auth.Login` as someone else, or emptying the session, ends the impersonation and the parked session too, as `signed_out`. So does every sign in of Keyring's on that browser, `k.SignInAs` included, as the PHP package's `SignIn::as()`. Put sign-up routes of your own behind `keyring.Guest[U]{}`, as Keyring's are, so an impersonating browser is sent on rather than signed in as the new account.
 
@@ -301,7 +317,7 @@ As in the PHP package: the start and end are logged on both accounts as `imperso
 
 `keyring.ImpersonationStarted[U]` (`Impersonator`, `User`, `Handle`) and `keyring.ImpersonationEnded[U]` (`Impersonator`, `User`, `Reason`, `Returned`, `Handle`) fire as the PHP package's events. `Handle` is the impersonated session's, as the user's sessions list knows it. The impersonated session's record ends as `impersonation_ended`, which `RegisteredSessionEnded` gives. See [Events](events.md#sessions-and-devices).
 
-`Impersonation.ShowInActivity` is there for the PHP package's `show_in_activity`, but Keyring for Go has no activity feed yet, so nothing reads it.
+Setting `Impersonation.ShowInActivity` to `new(false)` leaves `impersonation_started` and `impersonation_ended` out of `Keyring.Activity()`. The entries are still written to `keyring_events`.
 
 ## How It Works
 

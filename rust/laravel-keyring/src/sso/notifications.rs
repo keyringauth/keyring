@@ -171,8 +171,7 @@ where
     }
 
     let credential = super::credential_id(&notification.issuer, &notification.subject);
-    let config = laravel::config();
-    let keyring = config.section::<crate::config::KeyringConfig>();
+    let keyring = crate::config::current();
     let kind = keyring.authenticatable_type.clone();
     let rows = laravel::db::query!(
         "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
@@ -194,7 +193,7 @@ where
     };
 
     if notification.signs_out() && predates(notification, &link) {
-        return sign_out_earlier(&user, &Account::of(&user, keyring)?, notification).await;
+        return sign_out_earlier(&user, &Account::of(&user, &keyring)?, notification).await;
     }
 
     let id = &link.id;
@@ -210,7 +209,7 @@ where
         let count = crate::http::sign_out_everywhere(
             users,
             &user,
-            &Account::of(&user, keyring)?,
+            &Account::of(&user, &keyring)?,
             None,
             EndReason::ProviderSignedOut,
             unix_now(),

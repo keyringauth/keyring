@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react'
-import { KeyringRequestError, errorMessage, isAbort } from '@keyringjs/keyring/react'
-import { KeyRound, Link2, LockKeyhole, Mail, ShieldCheck, Smartphone, Usb, type LucideIcon } from 'lucide-react'
+import { KeyringRequestError, errorMessage, frozenChanges, isAbort, type FrozenChanges } from '@keyringjs/keyring/react'
+import { KeyRound, LinkHorizontal, LockKeyhole, Mail, ShieldCheck, Smartphone, Usb, type LucideIcon } from 'lucide-react'
 
 /** What went wrong, by field, with `message` for the rest. */
 export type Errors = Record<string, string>
@@ -12,7 +12,7 @@ export type Errors = Record<string, string>
  * that fails is returned as errors by field, and a closed passkey prompt
  * as nothing at all.
  */
-export async function attempt<T>(request: () => Promise<T>): Promise<{ result?: T, errors?: Errors }> {
+export async function attempt<T>(request: () => Promise<T>): Promise<{ result?: T, errors?: Errors, frozen?: FrozenChanges }> {
   try {
     return { result: await request() }
   } catch (error) {
@@ -37,7 +37,7 @@ export async function attempt<T>(request: () => Promise<T>): Promise<{ result?: 
         errors[field] = Array.isArray(messages) ? String(messages[0]) : String(messages)
       }
 
-      return { errors }
+      return { errors, frozen: frozenChanges(error) ?? undefined }
     }
 
     return { errors: { message: errorMessage(error) } }
@@ -70,5 +70,5 @@ const factorIcons: Record<string, LucideIcon> = {
   totp: Smartphone,
   'email-code': Mail,
   recovery: LockKeyhole,
-  sso: Link2,
+  sso: LinkHorizontal,
 }

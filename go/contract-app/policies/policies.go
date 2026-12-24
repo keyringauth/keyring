@@ -41,6 +41,13 @@ func AllowSignIn(_ context.Context, user *models.User) bool {
 	return !strings.HasPrefix(user.Name, "Banished")
 }
 
+// AllowPasswords is who may have a password: anyone whose name doesn't
+// start with "Keyless". The name hook renames a user, so a test turns it
+// off and on again.
+func AllowPasswords(_ context.Context, user *models.User) bool {
+	return !strings.HasPrefix(user.Name, "Keyless")
+}
+
 // Pipeline puts RefuseBlocked after the step that notes the device.
 func Pipeline(steps keyring.Steps[models.User]) keyring.Steps[models.User] {
 	return steps.After(keyring.StepResolveDevice, RefuseBlocked{})

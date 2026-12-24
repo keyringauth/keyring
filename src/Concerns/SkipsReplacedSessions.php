@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Date;
+use Keyring\Sessions\BearerTokens;
 use Keyring\Sessions\ReplacedSessions;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -37,6 +38,15 @@ use Symfony\Component\HttpFoundation\Response;
  * sign-out, a sign in or an impersonation another request makes, though
  * an ID Keyring replaced first can. See ReplacedSessions.
  *
+ * A request with a bearer token (BearerTokens) has its session from the
+ * token instead of the cookie, everything else as above, and gets its new
+ * token in a header rather than cookies. One whose Authorization header
+ * holds no token of the app's is a cookie request, unless it asks for a
+ * token.
+ *
+ * With "overlapping_requests" off, it saves every session as Laravel's
+ * does, and only the bearer tokens are its own.
+ *
  * @mixin StartSession
  */
 trait SkipsReplacedSessions
@@ -50,12 +60,27 @@ trait SkipsReplacedSessions
      */
     public function handle($request, Closure $next)
     {
-        $request->attributes->set(ReplacedSessions::STARTED, Date::now()->getTimestamp());
+        // Only with "overlapping_requests" on: without it the session is
+        // saved as Laravel's saves it, whatever replaced it.
+        if (config('keyring.sessions.overlapping_requests')) {
+            $request->attributes->set(ReplacedSessions::STARTED, Date::now()->getTimestamp());
+        }
+
+        $bearer = app(BearerTokens::class);
+
+        if ($bearer->wanted($request)) {
+            $bearer->open($request, $this->manager->driver());
+        }
 
         $response = parent::handle($request, $next);
+        $skipped = $request->attributes->get(ReplacedSessions::SKIPPED) === true;
 
-        if ($request->attributes->get(ReplacedSessions::SKIPPED) === true && $response instanceof Response) {
-            $this->removeCookies($response);
+        if (($skipped || BearerTokens::carries($request)) && $response instanceof Response) {
+            $this->removeCookies($response, $request);
+        }
+
+        if (BearerTokens::carries($request) && $response instanceof Response) {
+            $bearer->close($request, $response, $this->manager->driver(), saved: ! $skipped && $request->hasSession() && ! $request->isPrecognitive());
         }
 
         return $response;
@@ -70,19 +95,48 @@ trait SkipsReplacedSessions
     protected function startSession(Request $request, $session)
     {
         $session = parent::startSession($request, $session);
+        $request->attributes->set(ReplacedSessions::KEYRING_STARTED, true);
 
         // An ID Laravel refused, and gave a new one in its place, is no one's.
         $sent = $request->cookies->get($session->getName());
         $sent = is_string($sent) && $sent === $session->getId() ? $sent : null;
-        $found = $sent === null ? null : $this->replaced()->find($sent);
 
-        $request->attributes->set(ReplacedSessions::SENT, $sent);
-        $request->attributes->set(ReplacedSessions::SIGNED_IN, $this->replaced()->signedIn($session));
+        // With "overlapping_requests" off, as Laravel's, but for bearer
+        // tokens: nothing looked up, noted or remembered.
+        if (config('keyring.sessions.overlapping_requests')) {
+            $found = $sent === null ? null : $this->replaced()->find($sent);
 
-        if ($found === null) {
-            return $session;
+            $request->attributes->set(ReplacedSessions::SENT, $sent);
+            $request->attributes->set(ReplacedSessions::SIGNED_IN, $this->replaced()->signedIn($session));
+
+            if ($found !== null) {
+                $this->startReplaced($request, $session, $found);
+            }
         }
 
+        // A bearer request proved the session with its token, carries none
+        // of the cookies a forged request would ride on, and a browser can't
+        // add the header to another site's request without asking first
+        // (CORS), so it passes Laravel's CSRF check: the token check with
+        // the session's token, and the origin-only check with
+        // Sec-Fetch-Site, which a client on another site or an app never
+        // sends as same-origin.
+        if (BearerTokens::carries($request)) {
+            $request->attributes->set(BearerTokens::SENT, $sent);
+            $request->headers->set('X-CSRF-TOKEN', $session->token());
+            $request->headers->set('Sec-Fetch-Site', 'same-origin');
+        }
+
+        return $session;
+    }
+
+    /**
+     * A session started with an ID that was replaced.
+     *
+     * @param  array{at: int, keyring: bool, open: bool}  $found
+     */
+    protected function startReplaced(Request $request, Session $session, array $found): void
+    {
         if ($this->replaced()->sentBefore($request, $found)) {
             // Its session was destroyed on its way, or is a copy that will
             // be saved nowhere: a "remember me" cookie mustn't sign it in
@@ -95,8 +149,6 @@ trait SkipsReplacedSessions
             $session->invalidate();
             $session->regenerateToken();
         }
-
-        return $session;
     }
 
     /**
@@ -107,7 +159,7 @@ trait SkipsReplacedSessions
      */
     protected function saveSession($request)
     {
-        if ($this->shouldSave($request)) {
+        if (! config('keyring.sessions.overlapping_requests') || $this->shouldSave($request)) {
             parent::saveSession($request);
 
             return;
@@ -122,6 +174,12 @@ trait SkipsReplacedSessions
      */
     protected function shouldSave(Request $request): bool
     {
+        // Another request hands the browser its session. Its answer may
+        // reach the browser first, so this one's cookies would replace it.
+        if ($request->attributes->get(ReplacedSessions::LEFT) === true) {
+            return false;
+        }
+
         $replaced = $this->replaced();
         $sent = $replaced->sentId($request);
         $current = $this->manager->driver()->getId();
@@ -162,11 +220,17 @@ trait SkipsReplacedSessions
 
     /**
      * Take off the cookies that would put the browser back in the session
-     * from before: the session's, its XSRF token, and "remember me".
+     * from before: the session's, its XSRF token, and "remember me". A
+     * bearer answer sets no guard's "remember me" cookie. Which it is goes
+     * by the request being handled, which can be another than the
+     * container's, in a sub-request say. Without it, from a caller that
+     * doesn't pass one, it goes by the container's.
      */
-    protected function removeCookies(Response $response): void
+    protected function removeCookies(Response $response, ?Request $request = null): void
     {
-        $names = $this->replaced()->cookies($this->manager->driver());
+        $names = BearerTokens::carries($request ?? request())
+            ? app(BearerTokens::class)->cookies($this->manager->driver())
+            : $this->replaced()->cookies($this->manager->driver());
 
         // Each with the path and domain it was set with: Symfony keeps a
         // cookie with an empty path under "/".

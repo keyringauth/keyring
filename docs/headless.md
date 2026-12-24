@@ -18,6 +18,12 @@
     - [With Next.js](#with-nextjs)
     - [What Changes](#what-changes)
     - [Troubleshooting](#troubleshooting)
+- [Bearer Tokens](#bearer-tokens)
+    - [Turning Them On](#turning-them-on)
+    - [Asking for a Token](#asking-for-a-token)
+    - [CORS for Bearer Tokens](#cors-for-bearer-tokens)
+    - [Your Own Routes](#your-own-routes)
+    - [What's Different Over a Token](#whats-different-over-a-token)
 - [Pages as JSON](#pages-as-json)
 - [Where Each Answer Goes](#where-each-answer-goes)
 - [Why a Request Was Refused](#why-a-request-was-refused)
@@ -39,17 +45,18 @@ The browser signs in with Laravel's session cookie, as Sanctum's single-page app
 - A page route answers with the page's name and props, so your frontend can [render the page](#pages-as-json) itself.
 - Whenever an answer sends the browser to one of Keyring's pages, it [names that page](#where-each-answer-goes), so your frontend can go to its own page of that name.
 
-The examples use Nuxt, but any frontend that can send cookies works the same way. The configuration below is for the PHP package. The [Rust crate](rust/headless.md) answers the same JSON, configured in Rust rather than `config/keyring.php`, where `pages.enabled = false` is the same as `'pages' => false`.
+A frontend on another site, or a mobile app, can't keep the cookie, so it holds its session in a [bearer token](#bearer-tokens) instead. The examples use Nuxt, but any frontend that can send cookies works the same way. The configuration below is for the PHP package. The [Rust crate](rust/headless.md) answers the same JSON, configured in Rust rather than `config/keyring.php`, where `pages.enabled = false` is the same as `'pages' => false`.
 
 ## Choosing a Layout
 
-The browser has to send Laravel's cookies with every request. Where the frontend lives decides how much setup that takes.
+With cookies, the browser has to send Laravel's cookies with every request. Where the frontend lives decides how much setup that takes, and whether cookies work at all.
 
 | Layout | Example | |
 |---|---|---|
 | One origin | Nuxt on `example.com`, passing everything under `/backend` to Laravel. | Supported, with less setup: no CORS, and cookies, CSRF and passkeys work as they are. See [One Origin](#one-origin). |
 | Subdomains of one site | `app.example.com` and `api.example.com` | Supported. The rest of this guide sets it up. |
-| Different sites | `example-app.com` and `example-api.net` | Not supported. The session cookie is `SameSite=Lax`, so the browser doesn't send it on a `fetch()` from another site, and browsers block third-party cookies anyway. |
+| Different sites | `example-app.com` and `example-api.net` | Supported with [bearer tokens](#bearer-tokens). The session cookie is `SameSite=Lax`, so the browser doesn't send it on a `fetch()` from another site, and browsers block third-party cookies anyway. Or put the frontend and Laravel on [one origin](#one-origin) with a proxy, and keep cookies. |
+| A mobile app | An iOS or Android app calling `api.example.com` | Supported with [bearer tokens](#bearer-tokens). |
 
 Sites are the same when they share a registrable domain, so `app.example.com` and `api.example.com` are one site. They're still different origins, so requests between them need CORS. The browser sends `SameSite=Lax` cookies with them.
 
@@ -235,7 +242,7 @@ A proxy that passes requests on looks simple, but each of these rules prevents a
 - **Pass cookies both ways.** Send the browser's `Cookie` header on, and every `Set-Cookie` back as a header of its own. A `Set-Cookie` read with `headers.get()` comes back as one comma-joined string, which the browser takes for a single cookie, so read them with `getSetCookie()`. Laravel and Keyring can give the browser a new session cookie, a new `XSRF-TOKEN` and new [device and "remember me" cookies](devices-and-sessions.md#keyrings-cookies) on any request, and a dropped one leaves the browser holding one that's been replaced or used up (see [A Cookie Used Twice](devices-and-sessions.md#a-cookie-used-twice)).
 - **Pass the CSRF headers on.** Laravel lets a state-changing request through on `Sec-Fetch-Site: same-origin`, or on an `X-XSRF-TOKEN` header that matches the session. Pass both on as the browser sent them. Without either, every `POST` gets a `419`.
 - **Leave `SESSION_DOMAIN` empty.** The cookies Laravel sets then belong to the site's host, which is the one the browser sees. A domain naming Laravel's own host makes the browser refuse them.
-- **Don't cache.** Keyring's answers carry `Cache-Control: no-store, private`. Pass that on, and don't let a cache in front of the frontend keep anything under `/backend`.
+- **Don't cache.** Keyring's answers carry `Cache-Control: no-store, private`. Pass that on, and don't let a cache in front of the frontend keep anything under `/backend`. Send `no-store` on your own API answers and pages that differ for each account too, such as `/api/user`: starting or stopping an [impersonation](impersonation.md#how-it-works) doesn't clear what the browser cached of them. Laravel's default `Cache-Control: no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
 
 A Nitro server route does the passing on:
 
@@ -364,7 +371,7 @@ What changes from the rest of this guide:
 - The relying party ID and allowed origin default to `APP_URL`'s host and origin, which are the site's, so passkeys need no settings. They come from `APP_URL` or the `webauthn` settings alone, never from the forwarded headers. See [Relying Party and Origins](passkeys.md#relying-party-and-origins).
 - Sanctum's `sanctum.stateful` already lists `APP_URL`'s host.
 - Set the browser package's `baseUrl` to `https://example.com/backend`. A path the package is handed, such as the `url` prop of the pages emailed links open, or your own `/api/user`, then goes through the proxy.
-- Keyring sends `Clear-Site-Data: "cache", "storage"` for the site with signing out, the `signed-out` `401`, starting or stopping an [impersonation](impersonation.md), and the `409` of an impersonation that ended by itself. Each of those clears what the frontend kept in the browser's storage and cache too, so keep nothing there that has to outlive them.
+- Keyring sends `Clear-Site-Data: "cache", "storage"` for the site with signing out and the `signed-out` `401`, and `Clear-Site-Data: "storage"` with starting or stopping an [impersonation](impersonation.md) and the `409` of an impersonation that ended by itself. Each of those clears what the frontend kept in the browser's storage too, and signing out its cache, so keep nothing there that has to outlive them. In Chromium, a response that clears the cache reaches the page only once the cache is cleared, which can take seconds on a well-used profile, so don't keep the page waiting on a sign out's answer. The impersonation answers leave `"cache"` out for that reason: they carry the new session cookie, and every request sent before it arrived would carry the old session and get a `401`. A response a service worker answers gets no `Clear-Site-Data` at all, as the spec has it, so with a worker that passes `/backend` requests on, Keyring's headers clear nothing: clear what the frontend kept yourself.
 
 ### Troubleshooting
 
@@ -382,6 +389,86 @@ What changes from the rest of this guide:
 | Emailed links open Laravel's address, or a `404` | `APP_URL` is Laravel's own address, `linkRootUsing()` returns something built from the request, or the proxy passes Keyring's paths to Laravel. |
 | The identity provider refuses the callback URL | The URL registered with the provider isn't `APP_URL`, or the `linkRootUsing()` root, followed by Keyring's prefix and `/auth/{provider}/callback`. |
 | Your own emails link to `/backend/...` | They were built with `url()` or `route()` during a request, which carries the forwarded prefix. Build them from `APP_URL`. |
+
+## Bearer Tokens
+
+A client that can't keep Laravel's session cookie, such as a frontend on another site or a mobile app, can hold its session in a token instead, sent as `Authorization: Bearer`. The token is the session cookie in another form: it names the same session on the server, with the same record in Keyring's registry. So signing in, challenges, step-up, the [sessions list](devices-and-sessions.md#listing-and-ending-sessions), signing out everywhere and the sign-outs after a password change or reset all work as they do with cookies, and ending the session ends the token. It isn't a JWT: the server can revoke it at any time.
+
+### Turning Them On
+
+Add `Features::bearerTokens()` to the features in `config/keyring.php`:
+
+```php
+'features' => [
+    // ...
+    Features::bearerTokens(),
+],
+```
+
+Bearer tokens need a session driver that keeps sessions on the server, such as `database` or `redis`. A bearer request on the `cookie` driver throws a `LogicException` saying so. Requests that don't ask for a token are unchanged.
+
+The token is read by Keyring's `StartSession`, which stands in for Laravel's while bearer tokens are on, whether or not [`sessions.overlapping_requests`](configuration.md#sessions) is. With `overlapping_requests` off, it saves every session as Laravel's does. If your app binds a `StartSession` of its own, extend `Keyring\Http\Middleware\StartSession` or use the `Keyring\Concerns\SkipsReplacedSessions` trait in it. Without either, a request with a token gets a cookie session and no token, and Keyring logs a warning saying so.
+
+An `Authorization: Bearer` header that holds no token of your app's, such as a Sanctum personal access token or an API gateway's JWT, is left alone. The request keeps its cookie session, the CSRF check is a cookie request's, and its answer carries no token. Only a token your app's key decrypts and signed, under `APP_KEY` or one of `APP_PREVIOUS_KEYS`, is read as Keyring's. A request that also sends `Keyring-Session: bearer` is asking for a token, so it gets a new guest session and its cookies are ignored.
+
+### Asking for a Token
+
+A client with no token yet sends `Keyring-Session: bearer`. The answer carries a token in the `Keyring-Session-Token` header. The client sends it back on every request after that:
+
+```bash
+Keyring-Session: bearer
+Authorization: Bearer eyJpdiI6...
+```
+
+Keep the newest token you're given. A new one comes whenever the session gets a new ID, which is when a cookie session would get a new cookie: the first request, a sign in completing, a step-up, a password change, signing out the other sessions, an applied email change, a new sign-in method, and signing out, which gives a guest session's token. Answers that keep the session's ID carry no token, and neither does an answer to a [precognitive](https://laravel.com/docs/precognition) request, whose session Laravel doesn't save. Every answer with one has `Cache-Control: no-store`. A token that isn't one of your app's, sent with `Keyring-Session: bearer`, starts a new guest session, with a new token, as a missing cookie would. A token of your app's whose session has ended is still read as one, whatever cookies come with it: the request is signed out, as a cookie for that session would be, and gets a guest session's token.
+
+The browser package does all of this with a store your app provides. See [Bearer Tokens](frontend.md#bearer-tokens) in the frontend docs:
+
+```ts
+let token: string | null = null
+
+configureRequests({
+  baseUrl: 'https://example-api.net',
+  bearerToken: { get: () => token, set: (issued) => { token = issued } },
+})
+```
+
+Keyring reads the token from the `Authorization` header alone, never from the query string, the body or a cookie. The scheme can be written in any case, `bearer` included. A bearer request needs no CSRF token, since a browser can't add the header to another site's request without CORS allowing it, and it carries no cookie for another site's page to ride on. It passes Laravel's CSRF check, `preventRequestForgery(originOnly: true)` included, which would otherwise refuse a frontend on another site or a mobile app for not sending `Sec-Fetch-Site: same-origin`. To pass it, Keyring sets the bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, so your own code sees those values on it. Cookie requests are checked as ever. It ignores the session cookie, `XSRF-TOKEN` and the "remember me" cookies, every session guard's and not only Keyring's, even when the client sends them, so a token and a cookie session on one request is the token's session. Its answers set none of those cookies. Where a browser frontend may keep the token is in [Bearer Tokens](security.md#bearer-tokens) on the security page.
+
+### CORS for Bearer Tokens
+
+A browser frontend on another site needs CORS to allow `Keyring-Session`, `Authorization` and the other headers the browser package sends, and to let it read the token. In `config/cors.php`:
+
+```php
+'paths' => ['api/*', 'auth/*'],
+
+'allowed_origins' => ['https://example-app.com'],
+
+'allowed_headers' => ['Authorization', 'Keyring-Session', 'Content-Type', 'Accept', 'X-Requested-With'],
+
+'exposed_headers' => ['Keyring-Session-Token'],
+
+'supports_credentials' => false,
+```
+
+A bearer client sends no cookies, so leave `supports_credentials` off. A mobile app needs no CORS.
+
+### Your Own Routes
+
+Your own routes see a bearer session like a cookie one, as long as the session is started by Keyring's `StartSession`, which the `web` group does. So put the routes the client calls, such as `GET /api/user`, in the `web` group with `auth`:
+
+```php
+Route::middleware(['web', 'auth'])->get('/api/user', fn (Request $request) => $request->user());
+```
+
+On a route with `auth:sanctum` alone, such as one in the `api` group, Sanctum reads `Authorization: Bearer` as one of its own personal access tokens, so it doesn't see a Keyring bearer session. On `['web', 'auth:sanctum']`, or a `statefulApi()` route called from one of your `sanctum.stateful` domains, Sanctum checks its `web` guard first, which sees the session the token names.
+
+### What's Different Over a Token
+
+- **Starting an impersonation** is refused, with the `bearer` reason, as impersonating parks the impersonator's session and leans on the browser's cookies to come back. It's refused before any step-up, so the client is never asked to confirm first. See [Impersonation](impersonation.md#who-may-impersonate-whom).
+- **"Remember me"** is accepted, and the session gets the remembered idle limit, but no cookie is sent: once the server's session is gone (`SESSION_LIFETIME` without a request), nothing brings it back. Raise the lifetime for clients that stay away long.
+- **Single sign-on** sends the browser to the identity provider and back to your frontend's callback page, which passes the answer on with the token. A token kept only in memory is gone by then, and the sign-in with it. A browser frontend that offers identity providers keeps the token in `sessionStorage`, which survives the trip in the same tab, with the care [Bearer Tokens](security.md#bearer-tokens) on the security page asks for. A mobile app keeps it in its secure storage, as ever.
+- **Trusted devices** are recognised by the device cookie, which a bearer client may keep. A mobile app with a cookie jar does, and keeps "trust this device". A browser frontend on another site can't, so each sign-in is from a new device.
 
 ## Pages as JSON
 
@@ -643,7 +730,7 @@ const { supported, processing, error, signIn } = usePasskeyLogin({ autofill: tru
 </template>
 ```
 
-A wrong password is a `422`, and its errors land on `form.errors`. Other failures, such as a `419`, a `429` without `errors`, a network failure or a timeout, land on `form.error`, until the next submit or `form.clearErrors()`. When a second factor is needed, the answer is the `202` `challenge`, which `navigate` takes to the challenge page.
+A wrong password is a `422`, and its errors land on `form.errors`. Other failures, such as a `419` (a `403` with `X-CSRF-Error: token-mismatch` from the Go and Rust ports), a `429` without `errors`, a network failure or a timeout, land on `form.error`, until the next submit or `form.clearErrors()`. When a second factor is needed, the answer is the `202` `challenge`, which `navigate` takes to the challenge page.
 
 When the [`SingleSignOn`](sso.md) factor is registered, `loadPage(routes.login)` lists the identity providers in `providers`. Offer each with a button that calls `signInWithProvider(provider.name, { remember: form.remember })`. The provider sends the user back to a callback page of the frontend, at the path in [Single Sign-On](#single-sign-on). That page passes the query on to Laravel and goes where the answer says:
 
@@ -878,8 +965,8 @@ Even with all of that, a request from the Nuxt server comes from the server's IP
 
 ## What Doesn't Work
 
-- **Different sites.** The frontend and Laravel must be on [one site](#choosing-a-layout).
-- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in session guards. See [Known Limitations](security.md#known-limitations).
+- **Different sites over cookies.** With cookies, the frontend and Laravel must be on [one site](#choosing-a-layout). Use [bearer tokens](#bearer-tokens) otherwise.
+- **Impersonating over a bearer token.** It's refused. Impersonate from a cookie session.
 - **Going back after signing in, confirming or enrolling.** Keyring only goes back to pages on its own origins, so keep the page the user was going to [in the frontend](#where-each-answer-goes).
 - **Laravel's `guest` middleware.** Keyring's sign-in and registration routes are only for guests. Laravel redirects a signed-in request to them, a JSON one too, rather than answering it. Check whether the user is signed in, with `GET /api/user` say, before showing those pages. `$middleware->redirectUsersTo()` changes where the redirect goes, but don't point it at the frontend. `fetch()` follows the redirect to the frontend's origin, which sends no CORS headers, so the request fails with a network error.
 - **Clearing the browser's data on sign out.** Keyring's `Clear-Site-Data` header only clears what the browser keeps for Laravel's origin. Clear what the frontend kept itself when signing out answers `204`.

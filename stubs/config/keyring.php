@@ -44,6 +44,8 @@ return [
         Features::emailChanges(),
         Features::securityLog(),
         Features::impersonation(),
+        Features::lastLoginMethod(),
+        Features::bearerTokens(),
     ],
 
     /*

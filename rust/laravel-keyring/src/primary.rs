@@ -18,7 +18,7 @@
 //! that [`Enrolls`](crate::second::Enrolls), as a second factor of the
 //! application's own takes it: see [`second`](crate::second).
 //!
-//! ```no_run
+//! ```no_run,standalone_crate
 //! # #[derive(Clone)] struct User;
 //! # impl laravel::auth::Authenticatable for User {
 //! #     type Id = i64;
@@ -714,4 +714,13 @@ pub(crate) fn check_settings<U>(factors: &[PrimaryFactor<U>]) -> laravel::Result
     }
 
     Ok(())
+}
+
+/// Register a primary factor's classification directly for DB-free unit tests.
+#[cfg(test)]
+pub(crate) fn register_traits_for_test(key: &str, traits: Traits) {
+    CLASSIFIED
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.to_owned(), traits);
 }

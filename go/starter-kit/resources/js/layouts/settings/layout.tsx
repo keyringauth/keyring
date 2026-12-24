@@ -1,4 +1,4 @@
-import { Link } from '@inertiajs/react'
+import { Link, usePage } from '@inertiajs/react'
 import type { PropsWithChildren } from 'react'
 import Heading from '@/components/heading'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,8 @@ import { cn, toUrl } from '@/lib/utils'
 import type { NavItem } from '@/types'
 
 // The pages Laravel's starter kit has, Profile, Security and Appearance,
-// with Keyring's own between them: the password, and sessions and devices.
+// with Keyring's own between them: the password (unless users have none),
+// and sessions and devices.
 const sidebarNavItems: NavItem[] = [
   {
     title: 'Profile',
@@ -39,6 +40,8 @@ const sidebarNavItems: NavItem[] = [
 
 export default function SettingsLayout({ children }: PropsWithChildren) {
   const { isCurrentOrParentUrl } = useCurrentUrl()
+  const { passwords } = usePage().props
+  const navItems = passwords ? sidebarNavItems : sidebarNavItems.filter(item => item.href !== '/settings/password')
 
   return (
     <div className="px-4 py-6">
@@ -47,7 +50,7 @@ export default function SettingsLayout({ children }: PropsWithChildren) {
       <div className="flex flex-col lg:flex-row lg:space-x-12">
         <aside className="w-full max-w-xl lg:w-48">
           <nav className="flex flex-col space-y-1 space-x-0" aria-label="Settings">
-            {sidebarNavItems.map((item, index) => (
+            {navItems.map((item, index) => (
               <Button
                 key={`${toUrl(item.href)}-${index}`}
                 size="sm"

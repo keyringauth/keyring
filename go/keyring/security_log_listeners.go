@@ -40,6 +40,9 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedLinkRefusal),
 		laravel.ListenAtDispatch(k.loggedPasswordChange),
 		laravel.ListenAtDispatch(k.loggedPasswordReset),
+		laravel.ListenAtDispatch(k.loggedPasswordRemoval),
+		laravel.ListenAtDispatch(k.loggedPasswordRemovalRefusal),
+		laravel.ListenAtDispatch(k.loggedPasswordOutcome),
 		laravel.ListenAtDispatch(k.loggedAuthenticatorRemoval),
 		laravel.ListenAtDispatch(k.loggedAuthenticatorAddition),
 		laravel.ListenAtDispatch(k.loggedRecoveryCodes),
@@ -160,11 +163,35 @@ func (k *Keyring[U]) loggedPasswordChange(ctx context.Context, e PasswordChanged
 	return nil
 }
 
+// loggedPasswordRemoval logs a password removed as password_removed.
+func (k *Keyring[U]) loggedPasswordRemoval(ctx context.Context, e PasswordRemoved[U]) error {
+	k.Record(ctx, Entry[U]{Type: "password_removed", User: e.User})
+
+	return nil
+}
+
+// loggedPasswordRemovalRefusal logs a password that was kept as
+// password_removal_refused, under the password factor, with why in
+// meta.reason, capped as a refusal.
+func (k *Keyring[U]) loggedPasswordRemovalRefusal(ctx context.Context, e PasswordRemovalRefused[U]) error {
+	k.RecordRefusal(ctx, Entry[U]{Type: "password_removal_refused", User: e.User, Factor: "password", Meta: Meta{{"reason", e.Reason}}}, "", 0)
+
+	return nil
+}
+
 // loggedPasswordReset logs a reset as password_reset, saying in
 // meta.sign_in_locks_cleared that the account's sign-in limits started
 // over with it.
 func (k *Keyring[U]) loggedPasswordReset(ctx context.Context, e PasswordReset[U]) error {
 	k.Record(ctx, Entry[U]{Type: "password_reset", User: e.User, Meta: Meta{{"sign_in_locks_cleared", true}}})
+
+	return nil
+}
+
+// loggedPasswordOutcome logs a reset or change whose action was stopped
+// early as password_outcome_unknown, saying which in meta.via.
+func (k *Keyring[U]) loggedPasswordOutcome(ctx context.Context, e PasswordOutcomeUnknown[U]) error {
+	k.Record(ctx, Entry[U]{Type: "password_outcome_unknown", User: e.User, Meta: Meta{{"via", e.Via}}})
 
 	return nil
 }

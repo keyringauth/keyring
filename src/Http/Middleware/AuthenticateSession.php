@@ -182,12 +182,12 @@ class AuthenticateSession
         $url = app(Impersonation::class)->returnTo();
 
         if ($this->wantsJson($request)) {
-            return $this->clearSiteData(new JsonResponse(['status' => 'impersonation-ended', 'message' => $this->keyring->statusMessage('impersonation-ended'), 'redirect' => $url], 409));
+            return $this->clearSiteStorage(new JsonResponse(['status' => 'impersonation-ended', 'message' => $this->keyring->statusMessage('impersonation-ended'), 'redirect' => $url], 409));
         }
 
         $request->session()->flash('status', 'impersonation-ended');
 
-        return $this->clearSiteData($request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
+        return $this->clearSiteStorage($request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
     }
 
     /**
@@ -333,7 +333,8 @@ class AuthenticateSession
         // proved nothing, so it never makes room for one under the device
         // limit. At the limit, a browser the account hasn't used gets none:
         // its session is on no device, rather than the one its record named,
-        // and the owner is told all the same.
+        // and the owner is told all the same. Revoking or reporting the
+        // device it signed in on still ends it (Sessions::revokeDevice()).
         $device = $this->devices->signIn($request, $user, proved: false);
         $unrecorded = $device === null && Features::enabled(Features::devices());
         $deviceId = $unrecorded ? null : ($device->id ?? $current->deviceId);
@@ -479,7 +480,7 @@ class AuthenticateSession
             $request->session()->flash('status', 'signed-out');
 
             // As on sign out: nothing the session cached stays in the browser.
-            return $this->clearSiteData($request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
+            return $this->clearSiteDataOnSignOut($request, $request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
         }
 
         return $this->keyring->response(SignedOutResponse::class, reason: $reason)->toResponse($request);

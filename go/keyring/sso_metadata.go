@@ -273,16 +273,16 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 }
 
 // ssoCache is the store what's read from providers is kept in.
-func (s SSO) ssoCache(ctx context.Context) *cache.Cache {
+func (s SSO) ssoCache() *cache.Cache {
 	if s.Store == "" {
 		return nil
 	}
 
-	return cache.Named(ctx, s.Store)
+	return cache.Use(s.Store)
 }
 
 func (s SSO) cacheGet(ctx context.Context, key string) (string, bool, error) {
-	if store := s.ssoCache(ctx); store != nil {
+	if store := s.ssoCache(); store != nil {
 		return store.Get[string](ctx, key)
 	}
 
@@ -294,7 +294,7 @@ func (s SSO) cachePut(ctx context.Context, key, value string, ttl time.Duration)
 }
 
 func (s SSO) cachePutValue(ctx context.Context, key string, value any, ttl time.Duration) error {
-	if store := s.ssoCache(ctx); store != nil {
+	if store := s.ssoCache(); store != nil {
 		return store.Put(ctx, key, value, ttl)
 	}
 
@@ -302,7 +302,7 @@ func (s SSO) cachePutValue(ctx context.Context, key string, value any, ttl time.
 }
 
 func (s SSO) cacheAdd(ctx context.Context, key string, ttl time.Duration) (bool, error) {
-	if store := s.ssoCache(ctx); store != nil {
+	if store := s.ssoCache(); store != nil {
 		return store.Add(ctx, key, true, ttl)
 	}
 
@@ -396,7 +396,7 @@ func (s SSO) fetchKeysUnlessFailed(ctx context.Context, url string) (raw string,
 func (s SSO) unlessFailed(ctx context.Context, url string, read func() error) error {
 	key := "keyring:sso:failed:" + sha256Hex(url)
 	var failed bool
-	if store := s.ssoCache(ctx); store != nil {
+	if store := s.ssoCache(); store != nil {
 		failed, _ = store.Has(ctx, key)
 	} else {
 		failed, _ = cache.Has(ctx, key)

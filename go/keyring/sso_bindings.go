@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
@@ -420,7 +421,7 @@ func ssoHeldKey(key string) string {
 
 // limitPostedLoginOptions is the keyring-login-options limit on one
 // address for a provider's POST, which has no session, so no user.
-type limitPostedLoginOptions[U any] struct{}
+type limitPostedLoginOptions[U auth.Authenticatable] struct{}
 
 func (limitPostedLoginOptions[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)
@@ -434,7 +435,7 @@ func (limitPostedLoginOptions[U]) Handle(r *web.Request, next web.Next) *web.Res
 // limitProviderNotifications is the keyring-provider-notifications limit
 // on one address, Limits.ProviderNotifications a minute: a provider's
 // notifications come from a few of its addresses for every user it has.
-type limitProviderNotifications[U any] struct{}
+type limitProviderNotifications[U auth.Authenticatable] struct{}
 
 func (limitProviderNotifications[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)

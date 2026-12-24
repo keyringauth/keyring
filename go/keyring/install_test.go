@@ -10,6 +10,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 
@@ -21,6 +22,8 @@ import (
 // turn them on, with what's left to do.
 
 func TestInstallingSaysWhatToSet(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	userType := keyring.From[user](client.Context()).Config().SessionUserType
 
@@ -62,15 +65,24 @@ func TestInstallingSaysWhatToSet(t *testing.T) {
 		AssertOutputContains("cfg.Features.Impersonation = true").
 		AssertOutputContains("Say who may impersonate whom with AllowImpersonationWhen: until then nobody may")
 
+	client.Command("keyring:install --feature=last-login-method").AssertSuccessful().
+		AssertOutputContains("cfg.Features.LastLoginMethod = true").
+		AssertOutputContains("Keyring.UnencryptedCookies()")
+
+	client.Command("keyring:install --feature=bearer-tokens").AssertSuccessful().
+		AssertOutputContains("cfg.Features.BearerTokens = true")
+
 	client.Command("keyring:install --factor=sms --feature=webhooks").AssertExitCode(1).
 		AssertErrorOutputContains("Unknown --factor: sms.").
 		AssertErrorOutputContains("Unknown --feature: webhooks.").
-		AssertErrorOutputContains("security-log, impersonation.")
+		AssertErrorOutputContains("security-log, impersonation, last-login-method, bearer-tokens.")
 }
 
 // As the PHP command's features(): what the features picked need is turned
 // on, and said.
 func TestInstallingTurnsOnWhatThePickedFeaturesNeed(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	client.Command("keyring:install --feature=registration").AssertSuccessful().
@@ -103,6 +115,16 @@ type installingUser struct {
 
 func (installingUser) TableName() string { return "users" }
 
+func (u installingUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u installingUser) AuthPassword() string { return textOf(u.Password) }
+
+func (u installingUser) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u installingUser) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u installingUser) EmailForVerification() string { return u.Email }
+
 // installedUser is installingUser given the Updating hook keyring:install
 // asks for.
 type installedUser struct {
@@ -117,6 +139,16 @@ type installedUser struct {
 }
 
 func (installedUser) TableName() string { return "users" }
+
+func (u installedUser) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+func (u installedUser) AuthPassword() string { return textOf(u.Password) }
+
+func (u installedUser) AuthRememberToken() string { return textOf(u.RememberToken) }
+
+func (u installedUser) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
+
+func (u installedUser) EmailForVerification() string { return u.Email }
 
 func (u *installedUser) Updating(ctx context.Context, values db.Values) error {
 	return keyring.From[installedUser](ctx).GuardChanges(ctx, u, values)
@@ -142,7 +174,7 @@ func (installedEmailChanges[U]) Validate(*web.Request, *U) (string, error) { ret
 
 // bootsWith boots an application with Keyring for U, configured as
 // configure, with the actions the bullets ask for.
-func bootsWith[U any](configure func(cfg *keyring.Config)) error {
+func bootsWith[U auth.Authenticatable](configure func(cfg *keyring.Config)) error {
 	k := keyring.New[U](configure).
 		CreateUsersWith(installedRegistrar[U]{}).
 		ResetPasswordsWith(installedPasswords[U]{}).
@@ -158,6 +190,8 @@ func bootsWith[U any](configure func(cfg *keyring.Config)) error {
 // it, for a user model that starts without an Updating hook and is given
 // one only when the bullets ask for it, with the actions they ask for.
 func TestEverySettingInstallingPrintsBoots(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	for _, line := range []string{
@@ -257,6 +291,8 @@ func printedSettings(t testing.TB, printed string) func(cfg *keyring.Config) {
 }
 
 func TestInstallingRequiresASecondFactorOnceThereIsOne(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	// As the PHP command answers without being asked: yes, with a second

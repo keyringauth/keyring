@@ -5,27 +5,39 @@ use std::time::Duration;
 
 use laravel::cache::{self, LockTimeout};
 use laravel::config::session::Driver;
-use laravel::http::{Method, Middleware, Next, Request, Response};
+use laravel::http::{Method, Middleware, Next, Request, Response, header};
+use laravel::session::Session;
 use serde::Deserialize;
 
 use super::BLOCKING;
+use crate::impersonation::LeftToAnother;
 use crate::login::{SignInRecord, unix_now};
 use crate::sessions::{self, EndReason};
 
 /// How long the lock is held at most, and how long a request waits for it:
 /// Laravel's `block()` defaults, `session.block_lock_seconds` and
-/// `session.block_wait_seconds`.
+/// `session.block_wait_seconds`, but for a second and one more attempt
+/// longer. The `database` cache store rounds a lock's expiry up to
+/// `DB_TIME_PRECISION`, a whole second at its coarsest, and the last attempt
+/// comes up to [`BETWEEN_ATTEMPTS`] before the wait runs out, so a lock
+/// nobody let go of (its process died) could outlive a 10 second wait, and
+/// the request after it would fail where waiting a moment longer finds it
+/// free.
 const LOCK_FOR: Duration = Duration::from_secs(10);
-const WAIT_FOR: Duration = Duration::from_secs(10);
+const WAIT_FOR: Duration = LOCK_FOR
+    .saturating_add(Duration::from_secs(1))
+    .saturating_add(BETWEEN_ATTEMPTS);
 
 /// How often a waiting request tries the lock again, as Laravel's
-/// `StartSession` does.
-const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
+/// `StartSession` does. The lock on a user's sessions tries as often.
+pub(crate) const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 
 /// The PHP package's `->block()`: the routes Keyring lists, and the
 /// application's own in `sessions.block`, take a lock on
 /// the session, keyed on the session cookie, so two requests with one
-/// session ID run one after the other. Without it, two requests could each
+/// session ID run one after the other. A bearer token's session is put in
+/// the session cookie's place first ([`BearerSession`](super::BearerSession)),
+/// so it's keyed on that session's ID too. Without it, two requests could each
 /// spend the same state, or one write back a stale copy over the other's.
 ///
 /// It runs ahead of `StartSession`, so the second request reads the session
@@ -41,7 +53,7 @@ const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 /// doesn't see what the first wrote: the record each moves to is what stops
 /// a copy carrying on.
 ///
-/// A request that can't take the lock within 10 seconds fails with a server
+/// A request that can't take the lock within 11 seconds fails with a server
 /// error, as the PHP package's does unless the app renders Laravel's
 /// `LockTimeoutException` itself. Laravel for Rust would answer its own
 /// `LockTimeout` with a `423`, which a Keyring client reads as a step-up
@@ -121,7 +133,12 @@ fn session_id(driver: &Driver, cookie: String) -> Option<String> {
         _ => cookie,
     };
 
-    (id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(id)
+    is_session_id(&id).then_some(id)
+}
+
+/// Whether `id` is one `StartSession` would take for a session's ID.
+pub(super) fn is_session_id(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 /// Ends a sign in's record when the request fails after it was written, as
@@ -136,8 +153,10 @@ impl Middleware for EndUnsavedSignIns {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         let record = SignInRecord::default();
         request.extensions_mut().insert(record.clone());
+        let left = LeftToAnother::arrived();
+        request.extensions_mut().insert(left.clone());
 
-        let response = next.run(request).await;
+        let mut response = next.run(request).await;
 
         if response.status().is_server_error()
             && let Some(id) = record.take()
@@ -145,7 +164,42 @@ impl Middleware for EndUnsavedSignIns {
             sessions::end(&id, EndReason::Revoked, unix_now()).await?;
         }
 
+        if left.left() {
+            take_off_session_cookies(&mut response);
+            // Nor is it handed out as a bearer token (`BearerTokens`), as
+            // the PHP package passes `saved: false`.
+            response.extensions_mut().remove::<Session>();
+        }
+
         Ok(response)
+    }
+}
+
+/// Take the session's cookie and its XSRF token off the answer to a request
+/// that left the browser's session to another ([`LeftToAnother`]), as the
+/// PHP package's `SkipsReplacedSessions::removeCookies()`. `StartSession`
+/// saved the new, empty session it was given, which nothing will send for.
+fn take_off_session_cookies(response: &mut Response) {
+    let session = &laravel::config().session.cookie;
+    let headers = response.headers_mut();
+    let kept: Vec<_> = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|value| {
+            let name = value
+                .to_str()
+                .ok()
+                .and_then(|cookie| cookie.split_once('='))
+                .map(|(name, _)| name.trim());
+
+            name != Some(session.as_str()) && name != Some("XSRF-TOKEN")
+        })
+        .cloned()
+        .collect();
+
+    headers.remove(header::SET_COOKIE);
+    for value in kept {
+        headers.append(header::SET_COOKIE, value);
     }
 }
 

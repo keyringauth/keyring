@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -28,21 +29,44 @@ const alertsKey = "keyring.alerts"
 
 // showLogin answers GET /login with the login page.
 func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
-	return k.render(r, "login", map[string]any{
+	emailSignIn, err := k.emailSignInProps(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	props := map[string]any{
 		"canResetPassword": urls.Has(r, "password.request"),
 		"canRegister":      urls.Has(r, "register"),
+		// Whether the form takes a password, and, while emailed codes sign
+		// in, how long a code is and whether this browser asked for one.
+		"canSignInWithPassword": k.config.Factors.Password,
+		"emailSignIn":           emailSignIn,
 		// A status flashed before, such as a sign out's, as its message.
 		"status": statusMessageOf(r),
 		// The identity providers to offer buttons for, once single sign-on
 		// is on.
 		"providers": k.ssoProviders(r),
-	})
+	}
+	// How this browser last signed in, only with the feature on.
+	if k.config.Features.LastLoginMethod {
+		props["lastLoginMethod"] = nil
+		if method := k.LastLoginMethod(r); method != "" {
+			props["lastLoginMethod"] = method
+		}
+	}
+
+	return k.render(r, "login", props)
 }
 
 // login answers POST /login: a sign in with a password, through the rate
 // limits, the password and the policy, as the PHP package's pipeline runs
 // it. Signed in, on to the challenge for a second factor, or refused.
+// A 404 while Factors.Password is off.
 func (k *Keyring[U]) login(r *web.Request) *web.Response {
+	if !k.config.Factors.Password {
+		return web.Abort(http.StatusNotFound)
+	}
+
 	return answerOf(k.signInWithPassword(r))
 }
 
@@ -60,7 +84,7 @@ func answerOf(res *web.Response, err error) *web.Response {
 func (k *Keyring[U]) signInWithPassword(r *web.Request) (*web.Response, error) {
 	// As the PHP package's Keyring::attempt() forgets a sign in that was
 	// half done in this browser first.
-	forgetPendingLogin(r)
+	startingSignIn(r)
 
 	username, password, asked, invalid := k.credentials(r)
 	if invalid != nil {
@@ -232,7 +256,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 	// password is refused as a wrong one, and costs as much. The limits
 	// above are the account's either way.
 	var identified *U
-	if found != nil && passwordOf(found) != "" && k.allowsSignIn(r, found) {
+	if found != nil && k.hasPassword(r, found) && k.allowsSignIn(r, found) {
 		identified = found
 	}
 
@@ -243,7 +267,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 	check := func() (bool, error) {
 		hashed := ""
 		if identified != nil {
-			hashed = passwordOf(identified)
+			hashed = k.passwordOf(r, identified)
 		}
 
 		// CheckLogin takes as long for a name nobody has as for a wrong
@@ -271,7 +295,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 			return false, err
 		}
 
-		authenticators, err := loadAuthenticators(r, k.config, *owner, true)
+		u, err := loadKeyring(r, k.config, *owner, true)
 		if err != nil {
 			return false, err
 		}
@@ -286,7 +310,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(proof)}},
 			errorKey: k.config.Username, owner: *owner,
 		}
-		required, err := k.runSteps(r, steps, authenticators, nil)
+		required, err := k.runSteps(r, steps, u, nil, confirmsNone)
 		if err != nil || required == nil {
 			stepRefused = err == nil
 
@@ -408,7 +432,7 @@ func throttledOn(r *web.Request, field string, reason RefusalReason, message str
 // again.
 func (k *Keyring[U]) lockedOut(factor string, retryAfter *int64) (reason RefusalReason, message string) {
 	if retryAfter == nil || *retryAfter > seconds(k.config.Limits.LongestLock) {
-		if !startsSignIn(factor) {
+		if !k.startsSignIn(factor) {
 			return ReasonFactorLocked, "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again."
 		}
 
@@ -449,6 +473,13 @@ func countdownMessage(retryAfter int64) string {
 // queued is taken back. Once it's recorded the browser is signed in: a
 // listener that fails after that returns its error with the sign in done.
 func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification, remember, trust bool) ([]Alert, error) {
+	// A user type Keyring can't keep sessions for fails before anything
+	// changes: an impersonation on the browser isn't ended on the way to
+	// the error.
+	if err := checkIdentifier(user); err != nil {
+		return nil, err
+	}
+
 	// Someone the application keeps out, or whose address isn't verified
 	// where that keeps them out, is refused as a wrong password is, as the
 	// PHP package's SignIn::complete() refuses them.
@@ -469,6 +500,13 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 		}
 	}
 
+	// A reset or change stopped early may have saved since: what the old
+	// password started goes before this session starts. A failure is
+	// reported: it doesn't keep anyone from signing in.
+	if _, err := k.settleUnsettled(r, user); err != nil {
+		laravel.Report(r, err)
+	}
+
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
 	level := assuranceOf(proved)
@@ -477,7 +515,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	if err != nil {
 		// Whatever failed may fail again as the record is ended, and the
 		// browser is signed out all the same.
-		_ = k.signOutFailedSignIn(r, remember)
+		_ = k.signOutFailedSignIn(r)
 
 		return nil, err
 	}
@@ -492,7 +530,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 		// out whatever happens to that, as the PHP package's
 		// SignIn::complete().
 		distrusted := k.distrustDevices(r, owner, nil)
-		if err := errors.Join(distrusted, k.signOutFailedSignIn(r, remember)); err != nil {
+		if err := errors.Join(distrusted, k.signOutFailedSignIn(r)); err != nil {
 			return nil, err
 		}
 
@@ -515,6 +553,9 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	if err := k.verifyOnSignIn(r, user); err != nil {
 		return nil, err
 	}
+	// What started it, for the login page's "Last used" hint, as the PHP
+	// package's listener on Authenticated. It never fails the sign in.
+	k.rememberLastLoginMethod(r, user, proved)
 
 	// "Was this you?" for anything suspicious since the user last signed
 	// in. Flashed for the next page, JSON requests included, as the PHP
@@ -533,15 +574,10 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 
 // signOutFailedSignIn signs out this browser alone, as the PHP package's
 // SignIn::complete() does when a sign in fails after the guard signed it
-// in, and takes back the remember cookie auth.Login queued for it, which
-// the guard would otherwise still give the browser.
-func (k *Keyring[U]) signOutFailedSignIn(r *web.Request, remember bool) error {
-	signedOut := k.signOutThisBrowser(r, reasonLoggedOut)
-	if !remember {
-		return signedOut
-	}
-
-	return errors.Join(signedOut, takeBackGuardsCookie(r))
+// in: auth.LogoutCurrentDevice also takes back any remember cookie
+// auth.Login queued for it.
+func (k *Keyring[U]) signOutFailedSignIn(r *web.Request) error {
+	return k.signOutThisBrowser(r, reasonLoggedOut)
 }
 
 // earnedTrust reports whether a sign in may mark the device trusted, once
@@ -564,7 +600,7 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	// first, so a request sent alongside can't find it gone without
 	// finding it remembered.
 	replaceSession(r)
-	if err := auth.Login(r, user, remember); err != nil {
+	if err := inOwnLogin(r, func() error { return auth.Login(r, user, remember) }); err != nil {
 		return nil, false, err
 	}
 	resetAssurance(r, proved)
@@ -717,6 +753,8 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 	if loggedOut != nil {
 		r.Session().Invalidate()
 	}
+	noteRequestRecord(r, "")
+	noteRequestParked(r, nil)
 
 	return errors.Join(ended, loggedOut, k.forgetRemembered(r))
 }
@@ -729,7 +767,7 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 // on the new one, as this request's answer, sent with the session from
 // before, isn't saved. A record that hasn't moved is left to signOut.
 func (k *Keyring[U]) endWhereMoved(r *web.Request, id string, reason endReason, now int64) error {
-	user := auth.User[U](r)
+	user := signedInAs[U](r)
 	if user == nil {
 		return nil
 	}
@@ -743,8 +781,9 @@ func (k *Keyring[U]) endWhereMoved(r *web.Request, id string, reason endReason, 
 	return err
 }
 
-// logOut is auth.Logout, with a panic returned as an error, so the session
-// is emptied and saved signed out before the request fails.
+// logOut is auth.Logout wrapped in inOwnLogout, with a panic returned as an
+// error, so the session is emptied and saved signed out before the request
+// fails.
 func logOut(r *web.Request) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -752,7 +791,9 @@ func logOut(r *web.Request) (err error) {
 		}
 	}()
 
-	return auth.Logout(r)
+	return inOwnLogout(r, func() error {
+		return auth.Logout(r)
+	})
 }
 
 // logout answers POST /logout: it ends the session's record as logged_out
@@ -760,15 +801,8 @@ func logOut(r *web.Request) (err error) {
 // that's left. A JSON request gets a 204, and a browser goes to the site's
 // root, both with nothing the session cached left in the browser.
 func (k *Keyring[U]) logout(r *web.Request) *web.Response {
-	user := auth.User[U](r)
-
-	if err := k.signOut(r, reasonLoggedOut); err != nil {
+	if _, err := k.SignOut(r, false); err != nil {
 		return web.Fail(err)
-	}
-	if user != nil {
-		if err := event.Dispatch(r, LoggedOut[U]{User: user}); err != nil {
-			return web.Fail(err)
-		}
 	}
 
 	if wantsJSON(r) {
@@ -782,6 +816,18 @@ func (k *Keyring[U]) logout(r *web.Request) *web.Response {
 // package does on any sign out.
 func clearSiteData(res *web.Response) *web.Response {
 	return res.WithHeader("Clear-Site-Data", `"cache", "storage"`)
+}
+
+// clearSiteStorage has the browser drop what it stored for the site, but
+// not its HTTP cache, on an answer that moves it to a new session: starting
+// or ending an impersonation, as the PHP package's clearSiteStorage().
+// Chromium holds an answer with "cache" back, its new session cookie too,
+// until the cache is cleared, which takes seconds on a well-used profile,
+// and every request sent meanwhile carries the session ID just replaced.
+// Keyring's own answers are sent with no-store, so there's little cached to
+// hide.
+func clearSiteStorage(res *web.Response) *web.Response {
+	return res.WithHeader("Clear-Site-Data", `"storage"`)
 }
 
 // authenticated answers a sign in, as the PHP package's

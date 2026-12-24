@@ -14,6 +14,7 @@
 - [Devices](#devices)
 - [Sessions](#sessions)
 - [Impersonation](#impersonation)
+- [Last Login Method](#last-login-method)
 - [Protected Attributes and Email Changes](#protected-attributes-and-email-changes)
 - [Passwords](#passwords)
 - [Risk](#risk)
@@ -75,6 +76,8 @@ features.devices = true;
 features.email_changes = true;
 features.sso = true;
 features.impersonation = true;
+features.bearer_tokens = true;
+features.last_login_method = true;
 ```
 
 Signing in and out, challenges and step-up are always on. Everything else is a `bool` in `features`, which adds its routes only once it's on. **Every feature starts off**, unlike the PHP package, whose config turns on registration, password resets, email verification and password changes, since each of those runs code of yours. Turn one on and give the provider its action:
@@ -88,6 +91,8 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `email_changes` | `change_emails_using()`, a `ChangesEmails`. |
 | `sso` | At least one provider in `sso.providers`. |
 | `impersonation` | `allow_impersonation_when()`. Until then nobody may. |
+| `bearer_tokens` | A session driver that keeps sessions on the server, not `cookie`. See [Bearer Tokens](headless.md#bearer-tokens). |
+| `last_login_method` | Nothing, but its cookie in `EncryptCookies::except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 
 A feature that's on without what it needs stops the application booting. The security log isn't a feature here: it's `security_log.enabled`, on by default. See [Security Log](#security-log).
 
@@ -164,9 +169,10 @@ Keyring renders its [pages](sign-in-flow.md#pages) as Inertia components with th
 | `webauthn.require_attestation`, `aaguids` | `false`, `None` | Passkeys' attestation and the only models taken, as `requireAttestation()` and `allowOnly()`. |
 | `webauthn.security_keys` | `None` | Security keys, as a `KeyProfile` (`KeyProfile::security_keys()`), with `require_user_verification`, `require_attestation` and `aaguids`. `None` leaves the factor out. |
 | `webauthn.keys` | Empty | More WebAuthn second factors under keys of their own, each a `KeyFactor::new(key, KeyProfile)`, as `WebAuthn::securityKeys()->as()`. |
+| `webauthn.passkeys` | Empty | More standalone passkey factors under keys of their own, each a `KeyFactor::new(key, KeyProfile)`, as `WebAuthn::passkeys()->as()`. |
 | `webauthn.attestation_roots` | Empty | The PEM root certificates attestation has to chain to, for every model. |
 | `webauthn.trusts` | `None` | Your own `Arc<dyn TrustsAuthenticators>`, the roots each model's attestation may chain to, in place of `attestation_roots`. |
-| `webauthn.algorithms`, `minimum_rsa_bits` | `ES256`, 2048 | The signatures keys may use, in order of preference. `RS256`, `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` are taken when listed. `EdDSA` can't be checked here. |
+| `webauthn.algorithms`, `minimum_rsa_bits` | `ES256` and `EdDSA`, 2048 | The signatures keys may use, in order of preference. `ES256`, `EdDSA`, `RS256`, `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` are supported. |
 
 A model list without attestation, an AAGUID that isn't a UUID, a root that can't be read, no algorithm the crate can check, or a factor that requires attestation with only ML-DSA listed stops the application booting. See [Passkeys & Security Keys](passkeys.md).
 
@@ -186,8 +192,8 @@ See [Single Sign-On](sso.md).
 
 | Setting | Default | Notes |
 |---|---|---|
-| `changes_fresh_for` | 15 minutes | How recent a verification must be to change how the user is signed in on Keyring's routes (sessions, devices, authenticators, the password and the email address), the PHP package's `changes_middleware`. `None` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
-| `authenticator_changes.established_after` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. Zero turns the freeze off. |
+| `changes_fresh_for` | 15 minutes | How recent a verification must be on Keyring's sensitive routes (sessions, devices, authenticators, the password, and starting or cancelling an email change). Routes that only end something use `RequireOwner` for this window. `None` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
+| `authenticator_changes.established_after` | 7 days | How long before a new authenticator counts on its own, and how long the freeze lasts. Zero turns all of this off. |
 | `authenticator_changes.skip_with_totp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `enrollments` | 15 minutes | How long an enrollment can be confirmed for. |
 | `enrollment_url` | `None` | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`. |
@@ -238,10 +244,21 @@ There's no `sessions.overlapping_requests`: see [Requests That Overlap a Sign In
 |---|---|---|
 | `impersonation.lifetime` | One hour | How long an impersonation lasts. It can't be zero. |
 | `impersonation.show_in_sessions`, `show_in_activity` | `true`, `true` | Whether the user's sessions list shows the impersonated session, and `security_log::activity()` its start and end. |
-| `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, in place of the PHP package's `impersonation.middleware`. |
+| `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, in place of the PHP package's `impersonation.middleware`. `requires_aal2` requires two factors the account counts on. |
 | `impersonation.redirect_url`, `return_url` | `None` | Where starting goes, and where going back goes. `None` is `home`. |
+| `impersonation.sign_out_routes` | Empty | Paths of your own routes that sign out, a trailing `*` matching the rest, where the PHP package names routes. They match a request one of your routes answers, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad path signs out every such request under it. One that doesn't start with `/` is warned about at boot. |
 
 See [Impersonation](impersonation.md).
+
+## Last Login Method
+
+| Setting | Default | Notes |
+|---|---|---|
+| `last_login_method.cookie` | `None` | The cookie's name. `None` is `last_login_method`, prefixed over HTTPS like the device cookie. One another cookie has stops the application booting while the feature is on. |
+| `last_login_method.cookie_lifetime` | 30 days | How long the browser keeps it after each sign in. Under a minute stops the application booting while `features.last_login_method` is on. |
+| `last_login_method.http_only` | `false` | Whether to keep the cookie from JavaScript. |
+
+Whether a sign in is remembered is the provider's `remember_last_login_method_when()`. See [Last Login Method](last-login-method.md).
 
 ## Protected Attributes and Email Changes
 
@@ -250,7 +267,7 @@ See [Impersonation](impersonation.md).
 | `protected` | Empty | Attributes of your own besides the password and the address that only Keyring's flows may change, for `protection::guard()`. |
 | `email_changes.confirmable_for` | 24 hours | How long the new address has to confirm. |
 | `email_changes.revertable_for` | 7 days | How long the old address can undo a change, and stays reserved. |
-| `email_changes.established_after` | 7 days | How long a second factor has to be held before the session that proved it skips confirming from the current address. |
+| `email_changes.established_after` | 7 days | Deprecated: undoing a change uses `authenticator_changes.established_after`, and this only counts where longer. |
 | `email_changes.sign_out_others` | `true` | Whether applying a change signs out every other session. |
 | `email_changes.keep_ended_for` | 30 days | How long `keyring:prune` keeps a change that ended. |
 
@@ -260,6 +277,8 @@ See [Protected Changes](protected-changes.md).
 
 | Setting | Default | Notes |
 |---|---|---|
+| `factors.password` | `true` | Whether there are passwords at all. Off, nobody's password counts: `POST /login`, `PUT` and `DELETE /user/password` and the reset routes answer `404`, the login page's `canResetPassword` and `canSignInWithPassword` are `false`, and registration takes no password, which needs `email_codes` set to `EmailCodes::as_sign_in()`. |
+| `email_codes` | `None` | Emailed codes: `EmailCodes::as_extra_step()` beside the password, or `EmailCodes::as_sign_in()` to sign in with email alone. See [Email Codes](factors.md#email-codes). |
 | `passwords.min_without_mfa` | 15 | The shortest new password `PasswordRules` takes at registration and from a user without a second factor, and the shortest that can stand alone once the last second factor is removed. Under eight stops the application booting. |
 | `passwords.min_with_mfa` | 8 | The shortest new password `PasswordRules` takes from a user with a second factor. Under eight stops the application booting. |
 | `passwords.max` | 128 | The longest new password `PasswordRules` takes. |
@@ -269,6 +288,14 @@ See [Protected Changes](protected-changes.md).
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
 | `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`. A held user gets past `RequireEnrollment` there, so serve only the change-password page at this path. |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
+
+To let some users have a password and not others, give the provider `allow_passwords_when()`, as the PHP package's `Keyring::allowPasswordsWhen()`:
+
+```rust
+KeyringServiceProvider::<Users>::new().allow_passwords_when(|user: &User| !user.staff);
+```
+
+It's asked of a user wherever a password counts. A user it says no to has none, whatever the users table holds: signing in with it fails as a wrong one does, in the same time, `PUT` and `DELETE /user/password` answer `404`, a reset sends nothing and its link is refused (a reset would unlink every identity provider, which may be their only way in), and nothing holds them until they change it. Saying yes again brings back a hash left in place, but not one taken away with `force_remove_password()`. `allows_password(&user)` asks it, with the factor, and `has_password(&user)` also wants a hash that isn't empty.
 
 See [Password Rules](protected-changes.md#password-rules).
 
@@ -330,7 +357,7 @@ There's no facade. What you set in code goes on the provider or in the config, a
 
 | PHP | Rust |
 |---|---|
-| `Keyring::factors([...])` | `factors`, `email_codes`, `webauthn.security_keys` and `webauthn.keys` in the config. See [Factors](factors.md). |
+| `Keyring::factors([...])` | `factors`, `email_codes`, `webauthn.security_keys`, `webauthn.keys` and `webauthn.passkeys` in the config. See [Factors](factors.md). |
 | `Keyring::extend($key, $resolver)` | The provider's `primary_factor()`, `second_factor()` or `code_factor()`. |
 | `Keyring::require($requirement)` | `policy` in the config, or the provider's `policy()` for a closure. See [Policies](policies.md). |
 | `Keyring::pipeline($callback)` | The provider's `pipeline()`. See [The Verification Pipeline](sign-in-flow.md#the-verification-pipeline). |
@@ -338,14 +365,16 @@ There's no facade. What you set in code goes on the provider or in the config, a
 | `Keyring::page($name, $component)` | `pages.page()` and `pages.render_using()` in the config. |
 | `Keyring::risk()->signals([...])->respond(...)` | `risk.signals` and `risk.respond` in the config. See [Risk](risk.md). |
 | `Keyring::notifications([...])` | `notifications` in the config: `turn_on()`, `turn_off()`, `mail()`, `mail_using` and the flow emails' methods. |
+| `Keyring::greetUsing($callback)`, `greeting($notifiable)` | `notifications.greet_using()` in the config, and `notifications::greeting(notifiable)`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::createUsersUsing()`, `resetUserPasswordsUsing()`, `updateUserPasswordsUsing()`, `validateEmailChangesUsing()` | The provider's `create_users_using()`, `reset_user_passwords_using()`, `update_user_passwords_using()` and `change_emails_using()`. |
 | `Keyring::routes()` | `http::routes::<Users>(route, &config)`. |
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |
 | `Keyring::attempt($request, $factor)` | `sign_in::attempt()`. See [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself). |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `require_password_change()`, `requires_password_change()`, `password_change_reason()` and `cancel_password_change()`. |
 | `Keyring::unlock($user, $factor = null)` | `unlock(&user)` and `unlock_factor(&user, factor)`. `clear_account(&user)` starts the account's sign-in limits over. |
-| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()` | The provider's `allow_sign_in_when()`, `allow_enrollment_when()` and `allow_impersonation_when()`. |
+| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()`, `allowPasswordsWhen()` | The provider's `allow_sign_in_when()`, `allow_enrollment_when()`, `allow_impersonation_when()` and `allow_passwords_when()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `impersonation::impersonate()` and `impersonation::stop_impersonating()`. |
+| `Keyring::rememberLastLoginMethodWhen()`, `lastLoginMethod()`, `forgetLastLoginMethod()` | The provider's `remember_last_login_method_when()`, `last_login_method::of()` and `last_login_method::forget()`. |
 | `Keyring::linkRootUsing()` | The provider's `link_root_using()`. |
 | `Keyring::sso()` | `sso.extend()` in the config, and `sso::start()`, `sso::complete()`, `sso::providers()`, `sso::provider()`, `sso::has()`, `sso::names()` and `sso::freshness()`. |
 | `Keyring::recordIpsUsing()` | `record_ips_using` in the config. |
@@ -376,7 +405,7 @@ These answer questions about your setup:
 | `Keyring::hidesRegisteredAddresses()` | `KeyringConfig::hides_registered_addresses()`. |
 | `Keyring::signsInAfterRegistering()` | `signs_in_after_registering()`. |
 | `Keyring::recordedIp()` | `KeyringConfig::recorded_ip()`. |
-| `Keyring::allowsSignIn()`, `allowsEnrollment()` | `allows_sign_in()` and `allows_enrollment()`. |
+| `Keyring::allowsSignIn()`, `allowsEnrollment()`, `allowsPassword()` | `allows_sign_in()`, `allows_enrollment()` and `allows_password()`. `has_password()` says whether the user has one Keyring counts. |
 | `Keyring::allowsImpersonation()`, `impersonationRefusal()` | `impersonation::allows()` and `impersonation::refusal()`. |
 | `Keyring::impersonating()`, `impersonator()`, `impersonation()` | `impersonation::active()`, `impersonation::impersonator::<User>()` and `impersonation::banner()`. |
 | `Keyring::guard()`, `provider()`, `username()`, `email()`, `user()` | Your guard and provider, and `username` and `email` in the config. |

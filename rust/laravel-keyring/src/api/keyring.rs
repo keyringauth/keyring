@@ -35,15 +35,8 @@ pub fn has_factor(key: &str) -> bool {
     has(&config(), &Factor::from_key(key))
 }
 
-/// Whether the application has the factor: Keyring's own check, but for
-/// single sign-on, which Keyring keeps reading links of with the feature
-/// off (so a user with one is refused rather than let past it), and which
-/// the application only has while it's on.
 fn has(config: &KeyringConfig, factor: &Factor) -> bool {
-    match factor {
-        Factor::Sso => crate::sso::enabled(config),
-        factor => config.registers(factor),
-    }
+    config.registers(factor)
 }
 
 /// The keys of the factors the application has, as the PHP package's
@@ -64,6 +57,7 @@ pub fn registered_factors() -> Vec<String> {
             .webauthn
             .keys
             .iter()
+            .chain(config.webauthn.passkeys.iter())
             .map(|keys| Factor::Key(keys.key.clone())),
     )
     .chain([Factor::EmailCode, Factor::Sso])

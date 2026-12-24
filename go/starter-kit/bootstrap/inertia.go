@@ -57,6 +57,9 @@ func share(r *web.Request) (inertia.Props, error) {
 		"statusMessage": message,
 		"keyringResult": keyring.FlashedResult(r),
 		"keyringAlerts": alerts,
+		// Whether users have passwords (PASSWORD_SIGN_IN), for the pages
+		// that offer to set or change one.
+		"passwords": keyring.From[models.User](r).Config().Factors.Password,
 	}, nil
 }
 

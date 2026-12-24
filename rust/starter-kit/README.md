@@ -2,12 +2,14 @@
 
 A [Laravel for Rust](https://crates.io/crates/laravel-rust) application with Inertia, React 19, TypeScript, Tailwind CSS v4 and shadcn/ui, signing users in with [Keyring](../laravel-keyring/README.md). It's laid out like [Laravel's React starter kit](https://github.com/laravel/react-starter-kit): the same sidebar, layouts, components and light and dark themes, with Keyring's pages in place of Fortify's. Copy this directory out and you have an app with every page Keyring renders, and settings pages for the rest:
 
-- Signing in with a password or a passkey (from a button or the email field's autofill), registering, forgotten and reset passwords, and verifying the email address.
+- Signing in with a password or a passkey (from a button or the email field's autofill), or with an emailed code once `EmailCodes::as_sign_in()` is on, registering, forgotten and reset passwords, and verifying the email address. With the last login method remembered, the login page marks the one this browser used last.
 - The challenge page for the next step of a sign in, and the confirm page for a step-up: an authenticator app, a recovery code, an emailed code, a passkey or a security key.
 - Settings for the name and email address (changing it confirms the new address first), the password, security (the sign-in methods: passkeys, security keys, an authenticator app with its QR code, emailed codes and recovery codes, each renamed, made the default or removed), sessions and devices, and appearance (light, dark or the system's).
 - The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, "this wasn't me" for a new device, and the sign-in link beside an emailed code, which it sends once `email_codes` has `with_link()`.
 
 It uses SQLite, sends email to the log, and queues nothing, so it runs with no other services.
+
+Keyring for Rust's documentation is in [`docs/rust`](../../docs/rust/README.md).
 
 ## Setting Up
 
@@ -22,7 +24,7 @@ bun run build
 cargo run
 ```
 
-The app is at <http://localhost:8000>. `migrate` creates `database/database.sqlite` with the `users` table and Keyring's own tables, which come with its service provider.
+The app is at <http://localhost:8000>. `migrate` creates `database/database.sqlite` with the users, sessions, cache and password reset tables, and Keyring's own tables, which come with its service provider.
 
 While you work on the frontend, run Vite's dev server next to the app instead of building. It writes `public/hot`, and the pages load from it with hot reloading:
 
@@ -31,7 +33,7 @@ bun run dev
 cargo run
 ```
 
-Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs`. A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and Laravel for Rust's mail settings to send them for real.
+Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs` (`LOG_CHANNEL=stderr,daily`). A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and Laravel for Rust's mail settings to send them for real.
 
 ## Signing Up and In
 
@@ -43,8 +45,8 @@ Once you're in, the app asks you to add a second factor, a passkey, a security k
 
 ```text
 src/
-    lib.rs           The application: Keyring's provider, features and settings
     main.rs          Runs it
+    lib.rs           The application: Keyring's provider, features, settings and sign-in policy, and the middleware
     routes.rs        The home page, the dashboard and the settings pages
     inertia.rs       The props every page gets (HandleInertiaRequests), and the root view's appearance (HandleAppearance)
     users.rs         The users table and the user provider
@@ -66,10 +68,10 @@ resources/
         hooks/       use-appearance, use-clipboard, use-initials, use-mobile and the rest
         keyring/     The challenge page's factor components, and the JSON requests' errors
         types/       auth.ts, navigation.ts and ui.ts, and the shared props in global.d.ts
-tests/               The app's own routes: who reaches the dashboard and settings, and the appearance
+tests/               routes.rs tests who reaches the dashboard and settings, and the appearance; settings.rs the settings from the environment
 ```
 
-Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. The [frontend docs](../../docs/rust/frontend.md) and [Pages](../../docs/rust/sign-in-flow.md#pages) cover each page and its props, and [Configuration](../../docs/rust/configuration.md) the crate's settings.
+Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. Each page's props are the same as the PHP package's and the Go module's. The [frontend docs](../../docs/rust/frontend.md) and [Pages](../../docs/rust/sign-in-flow.md#pages) cover each page and its props, and [Configuration](../../docs/rust/configuration.md) the crate's settings.
 
 The app's own routes are in `src/routes.rs`:
 
@@ -83,21 +85,29 @@ The app's own routes are in `src/routes.rs`:
 | `/settings/sessions` | `settings/sessions`, which loads `GET /user/sessions` and `GET /user/devices` |
 | `/settings/appearance` | `settings/appearance`, light, dark or the system's |
 
-The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()`, `confirmEnrollment()`, `renameAuthenticator()` and the rest), which make JSON requests. When one needs a fresh verification, Keyring answers `423` and the page goes to the confirm page, which comes back once it's done.
+The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()`, `confirmEnrollment()`, `renameAuthenticator()`, `proveWithKey()`, `linkProvider()` and the rest), which make JSON requests. While the account's sign-in methods are frozen, renaming or removing an established method or replacing recovery codes offers an established passkey or security key (or authenticator app when `skip_with_totp` is on) to confirm the change immediately; when single sign-on is configured, each provider is offered to link from the same page. When a request needs a fresh verification, Keyring answers `423` and the page goes to the confirm page, which comes back once it's done.
 
 ### Layouts and Appearance
 
 `app.tsx` picks each page's layout from its name, as Laravel's kit does: Keyring's `auth/` pages get `layouts/auth-layout.tsx`, the `settings/` pages the sidebar with the settings navigation, `welcome` none, and the rest the sidebar. A page sets its breadcrumbs, or its auth title and description, with `Page.layout`. For a header instead of a sidebar, have `layouts/app-layout.tsx` use `layouts/app/app-header-layout.tsx`, and for a card or a split screen around Keyring's pages, have `layouts/auth-layout.tsx` use `auth/auth-card-layout.tsx` or `auth/auth-split-layout.tsx`.
 
-The appearance page keeps its choice in the browser, in local storage and the `appearance` cookie. `HandleAppearance` reads the cookie for the root view, which marks the page dark before it draws, so it doesn't flash light first. The browser writes that cookie and the sidebar's `sidebar_state` itself, so `src/lib.rs` leaves both out of `EncryptCookies`.
+The appearance page keeps its choice in the browser, in local storage and the `appearance` cookie. `HandleAppearance` reads the cookie for the root view, which marks the page dark before it draws, so it doesn't flash light first. The browser writes that cookie and the sidebar's `sidebar_state` itself, so `src/lib.rs` leaves both out of `EncryptCookies`, along with Keyring's [last login method](../../docs/rust/last-login-method.md) cookie once you turn that feature on (`laravel_keyring::last_login_method::unencrypted_cookies()`).
 
 The font is Instrument Sans, bundled with the app from `@fontsource/instrument-sans` (the regular, medium and semibold weights, latin only), so Vite builds the font files into `public/build` and the pages load nothing from third parties. To use another font, change the imports at the top of `resources/css/app.css` and the font stack beside them.
 
 ### Requiring a Second Factor
 
-Every user needs a second factor: a passkey, a security key or an authenticator app. Recovery codes and emailed codes don't count. `src/lib.rs` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `enrollment_url`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, as [Carrying On Afterwards](../../docs/rust/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
+Every user needs a second factor: a passkey, a security key or an authenticator app. Recovery codes and emailed codes don't count. Without passwords (`PASSWORD_SIGN_IN=false`), it has to be a passkey: an emailed code isn't a factor, so a security key or an authenticator app beside it is one factor, not two, and the page asks for a passkey instead. `src/lib.rs` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `enrollment_url`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, for as long as the account has a second factor, as [Carrying On Afterwards](../../docs/rust/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
 
 It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3), and Keyring's own installer suggests it whenever there's a second factor to set up. Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one (`Requirement::aal2().if_enrolled()`), and a password alone is enough for the rest. See [Requiring a Second Factor](../../docs/rust/policies.md#requiring-a-second-factor) for `RequireEnrollment`'s options.
+
+Three more settings change how people sign in:
+
+- `EMAIL_SIGN_IN=true` lets people sign in with a code emailed to them (`EmailCodes::as_sign_in()`), with an "Email me a sign-in code" button on the login page.
+- `PASSWORD_SIGN_IN=false` turns passwords off (Keyring's password factor). The login page drops the password field, registration asks only for a name and an address, and the password settings page is gone. New accounts sign in with an emailed code, so it needs `EMAIL_SIGN_IN=true`: the app refuses to start without it. While a second factor is required, users then need a passkey (see [Requiring a Second Factor](#requiring-a-second-factor)).
+- `LAST_LOGIN_METHOD=true` marks the way this browser last signed in as "Last used".
+
+The end-to-end suite runs the kit with each of them.
 
 ### Factors
 
@@ -109,15 +119,14 @@ Inside this repository, the starter kit uses the crate and the browser package f
 
 **The crate.** Depend on the published `laravel-keyring` instead of the path in `Cargo.toml`. Pick `sqlite`, `postgres` or `mysql` to match the app's database. That feature turns on `laravel-rust`'s matching `database-*` feature, so the app doesn't name the driver twice.
 
-
 ```toml
-laravel-keyring = { version = "0.2", features = ["inertia", "sqlite"] }
+laravel-keyring = { version = "0.8", features = ["inertia", "sqlite"] }
 ```
 
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:
 
 ```json
-"@keyringjs/keyring": "^0.2.0"
+"@keyringjs/keyring": "^0.8.0"
 ```
 
 The `dedupe` list in `vite.config.ts` only matters for the local copy, which brings its own `node_modules`. It's harmless to keep.
@@ -128,7 +137,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 - **The environment.** `APP_ENV=production` and `APP_DEBUG=false`: debug pages show the request and its errors to whoever gets them. Generate a new `APP_KEY` for production and keep it: Keyring encrypts pending sign ins and authenticator apps' secrets with it, and keys recovery codes and sent codes with it.
 - **HTTPS.** Set `APP_URL` to the `https://` address people use, and `SESSION_SECURE_COOKIE=true`. Passkeys and security keys are tied to `APP_URL`'s host (or `KEYRING_WEBAUTHN_RP_ID`), so changing it later strands the keys people added.
 - **Email.** `MAIL_MAILER=log` writes every email to the logs, and with them the links to verify an address, reset a password, confirm an email change and sign a device out. Anyone who can read the logs can use them. Set up a real mailer before anyone else signs up.
-- **The schedule.** Keyring schedules `keyring:prune` every day, to delete old devices, ended sessions, email changes and security log entries, so run the scheduler every minute, for example from cron: `* * * * * cd /path/to/app && ./target/release/app schedule:run`.
+- **The schedule.** Keyring schedules `keyring:prune` every day at 03:00 UTC (`prune_at`), to delete old devices, ended sessions, email changes, security log entries, sign-in changes and lifted password holds, so run the scheduler every minute, for example from cron: `* * * * * cd /path/to/app && ./target/release/app schedule:run`, or keep `./target/release/app schedule:work` running. Set `sessions.sweep_every` in `src/lib.rs` to have it run `keyring:sweep` too, which announces every session that ends.
 - **Behind a proxy or load balancer,** list it with Laravel for Rust's `trust_proxies` in `with_middleware` in `src/lib.rs`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks, as [A Shared Lock Store](../../docs/rust/security.md#a-shared-lock-store) says.
 - **A queue.** Keyring queues its emails, and `QUEUE_CONNECTION=sync` sends them as the request runs. With a real queue, run a worker.
 
@@ -138,7 +147,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 bun run types          # tsc --noEmit
 bun run build          # the production bundle in public/build
 cargo clippy --all-targets -- -D warnings
-cargo test             # tests/: guests, unverified users, the second factor, trusted devices, fresh verification and appearance on the app's routes
+cargo test             # tests/: guests, unverified users, the second factor, trusted devices, fresh verification, profile edits (and refusing them while impersonating), status messages and appearance on the app's routes, and the settings from the environment
 ```
 
 In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci rust rust-lint` tests and lints the workspace, the starter kit with it.

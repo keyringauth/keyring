@@ -8,6 +8,7 @@
     - [Email Codes](#email-codes)
         - [Signing In From the Email](#signing-in-from-the-email)
         - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
+        - [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
     - [Recovery Codes](#recovery-codes)
     - [Passkeys and Security Keys](#passkeys-and-security-keys)
     - [Single Sign-On](#single-sign-on)
@@ -26,7 +27,7 @@
 
 A **factor** is one way a user proves who they are, such as a password, an authenticator app or a passkey. Each user's copy of a factor is an **authenticator**, a row in `keyring_authenticators`, the PHP package's table. A factor's **key**, such as `totp` or `passkey`, appears in URLs like `/login/challenge/totp`. Keys are lowercase letters, digits and dashes.
 
-The factors are the PHP package's, with the same keys, categories, priorities and stored rows, so an authenticator added on either side works on the other. The exception is Ed25519 passkeys, which the crate can't verify (see [Signature Algorithms](passkeys.md#signature-algorithms)).
+The factors are the PHP package's, with the same keys, categories, priorities and stored rows, so an authenticator added on either side works on the other.
 
 ## Registering Factors
 
@@ -55,6 +56,7 @@ laravel::Application::configure().with_config(|config, _| {
 | `factors.passkeys` | `passkey` | On |
 | `webauthn.security_keys` | `security-key` | Off |
 | `webauthn.keys` | More WebAuthn second factors under keys of their own | None |
+| `webauthn.passkeys` | More standalone passkey factors under keys of their own | None |
 | `email_codes` | `email-code` | Off |
 
 With nothing set, the crate has the password, authenticator apps, recovery codes and passkeys. The PHP package's `Keyring::factors()` with nothing listed has the password alone, so set the others to `None` or `false` to match. Single sign-on is a feature rather than a factor setting: see [Single Sign-On](sso.md).
@@ -80,7 +82,7 @@ The [table](#built-in-factors-table) lists each factor's key, setting, categorie
 
 ### Password
 
-The password stays in your `users` table, read through your user provider. Users change it through the [password change](protected-changes.md#changing-the-password) and [reset](protected-changes.md#resetting-the-password) flows, not the authenticator routes. Keyring normalises a typed password to Unicode NFC before checking it, and still runs a password hash for an unknown address, so the response takes the same time.
+The password stays in your `users` table, read through your user provider. Users change it through the [password change](protected-changes.md#changing-the-password) and [reset](protected-changes.md#resetting-the-password) flows, not the authenticator routes, and remove it with [`DELETE /user/password`](protected-changes.md#removing-the-password). A user has one when the factor is on, your [`allow_passwords_when()`](configuration.md#passwords) lets them, and the hash isn't empty. Keyring normalises a typed password to Unicode NFC before checking it, and still runs a password hash for an unknown address, so the response takes the same time.
 
 Laravel's rehash of a password on sign in isn't ported: Laravel for Rust's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user. See [Differences From PHP](differences.md#not-available-yet).
 
@@ -112,7 +114,7 @@ The issuer is `app.name` unless `issuer` says otherwise. The account name is the
 
 ### Email Codes
 
-This factor emails an eight-digit code to the user's current address. It's opt in, as in the PHP package: NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), and whoever controls the inbox can reset the password. There's no plain email code factor to turn on, only the extra step:
+This factor emails an eight-digit code to the user's current address. It's opt in, as in the PHP package: NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), and whoever controls the inbox can reset the password. It comes two ways: as an extra step beside the password, below, or as a sign in of its own in place of one ([Signing In With an Emailed Code](#signing-in-with-an-emailed-code)). The extra step:
 
 ```rust
 use std::time::Duration;
@@ -161,6 +163,40 @@ An emailed code is a step at sign in, not a second factor, exactly as in the PHP
 
 If routes need AAL2, or your app tells users they have two-factor authentication, offer an authenticator app or passkeys alongside email codes.
 
+#### Signing In With an Emailed Code
+
+`EmailCodes::as_sign_in()` makes the code a way to sign in on its own, in place of a password, as the PHP package's `EmailCode::asSignIn()`. It takes the same settings and limits as the extra step, and `with_link()` too:
+
+```rust
+use laravel_keyring::config::EmailCodes;
+
+keyring.email_codes = Some(EmailCodes::as_sign_in().with_link());
+```
+
+The two are alternatives for the one `email-code` factor. With `as_sign_in()`:
+
+- **Every user has it.** It's a virtual authenticator, like the password: `id` is `null`, its name is "Email", and it's presented with the masked `hint` of the address. Users can't add it (`POST /user/authenticators/email-code` answers `404` and it's never `enrollable`) or remove it, and the sign-in methods page leaves it out of `authenticators`, as it leaves out the password. Stored `email-code` rows from the extra step are ignored.
+- **It's never a factor.** Its category is `Category::Address`, as the extra step's is, and its verification is marked `signs_in`. A requirement for one factor, of any kind, takes it as that one, so email alone is AAL1, standing in for the password the inbox could reset. Beside a factor it adds nothing: email and an authenticator app is AAL1, as the app alone would be, and email and a passkey that verified the user is AAL2 through the passkey. It's never planned for either, so it never adds a step for a password user or raises anyone's requirement, and recovery codes never stand in for it. A policy can still ask for a second factor after it.
+- **It starts a sign in.** Every user can sign in with it, so removing a password, a passkey or a link never fails `last_factor` for lack of a way in. The policy still has to be met by what's left.
+- **It has no cap on failures in a row.** `limits.lock_after` doesn't hold it either, so guessing can't lock the owner out of their only way in. The limits on sending bound the guesses instead: `max_guesses` (five) a code, and at most 15 every ten minutes at an address and at the account it finds (`limits.codes` codes of `max_guesses` each, every `limits.codes_per`), with as many again kept for browsers that signed in to the account before, besides `limits.per_ip` for each IP address. That's about 2,200 guesses a day at one account from everywhere else. Keep the default eight digits (`length`): each guess is then one in 100,000,000, about a 1 in 46,000 chance a day, where six digits would be 1 in 460.
+- **It keeps out an account someone else set up.** A code lets in an account whose address isn't verified only when it has no other sign-in method stored, and verifies the address, ending every session of the account (`revoked`). An unverified account with a password, one the application lets it have or not, or a linked identity provider, a passkey or any other authenticator, is never sent a code or signed in by email, since whoever registered the address chose that way in, and it would keep working. The check runs again as the address is marked verified, under the lock on the user and their row that adding a sign-in method takes, so one saved while the code is being typed refuses the code, as a wrong one, and leaves the account unverified. A sign-in whose account can't use it any more counts its guesses as one for an address with no account does.
+- **It only signs in at the address it was sent to.** A code and its link sign in only while all of these hold:
+    - The account's password is the one it had when the code was sent. So is its address, where Keyring can read it: with `verify_emails()` or an email changes action.
+    - The address the code was asked for still finds the account through your provider's `find_for_login()`.
+    - The user's `mail_address()` is still the one the code was mailed to.
+
+  Keyring checks all three under the lock on the user and their row as the code is used. Confirming an email change takes the same lock, so a change confirmed while the code is being typed refuses the code. It's refused as a wrong code is, and the guess counts.
+- **It confirms.** On the confirm page a user can ask for a code (`POST /confirm/email-code/send`) and type it, for a step-up or a fresh verification. A sign in's challenge only offers it when it would move the requirement on, which after a password it usually won't.
+
+> [!WARNING]
+> Keeping out an account someone else set up only works for a user type whose addresses Keyring verifies: one that derives `MustVerifyEmail`, with `verify_emails()` on the service provider. Without it, an address someone else registered with a password of their choosing signs in by email, and their password keeps working beside it. Use email verification with `as_sign_in()`.
+
+The sign in itself is two routes, `POST /login/email-code/send` and `POST /login/email-code` (see [Signing In by Email](sign-in-flow.md#signing-in-by-email)). Asking is answered the same, in the same time, whether the address has an account or not, and only an account that may sign in by email is sent a code.
+
+As the PHP docs say, NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), so Keyring never counts an email sign-in as a factor. It lets it stand alone at AAL1 only because whoever reads the inbox could reset the password and pass the same checks, so it's no weaker than a password and a reset. With resets off, it's a new way in, which an app that turns it on accepts. An app that wants two factors should use passkeys, or a password and an authenticator app.
+
+The sign-in email ends "If you didn't try to sign in, you can ignore this email. Nobody can sign in without this code." rather than the line about the password, and `VerificationCode::signing_in` is `true` for it. Any other code sent to a user without a password has `VerificationCode::without_password` set, and ends by asking them to sign out of their other sessions and check their sign-in methods.
+
 ### Recovery Codes
 
 A set is eight single-use codes, shown once, in the PHP package's form, stored as keyed hashes (HMAC-SHA256 with a key derived from `APP_KEY`). Typing is case-insensitive, and spaces and dashes are ignored. Fortify's sets, imported with [`keyring:import`](upgrading-from-fortify.md#importing-two-factor-data), are 20 letters and digits, and their case matters.
@@ -171,7 +207,7 @@ When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing co
 
 ### Passkeys and Security Keys
 
-Both use one WebAuthn driver with two profiles, as in the PHP package. Passkeys (`factors.passkeys`) are discoverable and always verify the user when they sign in alone. Security keys (`webauthn.security_keys`) are a second factor, and `require_attestation` limits them to keys whose maker vouches for them. `webauthn.keys` adds more security key factors under keys of their own, as `WebAuthn::securityKeys()->as()`, but a second passkey factor that signs in alone isn't there. See [Passkeys & Security Keys](passkeys.md).
+Both use one WebAuthn driver with two profiles, as in the PHP package. Passkeys (`factors.passkeys`) are discoverable and always verify the user when they sign in alone. Security keys (`webauthn.security_keys`) are a second factor, and `require_attestation` limits them to keys whose maker vouches for them. `webauthn.keys` adds more security key factors under keys of their own, as `WebAuthn::securityKeys()->as()`, and `webauthn.passkeys` adds more standalone passkey factors, as `WebAuthn::passkeys()->as()`. See [Passkeys & Security Keys](passkeys.md).
 
 ### Single Sign-On
 
@@ -387,7 +423,7 @@ Not available: there are no Eloquent models, so there's no `useAuthenticatorMode
 |---|---|---|---|---|---|
 | `password` | `factors.password` | knowledge | yes | no | 40 |
 | `totp` | `factors.totp` | possession | no | yes | 60 |
-| `email-code` | `email_codes`, with `with_link()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
+| `email-code` | `email_codes`, with `with_link()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor); with [`as_sign_in()`](#signing-in-with-an-emailed-code), AAL1 alone | only with `as_sign_in()` | yes, one; every user has it with `as_sign_in()` | 30 |
 | `recovery` | `factors.recovery_codes` | possession | no | yes, one set | 0 |
 | `passkey` | `factors.passkeys` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `security-key` | `webauthn.security_keys` | possession, plus inherence when the user was verified | no | yes | 90 |

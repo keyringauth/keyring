@@ -64,7 +64,9 @@ pub const TYPES: &[&str] = &[
     "email_changed",
     "email_change_reverted",
     "password_changed",
+    "password_removed",
     "password_reset",
+    "password_outcome_unknown",
     "protection_bypassed",
     "clone_suspected",
     "risk_step_up",
@@ -77,6 +79,7 @@ pub const TYPES: &[&str] = &[
     "access_refused",
     "enrollment_refused",
     "authenticator_removal_refused",
+    "password_removal_refused",
     "link_refused",
     "verification_refused",
     "refusals_limited",
@@ -112,7 +115,9 @@ impl Severity {
             | "recovery_code_used"
             | "email_changed"
             | "password_changed"
+            | "password_removed"
             | "password_reset"
+            | "password_outcome_unknown"
             | "risk_step_up"
             | "risk_reauthenticate"
             | "risk_notified"
@@ -133,6 +138,7 @@ impl Severity {
             | "access_refused"
             | "enrollment_refused"
             | "authenticator_removal_refused"
+            | "password_removal_refused"
             | "link_refused"
             | "refusals_limited"
             | "risk_denied"
@@ -317,7 +323,7 @@ fn config() -> KeyringConfig {
 /// The request an entry is written in: its address and browser, noted by
 /// [`note_request`] at the start of each request in the `web` group, and
 /// read by entries and emails written anywhere in it, listeners included.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Visitor {
     /// The address as Keyring keeps it (`record_ips_using`).
     pub ip: Option<String>,
@@ -329,6 +335,24 @@ pub(crate) struct Visitor {
     /// so they're left off that user's entries, as the PHP package's
     /// `aboutImpersonated()` leaves them.
     pub impersonated: Option<i64>,
+    /// The request without its body, for the locator: a security email
+    /// written in a listener says where the request came from, asking
+    /// `devices.locator` only then, and at most once a request.
+    pub request: Option<Arc<Request>>,
+}
+
+// By hand, so the request's copy, with its cookies and credentials, never
+// reaches a log through `{:?}`.
+impl std::fmt::Debug for Visitor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Visitor")
+            .field("ip", &self.ip)
+            .field("real_ip", &self.real_ip)
+            .field("user_agent", &self.user_agent)
+            .field("impersonated", &self.impersonated)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -341,7 +365,14 @@ async fn current() -> Arc<Current> {
 /// Note the request entries are written in, as the PHP package reads
 /// `request()` wherever an entry is made. Outside a request, such as in a
 /// queued job, entries have no address or browser.
-pub(crate) async fn note_request(request: &Request) {
+pub(crate) async fn note_request(request: &mut Request) {
+    // Everything but the body, which the locator has no use for.
+    let mut head = laravel::axum::http::Request::new(laravel::axum::body::Body::empty());
+    *head.method_mut() = request.method().clone();
+    *head.uri_mut() = request.uri().clone();
+    *head.headers_mut() = request.headers().clone();
+    *head.extensions_mut() = request.extensions_mut().clone();
+
     let visitor = Visitor {
         ip: config().recorded_ip(request),
         real_ip: Some(config().client_ip(request).to_string()),
@@ -350,6 +381,7 @@ pub(crate) async fn note_request(request: &Request) {
             .map(|agent| agent.chars().take(500).collect::<String>())
             .filter(|agent| !agent.is_empty()),
         impersonated: None,
+        request: Some(Arc::new(Request::from_http(head))),
     };
 
     *current()
@@ -357,6 +389,16 @@ pub(crate) async fn note_request(request: &Request) {
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(visitor);
+}
+
+/// The current request's client IP address, if inside a request.
+pub(crate) async fn current_ip() -> Option<std::net::IpAddr> {
+    let cell = current().await;
+    let visitor = cell.0.lock().unwrap_or_else(PoisonError::into_inner);
+    visitor
+        .as_ref()
+        .and_then(|visitor| visitor.real_ip.as_deref())
+        .and_then(|ip| ip.parse().ok())
 }
 
 /// Note that the request's browser is impersonating this user, by ID, for
@@ -434,7 +476,9 @@ pub(crate) fn next_id() -> String {
     )
     .unwrap_or(u64::MAX);
     // 80 random bits, as a ULID holds.
-    let random = laravel::str::ulid().random();
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes[6..]).expect("system randomness");
+    let random = u128::from_be_bytes(bytes);
 
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     let (millisecond, bits) = if now > last.0 {
@@ -445,9 +489,15 @@ pub(crate) fn next_id() -> String {
     };
     *last = (millisecond, bits);
 
-    laravel::str::Ulid::from_parts(millisecond, bits)
-        .to_string()
-        .to_lowercase()
+    const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let value = (u128::from(millisecond) << 80) | bits;
+    let mut out = [0_u8; 26];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let shift = (25 - index) * 5;
+        *slot = ALPHABET[((value >> shift) & 0x1f) as usize];
+    }
+
+    String::from_utf8(out.to_vec()).expect("Crockford base32 is ASCII")
 }
 
 /// An entry ready to keep: the row the table would hold.
@@ -1073,7 +1123,10 @@ where
         .listen(session_contested::<U>)
         .listen(session_resumed::<U>)
         .listen(password_changed::<U>)
+        .listen(password_removed::<U>)
+        .listen(password_removal_refused::<U>)
         .listen(password_reset::<U>)
+        .listen(password_outcome_unknown::<U>)
         .listen(clone_suspected::<U>)
         .listen(risk_assessed::<U>)
         .listen(access_refused::<U>)
@@ -1451,6 +1504,29 @@ where
     record(Entry::new("password_changed").user(&event.user)).await;
 }
 
+async fn password_removed<U>(event: Event<events::PasswordRemoved<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(Entry::new("password_removed").user(&event.user)).await;
+}
+
+async fn password_removal_refused<U>(event: Event<events::PasswordRemovalRefused<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record_refusal(
+        Entry::new("password_removal_refused")
+            .user(&event.user)
+            .factor("password")
+            .meta("reason", json!(event.reason)),
+        None,
+    )
+    .await;
+}
+
 async fn password_reset<U>(event: Event<events::PasswordReset<U>>)
 where
     U: Authenticatable,
@@ -1460,6 +1536,20 @@ where
         Entry::new("password_reset")
             .user(&event.user)
             .meta("sign_in_locks_cleared", true),
+    )
+    .await;
+}
+
+/// With which flow it was in `meta.via`.
+async fn password_outcome_unknown<U>(event: Event<events::PasswordOutcomeUnknown<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(
+        Entry::new("password_outcome_unknown")
+            .user(&event.user)
+            .meta("via", event.via.clone()),
     )
     .await;
 }
@@ -1609,6 +1699,25 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_visitor_never_shows_the_requests_copy_in_debug() {
+        let request = laravel::axum::http::Request::builder()
+            .uri("/")
+            .header("cookie", "session=secret-cookie")
+            .header("authorization", "Bearer secret-token")
+            .body(laravel::axum::body::Body::empty())
+            .unwrap();
+        let visitor = super::Visitor {
+            ip: Some("203.0.113.9".into()),
+            request: Some(std::sync::Arc::new(Request::from_http(request))),
+            ..super::Visitor::default()
+        };
+        let shown = format!("{visitor:?}");
+
+        assert!(shown.contains("203.0.113.9"));
+        assert!(!shown.contains("secret"), "{shown}");
+    }
+
     use super::*;
 
     #[test]
@@ -1618,7 +1727,14 @@ mod tests {
         assert_eq!(Severity::of("second_factor_failed"), Severity::Warning);
         assert_eq!(Severity::of("clone_suspected"), Severity::Critical);
         assert_eq!(Severity::of("acme.exported"), Severity::Info);
-        assert_eq!(TYPES.len(), 44);
+        assert_eq!(Severity::of("password_removed"), Severity::Notice);
+        assert_eq!(Severity::of("password_removal_refused"), Severity::Warning);
+        assert_eq!(Severity::of("password_outcome_unknown"), Severity::Notice);
+        assert_eq!(Severity::of("provider_unlinked"), Severity::Notice);
+        // The PHP package's 46, and `password_outcome_unknown`, which only
+        // the ports write: the PHP package has no deadline to stop a
+        // password action at.
+        assert_eq!(TYPES.len(), 47);
     }
 
     #[test]

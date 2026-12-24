@@ -16,6 +16,7 @@
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
     - [Getting Past the Freeze](#getting-past-the-freeze)
 - [Signing Out Other Sessions](#signing-out-other-sessions)
+- [Accounts Without a Password](#accounts-without-a-password)
 - [From JavaScript](#from-javascript)
 - [From PHP](#from-php)
 - [Routes](#routes)
@@ -80,21 +81,23 @@ As in the PHP package: recovery codes need a factor to back up, new ones replace
 
 ## Removing Authenticators
 
-`DELETE /user/authenticators/{factor}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `if_enrolled` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`passwords.min_without_mfa`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went.
+`DELETE /user/authenticators/{factor}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `if_enrolled` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`passwords.min_without_mfa`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went. An unconfirmed one (`confirmed_at` empty), which nothing asks for or counts, can be renamed or removed too, as in PHP, and a new passkey's options exclude an unconfirmed key's credential as they do a confirmed one's.
 
 ### Removing From Your Own Code
 
-`force_remove_authenticator()` and `force_remove_authenticators()` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+`force_remove_authenticator()`, `force_remove_authenticators()` and `force_remove_all_authenticators()` are the PHP package's [`forceRemove()`, `forceRemoveFactor()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one of a factor, or every one, whatever the policy, the freeze and the password would say, and do everything else a removal does:
 
 ```rust
-use laravel_keyring::{force_remove_authenticator, force_remove_authenticators};
+use laravel_keyring::{
+    force_remove_all_authenticators, force_remove_authenticator, force_remove_authenticators,
+};
 
 force_remove_authenticator(&user, &authenticator_id).await?;
-force_remove_authenticators(&user, Some("sso")).await?; // every account linked at an identity provider
-force_remove_authenticators(&user, None).await?; // every sign-in method but the password
+force_remove_authenticators(&user, "sso").await?; // every account linked at an identity provider
+force_remove_all_authenticators(&user).await?; // every sign-in method but the password
 ```
 
-Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. Never call them for a user's say-so.
+Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. An unconfirmed one goes too, as in PHP. One of a factor the application doesn't have goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `force_remove_authenticators()` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
 
 To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it. Await each call in the action itself, one after another: removals run at once, as with `join!`, aren't kept apart from each other, and one in a task the action spawns waits for the lock the action holds. A removal inside the action dispatches `AuthenticatorRemoved`, and so emails the user, while the reset or change still holds the lock, before it's done.
 
@@ -117,6 +120,30 @@ As in the [PHP docs](../authenticators.md#getting-past-the-freeze): wait it out,
 ## Signing Out Other Sessions
 
 Confirming an enrollment and removing an authenticator both take `sign_out_others`. When it's `true` and the change goes through, Keyring signs the user out everywhere else, as [`DELETE /user/sessions`](devices-and-sessions.md#listing-and-ending-sessions) does.
+
+## Accounts Without a Password
+
+As in the [PHP docs](../authenticators.md#accounts-without-a-password), a user doesn't need a password. One whose `auth_password()` returns `None`, or an empty hash, has none, and neither does one your [`allow_passwords_when()`](configuration.md#passwords) says no to. They sign in with a passkey, through [single sign-on](sso.md) or with an [emailed code](factors.md#signing-in-with-an-emailed-code), and manage their sign-in methods through the same routes.
+
+- **Creating one.** [Signing up with a provider](sso.md#signing-up-with-a-provider) creates an account with no password and signs it in, fresh enough to add a passkey straight away. With `factors.password` off and [email sign-in](factors.md#signing-in-with-an-emailed-code) on, [registration](sign-in-flow.md#registering-without-a-password) takes no password, and the new account signs in with an emailed code, which verifies its address and is fresh enough to add a passkey straight away.
+- **Signing in and confirming.** A passkey reaches [AAL2](policies.md#assurance-levels) alone. A provider sign-in is one proof, like a password. An emailed code signs in at AAL1 alone and is never a factor, so a second factor after it is the only one that counts. A [fresh verification](step-up.md#fresh-verification) takes a passkey, or a link at a provider whose sign-ins can be fresh, never a recovery code alone. A user whose only way in is a link that's never fresh gets `enroll-first` (see [Users Whose Only Way In Is Never Fresh](sso.md#users-whose-only-way-in-is-never-fresh)).
+- **Adding and removing.** A first second factor needs the fresh verification alone, and removing the last second factor asks for no password. Removing their last way to sign in, or what a policy without `if_enrolled` needs, is still refused with `last_factor`. Under [`if_enrolled`](policies.md#only-when-enrolled), what's asked comes from their established authenticators alone.
+- **Adding a password later.** `PUT /user/password` sets a first password with the fresh verification alone, without `current_password`. It isn't established for 7 days and freezes the account until then, as in the PHP package. See [Changing the Password](protected-changes.md#changing-the-password).
+- **Removing a password.** [`DELETE /user/password`](protected-changes.md#removing-the-password) removes it, with the password typed again, unless the account is frozen or what's left couldn't sign in or meet the policy. [`force_remove_password()`](protected-changes.md#from-your-own-code) takes it away from your own code. The password isn't an authenticator, so `DELETE /user/authenticators/{factor}` with `password` is a `404`.
+- **Getting back in.** With `features.reset_passwords` on, a [reset](protected-changes.md#resetting-the-password) gives the user a password, unlinks every identity provider and keeps second factors. With email sign-in on, the inbox is a way in anyway.
+- **Holds.** `require_password_change()` returns `false` and does nothing for them, and `BreachedPassword` never holds them.
+
+A copy of a session that has just signed in can add a sign-in method or set a password on such an account, since there's no password to ask for. See [Other Limits](security.md#other-limits).
+
+To stop anyone signing in with a password, turn the factor off:
+
+```rust
+config.section_mut::<laravel_keyring::KeyringConfig>().factors.password = false;
+```
+
+Nobody's password counts then, whatever the users table holds. `POST /login`, `PUT` and `DELETE /user/password` and the reset routes answer `404`, whatever `features.reset_passwords` and `features.update_passwords` say, and adding or removing a sign-in method never asks for a password. The login page's `canResetPassword` and `canSignInWithPassword` are `false`. Registration takes no password, so it needs [email sign-in](factors.md#signing-in-with-an-emailed-code) for new accounts to get in: without it, `POST /register` fails before saving anything.
+
+To turn passwords off for some users only, say no to them in [`allow_passwords_when()`](configuration.md#passwords).
 
 ## From JavaScript
 
@@ -172,4 +199,4 @@ The status responses are the PHP package's: `enrollment-started` with `factor` a
 
 ## Events
 
-These are in `laravel_keyring::events`, as in the PHP package: `AuthenticatorAdded`, `AuthenticatorRemoved`, `RecoveryCodesGenerated`, `RecoveryCodeUsed`, `EnrollmentRefused` (`invalid`, `not_allowed`, `frozen` or `password`), `AuthenticatorRemovalRefused` (`last_factor` or `frozen`) and `AccessRefused`. They carry the authenticator as plain values (its ID, factor and name) rather than a model. See [Events](events.md).
+These are in `laravel_keyring::events`, as in the PHP package: `AuthenticatorAdded`, `AuthenticatorRemoved`, `RecoveryCodesGenerated`, `RecoveryCodeUsed`, `EnrollmentRefused` (`invalid`, `not_allowed`, `frozen` or `password`), `AuthenticatorRemovalRefused` (`last_factor` or `frozen`) and `AccessRefused`. Removing the password has its own, `PasswordRemoved` and `PasswordRemovalRefused` (see [Removing the Password](protected-changes.md#removing-the-password)). They carry the authenticator as plain values (its ID, factor and name) rather than a model. See [Events](events.md).

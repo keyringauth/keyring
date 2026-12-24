@@ -6,9 +6,11 @@ namespace Keyring\Sessions;
 
 use Illuminate\Container\Attributes\Scoped;
 use Illuminate\Contracts\Session\Session;
+use Illuminate\Database\Eloquent\Model;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Category;
 use Keyring\Enums\Purpose;
+use Keyring\Factors\RecoveryCodes;
 use Keyring\KeyringManager;
 use Keyring\Login\AttemptStore;
 use Keyring\Login\Requirement;
@@ -165,22 +167,82 @@ class SessionAssurance
     /**
      * What still counts: an authenticator removed since, say a stolen key the
      * owner took off their account, stops counting in every session it was
-     * used in.
+     * used in. Except a recovery code in the session that has replaced its
+     * set since, for a while (recoveryCodesReplaced()).
      *
      * @return list<Verification>
      */
     public function all(): array
     {
-        $verifications = $this->recorded();
+        $since = now()->getTimestamp() - Verification::REPLACED_FOR;
+        $verifications = array_values(array_filter($this->recorded(), fn (Verification $verification) => ! $verification->ofReplacedCodes || $verification->at >= $since));
         $ids = array_column($verifications, 'authenticator') |> array_filter(...) |> array_values(...);
 
         if ($ids === []) {
             return $verifications;
         }
 
-        $kept = $this->keyring->authenticatorModel()::query()->whereKey($ids)->pluck('id')->all();
+        $query = $this->keyring->authenticatorModel()::query()->confirmed()->whereKey($ids);
+
+        if (($user = $this->keyring->guard()->user()) instanceof Model) {
+            $query->ownedBy($user);
+        }
+
+        $kept = $query->pluck('id')->all();
 
         return array_values(array_filter($verifications, fn (Verification $verification) => $verification->authenticator === null || in_array($verification->authenticator, $kept, true)));
+    }
+
+    /**
+     * The recovery codes used in this session that would go on counting if
+     * their set were replaced now: one of an established set, or of one
+     * this session has replaced already. A code of a new set doesn't, as it
+     * isn't enough by itself either.
+     *
+     * @internal
+     *
+     * @return list<Verification>
+     */
+    public function recoveryCodesUsed(): array
+    {
+        $isCode = fn (Verification $verification) => $verification->factor === RecoveryCodes::KEY;
+
+        // Mostly there are none, and nothing to look up.
+        if (! array_any($this->recorded(), $isCode)) {
+            return [];
+        }
+
+        $established = $this->keyring->for($this->keyring->user())->withoutNewRecoveryCodes()->of(RecoveryCodes::KEY);
+
+        return array_values(array_filter($this->all(), fn (Verification $verification) => $isCode($verification)
+            && ($verification->ofReplacedCodes || $established->contains($verification->isOf(...)))));
+    }
+
+    /**
+     * This session gave the account other recovery codes, so those it had
+     * used (recoveryCodesUsed(), from before) are of the set before. Proofs
+     * in any other session go with the set they're of.
+     *
+     * @internal
+     *
+     * @param  list<Verification>  $used
+     */
+    public function recoveryCodesReplaced(array $used): void
+    {
+        $now = $used === [] ? null : $this->keyring->for($this->keyring->user())->of(RecoveryCodes::KEY)->first()?->id;
+        $stored = $this->session->get(static::KEY, []);
+
+        foreach ($used as $verification) {
+            // Something was added beside the codes there were.
+            if ($now === null || $verification->authenticator === $now) {
+                continue;
+            }
+
+            unset($stored[$verification->authenticator]);
+            $stored[$now] = [...$verification->toArray(), 'authenticator' => $now, 'of_replaced_codes' => true];
+        }
+
+        $this->session->put(static::KEY, $stored);
     }
 
     /**
@@ -204,6 +266,19 @@ class SessionAssurance
     public function provedSince(int $timestamp): array
     {
         return array_values(array_filter($this->all(), fn (Verification $verification) => $verification->provedAt() >= $timestamp));
+    }
+
+    /**
+     * Those, and what can't say when it was proved (Verification::UNKNOWN),
+     * such as a sign in through an identity provider whose sign ins are
+     * never fresh, by when it was checked: that they came back from it
+     * since then.
+     *
+     * @return list<Verification>
+     */
+    public function provedOrCameBackSince(int $timestamp): array
+    {
+        return array_values(array_filter($this->all(), fn (Verification $verification) => ($verification->provedAtIfKnown() ?? $verification->at) >= $timestamp));
     }
 
     /**

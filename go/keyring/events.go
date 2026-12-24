@@ -3,10 +3,15 @@ package keyring
 import "time"
 
 // Keyring's events, as the PHP package dispatches them, through Laravel's
-// event package: listen with laravel.Listen. Laravel for Go's auth dispatches
-// none of its own (no Login, Logout, Failed or Lockout), so these are the
-// only ones a sign in has. Keyring's security log listens to them too, as
-// each is dispatched (security_log_listeners.go).
+// event package: listen with laravel.Listen. Keyring also integrates with
+// Laravel for Go's auth events (go.laravel.com/auth): auth.Session dispatches
+// auth.LoggedIn, auth.UserAuthenticated, auth.LoggedOut and
+// auth.CurrentDeviceLoggedOut during Keyring's flows, and Keyring forwards
+// FactorFailed, Lockout, PasswordReset, Registered and Verified to
+// auth.LoginFailed, auth.LoginThrottled, auth.PasswordReset, auth.Registered
+// and auth.EmailVerified (and dispatches auth.PasswordResetLinkSent when a
+// reset link is sent). Keyring's security log listens to Keyring's own events
+// as each is dispatched (security_log_listeners.go).
 
 // Attempting is dispatched as a sign in starts checking a factor, before
 // anything is looked up.
@@ -56,6 +61,11 @@ type FactorFailed[U any] struct {
 	AuthenticatorID string
 	FirstFactor     string
 	Identifying     bool
+
+	// firstAuthenticator is the ID of the first step's authenticator when
+	// FirstFactor isn't the password, so the second_factor_failed email
+	// can name that sign-in method as the PHP package does.
+	firstAuthenticator string
 }
 
 // AfterFirstFactor reports whether this was a later step of a sign in
@@ -277,12 +287,12 @@ type LinkRefused[U any] struct {
 	Reason string
 }
 
-// Registered is dispatched once a user registered, as Laravel's event,
-// which Laravel for Go's auth doesn't have. Where registration hides who has
-// an account it's dispatched with the verification link, on a goroutine
-// of its own (r.Background) that the answer never waits on, so how long a
-// free address took doesn't show, in the answer or in the next request on
-// the same connection. Its listeners get a context without the request's
+// Registered is dispatched once a user registered, alongside
+// auth.Registered[U]. Where registration hides who has an account it's
+// dispatched with the verification link, on a goroutine of its own
+// (r.Background) that the answer never waits on, so how long a free address
+// took doesn't show, in the answer or in the next request on the same
+// connection. Its listeners get a context without the request's
 // cancellation, and what they fail with is reported.
 type Registered[U any] struct {
 	User *U
@@ -290,7 +300,7 @@ type Registered[U any] struct {
 
 // Verified is dispatched once a user verified their address, with the
 // emailed link's button or by signing in from the browser that followed
-// it, as Laravel's event, which Laravel for Go's auth doesn't have.
+// it, alongside auth.EmailVerified[U].
 type Verified[U any] struct {
 	User *U
 }
@@ -303,6 +313,41 @@ type Verified[U any] struct {
 // as password_changed, and the user is told by email.
 type PasswordChanged[U any] struct {
 	User *U
+}
+
+// PasswordRemoved is dispatched once a user's password was removed, by
+// the user (DELETE /user/password) or by the application
+// ([Keyring.ForceRemovePassword]), as the PHP package's event, and only
+// once everything that follows it has worked: email changes cancelled,
+// reset links forgotten, the hold on it lifted and sessions signed out.
+// The security log has it as password_removed, and the user is told by
+// email.
+type PasswordRemoved[U any] struct {
+	User *U
+}
+
+// PasswordRemovalRefused is dispatched when a user's password was kept,
+// as the PHP package's event: Reason is last_factor (what's left couldn't
+// sign in, or meet the policy) or frozen (the account's sign-in methods
+// changed too recently). The security log has it as
+// password_removal_refused, under the password factor, capped as a
+// refusal.
+type PasswordRemovalRefused[U any] struct {
+	User   *U
+	Reason string
+}
+
+// PasswordOutcomeUnknown is dispatched when a password reset's or change's
+// action was stopped early, at its deadline or by the client going away, so
+// it may still save the new password: Keyring has taken away what a saved
+// password would, and the reset or change failed. Via is "reset" or
+// "change". If the password turns out to have changed, Keyring dispatches
+// PasswordReset or PasswordChanged once it next loads the user and sees
+// it. The security log has it as password_outcome_unknown, and the user is
+// told by email. The PHP package has no deadline, and no such event.
+type PasswordOutcomeUnknown[U any] struct {
+	User *U
+	Via  string
 }
 
 // PasswordReset is dispatched once a user set a new password with a reset

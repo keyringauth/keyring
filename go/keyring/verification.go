@@ -18,6 +18,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/mail"
 	"go.laravel.com/urls"
@@ -61,10 +62,17 @@ func verificationHash(address string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// verifiesEmails reports whether the user type has what Laravel for Go's auth
-// reads an address's verification from: an EmailVerified bool, or an
+// mustVerifyEmail reports whether the user type says whether an address is
+// verified, as Laravel for Go's auth asks it: it's an auth.MustVerifyEmail.
+func mustVerifyEmail[U any]() bool {
+	return reflect.TypeFor[U]().Implements(reflect.TypeFor[auth.MustVerifyEmail]())
+}
+
+// keepsVerification reports whether the user type has a field Keyring
+// marks an address verified in, as it saves a new address that has just
+// confirmed or a first emailed sign-in: an EmailVerified bool, or an
 // EmailVerifiedAt that's a *time.Time, a time.Time or a sql.NullTime.
-func verifiesEmails[U any]() bool {
+func keepsVerification[U any]() bool {
 	user := reflect.TypeFor[U]()
 	if field, ok := user.FieldByName("EmailVerified"); ok && field.Type.Kind() == reflect.Bool {
 		return true
@@ -81,10 +89,16 @@ func verifiesEmails[U any]() bool {
 	return false
 }
 
-// emailVerified reports whether the user verified their address, as Laravel
-// Go's auth reads it: an EmailVerified that's true, or an EmailVerifiedAt
-// that holds a time.
+// emailVerified reports whether the user verified their address: as the
+// user type's HasVerifiedEmail says, as Laravel for Go's auth asks it, for
+// an auth.MustVerifyEmail. A user type that isn't one, with email
+// verification off, is read as before: an EmailVerified that's true, or an
+// EmailVerifiedAt that holds a time.
 func emailVerified[U any](user *U) bool {
+	if verifiable, ok := any(*user).(auth.MustVerifyEmail); ok {
+		return verifiable.HasVerifiedEmail()
+	}
+
 	v := reflect.ValueOf(user).Elem()
 	if field := v.FieldByName("EmailVerified"); field.IsValid() && field.Kind() == reflect.Bool {
 		return field.Bool()
@@ -160,19 +174,79 @@ func (k *Keyring[U]) AllowsSignIn(r *web.Request, user *U) bool {
 	return k.allowsSignIn(r, user)
 }
 
-// allowsSignIn is AllowsSignIn.
+// allowsSignIn is AllowsSignIn. Without proving the address it asks
+// nothing of the database, so it can't fail.
 func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
-	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) && (r == nil || !r.HasSession() || !k.followedLinkFor(r, user)) {
+	allowed, _ := k.allowsSignInBy(r, user, false)
+
+	return allowed
+}
+
+// allowsSignInCtx reports whether user may sign in outside a request,
+// passing ctx to AllowSignInWhen. Because there is no request or session,
+// a followed verification link counts for nothing.
+func (k *Keyring[U]) allowsSignInCtx(ctx context.Context, user *U) bool {
+	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) {
 		return false
 	}
 	if k.signInGate == nil {
 		return true
 	}
+
+	return k.signInGate(ctx, user)
+}
+
+// allowsSignInBy is AllowsSignIn for a sign in that does or doesn't prove
+// the address (provesAddress), as the PHP package's allowsSignIn($user,
+// provesAddress:): where registration hides who has an account, an
+// unverified account signs in from the browser that followed its link, or
+// with an emailed code that signs in, which proves the address and
+// verifies it. An unverified account with any way in stored, a password
+// (one the application lets it have or not) or any confirmed authenticator
+// (an identity provider linked, a passkey, an app, or the application's
+// own), never signs in by email, whatever registration does: whoever
+// registered the address set that way in, and the owner signing in by
+// email would leave it working. The emailed code's own rows count for
+// nothing, as they do while codes sign in.
+func (k *Keyring[U]) allowsSignInBy(r *web.Request, user *U, provesAddress bool) (bool, error) {
+	unverified := !k.addressVerified(user)
+	if provesAddress && unverified {
+		ctx := context.Background()
+		if r != nil {
+			ctx = r
+		}
+		if stored, err := k.storedSignInMethod(ctx, user); err != nil || stored {
+			return false, err
+		}
+	}
+	if k.config.hidesRegisteredAddresses() && unverified && !provesAddress && (r == nil || !r.HasSession() || !k.followedLinkFor(r, user)) {
+		return false, nil
+	}
+	if k.signInGate == nil {
+		return true, nil
+	}
 	if r == nil {
-		return k.signInGate(context.Background(), user)
+		return k.signInGate(context.Background(), user), nil
 	}
 
-	return k.signInGate(r, user)
+	return k.signInGate(r, user), nil
+}
+
+// storedSignInMethod reports whether the user has a way in stored besides
+// the emailed code, as the PHP package's hasSignInMethodStored(): a
+// password, or any confirmed authenticator but an emailed code's own.
+func (k *Keyring[U]) storedSignInMethod(ctx context.Context, user *U) (bool, error) {
+	if passwordOf(user) != "" {
+		return true, nil
+	}
+	owner := accountOf(k.config, user)
+
+	return db.Table("keyring_authenticators").
+		Where("authenticatable_type", "=", owner.kind).
+		Where("authenticatable_id", "=", owner.id).
+		WhereNotNull("confirmed_at").
+		Where("factor", "!=", "email-code").
+		Exists(ctx)
 }
 
 // followedLinkFor reports whether this browser followed the link sent to
@@ -327,7 +401,7 @@ func (k *Keyring[U]) sendVerificationLink(ctx context.Context, user *U) error {
 		return err
 	}
 
-	return k.sendAccountMail(ctx, recipientOf(user), AccountEmail{
+	return k.sendAccountMail(ctx, user, recipientOf(user), AccountEmail{
 		Type:    "verify_email",
 		URL:     link,
 		Minutes: int(k.config.VerificationLinkFor / time.Minute),
@@ -570,6 +644,13 @@ type AccountEmail struct {
 	ExpiresIn string
 	// Contact is [Config.SupportContact], for email_change_notice.
 	Contact string
+	// Greeting is the greeting for who it's to, such as "Hello Taylor,",
+	// from [Keyring.GreetUsing], or "" for none: given the user for
+	// verify_email and reset_password, and the bare address for the rest.
+	// Keyring's own verify_email and reset_password leave it out, keeping
+	// Laravel's wording, so for those it's for an email of the
+	// application's own. It's plain text, so escape it in HTML.
+	Greeting string
 }
 
 // Build returns Keyring's own email, with the lines of the PHP package's
@@ -577,11 +658,12 @@ type AccountEmail struct {
 // AlreadyRegistered): a plain-text
 // body, its lines a blank line apart, and an HTML one with everything
 // escaped, without Laravel's notification layout, as the security notices
-// have it.
+// have it. Keyring's own open with the Greeting when there's one, as in
+// the PHP package; Laravel's two keep their wording without it.
 func (e AccountEmail) Build() mail.Message {
 	switch e.Type {
 	case "reset_password":
-		return accountMessage("Reset your password",
+		return accountMessage("", "Reset your password",
 			[]string{"You are receiving this email because we received a password reset request for your account."},
 			"Reset Password", e.URL,
 			[]string{
@@ -595,16 +677,16 @@ func (e AccountEmail) Build() mail.Message {
 		}
 		after = append(after, "If this wasn't you, you can ignore this email.")
 
-		return accountMessage("You already have an account",
+		return accountMessage(e.Greeting, "You already have an account",
 			[]string{"Someone tried to create an account with this email address. It already has one, so nothing was created or changed."},
 			"Sign in", e.URL, after)
 	case "confirm_email_change":
-		return accountMessage("Confirm your new email address",
+		return accountMessage(e.Greeting, "Confirm your new email address",
 			[]string{"Please confirm this is the new email address for your account."},
 			"Confirm email address", e.URL,
 			[]string{"This link expires " + e.ExpiresIn + ".", "If you didn't ask for this, you can ignore this email."})
 	case "email_address_in_use":
-		return accountMessage("Someone tried to use your email address",
+		return accountMessage(e.Greeting, "Someone tried to use your email address",
 			[]string{
 				"Someone tried to change another account's email address to this one. This address already has an account, so nothing was changed.",
 				"If this was you, sign in to your existing account instead. Otherwise, you can ignore this email.",
@@ -616,7 +698,7 @@ func (e AccountEmail) Build() mail.Message {
 			before = append(before, "To finish the change, confirm it from this address too.")
 			action = "Confirm the change"
 		}
-		message := accountMessage("Your email address is being changed", before, action, e.URL,
+		message := accountMessage(e.Greeting, "Your email address is being changed", before, action, e.URL,
 			[]string{"Wasn't you? This link cancels the change and signs you out everywhere:", e.RevertURL})
 		if e.Contact != "" {
 			const line = "If this wasn't you and you need help, contact us:"
@@ -630,18 +712,19 @@ func (e AccountEmail) Build() mail.Message {
 
 		return message
 	default:
-		return accountMessage("Verify your email address",
+		return accountMessage("", "Verify your email address",
 			[]string{"Please click the button below to verify your email address."},
 			"Verify Email Address", e.URL,
 			[]string{"If you did not create an account, no further action is required."})
 	}
 }
 
-// accountMessage is an email of lines before a button, the button (none
-// for an empty action), and lines after.
-func accountMessage(subject string, before []string, action, link string, after []string) mail.Message {
-	text := append([]string{}, before...)
-	htmlLines := make([]string, 0, len(before)+len(after)+1)
+// accountMessage is an email of the greeting (none for an empty one),
+// lines before a button, the button (none for an empty action), and lines
+// after.
+func accountMessage(greeting, subject string, before []string, action, link string, after []string) mail.Message {
+	text, htmlLines := opening(greeting)
+	text = append(text, before...)
 	for _, line := range before {
 		htmlLines = append(htmlLines, paragraph(line))
 	}
@@ -661,13 +744,15 @@ func accountMessage(subject string, before []string, action, link string, after 
 
 // sendAccountMail sends the email to an address with the mailer, not
 // through the queue: the application's own from Notifications.AccountMail,
-// or Keyring's. As the PHP package's Laravel sends VerifyEmail,
+// or Keyring's, with the greeting for the user, or for the bare address
+// when user is nil. As the PHP package's Laravel sends VerifyEmail,
 // ResetPassword and AlreadyRegistered, none of them ShouldQueue: a queued
 // one would keep its link (a reset link's token) in the jobs table, and in
 // failed_jobs when sending fails. Every caller sends from r.Background, as
 // PHP's defer(), so the mailer is never waited on for the answer and a
 // failure is reported, not answered.
-func (k *Keyring[U]) sendAccountMail(ctx context.Context, to mail.Address, email AccountEmail) (err error) {
+func (k *Keyring[U]) sendAccountMail(ctx context.Context, user *U, to mail.Address, email AccountEmail) (err error) {
+	email.Greeting = k.Greeting(ctx, user, to.Email)
 	var mailable mail.Mailable = email
 	if k.config.Notifications.AccountMail != nil {
 		func() {

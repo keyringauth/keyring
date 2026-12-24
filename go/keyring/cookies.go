@@ -15,14 +15,16 @@ import (
 
 // Keyring's own cookies, as the PHP package's Cookies makes them: the
 // device cookie (known_device, or Devices.Cookie), the browser's proof of
-// a sign in while devices are off (known_browser), and "remember me"'s
-// record (remembered_session, or Sessions.RememberCookie). Each is
-// HttpOnly and SameSite=Lax, with the session cookie's path and domain.
+// a sign in while devices are off (known_browser), "remember me"'s record
+// (remembered_session, or Sessions.RememberCookie), and the last login
+// method's (last_login_method, or LastLoginMethod.Cookie). Each is
+// SameSite=Lax, HttpOnly unless queued otherwise, with the session cookie's path and domain.
 // Wherever the application is served over HTTPS they're Secure too, and,
 // unless the application named them, named with the prefix that has the
 // browser hold them to it. auth.Session's remember cookie isn't Keyring's:
-// when Keyring takes it back, it's made as the guard makes it
-// (takeBackGuardsCookie).
+// the guard takes it back itself (auth.LogoutCurrentDevice), and when
+// Keyring has the browser keep it, it's made as the guard makes it
+// (keepGuardsCookie).
 
 // cookieJar holds the cookies Keyring gives the browser during a request,
 // for the response: Keyring decides them deep in a sign in, which has no
@@ -108,12 +110,26 @@ func withCookieJar(r *web.Request, next web.Next) *web.Response {
 // earlier form. It fails rather than drop the cookie on a request that has
 // no jar: the browser would keep a value the tables no longer have.
 func queueCookie(r *web.Request, name, value string, lifetime time.Duration) error {
+	return queueMadeCookie(r, makeCookie(r, name, value, lifetime))
+}
+
+// queueReadableCookie is queueCookie for a cookie the page's scripts may
+// read, unless httpOnly says otherwise.
+func queueReadableCookie(r *web.Request, name, value string, lifetime time.Duration, httpOnly bool) error {
+	c := makeCookie(r, name, value, lifetime)
+	c.HttpOnly = httpOnly
+
+	return queueMadeCookie(r, c)
+}
+
+func queueMadeCookie(r *web.Request, c *http.Cookie) error {
 	jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar)
 	if !ok {
 		return errNoCookieJar
 	}
 
-	jar.queue(makeCookie(r, name, value, lifetime))
+	name := c.Name
+	jar.queue(c)
 	if earlier := unprefixed(name); earlier != name && r.CookieValue(earlier) != "" {
 		jar.queue(cookie.Forget(earlier))
 	}

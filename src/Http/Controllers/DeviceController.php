@@ -35,7 +35,9 @@ class DeviceController
     }
 
     /**
-     * Sign one device out. Signing out this one ends this session too.
+     * Sign one device out. Signing out this one ends this session too, and
+     * so does signing out one this session was on before
+     * "remember me" moved it to this browser (Sessions::revokeDevice()).
      */
     public function destroy(Request $request, SignIn $signIn, string $device): StatusResponse
     {
@@ -45,7 +47,13 @@ class DeviceController
 
         $this->devices->revoke($device);
 
-        if ($current) {
+        // Not while impersonating, though the route refuses that: signing
+        // out would empty the session holding the impersonator's parked
+        // one, where the session middleware sends them back instead.
+        $ended = ! $this->keyring->impersonating($request)
+            && $this->sessions->latest($this->sessions->current($request))?->revokedAt !== null;
+
+        if ($current || $ended) {
             $this->sessions->because(SessionEndReason::DeviceRevoked, fn () => $signIn->out($request));
 
             return $this->status('device-revoked', redirect: route('login'));

@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { Browser, cookiesOnly } from '../src/browser'
 import { codeFor, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, mailTo, securityLog, type SentMail, type TotpSecret, type User } from '../src/hooks'
 
 // Changing the email address: the new address confirms it, the current one
-// too unless the session proved a second factor the account has had a
-// while, and the old address can undo it for a while afterwards, during
+// too, and the old address can undo it for a while afterwards, during
 // which nobody else can take it. Nothing tells whoever asks whether the
-// new address has an account.
+// new address has an account. What can stand in for the current address is
+// in account-changes.test.ts.
 
 const CONFIRM_SUBJECT = 'Confirm your new email address'
 const NOTICE_SUBJECT = 'Your email address is being changed'
@@ -73,10 +73,7 @@ async function asked(): Promise<{ user: User, here: Browser, email: string }> {
   return { user, here, email }
 }
 
-/**
- * A user with an authenticator app they've had for a month, signed in
- * with it, so the current address needn't confirm.
- */
+/** A user with an authenticator app they've had for a month, signed in with it. */
 async function signedInWithApp(): Promise<{ user: User, secret: TotpSecret, here: Browser }> {
   const user = await createUser()
   const secret = await addTotp(user, { addedDaysAgo: 30 })
@@ -89,16 +86,26 @@ async function signedInWithApp(): Promise<{ user: User, secret: TotpSecret, here
   return { user, secret, here }
 }
 
-/** A change the new address alone has to confirm, applied. */
+/** Confirm a change from every address that was asked to, the last one in this browser. */
+async function confirmed(here: Browser, user: User, email: string): Promise<void> {
+  const links = [
+    ...linksIn(await mailed(user.email, NOTICE_SUBJECT), '/email-changes/').filter(link => link.includes('/confirm/')),
+    ...linksIn(await mailed(email, CONFIRM_SUBJECT), '/email-changes/'),
+  ]
+
+  for (const link of links) {
+    const answer = await press(here, link)
+    expect(answer.body.status).toBe(link === links.at(-1) ? 'email-changed' : 'email-change-confirmed')
+  }
+}
+
+/** A change that's been applied, for a user with an authenticator app. */
 async function applied(): Promise<{ user: User, here: Browser, email: string }> {
   const { user, here } = await signedInWithApp()
   const email = newAddress()
 
   expect((await here.post('/user/email', { email })).status).toBe(200)
-
-  const link = linksIn(await mailed(email, CONFIRM_SUBJECT), '/email-changes/')[0]!
-  const answer = await press(here, link)
-  expect(answer.body.status).toBe('email-changed')
+  await confirmed(here, user, email)
 
   return { user, here, email }
 }
@@ -164,23 +171,15 @@ describe('changing the email address', () => {
     await mailed(user.email, 'Your email address was changed')
   })
 
-  test('a session that proved a second factor the account has had a while confirms from the new address alone', async () => {
+  test('a sign in that was waiting for its second factor is over once the address moves', async () => {
     const { user, here } = await signedInWithApp()
     const email = newAddress()
 
-    // A sign in this browser had started stops once the address moves.
     const pendingLogin = new Browser()
     expect((await pendingLogin.post('/login', { email: user.email, password: user.password })).status).toBe(202)
 
     expect((await here.post('/user/email', { email })).status).toBe(200)
-    expect((await here.get('/user/email')).body.pending).toMatchObject({ email, needsCurrentConfirmation: false })
-
-    // The current address only gets the link to undo it.
-    const noticeLinks = linksIn(await mailed(user.email, NOTICE_SUBJECT), '/email-changes/')
-    expect(noticeLinks).toEqual([expect.stringMatching(/\/revert\//)])
-
-    const answer = await press(here, linksIn(await mailed(email, CONFIRM_SUBJECT), '/email-changes/')[0]!)
-    expect(answer.body.status).toBe('email-changed')
+    await confirmed(here, user, email)
 
     const challenge = await pendingLogin.get('/login/challenge')
     expect(challenge.status).toBe(422)
@@ -189,7 +188,7 @@ describe('changing the email address', () => {
 
   test('the old address can undo it, which signs out everywhere', async () => {
     const { user, here, email } = await applied()
-    const revert = linksIn(await mailed(user.email, NOTICE_SUBJECT), '/email-changes/')[0]!
+    const revert = linksIn(await mailed(user.email, NOTICE_SUBJECT), '/email-changes/').find(link => link.includes('/revert/'))!
 
     const page = await new Browser().get(revert)
     expect(page.body.props).toMatchObject({ action: 'revert', url: expect.stringMatching(/\/revert$/) })
@@ -324,7 +323,8 @@ describe('changing the email address', () => {
     expect(refused.body.reason).toBe('throttled')
   })
 
-  test('someone impersonating the user can see the change, but not ask for or cancel one', async () => {
+  // Impersonation is refused over a bearer token (bearer-tokens.test.ts).
+  test.if(cookiesOnly)('someone impersonating the user can see the change, but not ask for or cancel one', async () => {
     const admin = await createUser({ name: 'Admin Ada' })
     const secret = await addTotp(admin)
     const browser = new Browser()

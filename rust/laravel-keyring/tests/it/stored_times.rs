@@ -28,7 +28,7 @@ fn capped() -> Application {
 
 /// The times in each row, as text, as the table holds them: every column
 /// the query names, `a` to `d`, that has one.
-fn times(rows: &[db::AnyRow]) -> laravel::Result<Vec<String>> {
+fn times(rows: &[db::Row]) -> laravel::Result<Vec<String>> {
     let mut times = Vec::new();
 
     for row in rows {

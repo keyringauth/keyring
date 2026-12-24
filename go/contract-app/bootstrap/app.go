@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -13,6 +14,8 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
+	"go.laravel.com/middleware"
+	"go.laravel.com/web"
 
 	keyring "keyringauth.com/go"
 	"keyringauth.com/go/useragent"
@@ -24,6 +27,7 @@ import (
 	"app/factors"
 	"app/models"
 	"app/policies"
+	"app/provider"
 	"app/risk"
 	"app/routes"
 	"app/services"
@@ -39,9 +43,14 @@ func Options() laravel.Options {
 		mailer.Path = database + ".mail"
 	}
 
-	// Keyring, with the account actions the PHP package's stubs have.
+	// Keyring, with the account actions the PHP package's stubs have, and
+	// in passwordless mode a registration that takes no password.
+	var creator keyring.CreatesNewUsers[models.User] = actions.CreateNewUser{}
+	if services.Passwordless() {
+		creator = actions.CreateUserWithoutPassword{}
+	}
 	k := keyring.New[models.User](Keyring).
-		CreateUsersWith(actions.CreateNewUser{}).
+		CreateUsersWith(creator).
 		ResetPasswordsWith(actions.ResetUserPassword{}).
 		UpdatePasswordsWith(actions.UpdateUserPassword{}).
 		ValidateEmailChangesWith(actions.ValidateEmailChange{}).
@@ -50,9 +59,11 @@ func Options() laravel.Options {
 		// partner's one-time token names, as the PHP app has it.
 		AddPrimaryFactor(factors.Partner()).
 		// A policy only users with certain names notice, who may sign in at
-		// all, and a step of the app's own, as the PHP app has them.
+		// all, who may have a password, and a step of the app's own, as the
+		// PHP app has them.
 		Require(policies.Policy).
 		AllowSignInWhen(policies.AllowSignIn).
+		AllowPasswordsWhen(policies.AllowPasswords).
 		Pipeline(policies.Pipeline).
 		// Every signal that runs without the network, each only for a
 		// request that names it, as the PHP app has them.
@@ -61,6 +72,11 @@ func Options() laravel.Options {
 		// whose name doesn't, as the PHP app has it.
 		AllowImpersonationWhen(func(_ context.Context, impersonator, user *models.User) bool {
 			return strings.HasPrefix(impersonator.Name, "Admin") && !strings.HasPrefix(user.Name, "Admin")
+		}).
+		// Nobody whose name starts with "Private" has their sign in
+		// remembered, as the PHP app has it.
+		RememberLastLoginMethodWhen(func(_ *web.Request, user *models.User, _ string) bool {
+			return !strings.HasPrefix(user.Name, "Private")
 		})
 
 	return laravel.Options{
@@ -73,14 +89,21 @@ func Options() laravel.Options {
 			cfg.Session.Lottery = lottery.Odds(0, 100)
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
-			// Outside everything else, so the moved clock is what loading
-			// the session sees too.
-			m.Global.Prepend(moveClock)
+			// Outside everything else, so the moved clock and per-request
+			// provider override are what loading the session sees too.
+			m.Global.Prepend(moveClock, provider.Other{})
+			// The last login method's cookie, left unencrypted, as the PHP
+			// package leaves it.
+			m.Web.Replace(middleware.EncryptCookies{Except: k.UnencryptedCookies()})
 			// Inertia, so an Inertia visit gets Keyring's pages as page
 			// objects, sharing nothing of the app's own but the errors a
 			// form flashed (and Laravel for Go's head, which the suite leaves
 			// out), as the PHP app's HandleInertiaRequests.
 			m.Web.Append(inertia.Middleware{})
+			// The suite is the app's trusted proxy: it sends Cloudflare's
+			// location headers with X-Forwarded-For, as Cloudflare would,
+			// and the locator only believes them from a trusted proxy.
+			m.Proxies = []string{"127.0.0.1", "::1"}
 		},
 		Routes: laravel.Routes{
 			Web:  routes.Web,
@@ -107,9 +130,23 @@ func Keyring(cfg *keyring.Config) {
 	// account, and on one signed-in user's presses, still apply.
 	cfg.Limits.PerIP = 10_000
 	cfg.Limits.GuestForms = 10_000
+	// How long every refused sign in takes at least: Keyring's half a
+	// second, unless KEYRING_CONTRACT_TIMEBOX gives another, such as the
+	// 50ms contract/bin/run-go sets. The suite never times an answer, and
+	// it refuses hundreds of sign ins, so the default's waits were most of
+	// a run.
+	if timebox := os.Getenv("KEYRING_CONTRACT_TIMEBOX"); timebox != "" {
+		parsed, err := time.ParseDuration(timebox)
+		if err != nil || parsed <= 0 {
+			panic("KEYRING_CONTRACT_TIMEBOX is " + timebox + ": set it to a duration longer than zero, such as 50ms")
+		}
+		cfg.Timebox = parsed
+	}
 	// The keyring-login-options limiter on passkey options, which the PHP
 	// app raises to 10,000 a minute too.
 	cfg.Limits.LoginOptions = 10_000
+	// The keyring-pages limiter on the pages emailed links open, likewise.
+	cfg.Limits.Pages = 10_000
 	// The PHP contract app's user model and connection, so the two write
 	// the same rows.
 	cfg.AuthenticatableType = `Workbench\App\Models\User`
@@ -124,6 +161,8 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Features.ManageAuthenticators = true
 	cfg.Features.EmailChanges = true
 	cfg.Features.Impersonation = true
+	cfg.Features.BearerTokens = true
+	cfg.Features.LastLoginMethod = true
 	// Where a held user changes their password: a frontend's own page,
 	// which the 403 change-password names as it's set.
 	cfg.PasswordChangeURL = "/settings/password"
@@ -135,7 +174,16 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Sessions.ContinueAsGuest = []string{"contract.welcome", "contract.docs.*"}
 	// Emailed codes as a step at sign in, as the PHP app's
 	// EmailCode::asExtraStep(): eight digits, ten minutes, five guesses.
+	// In passwordless mode there's no password, and they sign users in
+	// instead, as the PHP app's EmailCode::asSignIn(). In email sign-in mode
+	// they sign users in beside the password.
 	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
+	if services.Passwordless() {
+		cfg.Factors.Password = false
+	}
+	if services.Passwordless() || services.EmailSignIn() {
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+	}
 	// The app's own name for its own user agent, KeyringContractApp, and
 	// Keyring's reading of every other, as the PHP app has it.
 	// Locations from Cloudflare's headers, which only the risk tests send,
@@ -166,6 +214,7 @@ func Keyring(cfg *keyring.Config) {
 			apple.NotificationAudiences = []string{"com.keyring.contract"}
 			cfg.SSO.Providers = append(cfg.SSO.Providers, apple)
 		}
+		cfg.SSO.ProvidersFor = provider.For(cfg.SSO.Providers)
 	}
 	cfg.Devices.Describe = func(agent string) string {
 		if strings.Contains(agent, "KeyringContractApp/") {

@@ -47,11 +47,15 @@ type eventRow struct {
 func events(t testing.TB, client *laraveltest.Client) []eventRow {
 	t.Helper()
 
+	as := textCast(client.Context())
 	rows, err := db.Select[eventRow](client.Context(), `select id, authenticatable_type, authenticatable_id, type, severity,
-		factor, device_id, ip, user_agent, request_id, cast(meta as text) as meta, cast(seen_at as text) as seen_at,
-		cast(created_at as text) as created_at from keyring_events order by id`)
+		factor, device_id, ip, user_agent, request_id, cast(meta as `+as+`) as meta, cast(seen_at as `+as+`) as seen_at,
+		cast(created_at as `+as+`) as created_at from keyring_events order by id`)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i := range rows {
+		rows[i].Meta = compactJSON(client.Context(), rows[i].Meta)
 	}
 
 	return rows
@@ -182,6 +186,8 @@ func captureLog(t testing.TB) *logged {
 }
 
 func TestASignInFromANewBrowserIsLoggedWithItsDevice(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Features.Devices = true }))
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -246,6 +252,8 @@ func mapsEqual(a, b map[string]string) bool {
 }
 
 func TestTheSameBrowserAgainIsNoNewDeviceAndSigningOutIsLogged(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Features.Devices = true }))
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -268,6 +276,8 @@ func TestTheSameBrowserAgainIsNoNewDeviceAndSigningOutIsLogged(t *testing.T) {
 }
 
 func TestAWrongPasswordIsAFailedFactorOnTheAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 
@@ -282,6 +292,8 @@ func TestAWrongPasswordIsAFailedFactorOnTheAccount(t *testing.T) {
 }
 
 func TestANameNobodyHasIsLoggedOnNobodyOnlySoManyTimesAnHour(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerIP, cfg.Limits.PerAccount = 0, 1000
 		cfg.SecurityLog.Refusals = 3
@@ -313,6 +325,8 @@ func TestANameNobodyHasIsLoggedOnNobodyOnlySoManyTimesAnHour(t *testing.T) {
 }
 
 func TestAnAccountWithoutAPasswordIsNobodyToAPassword(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.Consecutive = 2
@@ -344,6 +358,8 @@ func TestAnAccountWithoutAPasswordIsNobodyToAPassword(t *testing.T) {
 }
 
 func TestALockoutIsLoggedOnceForAsLongAsItLasts(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -388,6 +404,8 @@ func TestALockoutIsLoggedOnceForAsLongAsItLasts(t *testing.T) {
 }
 
 func TestFailuresInARowThatLockTheAccountSaySo(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.Consecutive = 2
@@ -415,6 +433,8 @@ func TestFailuresInARowThatLockTheAccountSaySo(t *testing.T) {
 var errAListenerFailed = errors.New("a listener that fails")
 
 func TestAFailureIsCountedAndItsLockLoggedWhateverAListenerDoes(t *testing.T) {
+	parallel(t)
+
 	failing := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.Listen(func(context.Context, keyring.FactorFailed[user]) error {
 			return errAListenerFailed
@@ -439,6 +459,8 @@ func TestAFailureIsCountedAndItsLockLoggedWhateverAListenerDoes(t *testing.T) {
 }
 
 func TestTheRequestIDIsTheApplicationsOwnWhenItNamesOne(t *testing.T) {
+	parallel(t)
+
 	routes := webRoutes(func(route *routing.Router) {
 		route.Post("/logged/{as}", func(r *web.Request) *web.Response {
 			var ctx context.Context = r
@@ -482,6 +504,8 @@ func TestTheRequestIDIsTheApplicationsOwnWhenItNamesOne(t *testing.T) {
 }
 
 func TestWithoutAContextKeyThereAreNoRequestIDs(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.SecurityLog.ContextKey = "" }))
 	createUser(t, client, "taylor@example.test")
 
@@ -493,6 +517,8 @@ func TestWithoutAContextKeyThereAreNoRequestIDs(t *testing.T) {
 }
 
 func TestAnEntryWrittenOutsideARequestHasNoAddressOrBrowser(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	taylor := &user{ID: id}
@@ -519,6 +545,8 @@ func TestAnEntryWrittenOutsideARequestHasNoAddressOrBrowser(t *testing.T) {
 }
 
 func TestDetailsAreKeptAsThePHPPackageWritesThem(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	k := keyring.From[user](client.Context())
 
@@ -535,7 +563,7 @@ func TestDetailsAreKeptAsThePHPPackageWritesThem(t *testing.T) {
 
 	rows := events(t, client)
 	want := `{"path":"\/user\/sessions","name":"Caf\u00e9 \ud83d\ude00 <b>&","scrubbed":"a?b","none":[],"nothing":null,"nested":{"count":2,"on":true},"empty":[]}`
-	if got := text(rows[0].Meta); got != want {
+	if got := text(rows[0].Meta); !sameJSON(client.Context(), got, want) {
 		t.Errorf("the details are kept as\n%s\nwant\n%s", got, want)
 	}
 	if rows[1].Meta != nil {
@@ -544,6 +572,8 @@ func TestDetailsAreKeptAsThePHPPackageWritesThem(t *testing.T) {
 }
 
 func TestDetailsThatCantBeKeptAreLeftOffTheEntry(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	keyring.From[user](client.Context()).Record(client.Context(), keyring.Entry[user]{Type: "acme.details", Meta: keyring.Meta{{Key: "callback", Value: func() {}}}})
@@ -555,6 +585,8 @@ func TestDetailsThatCantBeKeptAreLeftOffTheEntry(t *testing.T) {
 }
 
 func TestLaterEntriesHaveGreaterIDs(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	k := keyring.From[user](client.Context())
 
@@ -610,7 +642,7 @@ func TestWithoutTheTableEntriesGoToTheApplicationsLog(t *testing.T) {
 
 func TestAnEntryTheTableWontTakeIsLoggedAndStopsNothing(t *testing.T) {
 	capture := captureLog(t)
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	createUser(t, client, "taylor@example.test")
 	if err := schema.Drop(client.Context(), "keyring_events"); err != nil {
 		t.Fatal(err)
@@ -625,7 +657,7 @@ func TestAnEntryTheTableWontTakeIsLoggedAndStopsNothing(t *testing.T) {
 
 func TestAFailedWriteLeavesTheCallersTransactionUsable(t *testing.T) {
 	captureLog(t)
-	client := newApp(t, quick())
+	client := newApp(t, quick(), withDDL)
 	createUser(t, client, "taylor@example.test")
 	if err := schema.Drop(client.Context(), "keyring_events"); err != nil {
 		t.Fatal(err)
@@ -653,6 +685,8 @@ func TestAFailedWriteLeavesTheCallersTransactionUsable(t *testing.T) {
 }
 
 func TestASessionKeyringEndsSaysWhy(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.Idle = time.Minute }),
 		laraveltest.Env(map[string]string{"SESSION_LIFETIME": "100000"}))
 	client.FreezeSecond()
@@ -681,6 +715,8 @@ func apiRoutes(routes func(route *routing.Router)) laraveltest.Option {
 }
 
 func TestEveryRequestIsNotedOnTheApplicationsAPIRoutesToo(t *testing.T) {
+	parallel(t)
+
 	routes := apiRoutes(func(route *routing.Router) {
 		route.Post("/exported", func(r *web.Request) *web.Response {
 			k := keyring.From[user](r)
@@ -734,6 +770,8 @@ func TestEveryRequestIsNotedOnTheApplicationsAPIRoutesToo(t *testing.T) {
 }
 
 func TestKeyringsRoutesOutsideTheWebGroupAreNotedToo(t *testing.T) {
+	parallel(t)
+
 	k := quick(func(cfg *keyring.Config) {
 		cfg.Routes = false
 		cfg.Features.Devices = true
@@ -772,6 +810,8 @@ func TestKeyringsRoutesOutsideTheWebGroupAreNotedToo(t *testing.T) {
 }
 
 func TestRefusalsAboutAnAccountAreCountedForThatAccount(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.SecurityLog.Refusals = 2 }))
 	taylor := &user{ID: createUser(t, client, "taylor@example.test")}
 	abigail := &user{ID: createUser(t, client, "abigail@example.test")}
@@ -813,6 +853,8 @@ func (p panicky) Value(key any) any {
 }
 
 func TestAPanicWritingTheLogIsReportedAndStopsNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	k := keyring.From[user](client.Context())
 	ctx := panicky{client.Context()}
@@ -824,6 +866,8 @@ func TestAPanicWritingTheLogIsReportedAndStopsNothing(t *testing.T) {
 }
 
 func TestAPanicCountingARefusalIsReportedAndStopsNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	k := keyring.From[user](client.Context())
 	ctx := panicky{client.Context()}
@@ -837,6 +881,8 @@ func TestAPanicCountingARefusalIsReportedAndStopsNothing(t *testing.T) {
 }
 
 func TestRecordOrFailReturnsTheEntryItKept(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	taylor := &user{ID: createUser(t, client, "taylor@example.test")}
 
@@ -890,6 +936,8 @@ func TestTheApplicationsLogHasEachSeverityAtTheNearestLevel(t *testing.T) {
 }
 
 func TestASeverityThatIsntOneOfTheFourIsTheTypes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	k := keyring.From[user](client.Context())
 
@@ -910,6 +958,8 @@ func TestASeverityThatIsntOneOfTheFourIsTheTypes(t *testing.T) {
 }
 
 func TestAFactorIsMadeValidBeforeItsCut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 
 	keyring.From[user](client.Context()).Record(client.Context(), keyring.Entry[user]{Type: "acme.exported", Factor: "ab\xffcd"})
@@ -920,6 +970,8 @@ func TestAFactorIsMadeValidBeforeItsCut(t *testing.T) {
 }
 
 func TestAUserAgentOfZeroIsNone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	createUser(t, client, "taylor@example.test")
 
@@ -939,6 +991,8 @@ func TestAUserAgentOfZeroIsNone(t *testing.T) {
 }
 
 func TestAnApplicationListenerThatFailsDoesntKeepKeyringsEntryFromTheLog(t *testing.T) {
+	parallel(t)
+
 	failing := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners,
 			laravel.ListenAtDispatch(func(context.Context, keyring.FactorFailed[user]) error { return errAListenerFailed }),
@@ -956,6 +1010,8 @@ func TestAnApplicationListenerThatFailsDoesntKeepKeyringsEntryFromTheLog(t *test
 }
 
 func TestASessionKeyringEndsSaysWhyForEveryReason(t *testing.T) {
+	parallel(t)
+
 	for _, test := range []struct {
 		reason string
 		end    func(t *testing.T, client *laraveltest.Client, record string)
@@ -1012,6 +1068,8 @@ func TestASessionKeyringEndsSaysWhyForEveryReason(t *testing.T) {
 }
 
 func TestTheAddressKeptIsTheClientIPTheApplicationWorksOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Features.Devices = true
 		cfg.ClientIP = func(r *web.Request) string { return r.Header.Get("Fly-Client-IP") }

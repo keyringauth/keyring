@@ -11,7 +11,11 @@
 
 pub(crate) mod attempts;
 pub(crate) mod authenticators;
+pub(crate) mod cbor;
 pub(crate) mod challenge;
+pub(crate) mod confirming;
+pub(crate) mod ed_dsa;
+pub(crate) mod email_sign_in;
 pub(crate) mod factor;
 pub(crate) mod key_factors;
 pub(crate) mod keyring;
@@ -33,14 +37,15 @@ use laravel::http::{Request, header};
 use laravel::session::Session;
 
 pub(crate) use self::attempts::Purpose;
+pub(crate) use self::confirming::{Confirming, Confirms};
 pub(crate) use self::factor::{Categories, Category, Factor, Proof, assurance};
 #[cfg(feature = "testing")]
 pub use self::passkeys::PasskeyRecord;
 pub(crate) use self::passkeys::check_origins;
 pub use self::recovery::RecoveryCodes;
 pub use self::requirement::Requirement;
-use self::throttle::Throttled;
 pub use self::throttle::clear_account;
+use self::throttle::{Check, Throttled};
 pub(crate) use self::totp::check_window;
 use crate::account::Account;
 use crate::config::KeyringConfig;
@@ -253,14 +258,23 @@ impl Passed {
     }
 }
 
+/// How running the pipeline steps after a sign-in's first factor went.
+#[derive(Debug)]
+pub(crate) enum AfterFirst {
+    Passed(Box<Passed>),
+    Failed,
+    LockedOut(Option<u64>),
+}
+
 /// The steps between a first factor that's right and completing the sign
 /// in, as the PHP package's pipeline runs them after `VerifyFactor`: the
 /// device is noted, an account under a risk lock is refused, the signals
 /// run once and their answer is carried out, and the policy is asked, with
 /// any steps of the application's own among them (see
-/// [`crate::pipeline`]). `None` refuses the sign in as a wrong answer
-/// would, without saying it failed (`FactorFailed`), as the PHP package's
-/// pipeline fails it after the proof.
+/// [`crate::pipeline`]). [`AfterFirst::Failed`] refuses the sign in as a
+/// wrong answer would, without saying it failed (`FactorFailed`).
+/// [`AfterFirst::LockedOut`] locks the attempt out (`429`, `Lockout`) without
+/// counting a failure.
 ///
 /// Its work is on the heap: inside a sign in's own future, the steps'
 /// would make that too large for a thread's stack.
@@ -273,7 +287,7 @@ pub(crate) async fn after_first_factor<P>(
     remember: bool,
     authenticators: &[authenticators::Authenticator],
     session: &Session,
-) -> laravel::Result<Option<Passed>>
+) -> laravel::Result<AfterFirst>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
@@ -285,12 +299,16 @@ where
 
         let context =
             crate::pipeline::Context::new(request, proof.factor.key(), true, attempt, user)?;
-        let Some(context) =
-            crate::pipeline::run(context, user, authenticators, None, config, Some(session))
+        let context =
+            match crate::pipeline::run(context, user, authenticators, None, config, Some(session))
                 .await?
-        else {
-            return Ok(None);
-        };
+            {
+                crate::pipeline::Outcome::Passed(context) => context,
+                crate::pipeline::Outcome::Failed => return Ok(AfterFirst::Failed),
+                crate::pipeline::Outcome::LockedOut(retry_after) => {
+                    return Ok(AfterFirst::LockedOut(retry_after));
+                }
+            };
 
         // Decided by its step, unless that was dangerously taken out and
         // whatever replaced it decided nothing: then the policy is asked as
@@ -299,10 +317,10 @@ where
             crate::policy::sign_in(user, &context.attempt, authenticators, config)
         });
 
-        Ok(Some(Passed {
+        Ok(AfterFirst::Passed(Box::new(Passed {
             attempt: context.attempt,
             requirement,
-        }))
+        })))
     })
     .await
 }
@@ -370,7 +388,10 @@ where
         Some(user) => crate::verification::allows_sign_in(user, Some(session)).await?,
         None => false,
     };
-    let identified = found.filter(|user| allowed && user.auth_password().is_some());
+    // A user the application keeps from having a password
+    // (`allow_passwords_when`) is nobody too: the hash is still checked
+    // below, so it fails as a wrong one does, in the same time.
+    let identified = found.filter(|user| allowed && crate::passwords::has_password(user));
     let attempt = identified
         .as_ref()
         .map(|_| events::Attempt::of(Purpose::Login, &[]));
@@ -401,7 +422,7 @@ where
                 None => auth
                     .validate(&credentials.username, &credentials.password)
                     .await?
-                    .filter(|_| allowed),
+                    .filter(|user| allowed && crate::passwords::has_password(user)),
             };
 
             if identified.is_some() {
@@ -409,8 +430,22 @@ where
             }
 
             let Some(user) = checked else {
-                return Ok(None);
+                return Ok(Check::Failed);
             };
+
+            // Auth::validate stores a new hash of a password that needs one:
+            // the same password, not a change, so a mark on the account
+            // follows it ([`unsettled::rehashed`](crate::passwords::unsettled::rehashed)).
+            let hash = |user: &P::User| user.auth_password().map(|hash| hash.as_str().to_owned());
+            // Only when what was typed is the password `from` is the hash of:
+            // a late write that landed meanwhile is a change, not a rehash.
+            if let (Some(found), Some(account), Some(to)) = (&identified, &account, hash(&user))
+                && let Some(from) = hash(found).filter(|from| *from != to)
+                && laravel::hash::check(credentials.password.as_str(), &from).await
+                && let Err(error) = crate::passwords::unsettled::rehashed(account, &from, &to).await
+            {
+                laravel::report(error);
+            }
 
             // Right, said where the PHP package's pipeline says it: before
             // the steps after the proof, which may still refuse the sign in.
@@ -427,11 +462,11 @@ where
             let authenticators = authenticators::load(
                 config,
                 user.auth_id().to_i64()?,
-                user.auth_password().is_some(),
+                crate::passwords::has_password(&user),
             )
             .await?;
 
-            let Some(passed) = after_first_factor::<P>(
+            let passed = match after_first_factor::<P>(
                 request,
                 config,
                 &user,
@@ -441,10 +476,16 @@ where
                 session,
             )
             .await?
-            else {
-                refused.store(true, std::sync::atomic::Ordering::Relaxed);
+            {
+                AfterFirst::Passed(passed) => *passed,
+                AfterFirst::Failed => {
+                    refused.store(true, std::sync::atomic::Ordering::Relaxed);
 
-                return Ok(None);
+                    return Ok(Check::Failed);
+                }
+                AfterFirst::LockedOut(retry_after) => {
+                    return Ok(Check::LockedOut(retry_after));
+                }
             };
 
             // One Keyring can't check would be skipped, letting the password
@@ -457,7 +498,7 @@ where
                 return Err(unavailable(&config.username));
             }
 
-            Ok(Some((user, proof, passed)))
+            Ok(Check::Verified((user, proof, passed)))
         },
         async || {
             // Refused after a right password: no wrong answer to say.
@@ -605,6 +646,9 @@ pub(crate) fn boolean(input: &serde_json::Map<String, serde_json::Value>, field:
 /// account hasn't used, and returns the "was this you?" alerts, which it
 /// also flashes to the session as `keyring.alerts`, as the PHP package's
 /// `SignIn::complete()` does.
+///
+/// Its work is on the heap so sign-in handlers keep small futures in debug
+/// builds.
 pub(crate) async fn complete<U>(
     auth: &Auth<U>,
     session: &Session,
@@ -618,166 +662,177 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    // As the PHP package's `SignIn::complete()`: someone who may not sign in
-    // here, whatever they proved, is refused as a wrong password would be.
-    if !crate::verification::allows_sign_in(user, Some(session)).await? {
-        return Err(crate::http::refused(
-            &config.username,
-            &Refusal::Credentials,
-        ));
-    }
-
-    let previous = session.get::<String>(sessions::KEY);
-    let assurance = assurance(proved);
-    let trust = ticked.trust && earned_trust(user, proved, config);
-
-    let signed_in = async {
-        auth.login(user).remember(ticked.remember).await?;
-        crate::assurance::reset(session, proved);
-        // What the account signed in before saved has no business reaching
-        // this one, as the PHP package's `SignIn::complete()` forgets it:
-        // where they were going, sign-in methods being added, and the options
-        // for proving a change past the freeze.
-        crate::http::forget_detours(session);
-        crate::enrollment::forget_all(session);
-        crate::changes::skips::forget_all(session);
-        let account = Account::of(user, config)?;
-
-        // A sign in that proved a second factor gives the browser a new
-        // device token, as the PHP package's does.
-        let device = devices::sign_in(
-            request,
-            config,
-            &account,
-            devices::Proved {
-                second_factor: assurance >= 2,
-                trust,
-                anything: true,
-            },
-        )
-        .await?;
-
-        let now = unix_now();
-        let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
-
-        let id = sessions::start(Started {
-            account: &account,
-            guard: &config.guard,
-            assurance,
-            device_id: device.as_ref().map(|device| device.id.clone()),
-            ip: config.recorded_ip(request),
-            user_agent: request.header(header::USER_AGENT).map(user_agent),
-            now,
-            expires_at: now.saturating_add(absolute),
-            remembered: ticked.remember,
-            max: config.sessions.max,
-            idle: sessions::Idle::of(config),
-        })
-        .await?;
-
-        sessions::put_record(session, &id);
-        crate::remember::bind(session, ticked.remember);
-
-        if let Some(record) = request.extension::<SignInRecord>() {
-            record.note(&id);
-        }
-
-        // A browser that signs in while it's on a record leaves it, so
-        // nothing is left listed with nobody on it.
-        if let Some(previous) = previous.filter(|previous| previous != &id) {
-            sessions::end(&previous, EndReason::SignedInAgain, now).await?;
-        }
-
-        // A password reset or change, an email change or its undo, or a
-        // sign-in method taken off the account signs out the sessions
-        // registered by then. This one was still being checked, and is only
-        // registered now, so it's looked at again, as the PHP package's
-        // `SignIn::complete()` does: with the new password or address saved,
-        // or a method this sign in proved gone, it ends here.
-        let ended = changed_meanwhile(user).await?
-            || !attempts::keeps_its_authenticators(proved, account.id, config).await?;
-
-        laravel::Result::Ok((device, account, ended))
-    }
-    .await;
-
-    let device = match signed_in {
-        Ok((_, account, true)) => {
-            // The change stopped trusting every device before this one was
-            // recorded, so whatever trust it was just given goes too. Signed
-            // out whatever happens to that.
-            let distrusted = devices::distrust(&account, None).await;
-            let signed_out = sign_out(auth, session, EndReason::LoggedOut).await;
-            distrusted?;
-            signed_out?;
-
+    Box::pin(async move {
+        // As the PHP package's `SignIn::complete()`: someone who may not sign in
+        // here, whatever they proved, is refused as a wrong password would be.
+        if !crate::verification::allows_sign_in(user, Some(session)).await? {
             return Err(crate::http::refused(
                 &config.username,
                 &Refusal::Credentials,
             ));
         }
-        Ok((device, _, false)) => device,
-        Err(error) => {
-            // Whatever failed may fail again as the record is ended, and the
-            // browser is signed out all the same.
-            let _ = sign_out(auth, session, EndReason::LoggedOut).await;
 
-            return Err(error);
-        }
-    };
+        // A reset or change stopped early may have saved since: what the old
+        // password started goes before this session starts.
+        crate::passwords::unsettled::settle_user(user).await;
 
-    let signed_in_on = device.as_ref().map(|device| events::Device {
-        id: device.id.clone(),
-        name: device.name.clone(),
-        location: device.location.clone(),
-    });
-    let new = device.as_ref().is_some_and(|device| device.new);
+        let previous = session.get::<String>(sessions::KEY);
+        let assurance = assurance(proved);
+        let trust = ticked.trust && earned_trust(user, proved, config);
 
-    events::dispatch(events::Authenticated {
-        user: user.clone(),
-        attempt: events::Attempt::of(Purpose::Login, proved),
-        device: signed_in_on.clone(),
-    })
-    .await?;
+        let signed_in = Box::pin(async {
+            crate::auth_events::in_own_login(auth.login(user).remember(ticked.remember)).await?;
+            crate::assurance::reset(session, proved);
+            // What the account signed in before saved has no business reaching
+            // this one, as the PHP package's `SignIn::complete()` forgets it:
+            // where they were going, sign-in methods being added, and the options
+            // for proving a change past the freeze.
+            crate::http::forget_detours(session);
+            crate::enrollment::forget_all(session);
+            crate::changes::skips::forget_all(session);
+            let account = Account::of(user, config)?;
 
-    // Signing in from a browser that followed the verification link
-    // verifies the address, as the PHP package's listener on `Authenticated`.
-    crate::verification::signed_in(user, session).await?;
+            // A sign in that proved a second factor gives the browser a new
+            // device token, as the PHP package's does.
+            let device = devices::sign_in(
+                request,
+                config,
+                &account,
+                devices::Proved {
+                    second_factor: assurance >= 2,
+                    trust,
+                    anything: true,
+                },
+            )
+            .await?;
 
-    // "Was this you?" for anything suspicious since they last signed in. A
-    // browser the account hasn't used before could be whoever caused them,
-    // so they wait for one it has: one the account had already used when
-    // they happened.
-    let alerts: Vec<serde_json::Value> = if new {
-        Vec::new()
-    } else {
-        crate::security_log::pull_alerts(user, device.and_then(|device| device.created_at))
-            .await
-            .into_iter()
-            .map(|alert| {
-                serde_json::json!({
-                    "type": alert.event_type,
-                    "factor": alert.factor,
-                    "at": alert.created_at.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(),
-                    "ip": alert.ip,
-                })
+            let now = unix_now();
+            let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
+
+            let id = sessions::start(Started {
+                account: &account,
+                guard: &config.guard,
+                assurance,
+                device_id: device.as_ref().map(|device| device.id.clone()),
+                ip: config.recorded_ip(request),
+                user_agent: request.header(header::USER_AGENT).map(user_agent),
+                now,
+                expires_at: now.saturating_add(absolute),
+                remembered: ticked.remember,
+                max: config.sessions.max,
+                idle: sessions::Idle::of(config),
             })
-            .collect()
-    };
+            .await?;
 
-    // Flashed for the next page, JSON requests included, as the PHP package
-    // flashes them. The JSON answer carries them too.
-    session.flash(ALERTS, &alerts);
+            sessions::put_record(session, &id).await;
+            crate::remember::bind(session, ticked.remember);
 
-    if let Some(device) = signed_in_on.filter(|_| new) {
-        events::dispatch(events::NewDeviceSignedIn {
+            if let Some(record) = request.extension::<SignInRecord>() {
+                record.note(&id);
+            }
+
+            // A browser that signs in while it's on a record leaves it, so
+            // nothing is left listed with nobody on it.
+            if let Some(previous) = previous.filter(|previous| previous != &id) {
+                sessions::end(&previous, EndReason::SignedInAgain, now).await?;
+            }
+
+            // A password reset or change, an email change or its undo, or a
+            // sign-in method taken off the account signs out the sessions
+            // registered by then. This one was still being checked, and is only
+            // registered now, so it's looked at again, as the PHP package's
+            // `SignIn::complete()` does: with the new password or address saved,
+            // or a method this sign in proved gone, it ends here.
+            let ended = changed_meanwhile(user).await?
+                || !attempts::keeps_its_authenticators(proved, account.id, config).await?;
+
+            laravel::Result::Ok((device, account, ended))
+        })
+        .await;
+
+        let device = match signed_in {
+            Ok((_, account, true)) => {
+                // The change stopped trusting every device before this one was
+                // recorded, so whatever trust it was just given goes too. Signed
+                // out whatever happens to that.
+                let distrusted = devices::distrust(&account, None).await;
+                let signed_out = sign_out_current_device(auth, session, EndReason::LoggedOut).await;
+                distrusted?;
+                signed_out?;
+
+                return Err(crate::http::refused(
+                    &config.username,
+                    &Refusal::Credentials,
+                ));
+            }
+            Ok((device, _, false)) => device,
+            Err(error) => {
+                // Whatever failed may fail again as the record is ended, and the
+                // browser is signed out all the same.
+                let _ = sign_out_current_device(auth, session, EndReason::LoggedOut).await;
+
+                return Err(error);
+            }
+        };
+
+        let signed_in_on = device.as_ref().map(|device| events::Device {
+            id: device.id.clone(),
+            name: device.name.clone(),
+            location: device.location.clone(),
+        });
+        let new = device.as_ref().is_some_and(|device| device.new);
+
+        events::dispatch(events::Authenticated {
             user: user.clone(),
-            device,
+            attempt: events::Attempt::of(Purpose::Login, proved),
+            device: signed_in_on.clone(),
         })
         .await?;
-    }
 
-    Ok(alerts)
+        // Signing in from a browser that followed the verification link
+        // verifies the address, as the PHP package's listener on `Authenticated`.
+        crate::verification::signed_in(user, session).await?;
+
+        // What started it, for the login page's "Last used" hint, as the PHP
+        // package's listener on `Authenticated`. It never fails the sign in.
+        crate::last_login_method::signed_in(request, config, user, proved).await;
+
+        // "Was this you?" for anything suspicious since they last signed in. A
+        // browser the account hasn't used before could be whoever caused them,
+        // so they wait for one it has: one the account had already used when
+        // they happened.
+        let alerts: Vec<serde_json::Value> = if new {
+            Vec::new()
+        } else {
+            crate::security_log::pull_alerts(user, device.and_then(|device| device.created_at))
+                .await
+                .into_iter()
+                .map(|alert| {
+                    serde_json::json!({
+                        "type": alert.event_type,
+                        "factor": alert.factor,
+                        "at": alert.created_at.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(),
+                        "ip": alert.ip,
+                    })
+                })
+                .collect()
+        };
+
+        // Flashed for the next page, JSON requests included, as the PHP package
+        // flashes them. The JSON answer carries them too.
+        session.flash(ALERTS, &alerts);
+
+        if let Some(device) = signed_in_on.filter(|_| new) {
+            events::dispatch(events::NewDeviceSignedIn {
+                user: user.clone(),
+                device,
+            })
+            .await?;
+        }
+
+        Ok(alerts)
+    })
+    .await
 }
 
 /// Whether the user is gone, or their password or address is no longer the
@@ -838,8 +893,104 @@ pub(crate) async fn sign_out<U: Authenticatable>(
         Some(id) => sessions::end(&id, reason, unix_now()).await.map(|_| ()),
         None => Ok(()),
     };
+    crate::auth_events::note_record(None).await;
 
-    let logged_out = auth.logout().await;
+    let logged_out = crate::auth_events::in_own_logout(auth.logout()).await;
+
+    ended.and(logged_out)
+}
+
+/// Sign only this browser out: end its record for `reason`, then
+/// `Auth::logout_current_device`, which forgets the remember cookie and moves
+/// the browser to a new, empty session while leaving the user's remember token
+/// alone so their other remembered browsers keep working.
+///
+/// When the record can't be ended, its "remember me" cookies would still
+/// bring it back, so the user gets a new remember token instead, as
+/// `Auth::logout` would have given them and as the PHP package's `Logout`
+/// listener does for `logoutCurrentDevice()`. Not while impersonating, where
+/// the browser's cookies are the impersonator's. The browser is signed out
+/// whatever happens to either, and the record's failure is the one returned.
+pub(crate) async fn sign_out_current_device<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+) -> laravel::Result<()> {
+    // Boxed, as below, so every sign in's future doesn't carry this one
+    // inline: a debug build's ML-DSA-87 passkey sign in ran out of stack
+    // with it.
+    Box::pin(sign_out_device(auth, session, reason, Owner::SignedIn)).await
+}
+
+/// [`sign_out_current_device`], for a login of the application's own that
+/// couldn't be recorded. The guard's user is whoever just logged in by then,
+/// while the record the session is still on, if it's on one, is of whoever
+/// was signed in before. So when that record can't be ended, the remember
+/// token that changes is its owner's, looked up from the record, and never
+/// that of the user who just logged in: their token brings nothing back.
+/// Nobody's changes for a record an impersonator was on.
+pub(crate) async fn sign_out_undone_login<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+) -> laravel::Result<()> {
+    Box::pin(sign_out_device(auth, session, reason, Owner::OfRecord)).await
+}
+
+/// Whose remember token changes when the record can't be ended.
+#[derive(Clone, Copy)]
+enum Owner {
+    /// The guard's user, who the record belongs to.
+    SignedIn,
+    /// Whoever the record says it belongs to.
+    OfRecord,
+}
+
+async fn sign_out_device<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+    owner: Owner,
+) -> laravel::Result<()> {
+    let record = session.get::<String>(sessions::KEY);
+    let ended = match record.as_deref() {
+        Some(id) => sessions::end(id, reason, unix_now()).await.map(|_| ()),
+        None => Ok(()),
+    };
+    crate::auth_events::note_record(None).await;
+
+    if ended.is_err() && !crate::impersonation::active(session) {
+        let cycled = async {
+            let accounts = crate::impersonation::accounts::<U>().await?;
+            let user = match (owner, record.as_deref()) {
+                (Owner::SignedIn, _) => auth.user().await?,
+                (Owner::OfRecord, Some(id)) => match sessions::find(id).await? {
+                    // Not an impersonation's record, which the impersonator
+                    // was on: no "remember me" cookie of the user's is
+                    // behind it.
+                    Some(record) if !record.is_impersonated() => {
+                        accounts
+                            .load(&record.user_id, Some(&record.user_type))
+                            .await?
+                    }
+                    _ => None,
+                },
+                (Owner::OfRecord, None) => None,
+            };
+
+            match user {
+                Some(user) => accounts.cycle_remember_token(user).await,
+                None => Ok(()),
+            }
+        }
+        .await;
+
+        if let Err(error) = cycled {
+            laravel::report(error);
+        }
+    }
+
+    let logged_out = crate::auth_events::in_own_logout(auth.logout_current_device()).await;
 
     ended.and(logged_out)
 }

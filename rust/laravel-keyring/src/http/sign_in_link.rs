@@ -55,10 +55,13 @@ where
         .await?;
     }
 
+    // A pending email sign-in's ID stands in for a pending login's: its
+    // codes are kept under it.
     let attempt =
         attempts::current_for(&session, Purpose::Login, None, &*users, &config, unix_now())
             .await?
-            .map(|(attempt, _)| attempt.id);
+            .map(|(attempt, _)| attempt.id)
+            .or_else(|| super::email_sign_in::pending(&session));
 
     // A browser that has started signing in again holds a newer attempt,
     // which the link's code can't finish, so for it the link has ended

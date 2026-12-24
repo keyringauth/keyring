@@ -647,6 +647,123 @@ async fn an_answer_that_isnt_a_public_key_credential_is_refused(
 }
 
 #[laravel::test(app = app)]
+async fn an_answer_with_a_key_twice_in_its_extensions_or_bytes_after_them_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let fine = |key: &mut VirtualPasskey| {
+        key.extensions = false;
+        key.after_key = Vec::new();
+    };
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| {
+            key.extensions = true;
+            key.after_key = b"\xa2\x61a\x01\x61a\x02".to_vec();
+        },
+        fine,
+    )
+    .await;
+    refused_then_fine(&mut browser, &mut key, |key| key.after_key = vec![0], fine).await;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| {
+            key.extensions = true;
+            key.after_key = vec![0xa0, 0];
+        },
+        fine,
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_stored_key_with_a_label_in_it_twice_cant_sign_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    // The ES256 key's five labels, then its algorithm again, as the PHP
+    // and Go packages can't read it either.
+    key.add_with(id, |record| {
+        record.public_key = [
+            vec![0xa6],
+            record.public_key[1..].to_vec(),
+            vec![0x03, 0x26],
+        ]
+        .concat();
+    })
+    .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = options(&mut browser).await;
+    refused(sign_in(&mut browser, key.assert(&options)).await);
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_answer_or_stored_key_nested_deeper_than_the_other_ports_read_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    // The ES256 key's five labels, then -5 holding arrays in arrays, 15
+    // deep: the 0 in the innermost is 16 levels down, as deep as they read.
+    key.add_with(id, |record| {
+        record.public_key = [
+            vec![0xa6],
+            record.public_key[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 15],
+            vec![0],
+        ]
+        .concat();
+    })
+    .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // Extensions holding arrays as deep, then one deeper.
+    key.extensions = true;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.after_key = [b"\xa1\x61a".to_vec(), vec![0x81; 16], vec![0]].concat(),
+        |key| key.after_key = [b"\xa1\x61a".to_vec(), vec![0x81; 15], vec![0]].concat(),
+    )
+    .await;
+
+    // A stored key one deeper.
+    let mut deeper = VirtualPasskey::new();
+    deeper
+        .add_with(id, |record| {
+            record.public_key = [
+                vec![0xa6],
+                record.public_key[1..].to_vec(),
+                vec![0x24],
+                vec![0x81; 16],
+                vec![0],
+            ]
+            .concat();
+        })
+        .await?;
+
+    let options = options(&mut browser).await;
+    refused(sign_in(&mut browser, deeper.assert(&options)).await);
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn an_answer_that_fails_a_check_is_refused(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     let mut key = VirtualPasskey::new();
@@ -862,15 +979,33 @@ async fn fields_of_a_record_that_arent_ours_are_written_back(
 
 #[laravel::test(app = app)]
 async fn a_record_that_cant_be_read_is_refused(app: Application) -> laravel::Result<()> {
-    // An Ed25519 key, which the PHP package takes and this crate can't check.
-    let mut ed25519 = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
-    ed25519.extend_from_slice(&[7; 32]);
+    // An Ed448 key (crv = 7), a small-order Ed25519 key (all zeros), and a
+    // non-canonical Ed25519 key (y >= 2^255 - 19).
+    let mut ed448 = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x07, 0x21, 0x58, 0x20];
+    ed448.extend_from_slice(&[7; 32]);
+    let mut small_order = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+    small_order.extend_from_slice(&[0; 32]);
+    let mut non_canonical = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+    let mut bad_y = [0xff_u8; 32];
+    bad_y[0] = 0xed;
+    bad_y[31] = 0x7f;
+    non_canonical.extend_from_slice(&bad_y);
 
     type Change = Box<dyn Fn(&mut Value)>;
     let broken: Vec<(&str, Change)> = vec![
         (
-            "ed25519",
-            Box::new(move |record| record["credentialPublicKey"] = json!(base64_url(&ed25519))),
+            "ed448",
+            Box::new(move |record| record["credentialPublicKey"] = json!(base64_url(&ed448))),
+        ),
+        (
+            "small-order ed25519",
+            Box::new(move |record| record["credentialPublicKey"] = json!(base64_url(&small_order))),
+        ),
+        (
+            "non-canonical ed25519",
+            Box::new(move |record| {
+                record["credentialPublicKey"] = json!(base64_url(&non_canonical));
+            }),
         ),
         (
             "not a key",
@@ -1168,6 +1303,116 @@ async fn origins_a_browser_could_answer_from_boot() {
 
         app.boot().await.expect("these boot");
     }
+}
+
+#[laravel::test(app = app)]
+async fn a_php_stored_ed25519_passkey_signs_in(app: Application) -> laravel::Result<()> {
+    use std::collections::BTreeMap;
+
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_cbor_2::Value as Cbor;
+    use sha2::{Digest, Sha256};
+
+    let id = user(EMAIL).await?;
+    let secret = SigningKey::from_bytes(&[0x42; 32]);
+    let public = secret.verifying_key().to_bytes();
+
+    let numeric_cose = laravel_keyring::PasskeyRecord::eddsa_key(&public);
+    let mut named_map = BTreeMap::new();
+    named_map.insert(Cbor::Integer(1), Cbor::Text("OKP".into()));
+    named_map.insert(Cbor::Integer(3), Cbor::Integer(-8));
+    named_map.insert(Cbor::Integer(-1), Cbor::Text("Ed25519".into()));
+    named_map.insert(Cbor::Integer(-2), Cbor::Bytes(public.to_vec()));
+    let named_cose = serde_cbor_2::to_vec(&Cbor::Map(named_map)).unwrap();
+
+    for (label, cred_id_bytes, cose_key) in [
+        (
+            "numeric COSE",
+            b"php-ed25519-numeric".as_slice(),
+            numeric_cose,
+        ),
+        ("named COSE", b"php-ed25519-named".as_slice(), named_cose),
+    ] {
+        let cred_id = base64_url(cred_id_bytes);
+        let user_handle = b"php-stored-user-handle";
+        let php_record = json!({
+            "publicKeyCredentialId": cred_id,
+            "type": "public-key",
+            "transports": ["hybrid", "internal"],
+            "attestationType": "none",
+            "trustPath": [],
+            "aaguid": "00000000-0000-0000-0000-000000000000",
+            "credentialPublicKey": base64_url(&cose_key),
+            "userHandle": base64_url(user_handle),
+            "counter": 0,
+            "backupEligible": true,
+            "backupStatus": true,
+            "uvInitialized": true,
+        });
+
+        let record = php_record.to_string();
+        let row_id = laravel::str::ulid().to_string().to_lowercase();
+        let transports = json!(["hybrid", "internal"]);
+        let meta = json!({ "user_verified": true });
+        let now = laravel::time::tz::Offset::UTC.to_datetime(laravel::now().timestamp());
+        db::query!(
+            "INSERT INTO keyring_authenticators
+                (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key, sign_count, aaguid, transports, meta, confirmed_at, created_at, updated_at)
+             VALUES ({row_id}, {MORPH_CLASS}, {id}, 'passkey', {label}, {cred_id}, {record}, 0, '00000000-0000-0000-0000-000000000000', {transports}, {meta}, {now}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+
+        let sign_assertion = |opts: &Value, counter: u32, tamper: bool| {
+            let rp_id = opts["rpId"].as_str().unwrap();
+            let client_data = json!({
+                "type": "webauthn.get",
+                "challenge": opts["challenge"],
+                "origin": "http://localhost",
+                "crossOrigin": false,
+            })
+            .to_string();
+            let mut auth_data = Sha256::digest(rp_id.as_bytes()).to_vec();
+            auth_data.push(0x01 | 0x04 | 0x08 | 0x10); // UP | UV | BE | BS
+            auth_data.extend_from_slice(&counter.to_be_bytes());
+
+            let mut signed = auth_data.clone();
+            signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+            let mut sig = secret.sign(&signed).to_bytes().to_vec();
+            if tamper {
+                sig[0] ^= 0x01;
+            }
+
+            json!({
+                "id": cred_id,
+                "rawId": cred_id,
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": base64_url(client_data.as_bytes()),
+                    "authenticatorData": base64_url(&auth_data),
+                    "signature": base64_url(&sig),
+                    "userHandle": base64_url(user_handle),
+                },
+                "clientExtensionResults": {},
+            })
+        };
+
+        let mut browser = Browser::new(&app, &format!("Browser ({label})"));
+        // Tampered signature is refused and does not advance counter.
+        let opts = options(&mut browser).await;
+        refused(sign_in(&mut browser, sign_assertion(&opts, 1, true)).await);
+        assert_eq!(sign_count(&row_id).await?.0, 0);
+
+        // Valid PHP-stored Ed25519 passkey signs in and advances counter.
+        let opts = options(&mut browser).await;
+        sign_in(&mut browser, sign_assertion(&opts, 1, false))
+            .await
+            .assert_ok();
+        assert!(browser.signed_in().await, "{label}");
+        assert_eq!(sign_count(&row_id).await?.0, 1);
+    }
+
+    Ok(())
 }
 
 fn base64_url(bytes: &[u8]) -> String {

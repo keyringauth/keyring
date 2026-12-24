@@ -13,6 +13,7 @@
     - [Is It Still Signed In?](#is-it-still-signed-in)
     - [Hearing About Ended Sessions](#hearing-about-ended-sessions)
     - [Sweeping Ended Sessions](#sweeping-ended-sessions)
+    - [Bearer Sessions](#bearer-sessions)
 - [Remember Me](#remember-me)
     - [A Cookie Used Twice](#a-cookie-used-twice)
 - [Timeouts](#timeouts)
@@ -71,9 +72,11 @@ A sign in from a browser the account hasn't used dispatches `NewDeviceSignedIn`,
 
 Where `Devices.Limit` leaves no room for a "remember me" sign in, `UnrecordedDeviceSignedIn` is dispatched instead.
 
+A browser that comes back on "remember me" without the device cookie, because it was cleared or because a copy of the cookies is being used elsewhere, gets a device of its own, or none at `Devices.Limit`, never the one the session signed in on, as in the PHP package. Signing out or reporting the device a session signed in on still ends it, wherever it has moved since. Taking a device's place under `Devices.Limit` only ends the sessions still on it.
+
 ### The "This Wasn't Me" Link
 
-The new-device email's button is a link to `/devices/{device}/report`, signed relative to the site as Laravel signs it, for `Devices.ReportLinkFor` (7 days), so a link either side sends opens on the other. It starts at `LinkRoot`, which is `APP_URL` unless you set it, never the request's host. `GET` answers the `device-report` page and changes nothing. Its button `POST`s `expires` and `signature` in the body, and signs the device out whoever is signed in: its sessions end (`device_reported`), it stops being trusted, its owner gets a new remember token, and `DeviceRevoked` says so, with `Reported` true. A link that's refused is `LinkRefused` and a `403`.
+The new-device email's button is a link to `/devices/{device}/report`, signed relative to the site as Laravel signs it, for `Devices.ReportLinkFor` (7 days), so a link either side sends opens on the other. It starts at `LinkRoot`, which is `APP_URL` unless you set it, never the request's host. `GET` answers the `device-report` page and changes nothing. Its button `POST`s `expires` and `signature` in the body, and signs the device out whoever is signed in: its sessions end (`device_reported`), with any that was on it and has since [moved to another browser](#new-device-sign-ins) on "remember me", it stops being trusted, its owner gets a new remember token, and `DeviceRevoked` says so, with `Reported` true. A link that's refused is `LinkRefused` and a `403`.
 
 There's no `revokeUrl()` on the event: the email makes the link itself.
 
@@ -89,8 +92,10 @@ cfg.Devices.Locator = keyring.HeaderLocator{Headers: []keyring.LocationHeader{
 }}
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies) (`Middleware.Proxies`), as the PHP package's does. The kernel removes `X-Forwarded-For` from a request whose peer isn't a trusted proxy, so a request that still has one came through one, which Cloudflare always says. A request without it is placed nowhere, since anyone can send those headers: set your trusted proxies before you set the locator. `ClientIP` doesn't count: the locator goes by the trusted proxies alone.
+
 > [!WARNING]
-> Anyone can send these headers. Only use `HeaderLocator` when every request reaches your application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on.
+> Even so, only use it when your origin accepts traffic from the proxy alone (for Cloudflare, from Cloudflare's addresses alone), so nobody can reach your app without passing through it. On Cloudflare, `CF-IPCountry` is always set, but the city and region only with the "Add visitor location headers" managed transform on. Without it, a `CF-IPCity` the client sent may reach your app, so turn the transform on, or map only `country`.
 
 A locator of your own implements `LocatesIPs`, whose `Locate(r *web.Request) (keyring.Location, error)` gives a request's `country`, `region`, `city`, `latitude` and `longitude` as far as it knows them, in a `keyring.Location`:
 
@@ -108,6 +113,30 @@ func (Locator) Locate(r *web.Request) (keyring.Location, error) {
 ```
 
 It's asked once per request, so it may call an API. An error is reported, and the location is unknown for that request. A sign in keeps where the request was on its device, which `GET /user/devices` lists and `description` names ("near London"). A [risk signal](risk.md#writing-a-signal) reads the location from its assessment.
+
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your application knows where requests come from in production but not on your own machine. `keyring.FakeLocator` places every request wherever you say, as the PHP package's `Keyring\Testing\FakeLocator`. Give it to `Devices.Locator`, and only in the local environment:
+
+```go
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"
+if locations := os.Getenv("KEYRING_FAKE_LOCATIONS"); locations != "" && os.Getenv("APP_ENV") == "local" {
+	locator, err := keyring.FakeLocatorFromString(locations)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg.Devices.Locator = locator.Randomly()
+}
+```
+
+The value is read as the application starts, so a mistake in it, such as `county=GB`, stops it with an error that says what's wrong, wrapping `keyring.ErrInvalidFakeLocation`.
+
+`FakeLocatorFromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, is refused. With one location, every request is there. With several, it takes them in turn, one for each request Keyring locates, or `Randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`.
+
+> [!WARNING]
+> Never use `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it only places requests in the `local` and `testing` environments, whatever the case of `APP_ENV`. Anywhere else, `production`, `staging` or an `APP_ENV` such as `prod`, it locates nothing and fails with `keyring.ErrFakeLocatorInProduction`, which is reported, so every location is unknown.
+
+For tests, see [Locations](testing.md#locations) in Testing.
 
 ### Device Names
 
@@ -133,7 +162,7 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 ## Listing and Revoking Devices
 
-`GET /user/devices` lists the user's devices that haven't been signed out, most recently seen first, each `{ "id", "name", "description", "ip", "location", "lastActiveAt", "trusted", "current", "sessions" }`. `DELETE /user/devices/{device}` signs one out, behind `ChangesMiddleware`: its sessions end (`device_revoked`), it stops being trusted, the user gets a new remember token, and `DeviceRevoked` says so. Signing out this browser's device answers `device-revoked` with `page` `login`. Someone else's device, one signed out, or one that never existed is a `404` (`{"message":"Not Found"}`, where the PHP package names its model) and `AccessRefused`. `DELETE /user/devices` signs out everywhere else, as `DELETE /user/sessions` does.
+`GET /user/devices` lists the user's devices that haven't been signed out, most recently seen first, each `{ "id", "name", "description", "ip", "location", "lastActiveAt", "trusted", "current", "sessions" }`. `DELETE /user/devices/{device}` signs one out, behind `ChangesMiddleware`: its sessions end (`device_revoked`), with any that was on it and has since moved to another browser on "remember me", it stops being trusted, the user gets a new remember token, and `DeviceRevoked` says so. Signing out this browser's device, or any device this session was on before "remember me" moved it to this browser, the one it signed in on or one it passed through since, ends this session too: the browser is signed out and the answer is `device-revoked` with `page` `login`. Someone else's device, one signed out, or one that never existed is a `404` (`{"message":"Not Found"}`, where the PHP package names its model) and `AccessRefused`. `DELETE /user/devices` signs out everywhere else, as `DELETE /user/sessions` does.
 
 ## Listing and Ending Sessions
 
@@ -143,11 +172,35 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 Laravel for Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 
-Keyring for Go has no public API yet to list or end sessions from your own code, as the PHP package's `Sessions` and `SessionRegistry` do. See [Differences From PHP](differences.md#not-available-yet).
+From your own code, `keyring.From[models.User](ctx)` wraps the same session registry:
+
+```go
+k := keyring.From[models.User](r)
+
+ended, err := k.SignOutEverywhere(r, user, nil) // every session, returns how many ended
+ended, err = k.SignOutOthers(r, user)           // all but this browser's
+
+sessions, err := k.ActiveSessions(r, user)
+if found, err := k.FindSession(r, user, handle); err == nil && found != nil {
+	_, err = k.RevokeSession(r, user, found)
+}
+```
+
+`ListSessions(r, user)` returns the route's `[]ListedSession`, and `CurrentSession(r)` returns the browser's own `*RegisteredSession`. `SignOutEverywhere` ends sessions as `revoked`, without dispatching `SessionsRevoked`. `RevokeSession` returns whether a session ended, and refuses one that isn't the user's. `SignOut(r, onlyThisBrowser)` signs the current browser out for `logged_out`, leaving the remember token alone when `onlyThisBrowser` is true.
+
+### Bearer Sessions
+
+With `Features.BearerTokens` on, a client can carry its session in an `Authorization: Bearer` header instead of the session cookie. See [Bearer Tokens](headless.md#bearer-tokens). A bearer session is listed, ended and timed out like any other, and signing out everywhere else ends it: its next request is answered `401` `signed-out`. Every change that gives a cookie session a new ID gives a bearer client a new token in the `Keyring-Session-Token` header.
 
 ### Is It Still Signed In?
 
-Not available yet. The PHP package's `Sessions::stillSignedIn()` has no Go counterpart. See [Differences From PHP](differences.md#not-available-yet).
+`StillSignedIn` reports whether the session a handle names is still active, following it to whatever record it has moved to:
+
+```go
+active, err := keyring.From[models.User](ctx).StillSignedIn(ctx, user, handle)
+```
+
+Asking changes nothing and doesn't count as activity. It takes no request or session, so an unverified user who followed their verification link answers `false` where registration hides taken addresses.
 
 ### Hearing About Ended Sessions
 
@@ -171,9 +224,11 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. The swee
 
 `"remember": true` with the password (or a passkey) signs in with Laravel for Go's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. The guard's cookie is cut to `Sessions.Absolute`, as the PHP package does, from Laravel for Go's 400 days. When the guard's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`Sessions.RememberIdle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
 
-Laravel for Go doesn't say when its guard signed a browser in from its cookie, so Keyring tells by the session ID changing. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered once the request is done.
+Keyring asks `auth.ViaRemember` whether the guard signed the browser in from its cookie. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered at once, when `auth.LoggedIn` is dispatched.
 
-Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout` uses `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
+Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout`, and a `DELETE /user/devices/{device}` that ends the browser's own session with the device, use `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
+
+Over a [bearer token](headless.md#bearer-tokens), `"remember": true` still marks the record remembered, which gives it the longer idle limit, but sets no cookie, so nothing brings the session back once it ends.
 
 A browser can't carry "remember me" between a PHP and a Go application sharing a database: Laravel for Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie reads the same on both.
 
@@ -232,16 +287,19 @@ The command is the PHP package's, with its names, options and exit codes: one us
 
 As with any sign-out that isn't the browser's own, it takes effect on a session's next request, where `AuthenticateSession` runs.
 
-From your own code, such as a support tool, `Unlock` lets a locked-out user try again, and `ClearAccount` clears the account's sign-in limits alone:
+From your own code, such as a support tool:
 
 ```go
 k := keyring.From[models.User](r)
 
-err := k.Unlock(r, user) // lifts a risk lock, and clears the limits as a password reset does
-err = k.ClearAccount(r, user) // the sign-in limits alone
+_, err := k.SignOutEverywhere(r, user, nil) // one user
+err = k.SignOutEveryone(r)                  // everyone
+err = k.Unlock(r, user)                     // lifts a risk lock and clears primary limits
+err = k.UnlockFactor(r, user, "totp")       // clears one factor's limits alone
+err = k.ClearAccount(r, user)               // primary sign-in limits alone
 ```
 
-Neither checks who asked: check that first. There's no public way yet to sign a user out everywhere from your own code, only `keyring:sign-out`. See [Differences From PHP](differences.md#not-available-yet).
+None of these checks who asked, so check authorization first. As with any sign-out that isn't the browser's own, ending sessions takes effect on each session's next request.
 
 ## Pruning
 
@@ -255,7 +313,10 @@ Keyring schedules it every day at `PruneAt`, `03:00` UTC, through Laravel for Go
 
 The cookies are the PHP package's, with the same names and prefixes: the device cookie (`known_device`), the "remember me" cookie (`remembered_session`), and, with devices off, the known-browser cookie (`known_browser`). Over HTTPS (`APP_URL` starts with `https://`, or the session cookie is always `Secure`) they're `Secure` and named `__Host-...`, or `__Secure-...` when the session cookie is shared with subdomains or kept to a path, as the [PHP docs](../devices-and-sessions.md#keyrings-cookies) describe. They're encrypted as Laravel encrypts cookies, `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain. `Devices.Cookie` and `Sessions.RememberCookie` set names of your own, used exactly as given. `Devices.CookieLifetime` (400 days) is how long the browser keeps the device cookie.
 
-Signing in with a provider that posts back, such as [Apple](sso-providers.md#sign-in-with-apple), gives the browser a fourth for each sign-in, `sso_binding_` and 16 hex digits of the state's hash (`SSO.Cookie` renames the first part, and `__Secure-` goes before it over HTTPS): `HttpOnly`, `Secure`, `SameSite=None`, kept to the callback's path and to this host, and taken back once the sign-in comes back. It holds a random value, only whose hash is kept, so it isn't encrypted.
+Providers that post back, such as [Apple](sso-providers.md#sign-in-with-apple), need a separate binding cookie for each sign-in. Its name starts with `sso_binding_` and ends with 16 hex digits from the state's hash. Use `SSO.Cookie` to change the prefix. HTTPS adds `__Secure-` at the front. The cookie is `HttpOnly`, `Secure` and `SameSite=None`, scoped to this host and the callback path. The cookie contains a random value in plain text. Keyring stores only its hash and clears the cookie on return.
+
+A [bearer request](headless.md#bearer-tokens) ignores the session, `XSRF-TOKEN`, `remember_web` and `remembered_session` cookies, and its answer sets none of them. The device cookie still works for a client that keeps cookies.
+With `Features.LastLoginMethod` on, a finished sign in also gives the browser the [last login method](last-login-method.md) cookie, `last_login_method`, with the same prefixes. Unlike the others, it isn't encrypted, and JavaScript can read it unless `LastLoginMethod.HTTPOnly` is on, so list it in `EncryptCookies`'s `Except` (`Keyring.UnencryptedCookies()`).
 
 A browser that still holds the device cookie under its plain name from before the app moved to HTTPS is found by it, and given its token back under the new name, as in the PHP package.
 
@@ -277,11 +338,11 @@ Middleware: func(m *laravel.Middleware, _ *config.Config) {
 
 Every route that runs `auth.Session` (or any other guard) has to run it inside `AuthenticateSession`. One before it would sign the session in or out before Keyring checks its record, so `AuthenticateSession` answers every request it finds one on with a `500`. One on routes `AuthenticateSession` doesn't run on at all, in a group beside its own, can't be caught: its remember cookie signs the browser in on a session with no record, which Keyring then records as a new sign in. Keep signed-in routes in the `web` group. Laravel for Go's test client's `ActingAs` is fine.
 
-On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in (`AllowSignInWhen`), with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `auth.Login`, once the request is done, and ends the record of one it signs out itself with `auth.Logout` (`logged_out`). A session `auth.Session` lets go of because the user is gone or their password changed is ended as `logged_out` too. It runs [risk signals](risk.md#checkpoints) that check every request.
+On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in (`AllowSignInWhen`), with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `auth.Login` or `auth.Attempt` at once, when `auth.LoggedIn` is dispatched, and ends the record of one it signs out itself with `auth.Logout` or `auth.LogoutCurrentDevice` the same way (`logged_out`). A sign in of your own that can't be recorded is signed out again, and the request fails with the error. Your own `auth.LoggedIn` and `auth.UserAuthenticated` listeners don't run for it. A session `auth.Session` lets go of because the user is gone or their password changed is ended as `logged_out` too. It runs [risk signals](risk.md#checkpoints) that check every request.
 
 ### Your Own StartSession
 
-Keyring places the session lock and the wrapper for [overlapping requests](#requests-that-overlap-a-sign-in) around the `web` group's `StartSession`. A `StartSession` your application adds to another group, or lists on a route, isn't covered: Laravel for Go runs a package's middleware changes before the application's. A session store of your own is covered when it's registered by name (`laravel.Options.SessionStores`) and named in `SESSION_DRIVER`. One given to a `StartSession` that replaces the web group's keeps the lock but not the wrapper, which is reported once.
+Keyring places the session lock, the wrapper for [overlapping requests](#requests-that-overlap-a-sign-in) and, with `Features.BearerTokens`, what reads [bearer tokens](headless.md#bearer-tokens) around the `web` group's `StartSession`. The lock keys on a bearer session's ID as it does on a cookie's. A `StartSession` your application adds to another group, or lists on a route, isn't covered: Laravel for Go runs a package's middleware changes before the application's. A session store of your own is covered when it's registered by name (`laravel.Options.SessionStores`) and named in `SESSION_DRIVER`. One given to a `StartSession` that replaces the web group's keeps the lock but not the wrapper, which is reported once.
 
 ## Writing a Driver
 
@@ -319,7 +380,7 @@ Every change to a user's sessions runs under a cache lock keyed on the user, as 
 
 As in the PHP package, with `Sessions.OverlappingRequests` on (the default): a request sent before a sign in, step-up or sign-out gave the session a new ID doesn't save the old session again or send its cookies, so the browser keeps the new one, and one sent with the old ID after a few seconds more starts on a fresh, empty session. A double click no longer signs a browser out. Laravel for Go has no hook around `StartSession`, so Keyring wraps the web group's session store, and takes the cookies off such a request's answer. See [Differences From PHP](differences.md#sessions-and-the-registry) and [Your Own StartSession](#your-own-startsession).
 
-The session lock (`BlockSession`) makes Keyring's own routes that spend session state take turns: `POST /login`, `POST /login/{factor}` and the login options routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, the impersonation routes, and the authenticator routes but the proof options. It's a cache lock keyed on the session's ID, taken ahead of the web group's `StartSession`, so the second request reads the session only once the first has saved it. A request that can't take it within 10 seconds fails with a `500`. List it on routes of your own:
+The session lock (`BlockSession`) makes Keyring's own routes that spend session state take turns: `POST /login`, `POST /login/{factor}` and the login options routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT` and `DELETE /user/password`, `POST /login/email-code/send` and `POST /login/email-code`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, the impersonation routes, and the authenticator routes but the proof options. It's a cache lock keyed on the session's ID, taken ahead of the web group's `StartSession`, so the second request reads the session only once the first has saved it. A request that can't take it within 11 seconds (a second past the lock's 10, which the database cache store's expiry, rounded up to `DB_TIME_PRECISION`, can run over) fails with a `500`. List it on routes of your own:
 
 ```go
 route.Post("/settings/email", settings.UpdateEmail).Middleware(keyring.BlockSession{})

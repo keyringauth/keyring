@@ -198,6 +198,9 @@ type Config struct {
 	// Impersonation is how signing in as another user goes, for
 	// Features.Impersonation.
 	Impersonation Impersonation
+	// LastLoginMethod is the cookie that remembers how each browser last
+	// signed in, for Features.LastLoginMethod.
+	LastLoginMethod LastLoginMethod
 	// Protected are the user's attributes, besides the password and the
 	// address, that only Keyring's flows may change, as the PHP package's
 	// keyring.protected: see [Keyring.GuardChanges]. The password is
@@ -247,6 +250,27 @@ type EmailChanges struct {
 	KeepEndedFor time.Duration
 }
 
+// LastLoginMethod are the settings of the cookie that remembers how each
+// browser last signed in, as the PHP package's keyring.last_login_method.
+// Set them one at a time: assigning the whole struct leaves CookieLifetime
+// at zero, which Register refuses while Features.LastLoginMethod is on.
+type LastLoginMethod struct {
+	// Cookie is the cookie's name: empty names it last_login_method over
+	// plain HTTP, and prefixes it over HTTPS as the device cookie is:
+	// __Host-last_login_method, or __Secure-last_login_method when the
+	// session cookie is shared with subdomains or kept to a path. The cookie
+	// is never encrypted, so leave it out of EncryptCookies (see
+	// [Keyring.UnencryptedCookies]).
+	Cookie string
+	// CookieLifetime is how long the browser keeps it after each sign in:
+	// 30 days. Register refuses anything under a minute while the feature
+	// is on.
+	CookieLifetime time.Duration
+	// HTTPOnly keeps the cookie from the page's scripts, leaving only the
+	// login page's prop with it. Off, so they can read it.
+	HTTPOnly bool
+}
+
 // Impersonation are the settings of signing in as another user, as the
 // PHP package's keyring.impersonation. Who may impersonate whom is the
 // application's to say, with [Keyring.AllowImpersonationWhen]. Set them one
@@ -264,21 +288,31 @@ type Impersonation struct {
 	// sessions "sign out everywhere else" ends.
 	ShowInSessions *bool
 	// ShowInActivity is whether an impersonation's start and end are in
-	// the user's activity, as the PHP package's show_in_activity: nil is
-	// on. They're in the security log either way. Keyring for Go has no
-	// activity feed yet, so nothing reads it until one comes.
+	// the user's activity ([Keyring.Activity]), as the PHP package's
+	// show_in_activity: nil is on. They're in the security log either way.
+	// Off, [Keyring.UnlistedActivityTypes] includes impersonation_started
+	// and impersonation_ended.
 	ShowInActivity *bool
 	// Middleware is what starting asks of the impersonator's session, after
 	// the refusal while impersonating already: by default two factors
 	// (RequireAssurance at AAL2) proved in the last 15 minutes
 	// (RequireFreshVerification), as the PHP package's
 	// ['keyring:aal2', 'keyring.fresh:15m']. Register fills it in when it's
-	// nil; an empty list asks for nothing more.
+	// nil; an empty list asks for nothing more. A bearer request skips it,
+	// as starting refuses it whatever the session proved (RefusalBearer).
 	Middleware []web.Middleware
 	// RedirectURL is where starting goes, and ReturnURL where stopping, or
 	// running out, goes back to: Home when empty.
 	RedirectURL string
 	ReturnURL   string
+	// SignOutRoutes names routes of the application's own that sign out,
+	// as web.Request.RouteIs takes them ("account.sign-out", say), as the
+	// PHP package's impersonation.sign_out_routes, on any method but GET,
+	// HEAD and OPTIONS. Keyring's POST /logout, and such a request to one
+	// of these, sign the browser out even when the impersonation is over by
+	// the time they arrive: they never go back, so a broad pattern signs out
+	// every such request to a route it matches.
+	SignOutRoutes []string
 }
 
 // Factors are the settings of Keyring's own second factors, as the PHP
@@ -306,6 +340,15 @@ type Factors struct {
 	// (see [Keyring.GenerateRecoveryCodes]). Register refuses fewer than
 	// one.
 	RecoveryCodes int
+	// Password is whether users sign in with a password, the PHP package's
+	// Password factor in Keyring::factors(). On. Off, nobody's password
+	// counts anywhere, even where the users table still has a hash: POST
+	// /login, the password resets and PUT and DELETE /user/password are a
+	// 404 whatever Features says, registration takes no password, and the
+	// login page's canSignInWithPassword is false. Users sign in another
+	// way: passkeys, single sign-on, a code emailed to them
+	// ([EmailCodesAsSignIn]) or a primary factor of the application's own.
+	Password bool
 	// Passkeys is whether the application has passkeys, the PHP package's
 	// WebAuthn::passkeys(), set up in [Config.WebAuthn]: signing in with
 	// one alone (GET /login/passkey/options and POST /login/passkey), and
@@ -314,14 +357,17 @@ type Factors struct {
 	// and a passkey answers nothing, and a user who has one can't sign in
 	// until it's back, since skipping it would let them in on less.
 	Passkeys bool
-	// EmailCodes turns emailed codes on, a step at sign in after the
-	// password that proves the address and is never a second factor, with
-	// [EmailCodesAsExtraStep]: users add one under
-	// /user/authenticators/email-code, ask for a code at the challenge
-	// and confirm pages, and type it there. Nil, as the PHP package has
-	// none unless it's registered, leaves them off, and a user who has one
-	// can't sign in until they're back, since skipping it would let them
-	// in on less.
+	// EmailCodes turns emailed codes on, one of two ways. With
+	// [EmailCodesAsExtraStep] they're a step at sign in after the password
+	// that proves the address and is never a second factor: users add one
+	// under /user/authenticators/email-code, ask for a code at the
+	// challenge and confirm pages, and type it there. With
+	// [EmailCodesAsSignIn] every user signs in with a code sent to their
+	// address (POST /login/email-code/send and POST /login/email-code),
+	// which stands in for the password. Nil, as the PHP package has none
+	// unless it's registered, leaves them off, and a user who added one as
+	// a step can't sign in until they're back, since skipping it would let
+	// them in on less.
 	EmailCodes *EmailCodes
 	// SingleSignOn is signing in with an identity provider from
 	// [Config.SSO], linking an account there and confirming a step-up
@@ -335,10 +381,10 @@ type Factors struct {
 	SingleSignOn bool
 }
 
-// WebAuthn is how passkeys are checked, as the PHP package's
+// WebAuthn is how passkeys and security keys are checked, as the PHP package's
 // keyring.webauthn. Set the fields one at a time: assigning the whole
-// struct leaves Algorithms empty, which Register refuses while
-// Factors.Passkeys is on.
+// struct leaves Algorithms empty, which Register refuses while any WebAuthn
+// factor is on.
 type WebAuthn struct {
 	// RelyingPartyID is the relying party ID passkeys are made for: a
 	// host, such as example.com. Empty takes APP_URL's host, and localhost
@@ -363,6 +409,31 @@ type WebAuthn struct {
 	// there is one factor on the challenge page, and the policy asks for
 	// another. Signing in with a passkey alone always asks for it.
 	RequireUserVerification bool
+	// RequireAttestation is whether a passkey is only added when its
+	// attestation chains to a trusted root (AttestationRoots or Trusts),
+	// as WebAuthn::passkeys()->requireAttestation(). Off by default: most
+	// passkey managers use none attestation.
+	RequireAttestation bool
+	// AAGUIDs limits passkey enrollment to these models, by RFC 4122 UUID,
+	// as WebAuthn::passkeys()->allowOnly(...). Nil allows any model; an
+	// empty non-nil slice allows none. Needs RequireAttestation.
+	AAGUIDs []string
+	// SecurityKeys turns on hardware security keys (the security-key factor),
+	// as the PHP package's WebAuthn::securityKeys(): a second factor that
+	// never starts a sign in, enrolled at /user/authenticators/security-key.
+	// Nil leaves them off.
+	SecurityKeys *KeyProfile
+	// Keys adds more WebAuthn security-key factors under keys of their own,
+	// as the PHP package's WebAuthn::securityKeys()->as("staff-key").
+	Keys []KeyFactor
+	// AttestationRoots lists trusted root certificates for attestation
+	// verification, as the PHP package's keyring.webauthn.attestation_roots:
+	// each entry is inline PEM certificate(s) or a path to a PEM file.
+	// Ignored when Trusts is set.
+	AttestationRoots []string
+	// Trusts looks up trusted root certificates per AAGUID, as the PHP
+	// package's TrustsAuthenticators, taking precedence over AttestationRoots.
+	Trusts TrustsAuthenticators
 	// Algorithms are the signatures keys may use, in order of preference,
 	// as the PHP package names them: ES256, EdDSA, RS256, ML-DSA-44,
 	// ML-DSA-65 and ML-DSA-87. A key that signs with any other is refused.
@@ -537,9 +608,14 @@ type Passwords struct {
 // database transaction commits, as the PHP package's are: run a queue
 // worker, or the sync queue connection.
 type Notifications struct {
+	// On lists the types that start off to turn on, as listing a type in
+	// the PHP package's Keyring::notifications() does: "clone_suspected" is
+	// the one type that starts off. Register refuses a type Keyring doesn't
+	// send.
+	On []string
 	// Off lists the types Keyring sends no email for, as the PHP package's
-	// null for a type: "new_device", say. Register refuses a type the PHP
-	// package doesn't have.
+	// null for a type: "new_device", say. Register refuses a type Keyring
+	// doesn't send.
 	Off []string
 	// Mail builds the email of every security notice the application's own
 	// way, from its own views say, given the notice. Nil is Keyring's own
@@ -790,6 +866,13 @@ type SecurityLog struct {
 	// cfg.SecurityLog = keyring.SecurityLog{...}, leaves this nil and turns
 	// the alerts off.
 	Alerts []string
+	// Unlisted are entry types of your application's or a package's own
+	// that [Keyring.Activity] leaves out, as the PHP package's
+	// security_log.unlisted: entries about a user that aren't something
+	// they did. Keyring's own types are never left out, however they're
+	// spelled. Turn [Impersonation.ShowInActivity] off to leave
+	// impersonation entries out.
+	Unlisted []string
 }
 
 // Features are the parts of Keyring an application turns on, as the PHP
@@ -815,9 +898,10 @@ type Features struct {
 	// on: the application has to write its action first.
 	Registration bool
 	// EmailVerification is /email/verify and its emailed link, for a user
-	// type with an EmailVerifiedAt field (a *time.Time, time.Time or
-	// sql.NullTime) or an EmailVerified bool, as Laravel for Go's auth reads
-	// them, whose users Keyring finds with an auth.Users that's an
+	// type that's an auth.MustVerifyEmail, as Laravel for Go's auth asks
+	// whether an address is verified, with an EmailVerifiedAt field (a
+	// *time.Time, time.Time or sql.NullTime) or an EmailVerified bool Keyring
+	// marks, whose users Keyring finds with an auth.Users that's an
 	// auth.EmailVerifier, as auth.ModelUsers is. It's what the PHP
 	// package's MustVerifyEmail is here: with it off, no user is held back
 	// for an address they haven't verified. Off, as the Rust crate starts
@@ -849,12 +933,27 @@ type Features struct {
 	// [Keyring.AllowImpersonationWhen] lets, as the PHP package's
 	// Features::impersonation(). Off, as in the PHP package's config.
 	Impersonation bool
+	// LastLoginMethod remembers in a cookie how each browser last signed
+	// in, for a "Last used" hint on the login page, which gets it as the
+	// lastLoginMethod prop, as the PHP package's
+	// Features::lastLoginMethod(). [Keyring.RememberLastLoginMethodWhen]
+	// can ask for consent first. Off, as in the PHP package's config.
+	LastLoginMethod bool
 	// ManageAuthenticators is adding, renaming, choosing the default of and
 	// removing sign-in methods under /user/authenticators: authenticator
 	// apps, passkeys (with Factors.Passkeys) and recovery codes, as the PHP
 	// package's Features::manageAuthenticators(). Off, as in the PHP
 	// package's config.
 	ManageAuthenticators bool
+	// BearerTokens lets a client that can't keep the session cookie, such
+	// as a mobile app or a frontend on another site, carry its session in
+	// a header instead: it asks with "Keyring-Session: bearer", gets a
+	// token in the Keyring-Session-Token response header, and sends it
+	// back as "Authorization: Bearer <token>", as the PHP package's
+	// Features::bearerTokens(). It needs a session store that keeps
+	// sessions on the server, not the cookie driver. Off, as in the PHP
+	// package's config: the headers are ignored.
+	BearerTokens bool
 }
 
 // configFromEnv returns Keyring's settings as the PHP package's config
@@ -887,6 +986,7 @@ func configFromEnv(env *config.Env) Config {
 			TotpWindow:    1,
 			TotpAlgorithm: totp.SHA1,
 			RecoveryCodes: 8,
+			Password:      true,
 			Passkeys:      true,
 		},
 		WebAuthn: WebAuthn{
@@ -965,6 +1065,9 @@ func configFromEnv(env *config.Env) Config {
 		Impersonation: Impersonation{
 			Lifetime: time.Hour,
 		},
+		LastLoginMethod: LastLoginMethod{
+			CookieLifetime: 30 * 24 * time.Hour,
+		},
 		EmailChanges: EmailChanges{
 			ConfirmableFor:   24 * time.Hour,
 			RevertableFor:    7 * 24 * time.Hour,
@@ -1004,6 +1107,12 @@ func connectionName(env *config.Env) string {
 // users then sign in once they've verified their address.
 func (c Config) hidesRegisteredAddresses() bool {
 	return c.Features.Registration && !c.Registration.RevealTaken
+}
+
+// emailSignsIn reports whether emailed codes sign users in
+// ([EmailCodesAsSignIn]), rather than being a step after the password.
+func (c Config) emailSignsIn() bool {
+	return c.Factors.EmailCodes != nil && c.Factors.EmailCodes.SignIn
 }
 
 // check refuses settings that can't work, so a mistake stops the
@@ -1067,6 +1176,9 @@ func (c Config) check() error {
 	}
 	if c.Features.Impersonation && c.Impersonation.Lifetime < time.Second {
 		refuse("Impersonation.Lifetime is %s, which would end every impersonation as it began: set how long one lasts, such as an hour", c.Impersonation.Lifetime)
+	}
+	if c.Features.LastLoginMethod && c.LastLoginMethod.CookieLifetime < time.Minute {
+		refuse("LastLoginMethod.CookieLifetime is %s, which would be gone before the next sign in: set it to a minute or more, such as 30 days", c.LastLoginMethod.CookieLifetime)
 	}
 	if c.Features.EmailVerification && c.VerificationLinkFor < time.Second {
 		refuse("VerificationLinkFor is %s, which would send verification links that never work: set how long one works, such as an hour", c.VerificationLinkFor)
@@ -1147,9 +1259,9 @@ func (c Config) check() error {
 			refuse("Devices.TrustFor is %s: set it to zero or longer", c.Devices.TrustFor)
 		}
 	}
-	if c.Factors.Passkeys {
+	if c.hasWebAuthn() {
 		if len(c.WebAuthn.Algorithms) == 0 {
-			refuse("WebAuthn.Algorithms is empty, which would refuse every passkey: list the signatures keys may use, such as ES256 and EdDSA, or turn Factors.Passkeys off")
+			refuse("WebAuthn.Algorithms is empty, which would refuse every WebAuthn key: list the signatures keys may use, such as ES256 and EdDSA, or turn WebAuthn factors off")
 		}
 		known := true
 		for _, name := range c.WebAuthn.Algorithms {
@@ -1167,6 +1279,7 @@ func (c Config) check() error {
 			refuse("WebAuthn.Timeout is %s and WebAuthn.LoginOptionsFor %s: set them to zero or longer", c.WebAuthn.Timeout, c.WebAuthn.LoginOptionsFor)
 		}
 	}
+	problems = append(problems, checkWebAuthnProfiles(c)...)
 	if c.Factors.SingleSignOn {
 		if c.SSO.RequestFor < time.Second {
 			refuse("SSO.RequestFor is %s, which would end every sign in with an identity provider before the user came back: set how long they have, such as 10 minutes", c.SSO.RequestFor)
@@ -1187,6 +1300,18 @@ func (c Config) check() error {
 			refuse("Sessions.ContinueAsGuest is %q, but a route's name can't be empty: list the names of the pages that also serve guests, such as \"docs.*\"", c.Sessions.ContinueAsGuest)
 
 			break
+		}
+	}
+	for _, route := range c.Impersonation.SignOutRoutes {
+		if strings.TrimSpace(route) == "" {
+			refuse("Impersonation.SignOutRoutes is %q, but a route's name can't be empty: list the names of your own routes that sign out", c.Impersonation.SignOutRoutes)
+
+			break
+		}
+	}
+	for _, on := range c.Notifications.On {
+		if !slices.Contains(notificationTypes, on) {
+			refuse("Notifications.On is %q, but %q isn't a notification Keyring sends: it sends %s", c.Notifications.On, on, strings.Join(notificationTypes, ", "))
 		}
 	}
 	for _, off := range c.Notifications.Off {

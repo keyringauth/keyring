@@ -1,5 +1,5 @@
 import { Link, usePage } from '@inertiajs/react'
-import { ShieldAlert } from 'lucide-react'
+import { ShieldExclamationPoint } from 'lucide-react'
 import { useState } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -15,8 +15,10 @@ const descriptions: Record<string, string> = {
   session_contested: 'One of your sessions was used from two places',
 }
 
-function describe(alert: KeyringAlert): string {
-  const what = descriptions[alert.type] ?? alert.type.replaceAll('_', ' ')
+function describe(alert: KeyringAlert, passwords: boolean): string {
+  const what = alert.type === 'second_factor_failed' && !passwords
+    ? 'Someone got past your first step but failed your second step'
+    : descriptions[alert.type] ?? alert.type.replaceAll('_', ' ')
   const where = alert.ip ? ` from ${alert.ip}` : ''
 
   return `${what}${where}, ${formatDate(alert.at)}.`
@@ -30,7 +32,7 @@ const linkClasses = 'text-foreground underline decoration-neutral-300 underline-
  * once, on the page after the sign in.
  */
 export default function SecurityAlerts() {
-  const { keyringAlerts } = usePage().props
+  const { keyringAlerts, passwords } = usePage().props
   const [dismissed, setDismissed] = useState(false)
 
   if (dismissed || !keyringAlerts?.length) {
@@ -40,16 +42,25 @@ export default function SecurityAlerts() {
   return (
     <div className="px-4 pt-4">
       <Alert variant="destructive">
-        <ShieldAlert />
+        <ShieldExclamationPoint />
         <AlertTitle>Was this you?</AlertTitle>
         <AlertDescription>
           <ul className="list-inside list-disc">
-            {keyringAlerts.map(alert => <li key={`${alert.type}:${alert.at}`}>{describe(alert)}</li>)}
+            {keyringAlerts.map(alert => <li key={`${alert.type}:${alert.at}`}>{describe(alert, passwords)}</li>)}
           </ul>
-          <p>
-            If not, <Link href="/settings/password" className={linkClasses}>change your password</Link> and check your{' '}
-            <Link href="/settings/sessions" className={linkClasses}>sessions</Link>.
-          </p>
+          {passwords
+            ? (
+                <p>
+                  If not, <Link href="/settings/password" className={linkClasses}>change your password</Link> and check your{' '}
+                  <Link href="/settings/sessions" className={linkClasses}>sessions</Link>.
+                </p>
+              )
+            : (
+                <p>
+                  If not, check your <Link href="/settings/sessions" className={linkClasses}>sessions</Link> and your{' '}
+                  <Link href="/settings/security" className={linkClasses}>sign-in methods</Link>.
+                </p>
+              )}
           <Button variant="outline" size="sm" className="mt-1" onClick={() => setDismissed(true)}>It was me</Button>
         </AlertDescription>
       </Alert>

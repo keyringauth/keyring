@@ -46,8 +46,7 @@ impl RevokeProviderToken {
         }
 
         let token = laravel::crypt::decrypt_string(&self.token)?;
-        let config = laravel::config();
-        let provider = super::provider_of(config.section::<KeyringConfig>(), &self.provider)
+        let provider = super::provider_of(&crate::config::current(), &self.provider)
             .ok()
             .flatten();
 
@@ -118,8 +117,7 @@ pub(crate) async fn kept_by_account(kind: &str, id: i64) -> Vec<Authenticator> {
 
 /// Revoke what the links that are gone kept, from the queue.
 pub(crate) async fn revoke(links: &[&Authenticator]) {
-    let config = laravel::config();
-    let config = config.section::<KeyringConfig>();
+    let config = crate::config::current();
 
     for link in links {
         let (Some(token), Some(provider)) = (
@@ -133,7 +131,7 @@ pub(crate) async fn revoke(links: &[&Authenticator]) {
             continue;
         }
 
-        let revokes = super::provider_of(config, provider)
+        let revokes = super::provider_of(&config, provider)
             .ok()
             .flatten()
             .is_some_and(|provider| provider.revokes());

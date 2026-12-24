@@ -218,7 +218,9 @@ func (k *Keyring[U]) listDevices(r *web.Request) *web.Response {
 // user's devices out, as the PHP package's DeviceController::destroy().
 // Its sessions end, it stops being trusted, and the user's remember token
 // changes (revokeDevice). Signing out this browser's device signs this
-// session out too, and the answer sends it to log in. Someone else's
+// session out too, and the answer sends it to log in, as does signing out
+// a device this session was on before "remember me" moved it to
+// this browser, which ends it as well. Someone else's
 // device, one already signed out and one that never existed are all the
 // 404 a missing one gets, and the attempt goes on record (AccessRefused).
 func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
@@ -249,7 +251,21 @@ func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if current != nil && current.ID == device.ID {
+	// This session ended too when it was on the device before "remember
+	// me" moved it to this browser. Not while impersonating, though the
+	// route refuses that: signing out would empty the session holding the
+	// impersonator's parked one, where the session middleware sends them
+	// back instead.
+	ended := current != nil && current.ID == device.ID
+	if id := recordOf(r); !ended && id != "" && !k.Impersonating(r) {
+		latest, err := latestRecord(r, id)
+		if err != nil {
+			return web.Fail(err)
+		}
+		ended = latest != nil && latest.RevokedAt != nil && latest.ReplacedBy == nil
+	}
+
+	if ended {
 		// This session's record ended with the device's, so signing out
 		// ends nothing more: it empties the session for the guest that's
 		// left.
@@ -264,7 +280,8 @@ func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
 }
 
 // revokeDevice signs the device out everywhere and stops trusting it, as
-// the PHP package's DeviceManager::revoke(): its sessions end, for
+// the PHP package's DeviceManager::revoke(): its sessions end, with any
+// that signed in on it and "remember me" has moved off it since, for
 // device_reported when the user said it wasn't them and device_revoked
 // otherwise, the user gets a new remember token, so no "remember me"
 // cookie brings a session on it back, and DeviceRevoked says so.
@@ -286,7 +303,7 @@ func (k *Keyring[U]) revokeDevice(ctx context.Context, user *U, owner account, d
 	if reported {
 		reason = reasonDeviceReported
 	}
-	_, ended := endOnDevices(ctx, owner, []string{device.ID}, reason, unixNow(ctx))
+	_, ended := endOnDevices(ctx, owner, []string{device.ID}, reason, unixNow(ctx), true)
 	if user == nil {
 		return ended
 	}
@@ -450,7 +467,7 @@ func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
 		// failed press never got to is said now (DeviceRevoked, Reported);
 		// the remember token it changed already. With none left open
 		// nothing more is said.
-		ended, err := endOnDevices(r, owner, []string{device.ID}, reasonDeviceReported, unixNow(r))
+		ended, err := endOnDevices(r, owner, []string{device.ID}, reasonDeviceReported, unixNow(r), true)
 		if err != nil {
 			return web.Fail(err)
 		}

@@ -6,6 +6,7 @@ namespace Keyring\Notifications;
 
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
+use Keyring\Support\MailText;
 
 /**
  * Sent to an address that already has an account when someone tries to
@@ -32,7 +33,7 @@ class AlreadyRegistered extends Notification
 
     public function toMail(object $notifiable): MailMessage
     {
-        $message = new MailMessage()
+        $message = MailText::message($notifiable)
             ->subject(__('You already have an account'))
             ->line(__('Someone tried to create an account with this email address. It already has one, so nothing was created or changed.'))
             ->action(__('Sign in'), $this->loginUrl);

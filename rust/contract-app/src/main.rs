@@ -11,6 +11,14 @@
 //!   answers.
 //! - `KEYRING_CONTRACT_IDP`: the issuer of the fake identity provider the
 //!   suite serves, configured as the provider named `contract`.
+//! - `KEYRING_CONTRACT_PASSWORDLESS=1`: passwordless mode, for the suite's
+//!   tests/passwordless: no password factor, emailed codes that sign in
+//!   (`EmailCodes::as_sign_in()`), registration without a password, and users
+//!   from the users hook without one.
+//! - `KEYRING_CONTRACT_EMAIL_SIGN_IN=1`: email sign-in mode, for the suite's
+//!   tests/email-sign-in: the usual app, but with emailed codes that sign in
+//!   beside the password (`EmailCodes::as_sign_in()`), in place of the step
+//!   after it.
 
 mod actions;
 mod clock;
@@ -19,6 +27,7 @@ mod mail;
 mod pages;
 mod partner;
 mod policies;
+mod provider;
 mod risk;
 mod sign_out;
 mod sign_up;
@@ -28,11 +37,14 @@ mod users;
 use std::process::ExitCode;
 
 use laravel::Application;
+use laravel::cookie::EncryptCookies;
 use laravel_keyring::http::RequireEnrollment;
 use laravel_keyring::sso::{AppleKey, Oidc, SsoProvider};
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
-use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
+use crate::actions::{
+    ChangeEmail, CreateNewUser, CreateUserWithoutPassword, ResetUserPassword, UpdateUserPassword,
+};
 use crate::clock::{APP, MoveClock};
 use crate::users::{User, Users};
 use laravel::config::mail::MailerConfig;
@@ -64,6 +76,18 @@ async fn settings_security() -> laravel::http::Json<serde_json::Value> {
 }
 
 laravel::db::migrations!(fn migrations = "database/migrations");
+
+/// Whether the app runs in passwordless mode (`KEYRING_CONTRACT_PASSWORDLESS`),
+/// as the PHP contract app's `ContractServiceProvider::passwordless()`.
+pub(crate) fn passwordless() -> bool {
+    std::env::var("KEYRING_CONTRACT_PASSWORDLESS").as_deref() == Ok("1")
+}
+
+/// Whether the app runs in email sign-in mode (`KEYRING_CONTRACT_EMAIL_SIGN_IN`),
+/// as the PHP contract app's `ContractServiceProvider::emailSignIn()`.
+pub(crate) fn email_sign_in() -> bool {
+    std::env::var("KEYRING_CONTRACT_EMAIL_SIGN_IN").as_deref() == Ok("1")
+}
 
 fn main() -> ExitCode {
     let mut env = vec![
@@ -97,10 +121,16 @@ fn main() -> ExitCode {
     let app = Application::configure()
         .with_envs(env)
         .with_providers(|providers| {
-            // Every feature, with the actions the PHP app's stubs are.
+            // Every feature, with the actions the PHP app's stubs are, and
+            // in passwordless mode, registration without a password.
+            let keyring = KeyringServiceProvider::<Users>::new();
+            let keyring = if passwordless() {
+                keyring.create_users_using(CreateUserWithoutPassword)
+            } else {
+                keyring.create_users_using(CreateNewUser)
+            };
             providers.add(
-                KeyringServiceProvider::<Users>::new()
-                    .create_users_using(CreateNewUser)
+                keyring
                     .reset_user_passwords_using(ResetUserPassword)
                     .update_user_passwords_using(UpdateUserPassword)
                     .change_emails_using(ChangeEmail)
@@ -119,6 +149,17 @@ fn main() -> ExitCode {
                     // As the PHP app: anyone whose name starts with
                     // "Banished" may never sign in.
                     .allow_sign_in_when(|user: &User| !user.name.starts_with("Banished"))
+                    // As the PHP app: anyone whose name starts with
+                    // "Keyless" may not have a password. The name hook
+                    // renames a user, so a test turns it off and on again.
+                    .allow_passwords_when(|user: &User| !user.name.starts_with("Keyless"))
+                    // As the PHP app: nobody whose name starts with
+                    // "Private" has their sign in remembered.
+                    .remember_last_login_method_when(
+                        |_: &laravel::http::Request, user: &User, _: &str| {
+                            !user.name.starts_with("Private")
+                        },
+                    )
                     // As the PHP app: a policy closure and a pipeline step
                     // only users with certain names notice.
                     .policy(policies::policy)
@@ -131,11 +172,15 @@ fn main() -> ExitCode {
             );
         })
         .with_config(move |config, _| {
-            // Every request comes from 127.0.0.1, so the limit on one address
-            // would otherwise be reached by the suite as a whole. The limit
-            // on one account still applies.
+            // Every request comes from 127.0.0.1, so the limits on one address
+            // would otherwise be reached by the suite as a whole. Off rather
+            // than raised: Laravel for Rust's limiter is a token bucket, which
+            // a request on a browser whose clock was moved on
+            // (X-Keyring-Test-Clock) would leave empty for every request after
+            // it on the real clock. The limits on one account still apply.
             let keyring = config.section_mut::<KeyringConfig>();
-            keyring.limits.per_ip = Some(10_000);
+            keyring.limits.per_ip = None;
+            keyring.limits.pages = None;
             // The PHP contract app's user model, so the two write the same
             // rows.
             keyring.authenticatable_type = "Workbench\\App\\Models\\User".to_owned();
@@ -148,10 +193,11 @@ fn main() -> ExitCode {
             keyring.features.email_changes = true;
             keyring.features.devices = true;
             keyring.features.impersonation = true;
-            // The forms' limit on one address, out of the way for the same
-            // reason, as the PHP app raises it. The limit on one signed-in
-            // user still applies.
-            keyring.limits.guest_forms = Some(10_000);
+            keyring.features.bearer_tokens = true;
+            keyring.features.last_login_method = true;
+            // The forms' limit on one address, off for the same reason as
+            // per_ip above. The limit on one signed-in user still applies.
+            keyring.limits.guest_forms = None;
             // Where a held user changes their password, as in the PHP app.
             keyring.password_change_url = Some("/settings/password".to_owned());
             // A page that also serves guests, as the PHP app lists its
@@ -162,8 +208,18 @@ fn main() -> ExitCode {
             keyring.enrollment_url = Some("/settings/security".to_owned());
             // Emailed codes as a step at sign in, with the sign-in link, as
             // the PHP app registers `EmailCode::asExtraStep()->withLink()`.
+            // In passwordless mode, there's no password factor and the codes
+            // sign in (`EmailCodes::as_sign_in()`), as the PHP app has it. In
+            // email sign-in mode, they sign in beside the password.
             keyring.email_codes =
                 Some(laravel_keyring::config::EmailCodes::as_extra_step().with_link());
+            if passwordless() {
+                keyring.factors.password = false;
+            }
+            if passwordless() || email_sign_in() {
+                keyring.email_codes =
+                    Some(laravel_keyring::config::EmailCodes::as_sign_in().with_link());
+            }
             // Locations from Cloudflare's headers, which only the risk tests
             // send, as the PHP app's locator.
             keyring.devices.locator = Some(std::sync::Arc::new(
@@ -189,10 +245,8 @@ fn main() -> ExitCode {
             // leave empty for every request after it on the real clock.
             keyring.limits.login_options = None;
             // Every signature a passkey may use, the post-quantum ML-DSA
-            // levels after ES256, as the PHP app lists them. EdDSA, which the
-            // PHP and Go apps list second, is left out: this crate can't
-            // check it, so it's never offered anyway.
-            keyring.webauthn.algorithms = ["ES256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
+            // levels after ES256 and EdDSA, as the PHP and Go apps list them.
+            keyring.webauthn.algorithms = ["ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
                 .map(str::to_owned)
                 .to_vec();
             // The partner's callback takes the session lock, as the PHP
@@ -272,8 +326,20 @@ fn main() -> ExitCode {
             laravel_keyring::http::verification_page::<User>(auth);
         })
         .with_migrations(migrations())
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            // The suite is the app's trusted proxy: it sends Cloudflare's
+            // location headers with X-Forwarded-For, as Cloudflare would,
+            // and the locator only believes them from a trusted proxy.
+            middleware.trust_proxies(["127.0.0.1", "::1"]);
             middleware.prepend(MoveClock::default());
+            middleware.prepend(provider::OtherProvider);
+            // The last login method's cookie, left unencrypted, as the PHP
+            // package leaves it.
+            middleware.replace(EncryptCookies::except(
+                laravel_keyring::last_login_method::unencrypted_cookies(
+                    config.section::<KeyringConfig>(),
+                ),
+            ));
             // Inertia, as the PHP app has it, so an Inertia visit gets
             // Keyring's pages as page objects.
             middleware.web(|web| {

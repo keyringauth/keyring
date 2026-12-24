@@ -477,7 +477,7 @@ func warnDangerouslyChanged(dangerous []string) {
 //
 // authenticators are the user's as they are now, which the requirement is
 // decided from.
-func (k *Keyring[U]) runSteps(r *web.Request, c *StepContext[U], authenticators []authenticator, stored *requirement) (*requirement, error) {
+func (k *Keyring[U]) runSteps(r *web.Request, c *StepContext[U], u userKeyring, stored *requirement, confirms confirmsKind) (*requirement, error) {
 	login := c.Attempt.Purpose == purposeLogin
 	// What was proved, as the caller goes by it whatever a step does to
 	// the context's copy.
@@ -525,12 +525,14 @@ func (k *Keyring[U]) runSteps(r *web.Request, c *StepContext[U], authenticators 
 				}
 			}
 		case entry.name == StepDetermineRequirement:
-			if err := k.refuseUnregistered(r, c.User, authenticators, c.errorKey); err != nil {
-				return nil, err
+			if confirms != confirmsTakeAway {
+				if err := k.refuseUnregistered(r, c.User, u, c.errorKey); err != nil {
+					return nil, err
+				}
 			}
 			decided = true
 			if login || stored == nil {
-				c.Requirement = &Requirement{k.signInRequirement(r, c.User, c.Attempt, authenticators)}
+				c.Requirement = &Requirement{k.signInRequirement(r, c.User, c.Attempt, u)}
 			} else {
 				c.Requirement = &Requirement{*stored}
 			}
@@ -555,13 +557,13 @@ func (k *Keyring[U]) runSteps(r *web.Request, c *StepContext[U], authenticators 
 	// StepDetermineRequirement taken out dangerously: an account Keyring
 	// can't check all of is still refused, and with nothing set in its
 	// place the policy is asked as Keyring asks it.
-	if !decided {
-		if err := k.refuseUnregistered(r, c.User, authenticators, c.errorKey); err != nil {
+	if !decided && confirms != confirmsTakeAway {
+		if err := k.refuseUnregistered(r, c.User, u, c.errorKey); err != nil {
 			return nil, err
 		}
 	}
 	if required == nil {
-		asked := k.signInRequirement(r, c.User, c.Attempt, authenticators)
+		asked := k.signInRequirement(r, c.User, c.Attempt, u)
 		required = &asked
 	}
 
@@ -569,7 +571,11 @@ func (k *Keyring[U]) runSteps(r *web.Request, c *StepContext[U], authenticators 
 	// package's CompleteAttempt saves one that isn't for the challenge page
 	// first: the steps run again for every answer there, so the answer
 	// that completes it is checked then.
-	if !required.isMetBy(proved) {
+	met := required.isMetBy(proved)
+	if confirms != confirmsNone {
+		met = confirming{u}.isMet(*required, proved, confirms)
+	}
+	if !met {
 		return required, nil
 	}
 	if skipped := k.skippedChecks(c); len(skipped) > 0 {
@@ -603,8 +609,8 @@ func (k *Keyring[U]) skippedChecks(c *StepContext[U]) []string {
 // Keyring for Go can't check, with the unavailable 422 on field, as the
 // PHP package's DetermineRequirement refuses it: skipping it would let less
 // through. The account is reported each time.
-func (k *Keyring[U]) refuseUnregistered(ctx context.Context, user *U, authenticators []authenticator, field string) error {
-	factors := unregistered(authenticators)
+func (k *Keyring[U]) refuseUnregistered(ctx context.Context, user *U, u userKeyring, field string) error {
+	factors := u.unregistered()
 	if len(factors) == 0 {
 		return nil
 	}

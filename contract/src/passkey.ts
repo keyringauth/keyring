@@ -55,9 +55,16 @@ export class VirtualPasskey {
    * Answer navigator.credentials.create() for these options, as a
    * platform authenticator does with `none` attestation: the key it makes
    * is this one, and it knows its user by the options' user ID from then
-   * on. The JSON is what PublicKeyCredential.toJSON() gives.
+   * on. The JSON is what PublicKeyCredential.toJSON() gives. `change.key`
+   * gets the COSE public key, and `change.attestationObject` the CBOR
+   * attestation object, and each returns what's sent in its place, for a
+   * test of an answer written in a way a server should refuse.
    */
-  async attest(options: { challenge: string, rp: { id: string }, user: { id: string } }, origin: string = webauthnOrigin()): Promise<Record<string, any>> {
+  async attest(
+    options: { challenge: string, rp: { id: string }, user: { id: string } },
+    origin: string = webauthnOrigin(),
+    change: { key?: (cose: Uint8Array) => Uint8Array, attestationObject?: (object: Uint8Array) => Uint8Array } = {},
+  ): Promise<Record<string, any>> {
     const clientData = new TextEncoder().encode(JSON.stringify({
       type: 'webauthn.create',
       challenge: options.challenge,
@@ -65,7 +72,8 @@ export class VirtualPasskey {
       crossOrigin: false,
     }))
 
-    const publicKey = await this.cosePublicKey()
+    const cosePublicKey = await this.cosePublicKey()
+    const publicKey = change.key?.(cosePublicKey) ?? cosePublicKey
 
     // The relying party's hash, the flags (user present and verified, with
     // attested credential data), the count, then the AAGUID (none), the
@@ -80,11 +88,12 @@ export class VirtualPasskey {
       ...publicKey,
     ])
 
-    const attestationObject = cbor.map([
+    const object = cbor.map([
       [cbor.text('fmt'), cbor.text('none')],
       [cbor.text('attStmt'), cbor.map([])],
       [cbor.text('authData'), cbor.bytes(authData)],
     ])
+    const attestationObject = change.attestationObject?.(object) ?? object
 
     this.userHandle = options.user.id
 

@@ -108,6 +108,11 @@ fn asks_nothing() -> Application {
     )
 }
 
+/// With bearer tokens on, and starting asking what it asks by default.
+fn over_bearer() -> Application {
+    configured(|config| config.features.bearer_tokens = true, Vec::new())
+}
+
 fn without_the_feature() -> Application {
     let app = builder(|config| config.features.impersonation = false, true).create();
     app.freeze_second();
@@ -238,6 +243,45 @@ async fn reasons(id: i64, kind: &str) -> laravel::Result<Vec<Value>> {
     rows.iter()
         .map(|row| Ok(row.try_get::<Value>("meta")?["reason"].clone()))
         .collect()
+}
+
+#[laravel::test(app = over_bearer)]
+async fn a_bearer_request_is_refused_before_it_is_asked_to_step_up(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = user(ADMIN).await?;
+    let taylor = user(TAYLOR).await?;
+    let bearer = |request: laravel::testing::TestRequest| {
+        request
+            .header("accept", "application/json")
+            .header("sec-fetch-site", "cross-site")
+    };
+
+    // A password alone: not AAL2, so a cookie session would be asked to
+    // add a second factor first.
+    let guest = bearer(app.get("/login"))
+        .header("keyring-session", "bearer")
+        .await;
+    let guest = guest.header("keyring-session-token").expect("a token");
+    let signed_in = bearer(app.post("/login"))
+        .header("authorization", format!("Bearer {guest}"))
+        .json(json!({ "email": ADMIN, "password": PASSWORD }))
+        .await;
+    signed_in.assert_ok();
+    let token = signed_in.header("keyring-session-token").expect("a token");
+
+    bearer(app.post(start_uri(taylor)))
+        .header("authorization", format!("Bearer {token}"))
+        .json(json!({}))
+        .await
+        .assert_status(403)
+        .assert_json_path("refused", "bearer");
+    assert_eq!(
+        reasons(admin, "impersonation_refused").await?,
+        [json!("bearer")]
+    );
+
+    Ok(())
 }
 
 #[laravel::test(app = app)]

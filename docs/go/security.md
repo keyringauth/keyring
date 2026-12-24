@@ -46,7 +46,7 @@ As in the PHP package. A refused sign in takes at least `Config.Timebox` (500 ms
 
 ### Rate Limiting
 
-The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `Limits.LongestLock` (`Limits.LongestIPLock` for an address), counted for a day; failures in a row up to `Limits.Consecutive` (100), kept in `keyring_failure_counts`; and `Limits.LockAfter`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `Limits.ConsecutiveElsewhere` (80) of them, once `Features.Devices` is on. A known browser's minute and failures under a name as typed count under `{factor}|account-known|typed:{name}` and `{factor}|consecutive-known|typed:{name}`, and the account's minute under `{factor}|account-known|{account}`, where any other browser's use `|account|` and `|consecutive|`, so no name can be typed to share a known browser's. Without devices no browser is known, so the whole cap is shared, as in the PHP package. A second factor's limits are counted under its own keys.
+The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `Limits.LongestLock` (`Limits.LongestIPLock` for an address), counted for a day; failures in a row up to `Limits.Consecutive` (100), kept in `keyring_failure_counts`; and `Limits.LockAfter`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `Limits.ConsecutiveElsewhere` (80) of them, once `Features.Devices` is on. A known browser's minute and failures under a name as typed count under `{factor}|account-known|typed:{name}` and `{factor}|consecutive-known|typed:{name}`, and the account's minute under `{factor}|account-known|{account}`, where any other browser's use `|account|` and `|consecutive|`, so no name can be typed to share a known browser's. An email sign-in's codes and guesses for an address as typed count the same way, under `email-code|sign-in-known|{address}` for known browsers and `email-code|sign-in|{address}` for any other. Without devices no browser is known, so the whole cap is shared, as in the PHP package. A second factor's limits are counted under its own keys.
 
 Laravel for Go's `rate` limiter is a token bucket, so the throttle keeps its own counts in the default cache store, as Laravel's `RateLimiter` would count them, written outside any database transaction. The limiters on Keyring's other routes (`keyring`, `keyring-pages`, `keyring-login-options` and `keyring-session-changes`) are fields of `Limits`, not limiters you redefine. Guests' presses of Keyring's form buttons are counted apart from signed-in users', in `Limits.GuestForms`.
 
@@ -60,7 +60,7 @@ if err := keyring.From[models.User](ctx).ClearAccount(ctx, user); err != nil {
 }
 ```
 
-`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. There's no way yet to start one second factor's limits over.
+`ClearAccount` starts the account's minute counts and locks over too, and the failures in a row on every factor that starts a sign in. It leaves the limits on addresses, on the names typed and on second factors. Call it from a support tool once the owner has proved who they are: nothing in it checks who asked. `Keyring.Unlock` does the same and also lifts a risk lock. `Keyring.UnlockFactor` starts one factor's limits over, leaving any risk lock in place.
 
 #### Locking Until a Reset
 
@@ -95,7 +95,9 @@ As in the PHP package, with these differences, each down to Laravel for Go:
 - Requests that overlap a sign in, step-up or sign-out are kept from saving the old session again (`Sessions.OverlappingRequests`, on), on the web group's `StartSession`. A `StartSession` you add yourself isn't covered.
 - A session record is ended only by its own user, stricter than the PHP package.
 
-Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout` gives the user a new one, and not while impersonating them.
+Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout`, and a `DELETE /user/devices/{device}` that ends the browser's own session with the device, give the user a new one, and not while impersonating them.
+
+[Bearer tokens](headless.md#bearer-tokens) (`Features.BearerTokens`, off) are the session ID, signed with a key derived from `APP_KEY` for tokens alone and then encrypted with it, so they hold nothing the server doesn't already keep, and a session ID from the store makes no token without the key. A value your app encrypts for anyone who asks is never taken for a token, so nobody can mint one for a session ID they chose. A token keeps working while its key is in `APP_PREVIOUS_KEYS`. They're read from the `Authorization` header alone, never the query string, body or a cookie, and never logged. A bearer request ignores the request's session cookies and skips the CSRF check: it proved the session with its token, and a browser can't add `Authorization` or `Keyring-Session` to another site's request without a CORS preflight. A token that doesn't decrypt or isn't signed, sent with `Keyring-Session: bearer`, starts a fresh session, never an error; sent without it, it leaves the request a cookie request, CSRF check and all. A bearer request passes `OriginOnly: true` too, as it carries no cookie for another site's page to ride on. Each new session ID gives a new token, with `Cache-Control: no-store, private`. Keep the `Authorization` request header, and the `Keyring-Session-Token` response header a new token comes back in, out of what your app, its proxies and its error reporter log, and keep the token where the PHP page's [Bearer Tokens](../security.md#bearer-tokens) says.
 
 ### Account Changes
 
@@ -103,7 +105,7 @@ As in the PHP package, except that Laravel for Go has no model events: the passw
 
 ### Links and Headers
 
-As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from the `SecurityHeaders` middleware. Signing out, and starting or stopping an impersonation, send `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
+As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from the `SecurityHeaders` middleware. Signing out sends `Clear-Site-Data: "cache", "storage"`, and starting or stopping an impersonation `Clear-Site-Data: "storage"`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
 
 A guest's redirect to log in from one of your signed-in routes carries these headers too, where the PHP package's doesn't.
 
@@ -139,7 +141,7 @@ As in the PHP package. The security log never holds a password, code, token, sig
 
 ## What Keyring Keeps
 
-The tables are the PHP package's, so what Keyring keeps is what its [list](../security.md#what-keyring-keeps) says. There's no `recordIpsUsing()` yet, so addresses are kept as the request gives them, or as `ClientIP` does.
+The tables are the PHP package's, so what Keyring keeps matches its [list](../security.md#what-keyring-keeps). Call [`RecordIPsUsing`](security-log-and-emails.md#whats-stored) to shorten or omit stored IP addresses.
 
 ## What Your App Must Provide
 
@@ -159,7 +161,9 @@ laravel.Options{
 }
 ```
 
-Each entry is an IP address or a network such as `10.0.0.0/8`. `"*"` trusts every proxy, which is only safe when nothing can reach the app but through one. On Laravel Cloud it's `"*"` by default.
+Each entry is an IP address or a network such as `10.0.0.0/8`. `"*"` trusts only the proxy that calls the app, the request's direct peer, whatever its address: the visitor's address is the last one in `X-Forwarded-For` before it, and anything earlier is ignored, since the visitor may have sent it. That suits a single load balancer whose address you don't know. Whoever connects to the app directly counts as that proxy, so `"*"` is only safe when nothing can reach the app except through the load balancer. On Laravel Cloud it's `"*"` by default.
+
+Behind more than one proxy, such as a CDN in front of a load balancer, `"*"` gives every visitor the CDN's address, so they all share the per-address limits, and the sessions list, the devices, the security log and the risk signals all see the CDN rather than the visitor. List the networks of every proxy instead, the CDN's published ranges and the load balancer's, so each is skipped and the visitor's address is found. Before Laravel for Go v0.2.0, `"*"` trusted every hop.
 
 `Middleware.Proxies` reads `X-Forwarded-For`. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP` or Cloudflare's `CF-Connecting-IP`, needs `ClientIP`, a function of the request that returns the address Keyring goes by everywhere: the limits keyed by address, the security log, the emails, the sessions and the devices:
 
@@ -191,7 +195,9 @@ As in the PHP package: Keyring has no CAPTCHA. Add one of your own where you nee
 
 ### A Shared Lock Store
 
-The default cache store has to support locks and be shared by every server, as it holds what Keyring has to see the same everywhere: the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits and their marks, the `keyring-session-changes`, `keyring-login-options`, `keyring` and `keyring-pages` limits, the session IDs replaced for overlapping requests, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent with their guesses and the codes already used, the enrollments and freeze proofs already used, the records a risk step-up moved sessions to, the claim on each impersonation's end, the counts that keep the security log's refusals and the security emails to a few an hour, and the scheduler's locks that keep `keyring:sweep` to one runner and one run at a time. Risk locks go in `Risk.Store`, and identity providers' discovery documents and keys in `SSO.Store`, each the default store when empty.
+The default cache store has to support locks and be shared by every server, as it holds what Keyring has to see the same everywhere: the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits and their marks, the `keyring-session-changes`, `keyring-login-options`, `keyring` and `keyring-pages` limits, the session IDs replaced for overlapping requests, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent with their guesses and the codes already used, the enrollments and freeze proofs already used, the records a risk step-up moved sessions to, the claim on each impersonation's end, the counts that keep the security log's refusals and the security emails to a few an hour, the marks on accounts whose password reset or change was stopped early, and the scheduler's locks that keep `keyring:sweep` to one runner and one run at a time. Risk locks go in `Risk.Store`, and identity providers' discovery documents and keys in `SSO.Store`, each the default store when empty.
+
+Keyring trusts what this store holds. Don't share one store between applications unless each has a prefix of its own: another application writing the same keys could hold a user's lock or plant a mark on their account.
 
 The `memory` store is one process's alone. The contract app uses the `database` store (`CACHE_STORE=database`). Where the PHP package splits these between `cache.limiter`, `risk.store` and `session.block_store`, the Go port keeps them in the default store, apart from `Risk.Store` and `SSO.Store`. A `Risk.Store` that isn't configured panics at the first lock, a `500`, as Laravel for Go can't say whether a store exists without using it.
 
@@ -205,7 +211,7 @@ The Go port adds no cipher or hash of its own. Everything belongs to Laravel for
 
 | Key | Used For |
 |---|---|
-| `APP_KEY` (and `APP_PREVIOUS_KEYS`) | Encrypting pending logins, authenticators' secrets, flashed results and Keyring's cookies, as Laravel encrypts them. Keys derived from it (HKDF) for recovery codes, sent codes, session handles, reserved addresses and passkey user handles. Signing verification and "this wasn't me" links, as Laravel signs them. |
+| `APP_KEY` (and `APP_PREVIOUS_KEYS`) | Encrypting pending logins, authenticators' secrets, flashed results, Keyring's cookies and bearer tokens, as Laravel encrypts them. Keys derived from it (HKDF) for recovery codes, sent codes, session handles, bearer tokens, reserved addresses and passkey user handles. Signing verification and "this wasn't me" links, as Laravel signs them. |
 
 Use the PHP side's `APP_KEY` when the two share a database.
 
@@ -262,9 +268,8 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 
 - **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Go can't destroy another browser's session.
 - **No attested keys.** Security keys and attestation aren't ported yet, so nothing reaches AAL3.
-- **Four security emails** (`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected`) aren't sent yet. The log entries are written.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
-- **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
+- **Lock timeouts.** A request that waits the full 11 seconds for the session lock gets a `500`, not a `423`.
 - **Risk locks** a PHP application placed aren't seen here, and the other way round, as the two write cache values differently.
 
 See [Differences From PHP](differences.md) for everything else.

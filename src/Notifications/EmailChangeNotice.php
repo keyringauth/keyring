@@ -42,7 +42,7 @@ class EmailChangeNotice extends Notification
      */
     public function toMail(object $notifiable): MailMessage
     {
-        $message = new MailMessage()
+        $message = MailText::message($notifiable)
             ->subject(__('Your email address is being changed'))
             ->line(MailText::plain(__('Someone asked to change the email address on your account to :email.', ['email' => $this->email])));
 

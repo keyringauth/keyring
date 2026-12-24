@@ -410,8 +410,8 @@ async fn a_provider_that_is_never_fresh_is_never_a_recent_verification(
     let provider = Idp::serve(vec![key.jwk("k")]);
     let mut browser = signed_in_through_link(&app, &provider, &key).await;
 
-    // Signed in a moment ago, and still not a recent verification.
-    browser.delete("/user/sessions").await.assert_status(423);
+    // Signed in a moment ago, and still not a recent verification for changes.
+    browser.get("/danger").await.assert_status(423);
 
     // So the confirm page asks for the password, and never offers the link.
     let page = browser.get("/confirm").await.json();
@@ -792,7 +792,6 @@ async fn not_recent(app: &Application, change: impl FnOnce(&mut serde_json::Map<
     back(&mut browser, &provider, &key, &url, SUBJECT, change).await;
     browser.last().assert_ok();
 
-    browser.delete("/user/sessions").await.assert_status(423);
     browser.get("/danger").await.assert_status(423);
 }
 
@@ -850,6 +849,87 @@ async fn posting_to_sign_in_with_sso_names_nobody_and_counts_against_the_address
 
     // Each was an attempt from the address.
     browser.post("/login/sso", forged).await.assert_status(429);
+
+    Ok(())
+}
+
+fn carried_never_fresh_app() -> Application {
+    async fn confirmed_at(session: laravel::session::Session) -> impl laravel::http::IntoResponse {
+        laravel::http::Json(json!({
+            "confirmed_at": session.get::<i64>("auth.password_confirmed_at"),
+        }))
+    }
+
+    let app = support::configure(|keyring| {
+        idp::configure(keyring);
+        keyring.sso.providers[0].freshness = Some(SsoFreshness::Never);
+        keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_sign_in());
+        keyring.policy = laravel_keyring::Requirement::steps(2);
+    })
+    .with_routing(|routing, _| {
+        routing.web(|route| {
+            route.get("/confirmed-at", confirmed_at);
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = carried_never_fresh_app)]
+async fn carried_proof_does_not_move_password_confirmed_at_when_finished_by_never_fresh_sso(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    let mail = laravel::mail::fake();
+    let id = support::user_without_password(EMAIL).await?;
+    support::totp(id, MORPH_CLASS).await?;
+    idp::link(id, SUBJECT).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/login/email-code/send", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    let code = crate::email_sign_in::codes_to(&mail, EMAIL, 1)
+        .await
+        .pop()
+        .expect("a code");
+    browser
+        .post("/login/email-code", json!({ "code": code }))
+        .await
+        .assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": support::code(0) }))
+        .await
+        .assert_ok();
+
+    // Signing in with an emailed code + TOTP gives AAL1 (only TOTP counts as a
+    // factor: possession) and does not set auth.password_confirmed_at.
+    browser
+        .get("/confirmed-at")
+        .await
+        .assert_ok()
+        .assert_json_path("confirmed_at", Value::Null);
+
+    // Asking for AAL2 carries the TOTP proof from sign-in and finishes with the
+    // never-fresh SSO link (knowledge). The carried TOTP proof must not advance
+    // auth.password_confirmed_at.
+    browser.get("/aal2").await.assert_status(423);
+    let url = confirm_at_provider(&mut browser).await;
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+    browser
+        .last()
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+
+    browser.get("/aal2").await.assert_no_content();
+    browser
+        .get("/confirmed-at")
+        .await
+        .assert_ok()
+        .assert_json_path("confirmed_at", Value::Null);
 
     Ok(())
 }

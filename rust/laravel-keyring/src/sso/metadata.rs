@@ -20,7 +20,6 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::{SsoFailed, SsoFailure};
-use crate::config::KeyringConfig;
 
 pub(crate) const REFETCH_EVERY: Duration = Duration::from_secs(60);
 
@@ -38,8 +37,8 @@ pub(crate) struct Metadata {
 impl Metadata {
     /// Kept where the application's `sso` config says.
     pub(crate) fn current() -> Self {
-        let config = laravel::config();
-        let sso = &config.section::<KeyringConfig>().sso;
+        let config = crate::config::current();
+        let sso = &config.sso;
 
         Self {
             store: sso.store.clone(),

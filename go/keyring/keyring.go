@@ -1,10 +1,10 @@
 // Package keyring adds sign in, second factors, passkeys and the session
 // registry to a Laravel application, as the PHP package Keyring does, with
 // the same tables, stored data and JSON, so one database or one frontend
-// works with either. The tables are checked on SQLite and PostgreSQL. On
-// MySQL and MariaDB they aren't yet: Laravel for Go's Timestamp is a datetime
-// there, where PHP's is a timestamp, and MariaDB's uuid type differs, so
-// don't share a MySQL database between the two until that's checked.
+// works with either. The tables are checked on SQLite, PostgreSQL, MySQL
+// 8.4 and MariaDB 11.8 (Laravel for Go's Timestamp creates datetime columns
+// on the last two where PHP creates timestamp, and Go reads and writes
+// either).
 //
 // Install it in bootstrap/app.go, with the application's user type:
 //
@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -36,7 +37,7 @@ import (
 // Keyring is the package, for users of type U, which is the application's
 // user model, as auth.Session[U] names it. Install it with
 // laravel.Options.Packages.
-type Keyring[U any] struct {
+type Keyring[U auth.Authenticatable] struct {
 	configure []func(cfg *Config)
 	config    Config
 	users     auth.Users[U]
@@ -54,9 +55,16 @@ type Keyring[U any] struct {
 	// impersonationGate is who may impersonate whom, as the application
 	// decides it (AllowImpersonationWhen), or nil for nobody.
 	impersonationGate func(ctx context.Context, impersonator, user *U) bool
-	// relying is the site passkeys are checked for, worked out from the
-	// settings and APP_URL as Register runs.
+	// lastLoginMethodGate is whether to remember how a browser signed in,
+	// as the application decides it (RememberLastLoginMethodWhen), or nil
+	// for every sign in.
+	lastLoginMethodGate func(r *web.Request, user *U, method string) bool
+	// relying is the site passkeys and security keys are checked for, worked
+	// out from the settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
+	// attestationRoots are the PEM roots loaded from WebAuthn.AttestationRoots
+	// as Register runs.
+	attestationRoots []string
 	// enrollmentGate is who may add a sign-in method, as the application
 	// decides it (AllowEnrollmentWhen), or nil for Keyring's own rule.
 	enrollmentGate func(ctx context.Context, user *U) bool
@@ -72,6 +80,13 @@ type Keyring[U any] struct {
 	// signInGate is who may sign in at all, as the application decides it
 	// (AllowSignInWhen), or nil for everyone.
 	signInGate func(ctx context.Context, user *U) bool
+	// passwordGate is who has a password, as the application decides it
+	// (AllowPasswordsWhen), or nil for everyone while Factors.Password is
+	// on.
+	passwordGate func(ctx context.Context, user *U) bool
+	// greeter is what to call who an email is for (GreetUsing), or nil for
+	// no greeting.
+	greeter func(ctx context.Context, user *U, address string) string
 	// pipelineChanges are the application's changes to the steps
 	// (Pipeline), and steps the steps they made, as Register left them.
 	pipelineChanges []func(steps Steps[U]) Steps[U]
@@ -81,11 +96,19 @@ type Keyring[U any] struct {
 	// (RespondToRisk), or nil for Keyring's own.
 	riskSignals   []Signal
 	riskResponder func(ctx context.Context, risk *Risk, at Checkpoint) Action
+	// noticeTimezone is the timezone each user's security emails show
+	// their time in, as the application decides it (TimezoneUsing), or nil
+	// for UTC.
+	noticeTimezone func(ctx context.Context, user *U) string
+	// ipRecorder is what Keyring keeps as a request's IP address in the
+	// security log, on devices and sessions, and in security emails
+	// (RecordIPsUsing), or nil to keep the request's address as it is.
+	ipRecorder func(r *web.Request) string
 }
 
 // New returns the package. Each configure function changes the settings
 // that Keyring read from the environment.
-func New[U any](configure ...func(cfg *Config)) *Keyring[U] {
+func New[U auth.Authenticatable](configure ...func(cfg *Config)) *Keyring[U] {
 	return &Keyring[U]{configure: configure}
 }
 
@@ -133,6 +156,23 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		emailCodes := *cfg.Factors.EmailCodes
 		cfg.Factors.EmailCodes = &emailCodes
 	}
+	if cfg.WebAuthn.AAGUIDs != nil {
+		cfg.WebAuthn.AAGUIDs = slices.Clone(cfg.WebAuthn.AAGUIDs)
+	}
+	if cfg.WebAuthn.SecurityKeys != nil {
+		securityKeys := cfg.WebAuthn.SecurityKeys.clone()
+		cfg.WebAuthn.SecurityKeys = &securityKeys
+	}
+	if len(cfg.WebAuthn.Keys) > 0 {
+		copied := make([]KeyFactor, len(cfg.WebAuthn.Keys))
+		for i, kf := range cfg.WebAuthn.Keys {
+			copied[i] = KeyFactor{Key: kf.Key, Profile: kf.Profile.clone()}
+		}
+		cfg.WebAuthn.Keys = copied
+	}
+	if len(cfg.WebAuthn.AttestationRoots) > 0 {
+		cfg.WebAuthn.AttestationRoots = slices.Clone(cfg.WebAuthn.AttestationRoots)
+	}
 	// keyring:aal2 and keyring.fresh:15m, the PHP package's
 	// impersonation.middleware, which need the user type.
 	if cfg.Impersonation.Middleware == nil {
@@ -148,7 +188,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		cfg.primaryFactors = append(cfg.primaryFactors, factor.settings())
 	}
 	steps, refused := k.buildSteps()
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors), refused); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), checkProcessKeys(k.codeFactors, k.primaryFactors, cfg.WebAuthn.Keys), checkLastLoginMethodCookie(cfg, app.Config().Session.Cookie), refused); err != nil {
 		return err
 	}
 	// Known by their keys for the process, as the Rust crate classifies
@@ -159,15 +199,23 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, factor := range k.codeFactors {
 		codeRegistry.Store(factor.Key, struct{}{})
 	}
+	for _, factor := range cfg.WebAuthn.Keys {
+		keyFactorRegistry.Store(factor.Key, struct{}{})
+	}
 	k.steps, k.registered = steps, true
 	warnDangerouslyChanged(steps.dangerous)
-	if cfg.Factors.Passkeys {
+	if cfg.hasWebAuthn() {
 		relying, err := relyingPartyOf(cfg.WebAuthn, app.Config().App.URL)
 		if err != nil {
 			return err
 		}
 		k.relying = relying
 	}
+	roots, err := loadAttestationRoots(cfg.WebAuthn.AttestationRoots)
+	if err != nil {
+		return err
+	}
+	k.attestationRoots = roots
 	k.config = cfg
 
 	app.Services(k)
@@ -177,25 +225,36 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Migrations(migrations.All...)
 	app.Commands(k.commands()...)
 	app.Schedule(k.schedule)
+	app.Listeners(k.authSessionListeners()...)
 	app.Listeners(k.securityLogListeners()...)
 	// After the security log's, so a notice that can't be sent never keeps
 	// an entry from being written.
 	app.Listeners(
 		laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice),
 		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
+		laravel.ListenAtDispatch(k.noticedPasswordRemoval),
+		laravel.ListenAtDispatch(k.noticedPasswordOutcome),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
+		laravel.ListenAtDispatch(k.noticedFactorFailed), laravel.ListenAtDispatch(k.noticedRecoveryCodeUsed),
 		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
+		laravel.ListenAtDispatch(k.noticedClone), laravel.ListenAtDispatch(k.noticedAccountLocked),
 		laravel.ListenAtDispatch(k.noticedEmailChange), laravel.ListenAtDispatch(k.noticedEmailChangeRevert),
 	)
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.
 	app.Listeners(laravel.ListenAtDispatch(k.verifiedByReset))
+	// After Keyring's own listeners, so an application listener on Laravel's
+	// auth events that fails can't keep Keyring's security log or notices
+	// from running.
+	app.Listeners(k.authEventForwarders()...)
+	// Tidying up after model.Delete(ctx, user), once the delete commits.
+	app.Listeners(laravel.Listen(k.userModelDeleted))
 
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all, so whatever runs on any route, the web group's, the
 		// API group's or a bare one, writes the security log with the
 		// request's address, browser and ID.
-		m.Global.Prepend(noteRequest{clientIP: cfg.ClientIP})
+		m.Global.Prepend(noteRequest{clientIP: cfg.ClientIP, recordIP: &k.ipRecorder})
 		// The session lock for routes that list BlockSession, taken before
 		// the session is read, and around StartSession what keeps a request
 		// sent before its session got a new ID from undoing it.
@@ -203,6 +262,11 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// Ahead of both, what ends a sign in's record when its session
 		// can't be saved.
 		placeEndUnsavedSignIns(&m.Web)
+		// Outside all of them, bearer tokens standing in for the session
+		// cookie.
+		if cfg.Features.BearerTokens {
+			placeBearerTokens(&m.Web, cfg.Sessions.RememberCookie)
+		}
 		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{}, RequirePasswordChange[U]{})
 		}
@@ -234,8 +298,10 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			}
 
 			// Forgotten passwords: asking for a link, the page it opens,
-			// and the new password.
-			if k.config.Features.ResetPasswords {
+			// and the new password. None without passwords: a reset would
+			// save one nobody signs in with, and unlink every identity
+			// provider, which may be the user's only way in.
+			if k.config.Features.ResetPasswords && k.config.Factors.Password {
 				route.Get("/forgot-password", k.showForgotPassword).Name("password.request")
 				route.Post("/forgot-password", k.sendResetLink).Middleware(limitForms[U]{}).Name("password.email")
 				route.Get("/reset-password/{token}", k.showResetPassword).Name("password.reset")
@@ -244,6 +310,14 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 			route.Get("/login", k.showLogin).Name("login")
 			route.Post("/login", k.login).Middleware(BlockSession{}).Name("login.store")
+
+			// Signing in with a code emailed to the address typed
+			// (EmailCodesAsSignIn): asking for one, and typing it. Ahead
+			// of /login/{factor}, which is a 404 for email-code.
+			if k.config.emailSignsIn() {
+				route.Post("/login/email-code/send", k.sendEmailSignInCode).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.login.email.send")
+				route.Post("/login/email-code", k.signInWithEmailCode).Middleware(BlockSession{}).Name("keyring.login.email")
+			}
 
 			// The challenge for a sign in that waits for its next factor:
 			// one page per factor, sending a code for the factors that
@@ -354,11 +428,10 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Post("/email/verification-notification", k.sendVerification).Middleware(RefuseWhileImpersonating{}, limitForms[U]{}).Name("verification.send")
 			}
 
-			// The change of address waiting for confirmation, and
-			// cancelling it.
+			// The change of address waiting for confirmation. Cancelling it
+			// is among the ending routes below.
 			if k.config.Features.EmailChanges {
 				route.Get("/user/email", k.showEmailChange).Name("keyring.email.show")
-				route.Delete("/user/email", k.cancelEmailChange).Middleware(RefuseWhileImpersonating{}).Name("keyring.email.destroy")
 			}
 
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
@@ -380,15 +453,11 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			k.ssoSignedInRoutes(route)
 
 			// Changing how someone signs in needs what Config.ChangesMiddleware
-			// asks, a recent verification unless the application says
-			// otherwise: ending sessions (DELETE /user/sessions and
-			// /user/sessions/{session}), signing devices out (DELETE
-			// /user/devices and /user/devices/{device}), changing the
-			// password, managing sign-in methods (/user/authenticators),
-			// and asking for a new address.
+			// asks, or RequireOwner in place of RequireFreshVerification for
+			// ending sessions/devices/email changes or removing something new.
 			// The refusal while impersonating comes first: the impersonated
 			// session proved nothing, and a confirm would be refused anyway.
-			route.Middleware(append([]web.Middleware{RefuseWhileImpersonating{}}, k.config.ChangesMiddleware...)...).Group(func(route *routing.Router) {
+			route.Middleware(RefuseWhileImpersonating{}).Group(func(route *routing.Router) {
 				k.changeRoutes(route)
 			})
 
@@ -409,10 +478,10 @@ func (k *Keyring[U]) checkAccounts(cfg Config) error {
 	if cfg.Features.Registration && k.creator == nil {
 		problems = append(problems, errors.New("keyring: registration is on, so give Keyring the application's CreatesNewUsers with CreateUsersWith"))
 	}
-	if cfg.Features.ResetPasswords && k.resetter == nil {
+	if cfg.Features.ResetPasswords && cfg.Factors.Password && k.resetter == nil {
 		problems = append(problems, errors.New("keyring: password resets are on, so give Keyring the application's ResetsUserPasswords with ResetPasswordsWith"))
 	}
-	if cfg.Features.UpdatePasswords && k.updater == nil {
+	if cfg.Features.UpdatePasswords && cfg.Factors.Password && k.updater == nil {
 		problems = append(problems, errors.New("keyring: password changes are on, so give Keyring the application's UpdatesUserPasswords with UpdatePasswordsWith"))
 	}
 	if cfg.Features.EmailChanges && k.emailValidator == nil {
@@ -422,7 +491,10 @@ func (k *Keyring[U]) checkAccounts(cfg Config) error {
 		problems = append(problems, errors.New("keyring: users can register and add sign-in methods, but nothing proves their address is theirs first, and a sign-in method someone added to an address they don't own would outlast the owner's password reset: turn Features.EmailVerification on, or say who may add one with AllowEnrollmentWhen"))
 	}
 	if cfg.Features.EmailVerification {
-		if !verifiesEmails[U]() {
+		if !mustVerifyEmail[U]() {
+			problems = append(problems, fmt.Errorf("keyring: email verification is on, but %s isn't an auth.MustVerifyEmail: add HasVerifiedEmail and EmailForVerification methods with value receivers", reflect.TypeFor[U]()))
+		}
+		if !keepsVerification[U]() {
 			problems = append(problems, fmt.Errorf("keyring: email verification is on, but %s has no EmailVerifiedAt field (a *time.Time) or EmailVerified bool: add one", reflect.TypeFor[U]()))
 		}
 		if _, ok := k.users.(auth.EmailVerifier[U]); !ok {
@@ -441,6 +513,6 @@ func (k *Keyring[U]) Config() Config {
 // From returns the Keyring that ctx's application installed for users of
 // type U. It panics if the application didn't list Keyring in its
 // packages, or listed it for another user type.
-func From[U any](ctx context.Context) *Keyring[U] {
+func From[U auth.Authenticatable](ctx context.Context) *Keyring[U] {
 	return laravel.ServicesOf[*Keyring[U]](ctx)
 }

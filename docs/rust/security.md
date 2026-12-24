@@ -48,7 +48,7 @@ An OpenID Connect provider's token endpoint, key set and userinfo endpoint have 
 
 ### Rate Limiting
 
-The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `longest_lock` (`longest_ip_lock` for an address), counted for a day; failures in a row up to `consecutive` (100), kept in `keyring_failure_counts`; and `lock_after`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `consecutive_elsewhere` (80) of them, under keys a typed name can't spell: `{factor}|consecutive-known|typed:{name}` for their failures in a row under a name, and `{factor}|account-known|{account}` for their per-minute counts and locks, where everyone else's are `{factor}|consecutive|typed:{name}` and `{factor}|account|{account}`. A second factor's limits are counted under its own keys.
+The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `longest_lock` (`longest_ip_lock` for an address), counted for a day; failures in a row up to `consecutive` (100), kept in `keyring_failure_counts`; and `lock_after`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `consecutive_elsewhere` (80) of them, under keys a typed name can't spell: `{factor}|consecutive-known|typed:{name}` for their failures in a row under a name, and `{factor}|account-known|{account}` for their per-minute counts and locks, where everyone else's are `{factor}|consecutive|typed:{name}` and `{factor}|account|{account}`. An email sign-in's codes and guesses for an address as typed count the same way, under `email-code|sign-in-known|{address}` for known browsers and `email-code|sign-in|{address}` for everyone else. A second factor's limits are counted under its own keys.
 
 Laravel for Rust's limiter is a token bucket, so the throttle keeps its own counts in the default cache store, as Laravel's `RateLimiter` would count them. The limiters on Keyring's other routes (`keyring`, `keyring-pages`, `keyring-login-options` and `keyring-session-changes`) are settings in `limits`, not limiters you redefine.
 
@@ -76,7 +76,7 @@ As in the PHP package: a TOTP code can't be reused (each authenticator keeps the
 
 ### Second Factors and Step-Up
 
-As in the PHP package, with one tightening: `RequireAssurance::aal1()` takes no recovery code alone, where the PHP package's `keyring:aal1` does. `RequireAssurance`'s confirm asks for the whole level afresh, where the PHP package builds on what still counts toward it.
+As in the PHP package, with one tightening: `RequireAssurance::aal1()` takes no recovery code alone, where the PHP package's `keyring:aal1` does.
 
 The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()` and `meets()`, and the step-up before impersonating) count what the browser session proved only for the user its Keyring record belongs to, and only that user's own authenticators. The PHP package gets this by working with session guards only. Here a route can take its user from a request guard, with Laravel for Rust's `Authenticate::via()`, while the browser session is someone else's: that session counts as having proved nothing, so the gate asks for a confirm (or enrollment) and never lets the request through on another account's proofs. Put the gate after `Authenticate::via()` on such a route. A gate ahead of it checks the session's own user, and the request guard changes who the handler acts as afterwards. When an application can't order the two, such as a gate added to a whole group whose routes pick their own guards, one middleware of its own that runs the guard and then the gate does the same.
 
@@ -87,9 +87,11 @@ The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()
 As in the PHP package, with these differences, each down to Laravel for Rust:
 
 - Ending another session ends its record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires, and a request it has in flight still finishes.
-- Every sign-out gives the user a new remember token, so it also stops "remember me" in their other browsers.
+- Signing out on purpose (`POST /logout`, ending this browser's own session or signing its device out, and `Sessions::sign_out(.., false)`) gives the user a new remember token, so it also stops "remember me" in their other browsers. A sign-out Keyring does itself, such as for a session that ran out or was revoked, leaves the token alone, unless the session's record couldn't be ended.
 - A new password signs out every other session, whatever `sign_out_others` says.
 - Requests that overlap a sign in, step-up or sign-out aren't kept from saving the old session again, as `sessions.overlapping_requests` isn't there. Keyring's own routes that spend session state take the session lock, and a copy of a session that moved on is signed out by its record.
+
+[Bearer tokens](headless.md#bearer-tokens) are the session ID, signed with an HMAC-SHA-256 under a purpose key of its own (`bearer-tokens`) and encrypted with `APP_KEY`, as the PHP package's are, so they're the session cookie in a header and nothing more is kept on the server. The signature means nothing else your app encrypts, such as a value a visitor chose, reads as a token. A token made before `APP_KEY` rotated keeps working while the old key is in `APP_PREVIOUS_KEYS`. Keyring reads one only from the `Authorization` header, never the query string, the body or a cookie, and never logs it. A token that doesn't decrypt to a session ID, sent with `Keyring-Session: bearer`, starts a new session rather than failing; sent without it, it leaves the request a cookie request, CSRF check and all. A bearer request skips the CSRF check, `origin_only()` included, since it carries no cookie for another site's page to ride on and a browser can't add the header to another site's request without a CORS preflight, and starting an impersonation over one is refused. Keep the `Authorization` request header, and the `Keyring-Session-Token` response header a new token comes back in, out of what your app, its proxies and its error reporter log, and keep the token where the PHP page's [Bearer Tokens](../security.md#bearer-tokens) says.
 
 ### Account Changes
 
@@ -184,7 +186,9 @@ As in the PHP package: Keyring has no CAPTCHA. Add one of your own where you nee
 
 ### A Shared Lock Store
 
-The default cache store has to support locks and be shared by every server, as it holds what Keyring has to see the same everywhere: the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits and their marks (`known-since`, `cleared`), the `keyring-session-changes`, `keyring-login-options` and `keyring` limiters, the passkey challenges already answered, the single sign-on states and links already used and identity providers' discovery documents and keys (in `sso.store`), the codes a code factor sent with their guesses and the codes already used, the enrollments and freeze proofs already used, risk locks and the records a risk step-up moved sessions to, the counts that keep the security log's refusals and the security emails to a few an hour, the claim on each impersonation's end, and the scheduler's lock that keeps `keyring:sweep` to one runner.
+The default cache store has to support locks and be shared by every server, as it holds what Keyring has to see the same everywhere: the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits and their marks (`known-since`, `cleared`), the `keyring-session-changes`, `keyring-login-options` and `keyring` limiters, the passkey challenges already answered, the single sign-on states and links already used and identity providers' discovery documents and keys (in `sso.store`), the codes a code factor sent with their guesses and the codes already used, the enrollments and freeze proofs already used, risk locks and the records a risk step-up moved sessions to, the counts that keep the security log's refusals and the security emails to a few an hour, the claim on each impersonation's end, the marks on accounts whose password reset or change was stopped early, and the scheduler's lock that keeps `keyring:sweep` to one runner.
+
+Keyring trusts what this store holds. Don't share one store between applications unless each has a prefix of its own (`CACHE_PREFIX`): another application writing the same keys could hold a user's lock or plant a mark on their account.
 
 The `memory` store is one process's alone, so with it each server keeps counts, locks and spent challenges of its own. The contract app uses the `database` store (`CACHE_STORE=database`). Where the PHP package splits these between `cache.limiter`, `risk.store` and `session.block_store`, the crate keeps them all in the default store, apart from `sso.store`.
 
@@ -211,6 +215,7 @@ Use the PHP side's `APP_KEY` when the two share a database.
 | SHA-256 | Device tokens, `sso` credential IDs. |
 | bcrypt, through Laravel for Rust | Passwords, reset tokens. |
 | ES256, RS256 (webauthn-rs-core) | Passkeys and security keys. |
+| EdDSA / Ed25519 (`ed25519-dalek`) | Passkeys and security keys, on by default. |
 | ML-DSA-44, ML-DSA-65, ML-DSA-87 (`ml-dsa`, off by default) | Passkeys and security keys, when [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum) lists them. |
 | RS256, PS256, ES256, EdDSA (`rsa`, `p256`, `ed25519-dalek`) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
@@ -225,7 +230,7 @@ As the [PHP docs](../security.md#post-quantum) say: turn on a hybrid key exchang
 
 ### Changing an Algorithm
 
-Not available: there's no hasher to swap, as Laravel for Rust only hashes passwords with bcrypt. Ed25519 passkeys can't be added. See [Signature Algorithms](passkeys.md#signature-algorithms).
+Not available: there's no hasher to swap, as Laravel for Rust only hashes passwords with bcrypt. See [Signature Algorithms](passkeys.md#signature-algorithms) for passkey algorithms.
 
 ### Peppering Passwords
 
@@ -255,7 +260,6 @@ The PHP package's [other limits](../security.md#other-limits) hold. These are th
 - **Overlapping requests.** A request that overlapped a sign in, step-up or sign-out can save the old session again, as `sessions.overlapping_requests` isn't there.
 - **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Rust can't destroy another browser's session.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
-- **Ed25519 passkeys** can't be verified, so a user with only one can't sign in here.
-- **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
+- **Lock timeouts.** A request that waits the full 11 seconds for the session lock gets a `500`, not a `423`.
 
 See [Differences From PHP](differences.md) for everything else.

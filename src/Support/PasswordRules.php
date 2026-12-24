@@ -56,7 +56,10 @@ final class PasswordRules
     private static ?array $common = null;
 
     /**
-     * The rules for a new password. Pass a callback to adjust the Password
+     * The rules for a new password. It may be shorter beside a second
+     * factor that the account counts on (UserKeyring::counted()): a newer
+     * one can be taken off without the password being any longer. Pass a
+     * callback to adjust the Password
      * rule Keyring builds, e.g. fn (Password $rule) => $rule->rules(['min:20']),
      * and $context for words a password mustn't contain at registration,
      * when there's no user yet (their name and email). Words to do with the
@@ -68,7 +71,7 @@ final class PasswordRules
      */
     public static function for((Authenticatable&Model)|null $user = null, ?Closure $adjust = null, array $context = []): array
     {
-        $min = self::min($user !== null && Keyring::for($user)->hasSecondFactor());
+        $min = self::min($user !== null && Keyring::for($user)->counted()->hasSecondFactor());
 
         $rule = Password::min($min)->max(config('keyring.passwords.max'));
 

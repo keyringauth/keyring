@@ -364,8 +364,9 @@ it('serialises an attempt as the same plain data it keeps in the session', funct
  */
 function serialisedByOldVersion(Attempt $attempt): string
 {
-    // 0.2 didn't know how many verifications an attempt started with.
-    $properties = array_diff_key((array) $attempt, ['carried' => true]);
+    // 0.2 didn't know how many verifications an attempt started with, or
+    // what a confirm was for.
+    $properties = array_diff_key((array) $attempt, ['carried' => true, 'confirms' => true]);
     $private = fn (string $name) => "\0".Attempt::class."\0".$name;
 
     expect(array_keys($properties))->toEqualCanonicalizing([

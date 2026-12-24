@@ -61,6 +61,9 @@ fn configured_with(
     .with_routing(|routing, _| {
         routing.web(|route| {
             route.get("/banner", banner);
+            route.post("/own/sign-out", own_sign_out);
+            route.post("/own/keyring-sign-out", keyring_sign_out);
+            route.any("/own/any-method", own_sign_out);
         });
     })
     .with_envs(envs)
@@ -71,6 +74,26 @@ fn configured_with(
 
 fn app() -> Application {
     configured(|_| {})
+}
+
+/// A sign out of the application's own.
+async fn own_sign_out(
+    auth: laravel::auth::Auth<User>,
+) -> laravel::Result<laravel::http::StatusCode> {
+    auth.logout().await?;
+
+    Ok(laravel::http::StatusCode::NO_CONTENT)
+}
+
+/// Keyring's sign out, called by a route of the application's own.
+async fn keyring_sign_out(
+    auth: laravel::auth::Auth<User>,
+    session: Session,
+    request: laravel::http::Request,
+) -> laravel::Result<laravel::http::StatusCode> {
+    laravel_keyring::Sessions::<support::Users>::sign_out(&auth, &session, &request, false).await?;
+
+    Ok(laravel::http::StatusCode::NO_CONTENT)
 }
 
 /// What a page would share for a banner.
@@ -131,7 +154,8 @@ async fn start(mut browser: Browser<'_>) -> laravel::Result<(Browser<'_>, i64)> 
         .post(&format!("/impersonate/{taylor}"), json!({}))
         .await
         .assert_ok()
-        .assert_json_path("status", "impersonation-started");
+        .assert_json_path("status", "impersonation-started")
+        .assert_header("clear-site-data", "\"storage\"");
 
     Ok((browser, taylor))
 }
@@ -169,13 +193,14 @@ fn assert_back(answer: &laravel::testing::TestResponse) {
     answer
         .assert_status(409)
         .assert_json_path("status", "impersonation-ended")
-        .assert_header("clear-site-data", "\"cache\", \"storage\"");
+        .assert_header("clear-site-data", "\"storage\"");
 }
 
 fn assert_signed_out(answer: &laravel::testing::TestResponse) {
     answer
         .assert_status(401)
-        .assert_json_path("status", "signed-out");
+        .assert_json_path("status", "signed-out")
+        .assert_header("clear-site-data", "\"cache\", \"storage\"");
 }
 
 #[laravel::test(app = app)]
@@ -200,7 +225,11 @@ async fn a_banner_says_who_is_impersonating_and_until_when(
     assert!(banner["startedAt"].as_str().unwrap().ends_with("+00:00"));
     assert!(banner["expiresAt"].as_str().unwrap() > banner["startedAt"].as_str().unwrap());
 
-    browser.delete("/impersonate").await.assert_ok();
+    browser
+        .delete("/impersonate")
+        .await
+        .assert_ok()
+        .assert_header("clear-site-data", "\"storage\"");
     browser
         .get("/banner")
         .await
@@ -561,6 +590,61 @@ async fn signing_out_while_impersonating_takes_back_the_remember_cookie_and_chan
     Ok(())
 }
 
+/// Sign out at `path` while impersonating, with the registry failing as the
+/// impersonation's own record is ended: the browser's cookies are the
+/// admin's, so the user's remember token isn't changed in the record's
+/// place, as it is for a browser signed out alone.
+async fn signs_out_without_changing_the_users_token(
+    app: &Application,
+    path: &str,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = remembered_impersonating(app).await?;
+    db::query!("UPDATE users SET remember_token = 'tayl0r' WHERE id = {taylor}")
+        .update()
+        .await?;
+    let token = remember_token(ADMIN).await?;
+    assert!(token.is_some());
+
+    // The admin's parked record, which has no impersonator, still ends.
+    support::refuse_sessions(
+        "fail_end",
+        "UPDATE",
+        "NEW.end_reason = 'logged_out' AND NEW.impersonator_id IS NOT NULL",
+    )
+    .await?;
+
+    browser.post(path, json!({})).await.assert_server_error();
+
+    support::accept_sessions("fail_end").await?;
+
+    assert_eq!(remember_token(TAYLOR).await?.as_deref(), Some("tayl0r"));
+    assert_eq!(remember_token(ADMIN).await?, token);
+    // Signed out all the same, and the impersonation's record is the only
+    // one left open.
+    assert!(browser.cookie(REMEMBER_WEB).is_none());
+    assert!(!browser.signed_in().await);
+    let open = db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(open, Some(1));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn signing_out_while_impersonating_leaves_the_users_token_when_the_record_cant_be_ended(
+    app: Application,
+) -> laravel::Result<()> {
+    signs_out_without_changing_the_users_token(&app, "/logout").await
+}
+
+#[laravel::test(app = app)]
+async fn keyrings_sign_out_while_impersonating_leaves_the_users_token_when_the_record_cant_be_ended(
+    app: Application,
+) -> laravel::Result<()> {
+    signs_out_without_changing_the_users_token(&app, "/own/keyring-sign-out").await
+}
+
 // The user changing their password elsewhere: Laravel for Rust's guard lets the
 // user go, as it does every session from before the change, which is the
 // impersonation's session ending, so the admin goes back, as in the PHP
@@ -606,9 +690,286 @@ async fn the_user_changing_their_password_sends_the_admin_back(
     Ok(())
 }
 
+/// Whether the answer sets the cookie with this name.
+fn sets_cookie(answer: &laravel::testing::TestResponse, name: &str) -> bool {
+    answer.headers().get_all("set-cookie").iter().any(|header| {
+        header
+            .to_str()
+            .unwrap_or_default()
+            .starts_with(&format!("{name}="))
+    })
+}
+
 /// Sessions kept in their cookie, so a copy of one is the whole session.
 fn cookie_sessions() -> Application {
     configured_with(|_| {}, vec![("SESSION_DRIVER", "cookie")])
+}
+
+/// Claim the end of the impersonation the browser is on as another request
+/// would, holding `claim`, once it's over.
+async fn end_claimed_elsewhere(
+    app: &Application,
+    browser: &mut Browser<'_>,
+    claim: Value,
+) -> laravel::Result<()> {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let sessions = browser.get("/user/sessions").await.json();
+    let handle = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["current"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+    let mut derived = [0_u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, encrypter.keys().next().unwrap())
+        .expand(b"keyring:impersonation-ends", &mut derived)
+        .unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&derived).unwrap();
+    mac.update(handle.as_bytes());
+    let key = format!(
+        "keyring:impersonation-ended:{}",
+        hex::encode(mac.finalize().into_bytes())
+    );
+
+    app.travel(Duration::from_secs(61 * 60));
+    laravel::cache::add(&key, claim, Duration::from_secs(24 * 60 * 60)).await?;
+
+    Ok(())
+}
+
+fn now() -> i64 {
+    laravel::now().timestamp().as_second()
+}
+
+/// A request that lost the end of the impersonation to a claim holding what
+/// `claim` makes of the time the impersonation ended, which is signed out on
+/// a new session, as before.
+async fn signed_out_on_a_new_session_after(
+    app: &Application,
+    claim: impl FnOnce(i64) -> Value,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(app).await?;
+    let claim = claim(now() + 61 * 60);
+    end_claimed_elsewhere(app, &mut browser, claim).await?;
+
+    let answer = browser.get("/user/sessions").await;
+
+    assert_signed_out(answer);
+    assert!(sets_cookie(answer, &laravel::config().session.cookie));
+
+    Ok(())
+}
+
+// Not a time a request could have claimed it at, or one long before this
+// request was sent: signed out on a new session, as before.
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_that_lost_the_end_to_a_claim_of_an_older_version_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |_| json!(true)).await
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_that_lost_the_end_to_a_claim_that_isnt_a_time_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |_| json!("soon")).await
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_that_lost_the_end_to_a_claim_ahead_of_the_clock_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |now| json!(now + 60)).await
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn a_request_sent_long_after_the_claim_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    signed_out_on_a_new_session_after(&app, |now| json!(now - 30)).await
+}
+
+// A sign out signs out, whatever ended the impersonation on its way.
+#[laravel::test(app = app)]
+async fn a_sign_out_signs_out_rather_than_going_back_when_the_impersonation_is_over_by_then(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    assert_signed_out(browser.post("/logout", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_status(401);
+    let ended = logged(taylor, "impersonation_ended").await?;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["reason"], "signed_out");
+
+    Ok(())
+}
+
+fn own_sign_out_listed() -> Application {
+    configured(|keyring| keyring.impersonation.sign_out_routes = vec!["/own/*".to_owned()])
+}
+
+// A route of the application's own in `impersonation.sign_out_routes` signs
+// out as Keyring's `POST /logout` does.
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_route_of_the_applications_own_in_sign_out_routes_signs_out_rather_than_going_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    assert_signed_out(browser.post("/own/sign-out", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_status(401);
+
+    Ok(())
+}
+
+/// Send a request with this method to a listed path once the impersonation
+/// is over, and whether it signed the browser out rather than going back.
+async fn own_sign_out_with(
+    app: &Application,
+    method: laravel::http::Method,
+) -> laravel::Result<bool> {
+    let (mut browser, _) = impersonating(app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    let status = browser
+        .send(app.request(method, "/own/any-method").json(json!({})))
+        .await
+        .status();
+    let signed_out = browser.get("/user/sessions").await.status() == 401;
+    assert_eq!(status, if signed_out { 401 } else { 409 });
+
+    Ok(signed_out)
+}
+
+// Any method but GET, HEAD and OPTIONS signs out on a listed path.
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_post(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::POST).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_put(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::PUT).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_patch(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::PATCH).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_signs_out_on_delete(app: Application) -> laravel::Result<()> {
+    assert!(own_sign_out_with(&app, laravel::http::Method::DELETE).await?);
+    Ok(())
+}
+
+// A page load under a listed path goes back, as one anywhere else does.
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_goes_back_on_get(app: Application) -> laravel::Result<()> {
+    assert!(!own_sign_out_with(&app, laravel::http::Method::GET).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_goes_back_on_head(app: Application) -> laravel::Result<()> {
+    assert!(!own_sign_out_with(&app, laravel::http::Method::HEAD).await?);
+    Ok(())
+}
+
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_goes_back_on_options(app: Application) -> laravel::Result<()> {
+    assert!(!own_sign_out_with(&app, laravel::http::Method::OPTIONS).await?);
+    Ok(())
+}
+
+// A listed path counts only when one of the application's routes matched
+// it, as the PHP package needs a named route: a POST nothing answers under
+// `/own/*` doesn't sign out. (The web middleware doesn't run without a
+// matched route, so this holds without `signs_out()` checking too; the
+// unit test in `src/impersonation.rs` covers that check.)
+#[laravel::test(app = own_sign_out_listed)]
+async fn a_listed_path_no_route_matched_doesnt_sign_out(app: Application) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    let status = browser.post("/own/nowhere", json!({})).await.status();
+
+    assert_eq!(status, 404);
+    assert_back(browser.get("/user/sessions").await);
+    Ok(())
+}
+
+// One that isn't listed goes back, as any request finding it over does.
+#[laravel::test(app = app)]
+async fn a_route_of_the_applications_own_not_in_sign_out_routes_goes_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    app.travel(Duration::from_secs(61 * 60));
+
+    assert_back(browser.post("/own/sign-out", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+// Another request of the browser's ended it just before, and went back to
+// the admin: the browser may keep that one's session cookie, so the
+// session it went back to ends too.
+#[laravel::test(app = cookie_sessions)]
+async fn a_sign_out_that_lost_the_end_signs_out_the_session_another_request_went_back_to(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    let mut copy = Browser::new(&app, "Admin's browser");
+    for (name, value) in browser.cookies() {
+        copy.hold(&name, &value);
+    }
+    app.travel(Duration::from_secs(61 * 60));
+    assert_back(browser.get("/user/sessions").await);
+
+    assert_signed_out(copy.post("/logout", json!({})).await);
+
+    browser.get("/user/sessions").await.assert_status(401);
+
+    Ok(())
+}
+
+// A browser that never got the other request's answer isn't left on a
+// session that keeps ending.
+#[laravel::test(app = cookie_sessions)]
+async fn a_copy_sent_long_after_another_request_ended_it_is_signed_out_on_a_new_session(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+    let mut copy = Browser::new(&app, "Admin's browser");
+    for (name, value) in browser.cookies() {
+        copy.hold(&name, &value);
+    }
+    browser.delete("/impersonate").await.assert_ok();
+
+    app.travel(Duration::from_secs(30));
+    let answer = copy.get("/user/sessions").await;
+
+    assert_signed_out(answer);
+    assert!(sets_cookie(answer, &laravel::config().session.cookie));
+
+    Ok(())
 }
 
 #[laravel::test(app = cookie_sessions)]
@@ -624,21 +985,20 @@ async fn a_copy_that_finds_it_over_after_another_request_ended_it_leaves_it_to_t
     browser.delete("/impersonate").await.assert_ok();
 
     // The copy still holds the impersonation, on a record that has ended.
+    // Sent just after the stop, its answer could reach the browser after
+    // the stop's: it gives it no session of its own, and doesn't clear the
+    // cache, which Chromium waits on.
     let answer = copy.get("/user/sessions").await;
-    assert_signed_out(answer);
-    // Nothing of the browser's "remember me" is touched: the other
+    answer
+        .assert_status(401)
+        .assert_json_path("status", "signed-out")
+        .assert_header("clear-site-data", "\"storage\"");
+    // Nothing of the browser's "remember me" is touched either: the other
     // request's answer is the one that counts.
-    assert!(answer.cookie("remembered_session").is_none());
-    assert!(
-        !answer
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .any(|header| header
-                .to_str()
-                .unwrap_or_default()
-                .starts_with("remembered_session"))
-    );
+    let session = laravel::config().session.cookie.clone();
+    for name in ["remembered_session", session.as_str(), "XSRF-TOKEN"] {
+        assert!(!sets_cookie(answer, name), "the copy's answer set {name}");
+    }
     // Announced and logged once, by the stop, which went back.
     let ended = logged(taylor, "impersonation_ended").await?;
     assert_eq!(ended.len(), 1);
@@ -835,9 +1195,7 @@ async fn applied_change(owner: i64) -> laravel::Result<String> {
     mac.update(b"taylor@old.test");
     let hash = hex::encode(mac.finalize().into_bytes());
 
-    let id = laravel::str::Ulid::from_parts(1_800_000_000_001, 1)
-        .to_string()
-        .to_lowercase();
+    let id = support::ulid_from_parts(1_800_000_000_001, 1);
     let value = laravel::crypt::encrypt_string(TAYLOR)?;
     let previous = laravel::crypt::encrypt_string("taylor@old.test")?;
     let confirm = hex::encode(sha2::Sha256::digest(b"confirm-1"));
@@ -897,6 +1255,67 @@ async fn the_users_undo_pressed_while_impersonating_sends_the_admin_back(
         })
     );
     assert!(browser.cookie("remembered_session").is_some());
+
+    Ok(())
+}
+
+static SETTLES: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+fn resetting_late() -> Application {
+    let app = support::configure_with(
+        |config| {
+            config.features.impersonation = true;
+            config.features.reset_passwords = true;
+        },
+        |provider| {
+            provider
+                .allow_impersonation_when(Admins)
+                .reset_user_passwords_using(crate::accounts::SavesLate(&SETTLES))
+        },
+    )
+    .with_routing(|routing, _| {
+        routing.web(|route| {
+            route.get("/banner", banner);
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+// Settling a mark ends every session of the user, one they're being
+// impersonated in too: that browser goes back to the impersonator, with
+// nothing left parked. The impersonation starts once the late write has
+// landed, so only settling the mark ends it.
+#[laravel::test(app = resetting_late)]
+async fn settling_a_mark_sends_the_impersonator_back(app: Application) -> laravel::Result<()> {
+    let taylor = user(TAYLOR).await?;
+    crate::accounts::php_reset_link(TAYLOR, 0).await?;
+    Browser::new(&app, "Taylor's browser")
+        .post(
+            "/reset-password",
+            crate::accounts::reset_form("saffron kettle orbit meadow"),
+        )
+        .await
+        .assert_server_error();
+    crate::accounts::land(&SETTLES, taylor).await?;
+
+    let mut browser = admin(&app).await?;
+    browser
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_ok();
+
+    assert_back(browser.get("/user/sessions").await);
+    browser
+        .get("/banner")
+        .await
+        .assert_json_path("active", false);
+    assert_eq!(logged(taylor, "password_reset").await?.len(), 1);
+    assert_eq!(
+        logged(taylor, "impersonation_ended").await?[0]["returned"],
+        json!(true)
+    );
 
     Ok(())
 }

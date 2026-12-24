@@ -49,6 +49,8 @@ it('lets one of two requests use up a sent code when both found it unused', func
 });
 
 it('keeps one sent code for each owner, and forgets it once it expires', function () {
+    // Frozen, so ten minutes on is the code's last second, whatever the run's speed.
+    $this->freezeSecond();
     $codes = app(SentCodes::class);
     $codes->replace('an-attempt', ['hash' => 'first', 'expires_at' => now()->addMinutes(10)->getTimestamp(), 'for' => 'a']);
     $codes->replace('an-attempt', ['hash' => 'second', 'expires_at' => now()->addMinutes(10)->getTimestamp(), 'for' => 'b']);

@@ -13,6 +13,7 @@ use Keyring\Changes\EmailChanges;
 use Keyring\Changes\PasswordChanges;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
+use Keyring\Enums\SessionEndReason;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\SingleSignOn;
@@ -40,8 +41,8 @@ beforeEach(function () {
 
 it('never lets two removals at once take the last way in', function () {
     $user = taylor(['password' => null]);
-    $first = Authenticator::factory()->passkey()->for($user, 'authenticatable')->create();
-    $second = Authenticator::factory()->passkey()->for($user, 'authenticatable')->create();
+    $first = Authenticator::factory()->passkey()->established()->for($user, 'authenticatable')->create();
+    $second = Authenticator::factory()->passkey()->established()->for($user, 'authenticatable')->create();
 
     $results = contend($user, [
         ['remove-authenticator', $user->id, $first->id],
@@ -215,6 +216,53 @@ it('puts the address back when a later change is confirmed while an earlier one 
     expect($reverted)->toBeTrue()
         ->and($user->fresh()->email)->toBe('taylor@example.com')
         ->and($second->fresh()->canRevert())->toBeFalse();
+});
+
+// Signing in by email verifies an unverified address, and cancels any email
+// change waiting for confirmation, which whoever registered the address may
+// have asked for. Confirming one locks the change's row, then the user's.
+// The sign-in used to cancel it while holding the user's row, the other way
+// round, and the two deadlocked; now it cancels it outside the row. The race
+// holds both rows: the confirmation waits for the change's, and the sign-in
+// for whichever it locks first. Whichever goes first, both finish, and the
+// code signs in only while the address is still the one it went to.
+it('lets an email sign-in verifying the address and a confirmation of an email change to another address both finish', function () {
+    $user = taylor(['password' => null, 'email_verified_at' => null]);
+    registeredSessionFor($user, 'registrant');
+    $change = tap(new PendingChange([
+        'attribute' => 'email',
+        'value' => 'theirs@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'expires_at' => now()->addDay(),
+    ]), fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+
+    [$signedIn, $confirmed] = contend([$user, $change], [
+        ['sign-in-by-email', $user->id],
+        ['confirm-email-change', $change->id, 'confirm'],
+    ]);
+
+    $user->refresh();
+    $change->refresh();
+
+    // Signed in first, the change is cancelled before it can be confirmed,
+    // and the sign-in's verification ends the registrant's session.
+    // Confirmed first, the change is applied, which verifies the new
+    // address, and the confirmation's own sign-out ends the registrant's
+    // session. The code went to the old address, so the sign-in finds the
+    // address moved and is refused, as a wrong code is: nobody signs in.
+    $signedInFirst = $confirmed === 'Invalid';
+
+    expect($confirmed)->toBeIn(['Applied', 'Invalid'])
+        ->and($signedIn)->toBe($signedInFirst ? 'signed in' : '422: {"message":"These credentials do not match our records.","errors":{"code":["These credentials do not match our records."]},"reason":"invalid_credentials"}')
+        ->and($user->hasVerifiedEmail())->toBeTrue()
+        ->and($change->isPending())->toBeFalse()
+        ->and($user->email)->toBe($signedInFirst ? 'taylor@example.com' : 'theirs@example.com')
+        ->and($change->applied_at !== null)->toBe(! $signedInFirst)
+        ->and(app(SessionRegistry::class)->find('registrant')?->revokedAt)->not->toBeNull()
+        ->and(DB::table('keyring_sessions')->where('id', 'registrant')->value('end_reason'))->toBe($signedInFirst ? SessionEndReason::Revoked->value : SessionEndReason::EmailChanged->value)
+        ->and(app(SessionRegistry::class)->forUser($user))->toHaveCount($signedInFirst ? 1 : 0);
 });
 
 // An undo, a reset and "this wasn't me" end the sessions holding the user's

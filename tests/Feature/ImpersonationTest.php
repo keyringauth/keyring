@@ -22,11 +22,13 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Testing\TestResponse;
 use Keyring\Activity\SecurityLog;
+use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Contracts\Responses\SignedOutResponse;
 use Keyring\Contracts\SessionRegistry;
@@ -45,11 +47,14 @@ use Keyring\Exceptions\ImpersonationRefused;
 use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
+use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
+use Keyring\Factors\WebAuthn;
 use Keyring\Features;
 use Keyring\Http\Middleware\AuthenticateSession;
 use Keyring\Http\Middleware\RefuseWhileImpersonating;
+use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
@@ -62,6 +67,7 @@ use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Sessions\Sessions;
 use Keyring\Sessions\Sweep;
+use Keyring\Support\KeyedHash;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\PlainFormRequest;
 use Keyring\Tests\Fixtures\User;
@@ -77,7 +83,7 @@ beforeEach(function () {
     Route::middleware(['web', 'auth', 'keyring.not-impersonating'])->delete('/account', fn () => 'deleted');
 
     $this->admin = taylor(['name' => 'Ada Admin', 'email' => 'admin@example.com']);
-    $this->totp = Authenticator::factory()->totp()->for($this->admin, 'authenticatable')->create();
+    $this->totp = Authenticator::factory()->totp()->established()->for($this->admin, 'authenticatable')->create();
     $this->user = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password', 'email_verified_at' => now()]);
 
     Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => $impersonator->is($this->admin));
@@ -91,6 +97,15 @@ function adminSignsIn(bool $remember = false): void
 {
     test()->post('/login', ['email' => 'admin@example.com', 'password' => 'password', 'remember' => $remember]);
     test()->post(route('keyring.login.verify', 'totp'), ['code' => totpCode(test()->totp->secret)])->assertRedirect('/dashboard');
+}
+
+/**
+ * A key that's both factors at once, as withAssurance(Assurance::AAL3) has it.
+ */
+function giveSecurityKey(User $user): void
+{
+    Keyring::factors([Password::class, Totp::class, WebAuthn::securityKeys()]);
+    Authenticator::factory()->securityKey()->established()->for($user, 'authenticatable')->create();
 }
 
 function impersonate(Model $user, bool $json = false): TestResponse
@@ -292,6 +307,26 @@ function cookiesOf(TestResponse $response): array
     return [config('session.cookie') => $id, $id => $response->getCookie($id)->getValue()];
 }
 
+/**
+ * The browser's cookies from while impersonating, with another request
+ * of its having claimed the end of the impersonation $ago seconds ago, or
+ * the claim holding $claim.
+ *
+ * @return array<string, string>
+ */
+function endClaimedElsewhere(int $ago = 0, mixed $claim = null): array
+{
+    $during = cookiesOf(test()->get('/whoami')->assertOk());
+    $key = 'keyring:impersonation-ended:'.KeyedHash::make(KeyedHash::IMPERSONATION_ENDS, session(Impersonation::KEY)['handle']);
+
+    test()->travel(61)->minutes();
+    cache()->store(config('cache.limiter'))->add($key, $claim ?? now()->getTimestamp() - $ago, 86400);
+    test()->flushSession();
+    Auth::forgetGuards();
+
+    return $during;
+}
+
 describe('who may impersonate', function () {
     it('signs in as the user once the callback says so', function () {
         adminSignsIn();
@@ -430,7 +465,7 @@ describe('who may impersonate', function () {
     it('refuses an ID nobody has as it refuses one it may not impersonate', function () {
         adminSignsIn();
 
-        impersonate(new User(['id' => 999]), json: true)->assertForbidden()->assertExactJson(['status' => 'impersonation-refused', 'message' => Keyring::statusMessage('impersonation-refused')]);
+        impersonate(new User(['id' => (int) User::query()->max('id') + 1000]), json: true)->assertForbidden()->assertExactJson(['status' => 'impersonation-refused', 'message' => Keyring::statusMessage('impersonation-refused')]);
     });
 
     // As Keyring's other 403s: the status for JSON clients, and Laravel's
@@ -505,6 +540,18 @@ describe('who may impersonate', function () {
 });
 
 describe('starting', function () {
+    it('runs what impersonation.middleware lists, terminate() included', function () {
+        CountsTerminations::$terminated = 0;
+        config(['keyring.impersonation.middleware' => [fn (Request $request, Closure $next) => $next($request), CountsTerminations::class, 'keyring:aal2']]);
+        reloadRoutes();
+        adminSignsIn();
+
+        impersonate($this->user)->assertRedirect('/dashboard');
+
+        expect(Keyring::impersonating())->toBeTrue()
+            ->and(CountsTerminations::$terminated)->toBe(1);
+    });
+
     it('needs two factors proved in the last 15 minutes', function () {
         adminSignsIn();
         $this->travel(16)->minutes();
@@ -521,6 +568,90 @@ describe('starting', function () {
         impersonate($this->user, json: true)->assertForbidden()->assertJson(['status' => 'enroll-first']);
 
         expect(Keyring::impersonating())->toBeFalse();
+    });
+
+    it('needs two that the account counts on, whatever the app lists', function (array $middleware) {
+        config(['keyring.impersonation.middleware' => $middleware]);
+        $this->admin->forceFill(['password' => null])->saveQuietly();
+        $codes = Authenticator::factory()->recoveryCodes()->for($this->admin, 'authenticatable')->create();
+        $this->totp->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
+        $link = Authenticator::factory()->sso('fake')->established()->for($this->admin, 'authenticatable')->create();
+        Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        new FakeIdentityProvider()->register('fake');
+        $this->actingAs($this->admin->fresh());
+
+        // The level is there, with an app of yesterday, or a code that came with it.
+        foreach ([$this->totp, $codes] as $new) {
+            $this->flushSession();
+            $this->actingAs($this->admin->fresh())->verifiedWith($link, $new);
+            $this->get('/billing')->assertOk();
+
+            impersonate($this->user, json: true)->assertForbidden()->assertJsonPath('status', 'cannot-confirm');
+        }
+
+        $this->totp->forceFill(['created_at' => now()->subWeek()])->save();
+        $this->flushSession();
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+
+        impersonate($this->user, json: true)->assertOk();
+    })->with([
+        'the default' => [['keyring:aal2', 'keyring.fresh:15m']],
+        'the level alone' => [['keyring:aal2']],
+        'by class' => [[RequireAssurance::class.':aal2']],
+        'the level without its name, as it is by default' => [['keyring']],
+        'explicit counted modifier' => [['keyring:aal2,counted', 'keyring.fresh:15m']],
+    ]);
+
+    it('lets an app\'s own route ask for counted AAL2 directly with keyring:aal2,counted', function () {
+        Route::middleware(['web', 'auth', 'keyring.not-impersonating', 'keyring:aal2,counted', 'keyring.fresh:15m'])
+            ->post('/admin/impersonate/{user}', function (Request $request, User $user) {
+                Keyring::impersonate($request, $user);
+
+                return response()->json(['status' => 'impersonation-started']);
+            });
+
+        $this->admin->forceFill(['password' => null])->saveQuietly();
+        $this->totp->withMeta(AuthenticatorChanges::ADDED_WITHOUT_PASSWORD, true)->forceFill(['created_at' => now()->subDay()])->save();
+        $link = Authenticator::factory()->sso('fake')->established()->for($this->admin, 'authenticatable')->create();
+        Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        new FakeIdentityProvider()->register('fake');
+
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+        $this->postJson("/admin/impersonate/{$this->user->id}")
+            ->assertForbidden()
+            ->assertJsonPath('status', 'cannot-confirm');
+
+        $this->totp->forceFill(['created_at' => now()->subWeek()])->save();
+        $this->flushSession();
+        $this->actingAs($this->admin->fresh())->verifiedWith($link, $this->totp);
+        $this->postJson("/admin/impersonate/{$this->user->id}")->assertOk();
+    });
+
+    it('asks for what counts on the confirm page, and not for what\'s new', function () {
+        config(['keyring.impersonation.middleware' => ['keyring:aal2']]);
+        $new = Authenticator::factory()->totp()->for($this->admin, 'authenticatable')->create(['meta' => [AuthenticatorChanges::ADDED_WITHOUT_PASSWORD => true]]);
+        $this->actingAs($this->admin)->verifiedWith($new);
+
+        impersonate($this->user, json: true)->assertStatus(423);
+        $this->getJson(route('keyring.confirm.challenge'))
+            ->assertJsonPath('props.authenticator.id', $this->totp->id)
+            ->assertJsonPath('props.alternatives', []);
+        $this->postJson(route('keyring.confirm.verify', 'totp'), ['code' => totpCode($new->secret), 'authenticator' => $new->id])->assertUnprocessable();
+        $this->postJson(route('keyring.confirm.verify', 'totp'), ['code' => totpCode($this->totp->secret)])->assertOk();
+
+        impersonate($this->user, json: true)->assertOk();
+    });
+
+    it('asks for one factor of an app that chose that', function () {
+        config(['keyring.impersonation.middleware' => ['keyring:aal1']]);
+        $this->admin->forceFill(['password' => null])->saveQuietly();
+        $this->totp->delete();
+        Keyring::factors([Password::class, Totp::class, WebAuthn::passkeys()]);
+        Authenticator::factory()->totp()->established()->for($this->admin, 'authenticatable')->create();
+        $new = Authenticator::factory()->passkey()->for($this->admin, 'authenticatable')->create();
+        $this->actingAs($this->admin->fresh())->verifiedWith($new);
+
+        impersonate($this->user, json: true)->assertOk();
     });
 
     it('is only a POST', function () {
@@ -625,7 +756,7 @@ describe('starting', function () {
             'status' => 'impersonation-started',
             'message' => Keyring::statusMessage('impersonation-started'),
             'redirect' => url('/dashboard'),
-        ])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+        ])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('goes to impersonation.redirect_url', function () {
@@ -935,7 +1066,7 @@ describe('stopping', function () {
         stopImpersonating(json: true)->assertOk()->assertJson([
             'status' => 'impersonation-ended',
             'redirect' => url('/admin/users'),
-        ])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+        ])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('is a POST too, for a plain form', function () {
@@ -972,7 +1103,7 @@ describe('stopping', function () {
         $own = impersonating();
         $meanwhile->call($this, $own);
 
-        stopImpersonating(json: true)->assertUnauthorized()->assertJson(['status' => 'signed-out']);
+        stopImpersonating(json: true)->assertUnauthorized()->assertJson(['status' => 'signed-out'])->assertHeader('Clear-Site-Data', '"cache", "storage"');
 
         expect(Auth::guard('web')->check())->toBeFalse()
             ->and(record($own)?->isActive(now()->getTimestamp()) ?? false)->toBeFalse();
@@ -1087,6 +1218,7 @@ describe('stopping', function () {
     // A passkey that verified the user is both factors at once: nothing
     // short of AAL2 is left to keep, so the passkey is asked for again.
     it('keeps nothing of a sign in that was both factors at once', function () {
+        giveSecurityKey($this->admin);
         $this->actingAs($this->admin)->withAssurance(Assurance::AAL3)->withSession([SessionAssurance::SIGNED_IN => Assurance::AAL3->value]);
         $this->get('/whoami')->assertOk();
         impersonate($this->user)->assertRedirect('/dashboard');
@@ -1119,6 +1251,7 @@ describe('stopping', function () {
     // Coming back is at AAL1 at most, and a session there doesn't outlive
     // the level it signed in at, as one "remember me" brings back doesn't.
     it('signs the admin out rather than coming back below the level they signed in at, where sessions end with their level', function (Assurance $level) {
+        giveSecurityKey($this->admin);
         config(['keyring.sessions.end_on_lapse' => true]);
         Event::fake([ImpersonationEnded::class]);
         $this->actingAs($this->admin)->withAssurance($level)->withSession([SessionAssurance::SIGNED_IN => $level->value]);
@@ -1319,6 +1452,8 @@ describe('stopping', function () {
     });
 
     it('signs the admin out on a stop, when they had no password when it started and have one now', function () {
+        // It isn't there any more to have been proved with.
+        config(['keyring.impersonation.middleware' => []]);
         adminSignsIn();
         $own = session(Sessions::KEY);
         User::query()->whereKey($this->admin->getKey())->update(['password' => null]);
@@ -1339,6 +1474,7 @@ describe('stopping', function () {
             withLaravelsAuthSession();
         }
 
+        config(['keyring.impersonation.middleware' => []]);
         adminSignsIn();
         User::query()->whereKey($this->admin->getKey())->update(['password' => null]);
         Auth::forgetGuards();
@@ -1358,7 +1494,7 @@ describe('stopping', function () {
         $this->inertia()->post(route('keyring.impersonation.store', $this->user->getKey()))
             ->assertConflict()
             ->assertHeader('X-Inertia-Location', url('/dashboard'))
-            ->assertHeader('Clear-Site-Data', '"cache", "storage"')
+            ->assertHeader('Clear-Site-Data', '"storage"')
             ->assertSessionHas('status', 'impersonation-started');
 
         expect(Keyring::impersonating())->toBeTrue();
@@ -1366,7 +1502,7 @@ describe('stopping', function () {
         $this->inertia()->delete(route('keyring.impersonation.destroy'))
             ->assertConflict()
             ->assertHeader('X-Inertia-Location', url('/admin/users'))
-            ->assertHeader('Clear-Site-Data', '"cache", "storage"')
+            ->assertHeader('Clear-Site-Data', '"storage"')
             ->assertSessionHas('status', 'impersonation-ended');
 
         expect(Keyring::impersonating())->toBeFalse()
@@ -1403,7 +1539,7 @@ describe('ending by itself', function () {
 
         $this->travel(61)->minutes();
 
-        $this->get('/whoami')->assertRedirect('/dashboard')->assertSessionHas('status', 'impersonation-ended')->assertHeader('Clear-Site-Data');
+        $this->get('/whoami')->assertRedirect('/dashboard')->assertSessionHas('status', 'impersonation-ended')->assertHeader('Clear-Site-Data', '"storage"');
 
         expect(session(Sessions::KEY))->toBe(record($own)->replacedBy)
             ->and(record($impersonated)->revokedAt)->not->toBeNull()
@@ -1450,7 +1586,7 @@ describe('ending by itself', function () {
         impersonating();
         $this->travel(61)->minutes();
 
-        $this->getJson('/whoami')->assertConflict()->assertJson(['status' => 'impersonation-ended', 'redirect' => url('/dashboard')]);
+        $this->getJson('/whoami')->assertConflict()->assertJson(['status' => 'impersonation-ended', 'redirect' => url('/dashboard')])->assertHeader('Clear-Site-Data', '"storage"');
     });
 
     it('has an inertia visit load the page in full', function () {
@@ -1692,7 +1828,7 @@ describe('ending by itself', function () {
 
         app(Sessions::class)->signOutEverywhere($this->admin);
 
-        $this->get('/welcome?tab=news')->assertRedirect('/welcome?tab=news')->assertSessionHas('status', 'signed-out')->assertHeader('Clear-Site-Data');
+        $this->get('/welcome?tab=news')->assertRedirect('/welcome?tab=news')->assertSessionHas('status', 'signed-out')->assertHeader('Clear-Site-Data', '"cache", "storage"');
 
         expect(Auth::guard('web')->check())->toBeFalse()
             ->and(session()->has(Impersonation::KEY))->toBeFalse()
@@ -1815,6 +1951,102 @@ describe('two requests ending it', function () {
         expect($ended)->toHaveCount(1)
             ->and(SecurityEvent::query()->where('type', 'impersonation_ended')->count())->toBe(2);
     })->with(['database', 'cache']);
+
+    // Another of the browser's requests claimed the end just now, and is
+    // still on its way to giving the browser its session back. This one's
+    // answer may reach the browser after that one's, so it gives it no
+    // cookies of its own, and doesn't clear the cache, which Chromium waits
+    // on.
+    it('leaves the browser\'s session to the request that claimed the end just now', function (bool $json) {
+        onTheCookieDriver();
+        $own = impersonating();
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 2));
+        $lost = $json ? $lost->getJson('/whoami')->assertUnauthorized()->assertJson(['status' => 'signed-out']) : $lost->get('/whoami')->assertRedirect(route('login'));
+
+        $lost->assertHeader('Clear-Site-Data', '"storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->toBeNull()
+            ->and($lost->getCookie('XSRF-TOKEN'))->toBeNull()
+            ->and(record($own)->revokedAt)->toBeNull();
+    })->with(['json' => [true], 'a page visit' => [false]]);
+
+    // A browser that never got the other answer isn't left on a session
+    // that keeps ending.
+    it('signs out a copy sent long after the end was claimed, on a new session', function () {
+        onTheCookieDriver();
+        impersonating();
+
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 30))->getJson('/whoami')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->not->toBeNull()
+            ->and($lost->getCookie('XSRF-TOKEN'))->not->toBeNull();
+    });
+
+    // Laravel's StartSession sends its cookies whatever Keyring says, so
+    // the answer clears the cache too, as before.
+    it('signs out a request that lost the end just now as before with overlapping_requests off', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+        onTheCookieDriver();
+        impersonating();
+
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(ago: 2))->getJson('/whoami')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->not->toBeNull();
+    });
+
+    // Not a time a request could have claimed it at.
+    it('signs out a request that lost the end on a new session when the claim isn\'t a time', function (mixed $claim) {
+        onTheCookieDriver();
+        impersonating();
+
+        $lost = $this->withCredentials()->withCookies(endClaimedElsewhere(claim: $claim))->getJson('/whoami')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect($lost->getCookie(config('session.cookie')))->not->toBeNull();
+    })->with([
+        'the claim of an older version' => [true],
+        'a word' => ['soon'],
+        'a minute ahead of the clock' => [fn () => now()->addMinutes(62)->getTimestamp()],
+    ]);
+
+    // Redis hands the time back as a string.
+    it('leaves the browser\'s session to the request that claimed the end just now on redis', function () {
+        if (! extension_loaded('redis')) {
+            getenv('KEYRING_REQUIRE_REDIS') ? $this->fail('The redis extension isn\'t loaded.') : $this->markTestSkipped('The redis extension isn\'t loaded.');
+        }
+
+        $prefix = 'keyring-test-'.bin2hex(random_bytes(6)).':';
+        config([
+            'database.redis.client' => 'phpredis',
+            'database.redis.options' => [],
+            'database.redis.limiter' => ['host' => env('REDIS_HOST', '127.0.0.1'), 'port' => (int) env('REDIS_PORT', 6379), 'database' => 0],
+            'cache.limiter' => 'limiter',
+            'cache.stores.limiter' => ['driver' => 'redis', 'connection' => 'limiter', 'prefix' => $prefix],
+        ]);
+
+        try {
+            Redis::connection('limiter')->ping();
+        } catch (Throwable) {
+            getenv('KEYRING_REQUIRE_REDIS') ? $this->fail('No Redis server.') : $this->markTestSkipped('No Redis server.');
+        }
+
+        try {
+            onTheCookieDriver();
+            impersonating();
+            $during = endClaimedElsewhere(ago: 2);
+
+            $lost = $this->withCredentials()->withCookies($during)->getJson('/whoami')->assertUnauthorized()
+                ->assertHeader('Clear-Site-Data', '"storage"');
+
+            expect($lost->getCookie(config('session.cookie')))->toBeNull();
+        } finally {
+            if (($keys = Redis::connection('limiter')->keys($prefix.'*')) !== []) {
+                Redis::connection('limiter')->del(...$keys);
+            }
+        }
+    });
 
     it('ends it once when two requests find it over together, and only one revokes it', function () {
         $ended = impersonationsEnded();
@@ -2089,6 +2321,143 @@ describe('signing out while impersonating', function () {
             ->and($this->user->fresh()->remember_token)->toBe('the users own')
             ->and(SecurityEvent::query()->where('type', 'impersonation_ended')->get()->pluck('meta.reason')->unique()->all())->toBe(['signed_out']);
     });
+
+    // A sign out signs out, whatever ended the impersonation on its way.
+    it('signs out rather than going back when the impersonation is over by the time the sign out arrives', function () {
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $this->postJson('/logout')->assertUnauthorized()->assertJson(['status' => 'signed-out'])->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect(Auth::guard('web')->check())->toBeFalse()
+            ->and(record($own)->revokedAt)->not->toBeNull()
+            ->and(SecurityEvent::query()->where('type', 'impersonation_ended')->get()->pluck('meta.reason')->unique()->all())->toBe(['signed_out']);
+    });
+
+    // Another request of the browser's ended it just before, and went back
+    // to the admin: the browser may keep that one's session cookie, so the
+    // session it went back to ends too.
+    it('signs out the session another request went back to when the sign out loses the end to it', function () {
+        onTheCookieDriver();
+        impersonating();
+        $during = cookiesOf($this->get('/whoami')->assertOk());
+
+        $this->travel(61)->minutes();
+        $back = cookiesOf($this->get('/whoami')->assertRedirect('/dashboard'));
+        $returned = session(Sessions::KEY);
+
+        $this->flushSession();
+        Auth::forgetGuards();
+        $this->withCredentials()->withCookies($during)->postJson('/logout')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect(record($returned)->revokedAt)->not->toBeNull();
+
+        $this->flushSession();
+        Auth::forgetGuards();
+        $this->withCredentials()->withCookies($back)->getJson('/whoami')->assertUnauthorized();
+    });
+
+    // A stop claimed the end first, and is still going back: the sign out
+    // ends the admin's parked session wherever it has got to.
+    it('signs out when a stop claimed the end first', function () {
+        $own = impersonating();
+        cache()->store(config('cache.limiter'))->add('keyring:impersonation-ended:'.KeyedHash::make(KeyedHash::IMPERSONATION_ENDS, session(Impersonation::KEY)['handle']), now()->getTimestamp(), 86400);
+
+        $this->post('/logout')->assertRedirect('/');
+
+        expect(Auth::guard('web')->check())->toBeFalse()
+            ->and(record($own)->revokedAt)->not->toBeNull();
+    });
+
+    // Whatever is left of it: an impersonator who's gone, or a parked
+    // session the registry no longer has.
+    it('signs out a sign out that lost the end, whatever is left of the session it went back to', function (Closure $meanwhile) {
+        onTheCookieDriver();
+        $own = impersonating();
+        $during = endClaimedElsewhere(ago: 2);
+        $meanwhile->call($this, $own);
+
+        $this->withCredentials()->withCookies($during)->postJson('/logout')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect(Auth::guard('web')->check())->toBeFalse();
+    })->with([
+        'the admin was deleted' => [fn () => $this->admin->delete()],
+        'the parked session is gone' => [fn (string $own) => DB::table('keyring_sessions')->where('id', $own)->delete()],
+    ]);
+
+    it('signs out rather than going back on a route of the app\'s own in impersonation.sign_out_routes', function (mixed $routes, bool $signsOut) {
+        config(['keyring.impersonation.sign_out_routes' => $routes]);
+        Route::middleware(['web', 'auth'])->post('/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('my-logout');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->postJson('/my-logout');
+
+        $signsOut ? $answer->assertUnauthorized()->assertJson(['status' => 'signed-out']) : $answer->assertConflict()->assertJson(['status' => 'impersonation-ended']);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'listed' => [['my-logout'], true],
+        'listed by a pattern' => [['my-*'], true],
+        'not listed' => [[], false],
+        'not a list, from an old config' => ['my-logout', false],
+    ]);
+
+    it('signs out on a listed route on any method but GET, HEAD and OPTIONS', function (string $method, bool $signsOut) {
+        config(['keyring.impersonation.sign_out_routes' => ['my-logout']]);
+        Route::middleware(['web', 'auth'])->any('/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('my-logout');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->json($method, '/my-logout');
+
+        $answer->assertStatus($signsOut ? 401 : 409);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'POST' => ['POST', true],
+        'PUT' => ['PUT', true],
+        'PATCH' => ['PATCH', true],
+        'DELETE' => ['DELETE', true],
+        'GET' => ['GET', false],
+        'HEAD' => ['HEAD', false],
+        'OPTIONS' => ['OPTIONS', false],
+    ]);
+
+    it('signs out on an app\'s own route named logout only on a method but GET, HEAD and OPTIONS', function (string $method, bool $signsOut) {
+        Route::middleware(['web', 'auth'])->any('/my-logout', function () {
+            Auth::logout();
+
+            return 'bye';
+        })->name('logout');
+        app('router')->getRoutes()->refreshNameLookups();
+        $own = impersonating();
+        $this->travel(61)->minutes();
+
+        $answer = $this->json($method, '/my-logout');
+
+        $answer->assertStatus($signsOut ? 401 : 409);
+        expect(Auth::guard('web')->check())->toBe(! $signsOut)
+            ->and(record($own)->replacedBy === null)->toBe($signsOut);
+    })->with([
+        'POST' => ['POST', true],
+        'DELETE' => ['DELETE', true],
+        'GET' => ['GET', false],
+        'HEAD' => ['HEAD', false],
+        'OPTIONS' => ['OPTIONS', false],
+    ]);
 
     it('does the same for the app\'s own Auth::logout()', function () {
         Route::middleware(['web', 'auth'])->post('/my-logout', function () {
@@ -2479,9 +2848,13 @@ describe('the security log and events', function () {
             return (string) $test->admin->getKey();
         }, ImpersonationRefusal::Self],
         'an ID nobody has' => [function ($test) {
-            impersonate(new User(['id' => 999]))->assertForbidden();
+            // Past every ID there is: MySQL doesn't roll back auto-increment,
+            // so a fixed ID may belong to someone.
+            $id = (int) User::query()->max('id') + 1000;
 
-            return '999';
+            impersonate(new User(['id' => $id]))->assertForbidden();
+
+            return (string) $id;
         }, ImpersonationRefusal::NotFound],
         'a session with no record' => [function ($test) {
             Route::middleware(['web', 'auth'])->post('/become/{id}', function (Request $request, string $id) {
@@ -2514,7 +2887,7 @@ describe('the security log and events', function () {
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => false);
         adminSignsIn();
 
-        $missing = impersonate(new User(['id' => 999]), json: true)->assertForbidden()->assertJsonPath('status', 'impersonation-refused');
+        $missing = impersonate(new User(['id' => (int) User::query()->max('id') + 1000]), json: true)->assertForbidden()->assertJsonPath('status', 'impersonation-refused');
         $refused = impersonate($this->user, json: true)->assertForbidden();
 
         expect($missing->getContent())->toBe($refused->getContent())
@@ -2818,3 +3191,21 @@ describe('the session record', function () {
             ->and($schema)->toBe(2);
     });
 });
+
+/**
+ * A middleware with a terminate(), counting the calls.
+ */
+class CountsTerminations
+{
+    public static int $terminated = 0;
+
+    public function handle(Request $request, Closure $next): mixed
+    {
+        return $next($request);
+    }
+
+    public function terminate(Request $request, mixed $response): void
+    {
+        static::$terminated++;
+    }
+}

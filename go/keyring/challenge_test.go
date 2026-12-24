@@ -145,18 +145,21 @@ type authenticatorRow struct {
 func authenticatorOf(t testing.TB, client *laraveltest.Client, id string) authenticatorRow {
 	t.Helper()
 
-	cast := "cast(%s as text)"
+	cast := "cast(%s as " + textCast(client.Context()) + ")"
 	query := "select secret, meta, " + strings.ReplaceAll(cast, "%s", "last_used_at") + " as last_used_at, " +
 		strings.ReplaceAll(cast, "%s", "updated_at") + " as updated_at from keyring_authenticators where id = ?"
 	row, err := db.SelectOne[authenticatorRow](client.Context(), query, id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	row.Meta = compactJSON(client.Context(), row.Meta)
 
 	return row
 }
 
 func TestARightCodeSignsInAtAAL2(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	_, app := userWithApp(t, client, "taylor@example.test")
@@ -188,6 +191,8 @@ func TestARightCodeSignsInAtAAL2(t *testing.T) {
 }
 
 func TestTheAppsStepIsSpentOnItsRowAsThePHPPackageWritesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	_, app := userWithApp(t, client, "taylor@example.test")
@@ -214,6 +219,8 @@ func TestTheAppsStepIsSpentOnItsRowAsThePHPPackageWritesIt(t *testing.T) {
 }
 
 func TestACodeWorksOnceFromAnyBrowser(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -263,6 +270,8 @@ func TestTwoBrowsersWithTheSameCodeAtOnceCantBothSignIn(t *testing.T) {
 }
 
 func TestCodesFromOneStepEitherSideOfNowWorkAndNoneFromFurtherOff(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 
@@ -279,6 +288,8 @@ func TestCodesFromOneStepEitherSideOfNowWorkAndNoneFromFurtherOff(t *testing.T) 
 }
 
 func TestAWindowOfZeroTakesOnlyThisStepsCode(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.TotpWindow = 0 }))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -291,6 +302,8 @@ func TestAWindowOfZeroTakesOnlyThisStepsCode(t *testing.T) {
 }
 
 func TestAWrongCodeThenTheRightOneSignsIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -336,6 +349,8 @@ func TestAWrongCodeTakesTheTimeboxAndARightOneDoesnt(t *testing.T) {
 }
 
 func TestAWrongCodeAfterThePasswordIsLoggedAsAFailedSecondFactor(t *testing.T) {
+	parallel(t)
+
 	var failures []keyring.FactorFailed[user]
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.ListenAtDispatch(func(_ context.Context, e keyring.FactorFailed[user]) error {
@@ -372,6 +387,8 @@ func TestAWrongCodeAfterThePasswordIsLoggedAsAFailedSecondFactor(t *testing.T) {
 }
 
 func TestARecoveryCodeWorksOnceAndTheRestCountDown(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, app := userWithApp(t, client, "taylor@example.test")
@@ -411,6 +428,8 @@ func TestARecoveryCodeWorksOnceAndTheRestCountDown(t *testing.T) {
 }
 
 func TestARecoveryCodeIsSpentOnTheSetAsThePHPPackageWritesIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -524,6 +543,8 @@ func TestTwoSignInsSpendingOneCodeInOverlappingTransactionsCantBothPass(t *testi
 }
 
 func TestTheLastRecoveryCodeSignsInAndLeavesASetThatProvesNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.RecoveryCodes = 1 }))
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -544,6 +565,8 @@ func TestTheLastRecoveryCodeSignsInAndLeavesASetThatProvesNothing(t *testing.T) 
 }
 
 func TestRecoveryCodesHashedUnderAPreviousKeyStillWork(t *testing.T) {
+	parallel(t)
+
 	old := make([]byte, 32)
 	for i := range old {
 		old[i] = 'a'
@@ -571,6 +594,8 @@ func TestRecoveryCodesHashedUnderAPreviousKeyStillWork(t *testing.T) {
 }
 
 func TestAFortifyRecoveryCodeWorksOnceAndItsCaseCounts(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -591,6 +616,8 @@ func TestAFortifyRecoveryCodeWorksOnceAndItsCaseCounts(t *testing.T) {
 }
 
 func TestSHA256AndSHA512AppsSignIn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 
@@ -623,6 +650,8 @@ func TestSHA256AndSHA512AppsSignIn(t *testing.T) {
 }
 
 func TestASecretTooShortToBeOneMatchesNothing(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 
@@ -639,6 +668,8 @@ func TestASecretTooShortToBeOneMatchesNothing(t *testing.T) {
 }
 
 func TestAPendingLoginEndsAfterPendingLogins(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -664,6 +695,8 @@ func TestAPendingLoginEndsAfterPendingLogins(t *testing.T) {
 }
 
 func TestAPendingLoginEndsWhenThePasswordChanges(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -685,6 +718,8 @@ func TestAPendingLoginEndsWhenThePasswordChanges(t *testing.T) {
 }
 
 func TestAPendingLoginForAUserWhoIsGoneDoesntStand(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -700,6 +735,8 @@ func TestAPendingLoginForAUserWhoIsGoneDoesntStand(t *testing.T) {
 }
 
 func TestTheChallengeWithoutAPasswordFirstNamesTheLoginPage(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	userWithApp(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -717,6 +754,8 @@ func TestTheChallengeWithoutAPasswordFirstNamesTheLoginPage(t *testing.T) {
 }
 
 func TestASignedInBrowserAtTheChallengeIsSentToTheSitesRoot(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -725,6 +764,8 @@ func TestASignedInBrowserAtTheChallengeIsSentToTheSitesRoot(t *testing.T) {
 }
 
 func TestAnotherUsersAppCantBeAimedAt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	_, taylors := userWithApp(t, client, "taylor@example.test")
@@ -748,6 +789,8 @@ func TestAnotherUsersAppCantBeAimedAt(t *testing.T) {
 }
 
 func TestWithTwoAppsAnAnswerNamingNeitherIsntCheckedAgainstEither(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, first := userWithApp(t, client, "taylor@example.test")
@@ -770,6 +813,8 @@ func TestWithTwoAppsAnAnswerNamingNeitherIsntCheckedAgainstEither(t *testing.T) 
 }
 
 func TestSigningInAgainForgetsTheSignInHalfDoneFirst(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -789,6 +834,8 @@ func TestSigningInAgainForgetsTheSignInHalfDoneFirst(t *testing.T) {
 }
 
 func TestACopyOfTheSessionFromBeforeThePasswordHasNoPendingLogin(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -799,14 +846,16 @@ func TestACopyOfTheSessionFromBeforeThePasswordHasNoPendingLogin(t *testing.T) {
 	// Whoever planted or copied the session ID before the password was
 	// proved doesn't share the progress: it moved to a new ID. An answer
 	// on the old one is refused before it's looked at, as the session it
-	// names, and its CSRF token, are gone (PHP's 419).
+	// names, and its CSRF token, are gone (Laravel for Go's 403, PHP's 419).
 	before.GetJSON("/login/challenge").AssertUnprocessable().AssertJSONPath("page", "login")
-	answer(before, "totp", code(client, 0)).AssertStatus(419)
+	assertCSRFMismatch(answer(before, "totp", code(client, 0)))
 
 	answer(b, "totp", code(client, 0)).AssertOK()
 }
 
 func TestTheSixthCodeInAMinuteIsRefusedEvenWhenRight(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -835,6 +884,8 @@ func TestTheSixthCodeInAMinuteIsRefusedEvenWhenRight(t *testing.T) {
 }
 
 func TestFailuresInARowOnTheAppRefuseItUntilItsSetUpAgain(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.Consecutive = 3
@@ -876,6 +927,8 @@ func TestFailuresInARowOnTheAppRefuseItUntilItsSetUpAgain(t *testing.T) {
 }
 
 func TestLockAfterNeverHoldsAFactorThatOnlyComesSecond(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 2
 		cfg.Limits.LockAfter = 1
@@ -904,6 +957,8 @@ func TestLockAfterNeverHoldsAFactorThatOnlyComesSecond(t *testing.T) {
 }
 
 func TestAStrangerGuessingCodesCantLockTheOwnersBrowserOut(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
 		cfg.Limits.PerAccount = 100
 		cfg.Limits.Consecutive = 4
@@ -932,6 +987,8 @@ func TestAStrangerGuessingCodesCantLockTheOwnersBrowserOut(t *testing.T) {
 }
 
 func TestAnAnswerThatIsntACodeIsAValidationError(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -958,6 +1015,8 @@ func TestAnAnswerThatIsntACodeIsAValidationError(t *testing.T) {
 }
 
 func TestCodesAreTrimmedAsLaravelTrimsThemBeforeTheyreCounted(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -978,6 +1037,8 @@ func TestCodesAreTrimmedAsLaravelTrimsThemBeforeTheyreCounted(t *testing.T) {
 }
 
 func TestAFactorTheUserHasntGotGoesBackToTheDefault(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -994,6 +1055,8 @@ func TestAFactorTheUserHasntGotGoesBackToTheDefault(t *testing.T) {
 }
 
 func TestThePageShowsTheAppAskedForAndAnAnswerGoesToTheOneShown(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -1015,6 +1078,8 @@ func TestThePageShowsTheAppAskedForAndAnAnswerGoesToTheOneShown(t *testing.T) {
 }
 
 func TestTheAppAskedForInTheQueryIsTrimmedAsLaravelTrimsIt(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
@@ -1029,6 +1094,8 @@ func TestTheAppAskedForInTheQueryIsTrimmedAsLaravelTrimsIt(t *testing.T) {
 }
 
 func TestTheChallengeOffersToTrustTheDeviceWhereItWouldProveTwoFactors(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -1039,6 +1106,8 @@ func TestTheChallengeOffersToTrustTheDeviceWhereItWouldProveTwoFactors(t *testin
 }
 
 func TestASignInWhoseSecondFactorWentMeanwhileHasToStartAgain(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	_, app := userWithApp(t, client, "taylor@example.test")
@@ -1063,6 +1132,8 @@ func TestASignInWhoseSecondFactorWentMeanwhileHasToStartAgain(t *testing.T) {
 }
 
 func TestAnAnswerAtSignInMeetsThePolicyAsItIsByThen(t *testing.T) {
+	parallel(t)
+
 	level := keyring.AAL2
 	client := newApp(t, quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
 		return level.Requirement()
@@ -1085,6 +1156,8 @@ func TestAnAnswerAtSignInMeetsThePolicyAsItIsByThen(t *testing.T) {
 }
 
 func TestAnAuthenticatorKeyringCantCheckAddedMidSignInRefusesTheAnswer(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")
@@ -1117,6 +1190,8 @@ func TestBothChallengePagesWaitForTheSessionLock(t *testing.T) {
 }
 
 func TestASignInAfterTheChallengeAnswersItsAlerts(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id, _ := userWithApp(t, client, "taylor@example.test")

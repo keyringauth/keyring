@@ -22,6 +22,8 @@ pub fn routes(route: &mut Router) {
         route.post("/session-records", session_records);
         route.post("/mail", mail);
         route.post("/password-hold", password_hold);
+        route.post("/support", support);
+        route.post("/name", rename);
         route.post("/partner-token", crate::partner::issue);
     });
 }
@@ -82,6 +84,95 @@ async fn password_hold(request: Request) -> laravel::Result<Response> {
 }
 
 #[laravel::input]
+struct Support {
+    removes: Option<String>,
+    #[serde(rename = "setsPassword")]
+    sets_password: Option<bool>,
+}
+
+/// `POST /_keyring-test/support`: what a support tool does to an account:
+/// force-remove all authenticators or one factor, and/or set a password
+/// without knowing the current one, matching PHP's `TestHooksController::support`.
+async fn support(request: Request) -> laravel::Result<Response> {
+    let input: Support = request.parse()?;
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(missing) => return Ok(missing),
+    };
+    let Some(user) = laravel::auth::UserProvider::find(&crate::users::Users, &id).await? else {
+        return Ok(
+            Response::new(Json(json!({ "message": "No user has that address." })))
+                .with_status(StatusCode::NOT_FOUND),
+        );
+    };
+
+    match input.removes.as_deref() {
+        None | Some("") => {}
+        Some("all") => {
+            laravel_keyring::force_remove_all_authenticators(&user).await?;
+        }
+        Some(factor) => {
+            laravel_keyring::force_remove_authenticators(&user, factor).await?;
+        }
+    }
+
+    let password = if input.sets_password == Some(true) {
+        let password = format!(
+            "support-{} orchard",
+            laravel::str::random(10).to_lowercase()
+        );
+        laravel_keyring::set_password_without_current(&crate::users::Users, &user, &password)
+            .await?;
+        Some(password)
+    } else {
+        None
+    };
+
+    Ok(Response::new(Json(json!({ "password": password }))).with_status(StatusCode::CREATED))
+}
+
+#[laravel::input]
+struct Rename {
+    email: Option<String>,
+    name: Option<String>,
+}
+
+/// `POST /_keyring-test/name`: give the user a new name, which the app's own
+/// rules go by (who may sign in, who may have a password, the policy), as
+/// the PHP app's hook renames them.
+async fn rename(request: Request) -> laravel::Result<Response> {
+    let input: Rename = request.parse()?;
+    // Both fields are checked before the address is looked up, as the PHP
+    // and Go apps check them.
+    let mut errors = InvalidInput::new();
+    if input.email.as_deref().is_none_or(str::is_empty) {
+        errors.add("email", "The email field is required.");
+    }
+    let name = input.name.unwrap_or_default();
+    if name.is_empty() {
+        errors.add("name", "The name field is required.");
+    } else if name.chars().count() > 255 {
+        errors.add(
+            "name",
+            "The name field must not be greater than 255 characters.",
+        );
+    }
+    if !errors.is_empty() {
+        return Err(errors.into());
+    }
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(missing) => return Ok(missing),
+    };
+
+    db::query!("UPDATE users SET name = {name} WHERE id = {id}")
+        .update()
+        .await?;
+
+    Ok(Response::new(Json(json!({ "name": name }))).with_status(StatusCode::CREATED))
+}
+
+#[laravel::input]
 struct NewUser {
     email: Option<String>,
     password: Option<String>,
@@ -91,7 +182,7 @@ struct NewUser {
 const DEFAULT_PASSWORD: &str = "correct horse battery staple";
 
 /// `POST /_keyring-test/users`: a user with a verified address, who can
-/// sign in with a password.
+/// sign in with a password, or in passwordless mode one with no password.
 async fn create_user(request: Request) -> laravel::Result<Response> {
     let input: NewUser = request.parse()?;
 
@@ -107,9 +198,12 @@ async fn create_user(request: Request) -> laravel::Result<Response> {
             laravel::str::random(12).to_lowercase()
         ),
     };
-    let password = input
-        .password
-        .unwrap_or_else(|| DEFAULT_PASSWORD.to_owned());
+    // In passwordless mode, nobody has one.
+    let password = (!crate::passwordless()).then(|| {
+        input
+            .password
+            .unwrap_or_else(|| DEFAULT_PASSWORD.to_owned())
+    });
     let name = input.name.unwrap_or_else(|| "Contract User".to_owned());
 
     let taken = db::query!("SELECT id FROM users WHERE email = {email}")
@@ -119,8 +213,10 @@ async fn create_user(request: Request) -> laravel::Result<Response> {
         return Ok(conflict());
     }
 
-    let hash = laravel::hash::make(&password).await?;
-    let hash = hash.as_str();
+    let hash = match &password {
+        Some(password) => Some(laravel::hash::make(password).await?.into_string()),
+        None => None,
+    };
     let now = stored_now();
 
     let inserted = db::query!(
@@ -200,11 +296,25 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
 
 /// `POST /_keyring-test/email-code`: an emailed code as a sign-in method,
 /// confirmed, as if the user had added it: one row with no secret, as the
-/// PHP package stores it.
+/// PHP package stores it. With `unconfirmed`, the row is left unconfirmed,
+/// as an application's own code might leave one.
 async fn add_email_code(request: Request) -> laravel::Result<Response> {
     let id = match owner(&request).await? {
         Ok(id) => id,
         Err(response) => return Ok(response),
+    };
+    let input: Map<String, Value> = request.parse().unwrap_or_default();
+    let unconfirmed = match input.get("unconfirmed") {
+        None => false,
+        Some(Value::Bool(unconfirmed)) => *unconfirmed,
+        Some(_) => {
+            return Err(InvalidInput::new()
+                .with(
+                    "unconfirmed",
+                    "The unconfirmed field must be true or false.",
+                )
+                .into());
+        }
     };
 
     let row = laravel::str::ulid().to_string().to_lowercase();
@@ -214,12 +324,14 @@ async fn add_email_code(request: Request) -> laravel::Result<Response> {
         .clone();
     let is_default = false;
     let now = added_at(&request)?;
+    let confirmed_at = (!unconfirmed).then(|| now.clone());
 
     db::query!(
         "INSERT INTO keyring_authenticators
             (id, authenticatable_type, authenticatable_id, factor, name, is_default,
                 confirmed_at, created_at, updated_at)
-        VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {is_default}, {now}, {now}, {now})"
+        VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {is_default}, {confirmed_at}, {now},
+            {now})"
     )
     .insert()
     .await?;

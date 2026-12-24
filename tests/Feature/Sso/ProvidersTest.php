@@ -270,6 +270,43 @@ it('lists the configured providers, by name', function () {
     expect(Keyring::sso()->providers())->toBeEmpty();
 });
 
+it('finds a link\'s provider by its name, unless that\'s another one by now, and then by its issuer', function (array $providers, string $name, ?string $issuer, ?string $is, ?string $mayBe) {
+    config(['keyring.sso.providers' => $providers]);
+
+    expect(Keyring::sso()->nameOf($name, $issuer))->toBe($is)
+        ->and(Keyring::sso()->nameOf($name, $issuer, maybe: true))->toBe($mayBe);
+})->with(function () {
+    $oidc = fn (string $issuer) => ['driver' => 'oidc', 'issuer' => $issuer];
+    $tenant = fn (string $tenant) => ['driver' => 'microsoft', 'tenant' => $tenant];
+    $contoso = 'https://login.microsoftonline.com/'.CONTOSO.'/v2.0';
+    $another = 'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0';
+    $personal = 'https://login.microsoftonline.com/'.MicrosoftProvider::CONSUMERS.'/v2.0';
+
+    return [
+        'its own name' => [['work' => $oidc('https://a.test'), 'same' => $oidc('https://a.test')], 'same', 'https://a.test', 'same', 'same'],
+        'renamed' => [['work' => $oidc('https://a.test')], 'old', 'https://a.test', 'work', 'work'],
+        'renamed, and the name is another one\'s' => [['old' => $oidc('https://b.test'), 'work' => $oidc('https://a.test')], 'old', 'https://a.test', 'work', 'work'],
+        'the name is another one\'s, and it\'s nowhere' => [['old' => $oidc('https://b.test')], 'old', 'https://a.test', null, 'old'],
+        'dropped' => [['work' => $oidc('https://b.test')], 'old', 'https://a.test', null, null],
+        'google and github, whatever they\'re called' => [['g' => ['driver' => 'google'], 'h' => ['driver' => 'github']], 'old', GitHubProvider::ISSUER, 'h', 'h'],
+        // A driver of the app's that doesn't say its issuer goes by its name.
+        'a driver of the app\'s' => [['own' => ['driver' => 'own'], 'work' => $oidc('https://a.test')], 'own', 'https://a.test', 'own', 'own'],
+        'a driver of the app\'s under another name' => [['own' => ['driver' => 'own']], 'old', 'https://a.test', null, null],
+        'a link from before issuers were kept' => [['work' => $oidc('https://a.test')], 'work', null, 'work', 'work'],
+
+        'a tenant by its ID, in capitals' => [['now' => $tenant(strtoupper(CONTOSO))], 'old', $contoso, 'now', 'now'],
+        'another tenant' => [['now' => $tenant(CONTOSO)], 'old', $another, null, null],
+        'any tenant' => [['now' => $tenant('common')], 'old', $another, 'now', 'now'],
+        'a personal account, for organisations' => [['now' => $tenant('organizations')], 'old', $personal, null, null],
+        'an organisation, for personal accounts' => [['now' => $tenant('consumers')], 'old', $contoso, null, null],
+        'what isn\'t a tenant' => [['now' => $tenant('common')], 'old', 'https://login.microsoftonline.com/common/v2.0', null, null],
+        // Nobody can say without asking Microsoft, but for its own name.
+        'a tenant by its domain' => [['now' => $tenant('contoso.example')], 'old', $contoso, null, 'now'],
+        'a tenant by its domain, under its own name' => [['now' => $tenant('contoso.example')], 'now', $contoso, 'now', 'now'],
+        'a tenant by its domain, beside one that\'s certain' => [['now' => $tenant('contoso.example'), 'by-id' => $tenant(CONTOSO)], 'old', $contoso, 'by-id', 'by-id'],
+    ];
+});
+
 it('answers an unknown provider with a 404', function () {
     try {
         Keyring::sso()->provider('missing');

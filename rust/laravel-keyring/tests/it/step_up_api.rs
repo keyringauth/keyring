@@ -205,14 +205,10 @@ async fn a_level_the_session_lacks_is_asked_for_on_the_confirm_page(
         .assert_status(423)
         .assert_json_path("page", "confirm");
 
-    // The confirm asks for the level afresh, as `RequireAssurance` does,
-    // and once it's given the level is met.
+    // The confirm builds on what still counts toward the level (the password),
+    // so the second factor alone reaches AAL2, matching PHP and Go.
     browser
         .post("/confirm/totp", json!({ "code": code(1) }))
-        .await
-        .assert_status(202);
-    browser
-        .post("/confirm/password", json!({ "password": PASSWORD }))
         .await
         .assert_ok();
     browser

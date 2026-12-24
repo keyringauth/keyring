@@ -30,7 +30,10 @@ class SignInChangesFrozen extends ValidationException
      */
     public array $skip = [];
 
-    public function __construct(public readonly Freeze $freeze, string $key = 'authenticator')
+    /**
+     * @param  bool  $provable  whether a proof of an established method would let it through: not for a change that leaves the account resting on something new
+     */
+    public function __construct(public readonly Freeze $freeze, string $key = 'authenticator', public readonly bool $provable = true)
     {
         $validator = Validator::make([], []);
         $validator->errors()->add($key, $freeze->message());
@@ -39,13 +42,13 @@ class SignInChangesFrozen extends ValidationException
     }
 
     /**
-     * Say which factors could make the change now.
+     * Say which factors could make the change now: none when no proof can.
      *
      * @param  list<string>  $factors
      */
     public function skippableWith(array $factors): static
     {
-        $this->skip = $factors;
+        $this->skip = $this->provable ? $factors : [];
 
         return $this;
     }

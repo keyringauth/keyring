@@ -38,13 +38,6 @@ use crate::registry::{
 pub(crate) const KEY: &str = "keyring.session";
 
 tokio::task_local! {
-    /// The record the request's session is on, kept up as Keyring moves it
-    /// to another, while the application's handler runs: signing out
-    /// empties the session, so the record it was on when the application
-    /// signed out is read from here, as the PHP package reads it when
-    /// Laravel's `Logout` fires.
-    static ON: std::sync::Mutex<Option<String>>;
-
     /// The keys of the owners' locks [`holding`] holds for the change
     /// running now, each with when it lapses, which reaches what the change
     /// awaits, not a task it spawns.
@@ -55,34 +48,11 @@ tokio::task_local! {
     static ACTING_UNTIL: Instant;
 }
 
-/// Put the session on the record `id`, and note it for
-/// [`noting_the_record`].
-pub(crate) fn put_record(session: &Session, id: &str) {
+/// Put the session on the record `id`, and note it for Keyring's auth event
+/// listeners ([`crate::auth_events`]).
+pub(crate) async fn put_record(session: &Session, id: &str) {
     session.put(KEY, id);
-
-    let _ = ON.try_with(|on| {
-        *on.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.to_owned());
-    });
-}
-
-/// Run `work`, starting on the record `id`, and return its output with the
-/// record the session was on last: the one Keyring put it on meanwhile
-/// ([`put_record`]), or `id`.
-pub(crate) async fn noting_the_record<T>(
-    id: Option<String>,
-    work: impl Future<Output = T>,
-) -> (T, Option<String>) {
-    ON.scope(std::sync::Mutex::new(id), async move {
-        let output = work.await;
-        let on = ON.with(|on| {
-            on.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        });
-
-        (output, on)
-    })
-    .await
+    crate::auth_events::note_record(Some(id)).await;
 }
 
 /// A new record's details, from the sign-in request.
@@ -224,9 +194,13 @@ pub(crate) fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
 }
 
 /// How long a change to an owner's sessions holds their lock at most, and
-/// how long another waits for it: as long as the session lock's.
+/// how long another waits for it: as long as the session lock's, waiting a
+/// second and one more attempt past the hold, which a lock's expiry rounded
+/// up to `DB_TIME_PRECISION` can run over.
 const HOLD_FOR: Duration = Duration::from_secs(10);
-const WAIT_FOR: Duration = Duration::from_secs(10);
+const WAIT_FOR: Duration = HOLD_FOR
+    .saturating_add(Duration::from_secs(1))
+    .saturating_add(crate::http::BETWEEN_ATTEMPTS);
 
 /// How long before the owner's lock lapses an application's password action
 /// run under it (a change's or a reset's) has to be done: what follows it
@@ -256,7 +230,7 @@ fn hold_for() -> Duration {
 /// gone and let another change or reset in alongside, as a reset link used
 /// twice. Have I Been Pwned is the slow step to expect, and a breach check
 /// fits its wait to the deadline ([`acting_until`]). An action that runs
-/// past it is stopped where it's waiting, and fails.
+/// past it is stopped where it's waiting, and fails with [`OutOfTime`].
 pub(crate) async fn before_lock_lapses<T>(
     taken: Instant,
     action: impl Future<Output = laravel::Result<T>>,
@@ -265,12 +239,29 @@ pub(crate) async fn before_lock_lapses<T>(
 
     tokio::time::timeout_at(deadline, ACTING_UNTIL.scope(deadline, action))
         .await
-        .unwrap_or_else(|_| {
-            Err(laravel::Error::msg(
-                "the password action ran out of time before the lock on the user lapsed",
-            ))
-        })
+        .unwrap_or_else(|_| Err(laravel::Error::new(500, OutOfTime)))
 }
+
+/// A password action [`before_lock_lapses`] stopped at its deadline. Its
+/// outcome is unknown: stopping it doesn't stop a write it had begun. A
+/// statement already sent runs on at the database, and Laravel for Rust
+/// finishes a commit in a task of its own, so the new password can land
+/// after the action was stopped, and after Keyring has looked for it. A
+/// change or reset that gets this treats the password as saved for what
+/// it takes away from whoever knew the old one.
+#[derive(Debug)]
+pub(crate) struct OutOfTime;
+
+impl std::fmt::Display for OutOfTime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "the password action ran out of time before the lock on the user lapsed, \
+            and may still have saved the password",
+        )
+    }
+}
+
+impl std::error::Error for OutOfTime {}
 
 /// When the application's password action running now has to be done by,
 /// if one is running ([`before_lock_lapses`]).
@@ -294,7 +285,7 @@ pub(crate) fn acting_until() -> Option<Instant> {
 ///
 /// A change made inside another for the same owner, as an application's
 /// password action that calls
-/// [`force_remove_authenticators`](crate::force_remove_authenticators)
+/// [`force_remove_all_authenticators`](crate::force_remove_all_authenticators)
 /// while a reset holds the lock, runs under the lock that's held
 /// ([`HOLDING`]) rather than waiting on it: the cache lock isn't
 /// re-entrant, so it would wait on itself. What it ends is announced when
@@ -323,7 +314,7 @@ where
     }
 
     let hold = hold_for();
-    let lock = cache::lock(&key, hold)?.between_attempts(Duration::from_millis(50));
+    let lock = cache::lock(&key, hold)?.between_attempts(crate::http::BETWEEN_ATTEMPTS);
 
     // What the change ended is announced once the lock has gone, so no
     // listener runs while it's held.
@@ -642,6 +633,27 @@ async fn ensure_one_user_type(
     }
 }
 
+/// Whether the owner has a session record. With the database registry, any
+/// record counts, ended or not, under any `connection:table` for the same
+/// table, as the PHP side may write another. Other registries keep only the
+/// sessions that can still be carried on, so only those count there.
+pub(crate) async fn ever_recorded(account: &Account, now: i64) -> laravel::Result<bool> {
+    let owner = account.session_owner();
+
+    match registry::current()? {
+        Registry::Database(database) => {
+            let table = table_of(&owner.user_type);
+
+            Ok(database
+                .user_types(&owner.user_id)
+                .await?
+                .iter()
+                .any(|stored| table_of(stored) == table))
+        }
+        Registry::Other(other) => Ok(!other.for_user(&owner, now).await?.is_empty()),
+    }
+}
+
 /// The owner's open records under another `connection:table` with the same
 /// table: the same user, written under a `session_user_type` that doesn't
 /// match. A type for another table is another user who has the same ID.
@@ -934,6 +946,8 @@ pub enum EndReason {
     /// says which is the owner's: neither carries on.
     Contested,
     PasswordChanged,
+    /// The password was removed, by the user or the application.
+    PasswordRemoved,
     PasswordReset,
     /// An email change applied, and signed out the account's other sessions.
     EmailChanged,
@@ -970,6 +984,7 @@ impl EndReason {
             Self::Reused => "reused",
             Self::Contested => "contested",
             Self::PasswordChanged => "password_changed",
+            Self::PasswordRemoved => "password_removed",
             Self::PasswordReset => "password_reset",
             Self::EmailChanged => "email_changed",
             Self::EmailChangeUndone => "email_change_undone",
@@ -1128,17 +1143,17 @@ where
 
 /// Revoke, for `reason`, through a registry other than the database, with
 /// `revoke` (its `revoke_all` or `revoke_device`), and look at the owner's
-/// active sessions again until none that `open` picks is left, as
+/// active sessions again until `open` says none it means to end is left, as
 /// [`end_while_found`] does for the database. A driver revokes what one
 /// listing found, so a record another process moved to a new one between
 /// the listing and the revoke, when the owner's lock is a store that
 /// process doesn't share, would leave the new one open. What every round
 /// revoked is announced, even when a later one fails, then the failure is
 /// returned. Returns how many ended.
-async fn revoke_while_open<R, Fut>(
+async fn revoke_while_open<R, Fut, O, OpenFut>(
     other: &dyn ErasedRegistry,
     owner: &crate::registry::SessionOwner,
-    open: impl Fn(&Record) -> bool,
+    open: O,
     revoke: R,
     reason: EndReason,
     now: i64,
@@ -1146,6 +1161,8 @@ async fn revoke_while_open<R, Fut>(
 where
     R: Fn() -> Fut,
     Fut: Future<Output = Result<Vec<Record>, PartialRevocation>>,
+    O: Fn(Vec<Record>) -> OpenFut,
+    OpenFut: Future<Output = laravel::Result<bool>>,
 {
     let mut ended = Vec::new();
     let mut result = Err(still_open());
@@ -1166,12 +1183,16 @@ where
             break;
         }
 
-        match other.for_user(owner, now).await {
-            Ok(left) if !left.iter().any(&open) => {
+        let left = match other.for_user(owner, now).await {
+            Ok(left) => open(left).await,
+            Err(error) => Err(error),
+        };
+        match left {
+            Ok(false) => {
                 result = Ok(());
                 break;
             }
-            Ok(_) => {}
+            Ok(true) => {}
             Err(error) => {
                 result = Err(error);
                 break;
@@ -1360,7 +1381,9 @@ pub(crate) async fn revoke_others(
                 revoke_while_open(
                     &**other,
                     &owner,
-                    |record| Some(record.id.as_str()) != except,
+                    |left| async move {
+                        Ok(left.iter().any(|record| Some(record.id.as_str()) != except))
+                    },
                     || other.revoke_all(&owner, except, reason, now),
                     reason,
                     now,
@@ -1420,11 +1443,22 @@ pub(crate) async fn end_started_before(
 /// End the owner's sessions on these devices, for `reason`: a device past
 /// `devices.limit` is signed out everywhere. On the database, the ones
 /// written for the user under another `session_user_type` end too.
+///
+/// With `signed_in_there`, every session that was on one of them in any
+/// record before the one it's on now ends as well, as the PHP package's
+/// `Sessions::revokeDevice()` does when a device is revoked or reported. A
+/// "remember me" cookie brought back without the device's cookie moves its
+/// session to the browser it came from, or to no device at the limit, so a
+/// stolen copy never counts as the owner's device; revoking or reporting the
+/// device it was taken from still ends it. Making room under
+/// `devices.limit` leaves it be: that's the owner's device going, not a
+/// copy's.
 pub(crate) async fn end_on_devices(
     account: &Account,
     devices: &[&str],
     reason: EndReason,
     now: i64,
+    signed_in_there: bool,
 ) -> laravel::Result<u64> {
     if devices.is_empty() {
         return Ok(0);
@@ -1432,6 +1466,12 @@ pub(crate) async fn end_on_devices(
 
     let owner = account.session_owner();
     let registry = registry::current()?;
+    let on_devices = |record: &Record| {
+        record
+            .device_id
+            .as_deref()
+            .is_some_and(|device| devices.contains(&device))
+    };
 
     holding(account, || async {
         match &registry {
@@ -1444,14 +1484,14 @@ pub(crate) async fn end_on_devices(
                             strays(database, &owner)
                                 .await?
                                 .into_iter()
-                                .filter(|record| {
-                                    record
-                                        .device_id
-                                        .as_deref()
-                                        .is_some_and(|device| devices.contains(&device))
-                                })
+                                .filter(on_devices)
                                 .map(|record| record.id),
                         );
+                        if signed_in_there {
+                            ids.extend(database.open_ids_started_on(&owner, devices, now).await?);
+                            ids.sort();
+                            ids.dedup();
+                        }
 
                         Ok(ids)
                     },
@@ -1461,20 +1501,24 @@ pub(crate) async fn end_on_devices(
                 .await
             }
             Registry::Other(other) => {
+                let owner = &owner;
+
                 revoke_while_open(
                     &**other,
-                    &owner,
-                    |record| {
-                        record
-                            .device_id
-                            .as_deref()
-                            .is_some_and(|device| devices.contains(&device))
+                    owner,
+                    |left| async move {
+                        if left.iter().any(on_devices) {
+                            return Ok(true);
+                        }
+
+                        Ok(signed_in_there
+                            && !moved_off(&**other, owner, devices, &left).await?.is_empty())
                     },
                     || async {
                         let mut revoked = Vec::new();
 
                         for device in devices {
-                            match other.revoke_device(&owner, device, reason, now).await {
+                            match other.revoke_device(owner, device, reason, now).await {
                                 Ok(records) => revoked.extend(records),
                                 Err(PartialRevocation {
                                     revoked: records,
@@ -1484,6 +1528,30 @@ pub(crate) async fn end_on_devices(
 
                                     return Err(PartialRevocation { revoked, error });
                                 }
+                            }
+                        }
+
+                        if !signed_in_there {
+                            return Ok(revoked);
+                        }
+
+                        // Looked for once the device's own are revoked, and
+                        // again each round: a "remember me" resume can move
+                        // a session to a new record on the device while
+                        // they're revoked, then move it off.
+                        let moved = match other.for_user(owner, now).await {
+                            Ok(left) => moved_off(&**other, owner, devices, &left).await,
+                            Err(error) => Err(error),
+                        };
+                        let moved = match moved {
+                            Ok(moved) => moved,
+                            Err(error) => return Err(PartialRevocation { revoked, error }),
+                        };
+
+                        for id in &moved {
+                            match revoke_moved(&**other, id, reason, now).await {
+                                Ok(record) => revoked.extend(record),
+                                Err(error) => return Err(PartialRevocation { revoked, error }),
                             }
                         }
 
@@ -1497,6 +1565,88 @@ pub(crate) async fn end_on_devices(
         }
     })
     .await
+}
+
+/// How many records of one session [`moved_off`] and [`revoke_moved`]
+/// follow, as a bound: a session moves once for each "remember me" resume
+/// and each new ID it's given, nowhere near this many before it expires.
+const MOVES_FOLLOWED: usize = 1000;
+
+/// The IDs of these open records of the owner's whose session was on one
+/// of the devices in a record before, wherever each is now. Every record a
+/// session moves to keeps the ID of the one it started on (`origin`), and
+/// every record it moved from names the next (`replaced_by`) and is kept
+/// until the session expires, so the way it came is followed from there.
+async fn moved_off(
+    other: &dyn ErasedRegistry,
+    owner: &crate::registry::SessionOwner,
+    devices: &[&str],
+    sessions: &[Record],
+) -> laravel::Result<Vec<String>> {
+    let mut moved = Vec::new();
+
+    for session in sessions {
+        let Some(origin) = session.origin.as_deref() else {
+            continue;
+        };
+
+        let mut record = other.find(origin).await?;
+        for _ in 0..MOVES_FOLLOWED {
+            let Some(found) = record.filter(|found| found.id != session.id) else {
+                break;
+            };
+            if found.user_id != owner.user_id || found.user_type != owner.user_type {
+                break;
+            }
+            if found
+                .device_id
+                .as_deref()
+                .is_some_and(|device| devices.contains(&device))
+            {
+                moved.push(session.id.clone());
+                break;
+            }
+            record = match &found.replaced_by {
+                Some(next) => other.find(next).await?,
+                None => None,
+            };
+        }
+    }
+
+    Ok(moved)
+}
+
+/// Revoke a record, and wherever it moved to if it moved before it was
+/// revoked, so a session can't step off a record the moment it's ended.
+/// Returns the record the session was still on, once revoked.
+async fn revoke_moved(
+    other: &dyn ErasedRegistry,
+    id: &str,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
+    let mut id = id.to_owned();
+
+    for _ in 0..MOVES_FOLLOWED {
+        // One revoked already may have moved on as it ended, and the
+        // session with it.
+        let (revoked, next) = match other.revoke(&id, reason, now).await? {
+            Some(record) => match record.replaced_by.clone() {
+                Some(next) => (None, Some(next)),
+                None => (Some(record), None),
+            },
+            None => (
+                None,
+                other.find(&id).await?.and_then(|record| record.replaced_by),
+            ),
+        };
+        match next {
+            Some(next) => id = next,
+            None => return Ok(revoked),
+        }
+    }
+
+    Ok(None)
 }
 
 /// Record the level a confirm reached, for the sessions list. A level only
@@ -1545,13 +1695,14 @@ pub(crate) async fn rotate(
     now: i64,
 ) -> laravel::Result<Option<Record>> {
     let swapped = match session.get::<String>(KEY) {
-        Some(id) => swap(account, &id, now).await.map(|moved| match moved {
-            Moved::To(new) => {
-                put_record(session, &new);
-                None
+        Some(id) => match swap(account, &id, now).await {
+            Ok(Moved::To(new)) => {
+                put_record(session, &new).await;
+                Ok(None)
             }
-            Moved::Contested(ended) => ended.map(|ended| *ended),
-        }),
+            Ok(Moved::Contested(ended)) => Ok(ended.map(|ended| *ended)),
+            Err(error) => Err(error),
+        },
         None => Ok(None),
     };
 
@@ -1659,9 +1810,9 @@ pub(crate) async fn reregister_quietly(
     .await?;
 
     if moved {
-        put_record(session, &new);
+        put_record(session, &new).await;
     } else if let Some(joined) = stepped_up_alongside(record, ip, user_agent, now).await? {
-        put_record(session, &joined.id);
+        put_record(session, &joined.id).await;
     }
 
     Ok(())
@@ -2351,7 +2502,7 @@ mod tests {
                 })
                 .await;
 
-                assert!(acted.is_err());
+                assert!(acted.is_err_and(|error| error.is::<OutOfTime>()));
                 assert!(taken.elapsed() < hold - ACTION_LEEWAY + Duration::from_millis(100));
 
                 Ok(())
@@ -2528,10 +2679,13 @@ mod tests {
 
     #[laravel::test(app = app)]
     async fn what_was_ended_before_a_failure_is_still_announced(
-        _app: Application,
+        app: Application,
     ) -> laravel::Result<()> {
         use std::sync::atomic::AtomicUsize;
 
+        // The announcement is stamped with the time it's made, compared with
+        // `now` below, so a second mustn't tick over in between.
+        app.freeze_second();
         let events = laravel::event::fake().only::<crate::events::RegisteredSessionEnded>();
         let now = crate::login::unix_now();
         for _ in 0..3 {

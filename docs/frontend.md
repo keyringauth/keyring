@@ -9,6 +9,8 @@
     - [Factor Components](#factor-components)
 - [Signing In With a Passkey](#signing-in-with-a-passkey)
 - [Signing In With an Identity Provider](#signing-in-with-an-identity-provider)
+- [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
+- [Showing the Last Login Method](#showing-the-last-login-method)
 - [Challenge Helpers Without Vue or React](#challenge-helpers-without-vue-or-react)
 - [Managing Authenticators](#managing-authenticators)
     - [Frozen Changes](#frozen-changes)
@@ -20,6 +22,7 @@
 - [Flash Messages and Alerts](#flash-messages-and-alerts)
 - [Frontends on Another Origin](#frontends-on-another-origin)
     - [Cookies and CSRF](#cookies-and-csrf)
+    - [Bearer Tokens](#bearer-tokens)
     - [Headless Vue and React](#headless-vue-and-react)
     - [Headless Helpers](#headless-helpers)
     - [Rendering on the Server](#rendering-on-the-server)
@@ -234,7 +237,13 @@ const { challenge } = defineProps<{ challenge: Challenge }>()
 
 `autocomplete="one-time-code"` lets the browser offer a code it has seen arrive, such as one from an email or a text message, and `inputmode="numeric"` brings up a number pad on phones. Whether a code is offered is up to the browser and the mail app, so the field must work without it. A recovery code has letters, so give the `recovery` factor a field without `inputmode`.
 
-A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. Under React's StrictMode, guard the call with a ref so the prompt opens only once.
+A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. In React, call it in an effect keyed on the factor, the authenticator's ID and `challenge`, and don't guard it with a ref: `useChallenge` aborts the prompt when the effect cleans up, so under StrictMode's mount, cleanup and mount a ref-guarded call would open the prompt, see it aborted and never open it again.
+
+```tsx
+useEffect(() => {
+  void challenge.verifyKey()
+}, [challenge.props.factor, challenge.props.authenticator.id, challenge.props.challenge])
+```
 
 ## Signing In With a Passkey
 
@@ -263,7 +272,7 @@ const { supported, processing, error, signIn } = usePasskeyLogin({ autofill: tru
 | `factor` | The factor key. Defaults to `passkey`. |
 | `remember` | A function returning whether "remember me" is ticked, read when the passkey is used. |
 
-It returns `supported` (whether the browser has WebAuthn), `processing`, `error` and `signIn`. In Vue, the first three are refs. Starting a sign in cancels one already in progress. Closing the prompt isn't an error, and `processing` is also true while a passkey picked from autofill is checked.
+It returns `supported` (whether the browser has WebAuthn), `processing`, `error` and `signIn`. In Vue, the first three are refs. Starting a sign in cancels one already in progress. Closing the prompt isn't an error, and `processing` is also true while a passkey picked from autofill is checked. If a passkey picked from autofill is refused, autofill is offered again, unless the answer was a refused CSRF token (session expired; see [Cookies and CSRF](#cookies-and-csrf)) or `429` (rate limited). If autofill fails because the page wasn't in view (Safari turns it down while the window isn't focused, and anything failing while the tab is hidden counts), it's offered again once the page is in view and has focus again. Other rejections, such as the user cancelling a sign-in sheet, aren't asked again until the page is loaded afresh. Once `signIn` is called, autofill isn't offered again until the page is loaded afresh (the component remounts, or the browser restores it from its back/forward cache), whether that sign in worked, failed or was cancelled, as with Laravel's `@laravel/passkeys`: password managers such as 1Password can turn an autofill offered again into a sign-in sheet nobody asked for.
 
 If your starter kit's passkey button uses `@laravel/passkeys`, you can keep it. It [signs in through the same two routes](passkeys.md#laravels-passkeys-client) once you give it their paths. Adding a passkey and the challenge page still need the helpers here.
 
@@ -299,6 +308,32 @@ To link an account at a provider from a settings page, call `linkProvider()`. It
 On the confirm page, a link at an identity provider is offered like any other method, with a `challenge` of type `SsoChallenge` (`provider`, `label`, `url`). On a confirm page Laravel renders, link to that `url`. From another origin, call `confirmWithProvider(authenticator.id)`. For a provider whose [`freshness`](sso.md#freshness) is `never`, the default for Google and GitHub, the link only counts toward a level such as AAL2, never for `keyring.fresh`. So the confirm page still needs an `sso` factor component for those providers.
 
 The `routes.ssoRedirect(provider)`, `routes.ssoCallback(provider)` and `routes.ssoConfirm(authenticator?)` helpers give the paths. See [Single Sign-On](sso.md) for setting up providers and the callback page.
+
+## Signing In With an Emailed Code
+
+With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code), three helpers call the [email sign-in routes](sign-in-flow.md#signing-in-with-an-emailed-code). The login page's `emailSignIn` prop says it's on, how long codes are, and whether this browser has asked for one:
+
+```ts
+import { followSignInLink, requestSignInCode, signInWithCode } from '@keyringjs/keyring'
+
+await requestSignInCode(email)        // the same answer for any address
+const answer = await signInWithCode(code, { remember })
+
+// answer.status is 'authenticated', or 'challenge' when the policy wants a second factor:
+window.location.assign(answer.redirect)
+```
+
+| Function | Does |
+|---|---|
+| `requestSignInCode(address, { field? })` | `POST /login/email-code/send`, with the address under `field`, the username field your app reads (`email` unless you changed `keyring.username`). Resolves to the `code-sent` status, whether or not the address has an account. A fourth ask for one address in ten minutes throws with status `429`, and so does one past the `keyring` limiter's six a minute from one IP address, which it shares with Keyring's other guest forms, such as registration and password resets. |
+| `signInWithCode(code, { remember?, trust? })` | `POST /login/email-code`. Resolves to `{ status, redirect, alerts? }`, with `status` `authenticated`, or `challenge` (a `202`) for a second factor. A wrong code throws a `KeyringRequestError` with an error on `code`. One out of guesses or time throws with `reason` `too_many_codes` or `expired`: ask for a new code. |
+| `followSignInLink(props)` | The `sign-in-link` page's button: posts `props.code` to `props.url`. Rejects with a `TypeError` unless `props.sameBrowser`, and for a `url` that isn't a path on this site (including under a cross-origin `<base href>`), so the code is never posted elsewhere. |
+
+The `SignInLinkProps` type describes that page's props.
+
+## Showing the Last Login Method
+
+With [`Features::lastLoginMethod()`](last-login-method.md) on, the login page's `lastLoginMethod` prop names the method the browser last signed in with, such as `passkey` or `sso:google`. Compare it to a button's method, such as `props.lastLoginMethod === 'sso:google'`, for a "Last used" hint. To read the cookie in the browser instead, use `isLastLoginMethod(method)` or `lastLoginMethod()`. See [In JavaScript](last-login-method.md#in-javascript).
 
 ## Challenge Helpers Without Vue or React
 
@@ -471,7 +506,7 @@ const { pending } = await json('GET', '/user/email')
 await json('PUT', '/user/password', { current_password, password, password_confirmation })
 ```
 
-On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), `reason` (why Keyring refused, such as `throttled` or `account_locked`, or `null`; see [Why a Request Was Refused](headless.md#why-a-request-was-refused)) and `data` (the whole body). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
+On a non-2xx response, `json()` throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), `reason` (why Keyring refused, such as `throttled` or `account_locked`, or `null`; see [Why a Request Was Refused](headless.md#why-a-request-was-refused)), `data` (the whole body) and `headers` (the answer's `X-CSRF-Error`, if it sent one, and no other header, so an error you log carries none of its cookies or tokens). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything. Put a `GET`'s fields in the query string.
 
 ## WebAuthn Helpers
 
@@ -563,9 +598,11 @@ The Laravel side, with CORS, cookies and passkeys, is in [Headless Frontends](he
 | Option | Does |
 |---|---|
 | `baseUrl` | Where Laravel is, such as `https://api.example.com`. Every path `json()` sends goes there, Keyring's routes and yours alike. It may include a path, such as `https://example.com/backend`. It must be an absolute `http` or `https` URL with no credentials, query or fragment, or `configureRequests()` throws a `TypeError`. `null` goes back to the page's origin. |
-| `credentials` | The `credentials` of each `fetch`. Defaults to `include` for a request to a `baseUrl` on another origin, or when there's no page, as when rendering on the server. Otherwise `same-origin`. |
+| `credentials` | The `credentials` of each `fetch`. Defaults to `include` for a request to a `baseUrl` on another origin, or when there's no page, as when rendering on the server. Otherwise `same-origin`, and always `same-origin` with a `bearerToken` store. |
 | `csrfCookie` | A URL that sets the `XSRF-TOKEN` cookie, such as `/sanctum/csrf-cookie`. When the cookie is missing, `json()` fetches it before any request but a `GET`, once for requests made together. If the cookie arrives but the page can't read it, the request throws a `KeyringRequestError` with a `419`, rather than posting without a token. |
 | `fetch` | A function to use instead of the global `fetch`. See [Rendering on the Server](#rendering-on-the-server). |
+| `tokenOrigins` | Origins besides the page's and the `baseUrl`'s whose answers may hand over a [bearer token](#bearer-tokens), such as `http://laravel.internal:8000` when your `fetch` sends requests there. Whatever one of them answers sets the session, a redirect there from the `baseUrl` included, so list only origins you control, and set it only where your `fetch` runs, on the server. Each must be an `http` or `https` origin, or `configureRequests()` throws a `TypeError`. |
+| `bearerToken` | An object with `get()` and `set(token)` where your app keeps a [bearer token](#bearer-tokens), instead of the session cookie. `null` goes back to cookies. |
 
 Passing an option as `undefined` puts it back to its default. An option the package doesn't have, such as `baseURL`, throws a `TypeError`.
 
@@ -583,7 +620,86 @@ Sending the session cookie needs `credentials: 'include'` and CORS that allows c
 await fetch('https://api.example.com/sanctum/csrf-cookie', { credentials: 'include' })
 ```
 
-A `419` means the token was missing or didn't match: usually `SESSION_DOMAIN` is wrong, or the cookie was never fetched. The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
+The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
+
+A `419` means the token was missing or didn't match: usually `SESSION_DOMAIN` is wrong, or the cookie was never fetched. The Go and Rust ports answer the same failure with a `403` and an `X-CSRF-Error: token-mismatch` header, as Laravel for Go and Laravel for Rust do. `isCsrfMismatch(response)` is true for either form, given a `Response`, a `KeyringRequestError` or Inertia's response, and false for any other `403`, such as an action the user isn't allowed. The package's own handling, such as the "session expired" message of a passkey sign in, already uses it. On another origin, the page can only read `X-CSRF-Error` if CORS exposes it, which neither framework does by default, so add it to the exposed headers ([Go](go/headless.md#cors), [Rust](rust/headless.md#cors)), or the `403` form never counts:
+
+```ts
+import { isCsrfMismatch, json, KeyringRequestError } from '@keyringjs/keyring'
+
+try {
+  await json('POST', '/api/posts', post)
+} catch (error) {
+  if (error instanceof KeyringRequestError && isCsrfMismatch(error)) {
+    showError('Your session expired. Refresh the page and try again.')
+  }
+}
+```
+
+### Bearer Tokens
+
+A frontend on another site from Laravel, or a mobile app, can't keep the session cookie, so it holds its session in a bearer token instead. Turn on [bearer tokens](headless.md#bearer-tokens) on the server, and give the package somewhere to keep the token:
+
+```ts
+import { configureRequests } from '@keyringjs/keyring'
+
+let token: string | null = null
+
+configureRequests({
+  baseUrl: 'https://example-api.net',
+  bearerToken: {
+    get: () => token,
+    set: (issued) => { token = issued },
+  },
+})
+```
+
+Every request then sends `Keyring-Session: bearer`, and `Authorization: Bearer` with the token once it has one. Whenever an answer carries a new token in the `Keyring-Session-Token` header, the first one, a sign in's, or one after a step-up or a sign-out, the package reads `get()` again and hands it to `set()` (failed answers included), serialised per store, unless a request that started later—or an external write of an untracked token—already updated the store. A mutating request (such as `POST /login`) always takes precedence over an overlapping tokenless `GET` guest token regardless of start or landing order. It sends no XSRF token, never fetches `csrfCookie`, and sends no cookies to another origin unless you set `credentials`. The token only goes to the page's origin and the `baseUrl`, never to a full URL elsewhere.
+
+`get()` and `set()` may be async, as a mobile app's secure storage is. If `set()` throws or rejects, the request rejects with its error, though the server has already answered, and the token it gave is lost.
+
+A token is only kept from an answer that came from the page's origin or the `baseUrl`'s, judged by the `Response`'s `url`, so a redirect to another origin can't plant one. A `fetch` of your own must return the `Response` it got, not a new one built from it: a `Response` with no `url` is taken as the `baseUrl`'s. One that sends requests to an internal URL, as in [Rendering on the Server](#rendering-on-the-server), gets answers from that URL's origin instead, so name it in `tokenOrigins`, or no token is ever kept. Anything a `tokenOrigins` entry answers sets the session, a redirect to it from the `baseUrl` included, so list only origins you control, and only on the server, where that `fetch` runs.
+
+On the server, the store has to be the current request's, never a module variable (see the warning below). Node's `AsyncLocalStorage` gives each render its own:
+
+```ts
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+// Run each render inside visitor.run({ token }, render), with the token
+// from that visitor's own storage, and save the token it ends with.
+export const visitor = new AsyncLocalStorage<{ token: string | null }>()
+
+configureRequests({
+  baseUrl: 'https://api.example.com',
+  fetch: (url, init) => fetch(url.replace('https://api.example.com', 'http://laravel.internal:8000'), init),
+  tokenOrigins: ['http://laravel.internal:8000'],
+  bearerToken: {
+    get: () => visitor.getStore()?.token ?? null,
+    set: (issued) => {
+      const current = visitor.getStore()
+
+      if (current) {
+        current.token = issued
+      }
+    },
+  },
+})
+```
+
+A token in memory is lost when the page reloads, and when the browser goes to an identity provider and back. To offer [single sign-on](#signing-in-with-an-identity-provider), keep it in `sessionStorage`, which lasts for the tab, after reading [Bearer Tokens](security.md#bearer-tokens) on the security page:
+
+```ts
+configureRequests({
+  baseUrl: 'https://example-api.net',
+  bearerToken: {
+    get: () => sessionStorage.getItem('keyring-token'),
+    set: (issued) => sessionStorage.setItem('keyring-token', issued),
+  },
+})
+```
+
+> [!WARNING]
+> `configureRequests()` is one setting for the whole process. When rendering on the server, a store kept in a module variable would hand one visitor's token to the next. Configure the store in the browser only, such as in a client-only plugin, or give it a `get()` and `set()` that read and write the current request's own storage. Where a browser frontend may keep the token is in [Security](security.md#bearer-tokens).
 
 ### Headless Vue and React
 
@@ -603,7 +719,7 @@ Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no pag
 
 `useForm(fields, { navigate? })` is shaped like Inertia's form and posts with `json()`, so it can't upload files. In Vue, the fields sit on the form for `v-model`, and a field can't be named after one of the form's own properties, such as `errors`, `error`, `processing`, `data` or `submit`. Doing so throws. In React, the fields are in `form.data`, set with `form.setData()`. With `navigate`, the form goes where the answer says, as Inertia's does: the `202` challenge, the `423` of step-up, or the page a status names.
 
-A failure with no field errors and nowhere to go, such as a `419` or a network error, puts its message in `error`, until the next submit.
+A failure with no field errors and nowhere to go, such as a refused CSRF token or a network error, puts its message in `error`, until the next submit.
 
 Each request resolves to an `Answer`: `ok`, `data`, `errors`, `message`, `reason` (why Keyring refused, or `null`), `error` (the `KeyringRequestError`, or `null`) and `to` (the `Destination`, or `null`). A request that got no answer, such as a network failure, resolves with `ok: false`, `error: null` and the reason in `message`. It doesn't reject.
 
@@ -660,7 +776,7 @@ Identity providers are in the login page's `providers` prop, which `loadPage(rou
 |---|---|
 | `props` | The page's props, `null` until they're loaded. |
 | `loading` | Whether props are on their way. The last ones stay in `props` meanwhile. |
-| `error` | A failure that's neither a field's error nor a page to go to, such as a `419`, a network error, or a `401` with no `navigate`. Field errors are on `form.errors`. |
+| `error` | A failure that's neither a field's error nor a page to go to, such as a refused CSRF token, a network error, or a `401` with no `navigate`. Field errors are on `form.errors`. |
 | `reload()` | Loads the props again. |
 
 `switchTo()` and `send()` load the props again, so a code factor sees `sent` once the code is on its way. An answer that names this same page, such as a challenge for another factor, does too. Every other answer goes to `navigate`. A sign in that ran out names `login` with the reason in `to.answer.errors`, for your login page to show.
@@ -716,6 +832,8 @@ configureRequests({
   fetch: (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'Accept-Language': 'en' } }),
 })
 ```
+
+A `fetch` that sends requests to an internal URL gets answers from that URL's origin, so with a [bearer token](#bearer-tokens) store, name that origin in `tokenOrigins` too. Whatever it answers sets the session, so name only an origin you control, and only in the server's configuration. A `fetch` of your own must return the `Response` it got, whose `url` says where the answer came from.
 
 > [!WARNING]
 > `configureRequests()` sets one configuration for the whole JavaScript process. On a server that renders pages for many users at once, never pass a `fetch` that adds one user's cookies, since another user's render may use it. Forward cookies for a single request with your framework's request-scoped fetch, and call Keyring's routes with it directly. Nuxt's `useRequestFetch()` forwards the browser's cookies, but drops the `Set-Cookie` Laravel answers with, which can end a remembered session. [Rendering on the Server](headless.md#rendering-on-the-server) in Headless Frontends covers the fix.

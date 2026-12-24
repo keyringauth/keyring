@@ -14,6 +14,7 @@
 - [Devices](#devices)
 - [Sessions](#sessions)
 - [Impersonation](#impersonation)
+- [Last Login Method](#last-login-method)
 - [Protected Attributes and Email Changes](#protected-attributes-and-email-changes)
 - [Passwords](#passwords)
 - [Risk](#risk)
@@ -74,20 +75,24 @@ cfg.Features.ManageAuthenticators = true
 cfg.Features.Devices = true
 cfg.Features.EmailChanges = true
 cfg.Features.Impersonation = true
+cfg.Features.BearerTokens = true
+cfg.Features.LastLoginMethod = true
 ```
 
 Signing in and out, challenges and step-up are always on. Everything else is a `bool` in `Features`, which adds its routes only once it's on. **Registration, resets, email verification, password changes and email changes start off**, unlike the PHP package, whose config turns them on, since each runs code of yours. `SecurityLog` starts on. Turn one on and give Keyring what it needs:
 
 | Feature | Needs |
 |---|---|
-| `Registration` | `CreateUsersWith()`, a `CreatesNewUsers`. And `EmailVerification` unless `Registration.RevealTaken` is on. |
-| `ResetPasswords` | `ResetPasswordsWith()`, a `ResetsUserPasswords`. |
-| `UpdatePasswords` | `UpdatePasswordsWith()`, an `UpdatesUserPasswords`. |
-| `EmailVerification` | A user type with an `EmailVerifiedAt` field or `EmailVerified bool`, found by an `auth.EmailVerifier` (`auth.ModelUsers` is one). |
+| `Registration` | `CreateUsersWith()`, a `CreatesNewUsers`. And `EmailVerification` unless `Registration.RevealTaken` is on. With `Factors.Password` off, emailed codes that sign in too (`EmailCodesAsSignIn()`): without them `POST /register` answers `500` before saving anything, as the PHP package throws `EmailSignInRequired` and the Rust crate answers, since a new account would have no way in. |
+| `ResetPasswords` | `ResetPasswordsWith()`, a `ResetsUserPasswords`. Its routes are a `404` while `Factors.Password` is off, and it needs nothing then. |
+| `UpdatePasswords` | `UpdatePasswordsWith()`, an `UpdatesUserPasswords`. Its routes, `PUT` and `DELETE /user/password`, are a `404` while `Factors.Password` is off, and it needs nothing then. |
+| `EmailVerification` | A user type that implements `auth.MustVerifyEmail`, with an `EmailVerifiedAt` field or `EmailVerified bool`, found by an `auth.EmailVerifier` (`auth.ModelUsers` is one). |
 | `EmailChanges` | `ValidateEmailChangesWith()`, a `ValidatesEmailChanges`. |
 | `ManageAuthenticators` | With `Registration` on, `EmailVerification` too, or `AllowEnrollmentWhen()`. |
 | `Impersonation` | `AllowImpersonationWhen()`. Until then nobody may. |
+| `LastLoginMethod` | Nothing, but its cookie in `EncryptCookies`'s `Except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 | `SecurityLog` | Nothing. Off, entries go to the application's log instead. |
+| `BearerTokens` | A session driver that keeps sessions on the server, not `cookie`. Adds no routes: it lets a client carry its session in a header. See [Bearer Tokens](headless.md#bearer-tokens). |
 
 Single sign-on is a factor rather than a feature: `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](#single-sign-on).
 
@@ -183,8 +188,8 @@ See [Single Sign-On](sso.md).
 
 | Setting | Default | Notes |
 |---|---|---|
-| `ChangesMiddleware` | `RequireFreshVerification[U]{}`, 15 minutes | What Keyring's routes that change how the user signs in run (sessions, devices, authenticators, the password and the email address), the PHP package's `changes_middleware`. `nil` lets those routes through on any signed-in session. List others in its place, such as `RequireFreshVerification[models.User]{Within: 5 * time.Minute}`. It doesn't change `RequireFreshVerification` on your routes. |
-| `EstablishedAfter` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. Zero turns the freeze off. |
+| `ChangesMiddleware` | `RequireFreshVerification[U]{}`, 15 minutes | What Keyring's routes that change how the user signs in run (sessions, devices, authenticators, the password, and starting or cancelling an email change). Routes that only end something swap `RequireFreshVerification` for `RequireOwner`. `nil` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
+| `EstablishedAfter` | 7 days | How long before a new authenticator counts on its own, and how long the freeze lasts. Zero turns all of this off. |
 | `SkipFreezeWithTotp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `EnrollmentsFor` | 15 minutes | How long an enrollment can be confirmed for. |
 | `EnrollmentURL` | Empty | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`. |
@@ -194,10 +199,12 @@ See [Single Sign-On](sso.md).
 | `Factors.TotpIssuer` | `APP_NAME` | The name an authenticator app shows beside a new account's codes. |
 | `Factors.TotpAlgorithm` | `totp.SHA1` | The digest a new authenticator app makes its codes with. |
 | `Factors.RecoveryCodes` | 8 | How many codes a new set has. |
-| `Factors.EmailCodes` | `nil` | Emailed codes, as `keyring.EmailCodesAsExtraStep()`. See [Email Codes](factors.md#email-codes). |
-| `Factors.EmailCodes.Link` | `false` | A "Sign in" button beside the code in the sign-in email, as `keyring.EmailCodesAsExtraStep().WithLink()`. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
+| `Factors.Password` | `true` | Whether users sign in with a password. Off, nobody's password counts, and its routes are a `404`. See [Apps Without Passwords](authenticators.md#apps-without-passwords). |
+| `Factors.EmailCodes` | `nil` | Emailed codes, as a step after the password, `keyring.EmailCodesAsExtraStep()`, or as a way to sign in, `keyring.EmailCodesAsSignIn()`. See [Email Codes](factors.md#email-codes) and [Signing In With an Emailed Code](factors.md#signing-in-with-an-emailed-code). |
+| `Factors.EmailCodes.Link` | `false` | A "Sign in" button beside the code in the sign-in email, as `.WithLink()` on either. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
+| `Factors.EmailCodes.SignIn` | `false` | Whether the codes sign users in, as `keyring.EmailCodesAsSignIn()` sets it. |
 
-`AllowEnrollmentWhen()` on the `*Keyring` decides who may add a sign-in method. See [Managing Authenticators](authenticators.md).
+`AllowEnrollmentWhen()` on the `*Keyring` decides who may add a sign-in method. See [Managing Authenticators](authenticators.md). `AllowPasswordsWhen()` decides who has a password, while `Factors.Password` is on. See [Passwords for Some Users](authenticators.md#passwords-for-some-users).
 
 ## Devices
 
@@ -239,11 +246,22 @@ Keyring keeps the session registry in `keyring_sessions` on the application's da
 | Setting | Default | Notes |
 |---|---|---|
 | `Impersonation.Lifetime` | One hour | How long an impersonation lasts. `Sessions.Absolute` caps it, and `Register` refuses one under a second while `Features.Impersonation` is on. |
-| `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and the activity its start and end. There's no activity feed yet, so nothing reads `ShowInActivity`. |
-| `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
+| `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and whether `Activity()` shows its start and end. |
+| `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. Levels from AAL2 up require methods the account counts on. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
 | `Impersonation.RedirectURL`, `ReturnURL` | Empty | Where starting goes, and where going back goes. Empty is `Home`. |
+| `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them, on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad pattern signs out every such request to a route it matches. `Register` refuses an empty name. |
 
 Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a time: assigning `cfg.Impersonation` whole leaves `Lifetime` at zero, which `Register` refuses. See [Impersonation](impersonation.md).
+
+## Last Login Method
+
+| Setting | Default | Notes |
+|---|---|---|
+| `LastLoginMethod.Cookie` | Empty | The cookie's name. Empty is `last_login_method`, prefixed over HTTPS like the device cookie. `Register` refuses one another cookie has while the feature is on. |
+| `LastLoginMethod.CookieLifetime` | 30 days | How long the browser keeps it after each sign in. `Register` refuses one under a minute while `Features.LastLoginMethod` is on. |
+| `LastLoginMethod.HTTPOnly` | `false` | Whether to keep the cookie from JavaScript. |
+
+Whether a sign in is remembered is `RememberLastLoginMethodWhen()`. Set the fields one at a time: assigning `cfg.LastLoginMethod` whole leaves `CookieLifetime` at zero, which `Register` refuses. See [Last Login Method](last-login-method.md).
 
 ## Protected Attributes and Email Changes
 
@@ -253,7 +271,7 @@ Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a 
 | `GuardChangesManually` | `false` | Your application calls `GuardChanges` itself before every write of a user, for users that aren't Laravel for Go models. Without it, `Register` refuses a user type with no `Updating` hook while anything is protected. |
 | `EmailChanges.ConfirmableFor` | 24 hours | How long a change can be confirmed from its emailed links. |
 | `EmailChanges.RevertableFor` | 7 days | How long the old address can undo a change, and stays reserved. |
-| `EmailChanges.EstablishedAfter` | 7 days | How long a second factor has to be held before the session that proved it skips confirming from the current address. |
+| `EmailChanges.EstablishedAfter` | 7 days | Deprecated: undoing a change uses `EstablishedAfter`, and this only counts where longer. |
 | `EmailChanges.SignOutOthers` | `true` | Whether applying a change signs out every other session. |
 | `EmailChanges.KeepEndedFor` | 30 days | How long `keyring:prune` keeps a change that ended. Zero is 30 days, so an `EmailChanges` set whole doesn't delete every change. A negative one stops `Register`. |
 
@@ -293,14 +311,16 @@ The signals and the response are code: `RiskSignals()` adds signals, as `Keyring
 | `SecurityLog.ContextKey` | `trace_id` | Where your application keeps a request's ID in its log context (`log.With`). Without one, Keyring makes a UUID per request. Empty writes no request IDs. |
 | `SecurityLog.Refusals`, `RefusalsPer` | 20, one hour | How many entries of one refused kind are written per account or address. Zero `Refusals` is no limit. |
 | `SecurityLog.Alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
+| `SecurityLog.Unlisted` | Empty | Application entry types left out of `Activity()`. Keyring's own types are never left out. |
 | `SecurityLog.KeepFor` | 180 days | How long `keyring:prune` keeps an entry. Zero is 180 days, so a `SecurityLog` set whole doesn't delete the log. A negative one stops `Register`. |
-| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. A type Keyring doesn't send stops `Register`. |
+| `Notifications.On` | Empty | Opt-in security emails to turn on, by type (`clone_suspected`). An unknown type stops `Register`. |
+| `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. An unknown type stops `Register`. |
 | `Notifications.Mail`, `Notifications.AccountMail` | `nil` | Your own security emails, and your own registration, verification and reset emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `SupportContact` | Empty | Where to get help, which every security email ends with. |
 | `LinkRoot` | `APP_URL` | Where the links in Keyring's emails start, as `Keyring::linkRootUsing()`: a `func(ctx context.Context) string`. |
 | `ClientIP` | `nil` | The visitor's address, for an application that works it out itself, such as from a header its host sets: a `func(r *web.Request) string`. Every limit keyed by address, the log, the emails, the sessions and the devices go by it. `nil`, or an answer that isn't an IP address or has an IPv6 zone, takes `r.IP()`. See [Trusted Proxies](security.md#trusted-proxies). |
 
-There's no `security_log.channel`, `security_log.unlisted` or `recordIpsUsing` yet. See [Security Log & Emails](security-log-and-emails.md).
+There's no `security_log.channel`: Laravel for Go has no named log channels. See [Security Log & Emails](security-log-and-emails.md).
 
 ## Pending Logins, Timebox and Rate Limits
 
@@ -340,24 +360,27 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::respondWith(...)` | Not available. See [Responses](sign-in-flow.md#responses). |
 | `Keyring::page($name, $component)` | `Page(name, component)` in the config, or `RenderPage(name, render)` for a closure. See [Pages](sign-in-flow.md#pages). |
 | `Keyring::risk()->signals([...])->respond(...)` | `RiskSignals()` and `RespondToRisk()`. See [Risk](risk.md). |
-| `Keyring::notifications([...])` | `Notifications` in the config: `Off`, `Mail` and `AccountMail`. |
+| `Keyring::notifications([...])` | `Notifications` in the config: `On`, `Off`, `Mail` and `AccountMail`. |
+| `Keyring::greetUsing($callback)`, `greeting($notifiable)` | `GreetUsing()` and `Greeting()`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::createUsersUsing()`, `resetUserPasswordsUsing()`, `updateUserPasswordsUsing()`, `validateEmailChangesUsing()` | `CreateUsersWith()`, `ResetPasswordsWith()`, `UpdatePasswordsWith()` and `ValidateEmailChangesWith()`. |
 | `Keyring::routes()` | `Routes()`, with `Config.Routes` off. |
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `RequirePasswordChange()`, `RequiresPasswordChange()`, `PasswordChangeReason()` and `CancelPasswordChange()`. |
-| `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
-| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()` and `AllowImpersonationWhen()`. |
+| `Keyring::unlock($user, $factor = null)` | `Unlock()` and `UnlockFactor()`. `ClearAccount()` starts the account's sign-in limits over. |
+| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()`, `allowPasswordsWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()`, `AllowImpersonationWhen()` and `AllowPasswordsWhen()`. |
+| `Keyring::allowsPassword()` | `AllowsPassword()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `Impersonate()` and `StopImpersonating()`. |
+| `Keyring::rememberLastLoginMethodWhen()`, `lastLoginMethod()`, `forgetLastLoginMethod()` | `RememberLastLoginMethodWhen()`, `LastLoginMethod()` and `ForgetLastLoginMethod()`. |
 | `Keyring::linkRootUsing()` | `LinkRoot` in the config. |
 | `Keyring::sso()` | `cfg.SSO.Extend()`, and `StartSSO()`, `CompleteSSO()`, `LinkedSSO()` and `LinkNewAccount()`. |
-| `Keyring::recordIpsUsing()` | Not available yet. |
+| `Keyring::recordIpsUsing()` | `RecordIPsUsing()` and `RecordedIP()`. See [What's Stored](security-log-and-emails.md#whats-stored). |
 | `Keyring::describeDevicesUsing()` | `Devices.Describe` in the config. |
 | `Keyring::findUsersUsing()` | `FindUsersWith()`. |
 | `Keyring::normalizeUsernamesUsing()` | Not available: usernames are trimmed and lowercased. |
 | `Keyring::signInAfterRegistering()` | `Registration.RevealTaken` in the config. |
 | `Keyring::withoutProtection()` | `WithoutProtection()`. |
 | `Keyring::fake()` | `keyringtest.New[U](t, client).Fake()`. See [Faking Factors](testing.md#faking-factors). |
-| `Keyring::activity()`, `unlistedActivityTypes()` | Not available yet. `PullAlerts()`, `CountEntries()` and `AccountsFrom()` read the log. |
+| `Keyring::activity()`, `unlistedActivityTypes()` | `Activity()` and `UnlistedActivityTypes()`. `PullAlerts()`, `CountEntries()` and `AccountsFrom()` also read the log. |
 | `Keyring::for($user)` | `SignInMethods()` for what a settings page shows. `UserHandle()` gives the handle a new passkey of the user's knows them by, and `GenerateRecoveryCodes()` makes a set of codes. |
 
 These answer questions about your setup:

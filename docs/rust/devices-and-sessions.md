@@ -55,9 +55,11 @@ As in the PHP package: `"trust": true` with the password, or with any answer on 
 
 A sign in from a browser the account hasn't used dispatches `NewDeviceSignedIn`, and sends the `new_device` [security email](security-log-and-emails.md#security-emails) with its "this wasn't me" button. Where `devices.limit` leaves no room for a "remember me" sign in, `UnrecordedDeviceSignedIn` is dispatched instead.
 
+A browser that comes back on "remember me" without the device cookie, because it was cleared or because a copy of the cookies is being used elsewhere, gets a device of its own, or none at `devices.limit`, never the one the session signed in on, as in the PHP package. Signing out or reporting the device a session signed in on still ends it, wherever it has moved since. Taking a device's place under `devices.limit` only ends the sessions still on it.
+
 ### The "This Wasn't Me" Link
 
-The new-device email's button, and `NewDeviceSignedIn::revoke_url()`, is a link to `/devices/{device}/report`, signed relative to the site as Laravel signs it, for `devices.report_link_for` (7 days), so a link either side sends opens on the other. `GET` answers the `device-report` page and changes nothing. Its button `POST`s `expires` and `signature` in the body, and signs the device out whoever is signed in: its sessions end (`device_reported`), it stops being trusted, its owner gets a new remember token, and `DeviceRevoked` says so. It answers `device-reported`, and a browser goes on to log in with that status. A browser on the device it signs out is signed out at once (unless it's impersonating, when its next request sends the impersonator back), so the login page shows `device-reported` rather than `signed-out`, and one that's still signed in is sent on from the login page to `home`, the status with it. A link that's refused is `LinkRefused` and a `403`; an Inertia visit loads the page in full to show it (see [Links and Headers](security.md#links-and-headers)).
+The new-device email's button, and `NewDeviceSignedIn::revoke_url()`, is a link to `/devices/{device}/report`, signed relative to the site as Laravel signs it, for `devices.report_link_for` (7 days), so a link either side sends opens on the other. `GET` answers the `device-report` page and changes nothing. Its button `POST`s `expires` and `signature` in the body, and signs the device out whoever is signed in: its sessions end (`device_reported`), with any that was on it and has since [moved to another browser](#new-device-sign-ins) on "remember me", it stops being trusted, its owner gets a new remember token, and `DeviceRevoked` says so. It answers `device-reported`, and a browser goes on to log in with that status. A browser on the device it signs out is signed out at once (unless it's impersonating, when its next request sends the impersonator back), so the login page shows `device-reported` rather than `signed-out`, and one that's still signed in is sent on from the login page to `home`, the status with it. A link that's refused is `LinkRefused` and a `403`; an Inertia visit loads the page in full to show it (see [Links and Headers](security.md#links-and-headers)).
 
 `revoke_url()` takes the days as an `Option<u32>` and returns a `Result`, as the link can't be signed without an `APP_KEY`.
 
@@ -72,10 +74,38 @@ use laravel_keyring::location::HeaderLocator;
 config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Arc::new(HeaderLocator::cloudflare()));
 ```
 
+`HeaderLocator` only reads the headers from a request that came through one of your [trusted proxies](security.md#trusted-proxies) (`trust_proxies`), as the PHP package's does. The kernel removes `X-Forwarded-For` from a request whose peer isn't a trusted proxy, so a request that still has one came through one, which Cloudflare always says. A request without it is placed nowhere, since anyone can send those headers: set your trusted proxies before you set the locator. `client_ip_using` doesn't count: the locator goes by the trusted proxies alone.
+
 > [!WARNING]
-> Anyone can send these headers. Only use `HeaderLocator` when every request reaches your application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on.
+> Even so, only use it when your origin accepts traffic from the proxy alone (for Cloudflare, from Cloudflare's addresses alone), so nobody can reach your app without passing through it. On Cloudflare, `CF-IPCountry` is always set, but the city and region only with the "Add visitor location headers" managed transform on. Without it, a `CF-IPCity` the client sent may reach your app, so turn the transform on, or map only `country`.
 
 A locator of your own implements `LocatesIps`, whose `locate()` gives a request's `country`, `region`, `city`, `latitude` and `longitude` as far as it knows them. It's asked once per request, so it may call an API. An error is reported, and the location is unknown for that request. A sign in keeps where the request was on its device, which `GET /user/devices` lists and `description` names ("near London"). The PHP package's `Location::of()` isn't public: a [risk signal](risk.md#writing-a-signal) reads the location with `Assessment::location()`.
+
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your application knows where requests come from in production but not on your own machine. `location::FakeLocator` places every request wherever you say, as the PHP package's `Keyring\Testing\FakeLocator`. Put it in `devices.locator`, and only in the local environment:
+
+```rust
+use std::sync::Arc;
+use laravel_keyring::location::FakeLocator;
+
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"
+if config.app.env.is_local() {
+    if let Ok(locations) = std::env::var("KEYRING_FAKE_LOCATIONS") {
+        let locator = FakeLocator::from_string(&locations).expect("KEYRING_FAKE_LOCATIONS");
+        config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Arc::new(locator.randomly()));
+    }
+}
+```
+
+The value is read as the application boots, so a mistake in it, such as `county=GB`, stops it with an `InvalidFakeLocation` that says what's wrong.
+
+`from_string` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, is refused. With one location, every request is there. With several, it takes them in turn, one for each request Keyring locates, or `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`.
+
+> [!WARNING]
+> Never use `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it only places requests in the `local` and `testing` environments, whatever the case of `APP_ENV`. Anywhere else, `production`, `staging` or an `APP_ENV` such as `prod`, it locates nothing and fails with `FakeLocatorInProduction`, which is reported, so every location is unknown.
+
+For tests, see [Locations](testing.md#locations) in Testing.
 
 ### Device Names
 
@@ -99,7 +129,7 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 ## Listing and Revoking Devices
 
-`GET /user/devices` lists the user's devices that haven't been signed out, most recently seen first, each `{ "id", "name", "description", "ip", "location", "lastActiveAt", "trusted", "current", "sessions" }`. `DELETE /user/devices/{device}` signs one out, behind the fresh check: its sessions end (`device_revoked`), it stops being trusted, the user gets a new remember token, and `DeviceRevoked` says so. Signing out this browser's device answers `device-revoked` with `page` `login`. Someone else's device, one signed out, or one that never existed is a `404` and `AccessRefused`. `DELETE /user/devices` signs out everywhere else, as `DELETE /user/sessions` does.
+`GET /user/devices` lists the user's devices that haven't been signed out, most recently seen first, each `{ "id", "name", "description", "ip", "location", "lastActiveAt", "trusted", "current", "sessions" }`. `DELETE /user/devices/{device}` signs one out, behind the fresh check: its sessions end (`device_revoked`), with any that was on it and has since moved to another browser on "remember me", it stops being trusted, the user gets a new remember token, and `DeviceRevoked` says so. Signing out this browser's device, or any device this session was on before "remember me" moved it to this browser, the one it signed in on or one it passed through since, ends this session too: the browser is signed out and the answer is `device-revoked` with `page` `login`. Someone else's device, one signed out, or one that never existed is a `404` and `AccessRefused`. `DELETE /user/devices` signs out everywhere else, as `DELETE /user/sessions` does.
 
 ## Listing and Ending Sessions
 
@@ -149,10 +179,13 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. It runs 
 
 `"remember": true` with the password (or a passkey) signs in with Laravel for Rust's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. When Laravel for Rust's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`sessions.remember_idle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
 
-Two differences from the PHP package, both down to Laravel for Rust:
+As in the PHP package:
 
-- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since Laravel for Rust doesn't say its remember cookie was set. Its remember cookie brings nobody back.
-- Every sign-out uses `Auth::logout`, which gives the user a new remember token, so any sign-out also stops "remember me" in the user's other browsers.
+- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded as remembered as soon as Laravel for Rust's `LoggedIn` event fires, and gets `remembered_session`, so its remember cookie brings it back like any other.
+- Signing out on purpose uses `Auth::logout`, which gives the user a new remember token, so it also stops "remember me" in the user's other browsers: `POST /logout`, ending this browser's own session or signing its device out from the sessions and devices routes, and `Sessions::sign_out(.., false)`.
+- A sign-out Keyring does itself uses `Auth::logout_current_device`, which leaves the remember token alone, so the user's other remembered browsers stay signed in: a session that ran out, was revoked or was reused, an impersonation ending, and `Sessions::sign_out(.., true)`. Only when the session's record can't be ended does the user get a new remember token instead, since the browser's cookies would otherwise bring it back.
+
+Over a [bearer token](headless.md#bearer-tokens), `"remember": true` is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but no cookie is sent: once the server's session is gone, nothing brings a bearer session back.
 
 ### A Cookie Used Twice
 
@@ -217,7 +250,10 @@ The provider schedules it every day at `prune_at`, `03:00` UTC, through Laravel 
 
 The cookies are the PHP package's, with the same names and prefixes: the device cookie (`known_device`), the "remember me" cookie (`remembered_session`), and, with devices off, the known-browser cookie (`known_browser`). Over HTTPS they're `Secure` and named `__Host-...`, or `__Secure-...` when the session cookie is shared with subdomains or kept to a path, as the [PHP docs](../devices-and-sessions.md#keyrings-cookies) describe. They're encrypted as Laravel encrypts cookies, `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain. `devices.cookie` and `sessions.remember_cookie` set names of your own.
 
-Signing in with a provider that posts back, such as [Apple](sso-providers.md#sign-in-with-apple), gives the browser a fourth for each sign-in, `sso_binding_` and 16 hex digits of the state's hash (`sso.cookie` renames the first part, and `__Secure-` goes before it over HTTPS): encrypted like the others, `HttpOnly`, `Secure`, `SameSite=None`, and kept to the callback's path and to this host. See [Single Sign-On](differences.md#single-sign-on) for when it's taken back.
+Providers that post back, such as [Apple](sso-providers.md#sign-in-with-apple), need a separate binding cookie for each sign-in. Its name starts with `sso_binding_` and ends with 16 hex digits from the state's hash. Use `sso.cookie` to change the prefix. HTTPS adds `__Secure-` at the front. The cookie is `HttpOnly`, `Secure` and `SameSite=None`, scoped to this host and the callback path. Laravel encrypts this cookie. See [Single Sign-On](differences.md#single-sign-on) for when Keyring clears it.
+
+A [bearer token](headless.md#bearer-tokens) request gets none of these but the device cookie: its session, `XSRF-TOKEN` and "remember me" cookies are ignored on the way in and never set on the way out.
+With `features.last_login_method` on, a finished sign in also gives the browser the [last login method](last-login-method.md) cookie, `last_login_method`, with the same prefixes. Unlike the others, it isn't encrypted, and JavaScript can read it unless `last_login_method.http_only` is on, so list it in `EncryptCookies::except` (`last_login_method::unencrypted_cookies()`).
 
 A browser that still holds the device cookie under its plain name from before the app moved to HTTPS is found by it, and given its token back under the new name, as in the PHP package.
 
@@ -225,13 +261,15 @@ A browser that still holds the device cookie under its plain name from before th
 
 `laravel_keyring::http::AuthenticateSession` checks each signed-in request, as the PHP package's does. The provider puts it at the end of the `web` group, followed by `RequirePasswordChange`, which does nothing until a user is held for a new password. Just ahead of `StartSession` it puts `BlockSession`, the session lock, and `EndUnsavedSignIns`. With `sessions.middleware` off, add `AuthenticateSession` and `RequirePasswordChange` yourself, and Keyring's own routes are a `500` naming `AuthenticateSession` until you do.
 
-On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in, with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `Auth::login`, and ends the record of one it signs out itself with `auth.logout()` once the handler returns. It runs [risk signals](risk.md#checkpoints) that check every request.
+On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in, with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `Auth::login` as soon as Laravel for Rust's `LoggedIn` event fires, and ends the record of one it signs out itself with `auth.logout()` or `auth.logout_current_device()` as soon as `LoggedOut` or `CurrentDeviceLoggedOut` does, before the handler carries on. A sign in of your own that can't be recorded is signed out again, and the request fails with the error once the handler returns, whatever it answered. Your own `LoggedIn` and `UserAuthenticated` listeners don't run for it. It runs [risk signals](risk.md#checkpoints) that check every request.
 
-`AuthenticateSession` tells a sign in by Laravel for Rust's remember cookie from one the application made by the session ID changing as it asks for the user, since Laravel for Rust doesn't say how the user was loaded. That only works while it's the first thing in the request to ask: keep any middleware that loads the user after it. Signed-in routes outside the `web` group don't get it, so keep them in the group.
+With `features.bearer_tokens` on, the provider also puts `BearerTokens` first in the group, `BearerSession` just ahead of `BlockSession` and `BearerCsrf` just after `StartSession`. They read a [bearer token](headless.md#bearer-tokens) in the session cookie's place, so the session lock, the registry and everything else on this page work for a bearer session as they do for a cookie one, and a bearer session is listed and ended like any other.
+
+`AuthenticateSession` tells a sign in by Laravel for Rust's remember cookie from one the application made with `Auth::via_remember()`, which answers the same whichever middleware loaded the user first, so middleware of your own that asks for the user ahead of it is fine. Signed-in routes outside the `web` group don't get it, so keep them in the group.
 
 ### Your Own StartSession
 
-Keyring doesn't replace `StartSession`, as Laravel for Rust's `Backend` and `Session::start`/`save` are private (see [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)). If your application replaces Laravel for Rust's `StartSession` with a session middleware of its own, the provider has nothing to put `BlockSession` and `EndUnsavedSignIns` ahead of, so add them yourself, in the `web` group, just ahead of your session middleware.
+Keyring doesn't replace `StartSession`, as Laravel for Rust's `Backend` and `Session::start`/`save` are private (see [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)). If your application replaces Laravel for Rust's `StartSession` with a session middleware of its own, the provider has nothing to put `BlockSession` and `EndUnsavedSignIns` ahead of, so add them yourself, in the `web` group, just ahead of your session middleware. It doesn't add the bearer token middleware either: with `features.bearer_tokens`, put `BearerTokens` first in the group, `BearerSession` just ahead of `BlockSession` and `BearerCsrf` just after your session middleware.
 
 ## Writing a Driver
 
@@ -267,7 +305,7 @@ laravel::Application::configure().with_config(|config, _| {
 });
 ```
 
-Keep what the trait's docs promise, above all that a revocation sticks (a stale copy saved over a revoked record mustn't bring it back) and that of two calls revoking or replacing one record at the same moment, only one wins. A driver only stores and revokes: Keyring announces what it ends. Signing a user out everywhere, or off a device, calls `revoke_all` or `revoke_device`, then looks at `for_user` again and calls it again until nothing it meant to end is open, as it finds again on the database: a record another process moved to a new one while the driver revoked is ended too. Sessions still open after 64 rounds are an error, never a quiet success. Unlike the PHP package's, a driver is an instance rather than a closure for the manager, and is given the reason and the time with each call.
+Keep what the trait's docs promise, above all that a revocation sticks (a stale copy saved over a revoked record mustn't bring it back) and that of two calls revoking or replacing one record at the same moment, only one wins. A driver only stores and revokes: Keyring announces what it ends. Signing a user out everywhere, or off a device, calls `revoke_all` or `revoke_device`, then looks at `for_user` again and calls it again until nothing it meant to end is open, as it finds again on the database: a record another process moved to a new one while the driver revoked is ended too. Sessions still open after 64 rounds are an error, never a quiet success. Signing a device out, or reporting it, also follows each of the owner's sessions that has moved from the record it started on (`origin`) with `find`, along each record's `replaced_by`, and ends the ones that were on the device before with `revoke`, so keep a replaced record findable until it expires. Unlike the PHP package's, a driver is an instance rather than a closure for the manager, and is given the reason and the time with each call.
 
 The cache driver keeps the PHP package's keys and fields, but Laravel for Rust's cache stores JSON where Laravel stores PHP-serialized arrays, so a PHP and a Rust application can't share a cache registry. The database driver's rows are shared. Keyring's migrations always create `keyring_sessions` on the default connection, so a `sessions.table` or `connection` of your own is yours to create.
 

@@ -23,12 +23,15 @@ export interface User {
   /** The user's ID, as a route like `/impersonate/{user}` takes it. */
   id: number
   email: string
+  /** Null from a contract app in passwordless mode, whose users have none. */
   password: string
 }
 
 /**
- * A new user with a verified address, who signs in with a password. Each
- * test makes its own, so nothing needs resetting between them.
+ * A new user with a verified address, who signs in with a password, or in
+ * passwordless mode (`KEYRING_CONTRACT_MODE=passwordless`) one with no
+ * password. Each test makes its own, so nothing needs resetting between
+ * them.
  */
 export function createUser(attributes: { email?: string, password?: string, name?: string } = {}): Promise<User> {
   return hook<User>('/users', attributes)
@@ -56,10 +59,11 @@ export function addTotp(user: User, added: Added = {}): Promise<TotpSecret> {
 }
 
 /**
- * Give the user an emailed code as a sign-in method, confirmed. Answers its
- * authenticator's ID.
+ * Give the user an emailed code as a sign-in method, confirmed, or with
+ * `unconfirmed` a row left unconfirmed, as an app's own code might leave
+ * one. Answers its authenticator's ID.
  */
-export async function addEmailCode(user: User, added: Added = {}): Promise<string> {
+export async function addEmailCode(user: User, added: Added & { unconfirmed?: boolean } = {}): Promise<string> {
   return (await hook<{ id: string }>('/email-code', { email: user.email, ...added })).id
 }
 
@@ -181,6 +185,25 @@ export async function latestLinkTo(email: string, path: string): Promise<string 
  */
 export async function requirePasswordChange(user: User, reason?: string): Promise<boolean> {
   return (await hook<{ held: boolean }>('/password-hold', { email: user.email, reason })).held
+}
+
+/**
+ * Give the user a new name. The contract apps' own rules go by it: who may
+ * sign in, who may have a password (not someone whose name starts with
+ * `Keyless`), and the policy, so renaming turns them on and off.
+ */
+export async function rename(user: Pick<User, 'email'>, name: string): Promise<void> {
+  await hook<{ name: string }>('/name', { email: user.email, name })
+}
+
+/**
+ * Have support change the account in one request, with the calls the
+ * version has for an app's own tools: take every sign-in method off, or
+ * those of one factor, and then set a password without the one there was.
+ * Answers that password, or null.
+ */
+export async function support(user: Pick<User, 'email'>, does: { removes?: 'all' | string, setsPassword?: boolean }): Promise<string | null> {
+  return (await hook<{ password: string | null }>('/support', { email: user.email, ...does })).password
 }
 
 /**

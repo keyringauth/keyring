@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Process\ProcessResult;
 use Illuminate\Database\Eloquent\Attributes\Table;
 use Illuminate\Database\Eloquent\Attributes\WithoutIncrementing;
 use Illuminate\Database\Eloquent\Attributes\WithoutTimestamps;
@@ -121,9 +122,7 @@ function contend(Model|array $locked, array $operations, ?Closure $meanwhile = n
     return array_map(function (InvokedProcess|FakeInvokedProcess $worker) {
         $result = $worker->wait();
 
-        expect($result->successful())->toBeTrue($result->output().$result->errorOutput());
-
-        return json_decode(str($result->output())->afterLast('ready')->trim()->value(), true)['result'];
+        return workerResult($result);
     }, $workers);
 }
 
@@ -140,7 +139,20 @@ function work(array $arguments): mixed
         ->timeout(30)
         ->run([PHP_BINARY, __DIR__.'/worker.php', ...array_map(strval(...), $arguments)]);
 
-    expect($result->successful())->toBeTrue($result->output().$result->errorOutput());
+    return workerResult($result);
+}
 
-    return json_decode(str($result->output())->afterLast('ready')->trim()->value(), true)['result'];
+/**
+ * What a worker printed it did. One that failed fails the test with what it
+ * printed: an exception Laravel renders on the console can leave the
+ * process exiting 0, with no result after "ready".
+ */
+function workerResult(ProcessResult $result): mixed
+{
+    $printed = json_decode(str($result->output())->afterLast('ready')->trim()->value(), true);
+
+    expect($result->successful() && is_array($printed) && array_key_exists('result', $printed))
+        ->toBeTrue($result->output().$result->errorOutput());
+
+    return $printed['result'];
 }

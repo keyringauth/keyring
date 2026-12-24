@@ -13,6 +13,13 @@ inputs:
       The name the cache's key starts with. Jobs that build the same thing,
       with the same features, share one by passing the same name.
     default: ${{ github.job }}
+  save:
+    description: >-
+      Whether the job saves the cache on main with save-rust-cache. One
+      that doesn't starts from main's last cache when there's none under
+      the exact key, as a pull request does, since it builds nothing for
+      the cache.
+    default: 'true'
 
 outputs:
   cache-hit:
@@ -34,24 +41,39 @@ runs:
         rustup toolchain install stable --profile minimal ${COMPONENTS:+--component "$COMPONENTS"}
         rustup default stable
     # A build in CI is thrown away after the run: no incremental state to
-    # keep, and no debug info, which is most of what linking the test
-    # binaries costs. Set here for every job, so the jobs that share a cache
-    # build with the same settings.
+    # keep, and no debug info, not even the line tables the workspace's
+    # profile keeps, which is most of what linking the test binaries costs.
+    # Set here for every job, so the jobs that share a cache build with the
+    # same settings.
+    #
+    # Most of a test's time is waiting, on a lock, a deadline or a database,
+    # not the CPU, so the tests run 32 at a time on the runner's four cores,
+    # as they do on a workstation's: the slowest wait 8 seconds or more,
+    # and four at a time, those waits were most of the run. The MySQL job
+    # runs 16 (see rust-mysql).
     - shell: bash
       run: |
         echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
         echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
         echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
-    # The toolchain's version, which the cache's key names: a new one
-    # builds everything again, so it starts a cache of its own.
+        echo RUST_TEST_THREADS=32 >> "$GITHUB_ENV"
+    # The toolchain's version and OS major release, which the cache's key names:
+    # a new toolchain or OS release starts a cache of its own, while rolling
+    # patch builds of the same runner image ($ImageVersion) share one.
     - id: rustc
       shell: bash
       run: |
         echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-        echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+        echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
     # The registry and what the dependencies built, from the last cache
     # main saved: a pull request reads main's caches, and only main saves
-    # one, once per Cargo.lock and toolchain.
+    # one, once per Cargo.lock, Cargo.toml and toolchain. A pull request
+    # that changes those starts from main's last cache, under an older key.
+    # A job on main that saves doesn't: it builds the dependencies afresh
+    # for the cache it saves, so the cache holds what this Cargo.lock builds
+    # and nothing older, rather than growing with every change to it and
+    # taking longer to restore in every job. A job that doesn't save (save:
+    # false) starts from the older cache on main too.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: cache
       with:
@@ -61,4 +83,4 @@ runs:
           ~/.cargo/git/db
           rust/target
         key: v1-${{ inputs.cache }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
-        restore-keys: v1-${{ inputs.cache }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-
+        restore-keys: ${{ (github.event_name == 'pull_request' || inputs.save == 'false') && format('v1-{0}-{1}-{2}-rustc-{3}-', inputs.cache, steps.rustc.outputs.image, runner.arch, steps.rustc.outputs.version) || '' }}

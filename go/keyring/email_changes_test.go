@@ -149,12 +149,13 @@ type changeRow struct {
 func changeRows(t testing.TB, client *laraveltest.Client) []changeRow {
 	t.Helper()
 
+	as := textCast(client.Context())
 	rows, err := db.Select[changeRow](client.Context(), `select id, authenticatable_type, authenticatable_id, attribute, value,
 		previous_value, previous_value_hash, confirm_token, current_token, revert_token,
-		cast(confirmed_at as text) as confirmed_at, cast(current_confirmed_at as text) as current_confirmed_at,
-		cast(applied_at as text) as applied_at, cast(reverted_at as text) as reverted_at,
-		cast(cancelled_at as text) as cancelled_at, cast(signed_in_at as text) as signed_in_at,
-		cast(expires_at as text) as expires_at, cast(revertable_until as text) as revertable_until
+		cast(confirmed_at as `+as+`) as confirmed_at, cast(current_confirmed_at as `+as+`) as current_confirmed_at,
+		cast(applied_at as `+as+`) as applied_at, cast(reverted_at as `+as+`) as reverted_at,
+		cast(cancelled_at as `+as+`) as cancelled_at, cast(signed_in_at as `+as+`) as signed_in_at,
+		cast(expires_at as `+as+`) as expires_at, cast(revertable_until as `+as+`) as revertable_until
 		from keyring_pending_changes order by id`)
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +188,8 @@ func askFor(t testing.TB, b *laraveltest.Client, email string) {
 }
 
 func TestBothAddressesConfirmAndTheChangeApplies(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -264,11 +267,12 @@ func TestBothAddressesConfirmAndTheChangeApplies(t *testing.T) {
 	here.GetJSON("/user/email").AssertExactJSON(map[string]any{"pending": nil})
 
 	// The address and its verification in one write.
+	as := textCast(client.Context())
 	stored, err := db.SelectOne[struct {
 		Email           string  `db:"email"`
 		EmailVerifiedAt *string `db:"verified"`
 		UpdatedAt       *string `db:"updated"`
-	}](client.Context(), "select email, cast(email_verified_at as text) as verified, cast(updated_at as text) as updated from users where id = ?", id)
+	}](client.Context(), "select email, cast(email_verified_at as "+as+") as verified, cast(updated_at as "+as+") as updated from users where id = ?", id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,22 +322,26 @@ func TestBothAddressesConfirmAndTheChangeApplies(t *testing.T) {
 	}
 }
 
-func TestASessionThatProvedAnEstablishedSecondFactorConfirmsFromTheNewAddressAlone(t *testing.T) {
+func TestASessionThatProvedAnEstablishedSecondFactorStillAsksTheCurrentAddress(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 
 	askFor(t, here, "new@example.test")
 
-	here.GetJSON("/user/email").AssertJSONPath("pending.needsCurrentConfirmation", false)
-	if rows := changeRows(t, client); rows[0].CurrentToken != nil {
-		t.Error("the change kept a token for the current address")
+	here.GetJSON("/user/email").AssertJSONPath("pending.needsCurrentConfirmation", true)
+	if rows := changeRows(t, client); rows[0].CurrentToken == nil {
+		t.Error("the change waived confirmation from the current address without a signature")
 	}
-	if links := changeLinksIn(t, fake, "taylor@example.test", "Your email address is being changed", "/email-changes/"); len(links) != 1 || !strings.Contains(links[0], "/revert/") {
-		t.Errorf("the current address was sent %v, want the link to undo it alone", links)
+	if links := changeLinksIn(t, fake, "taylor@example.test", "Your email address is being changed", "/email-changes/"); len(links) != 2 {
+		t.Errorf("the current address was sent %v, want confirm and revert links", links)
 	}
 
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).
+		AssertOK().AssertJSONPath("status", "email-change-confirmed")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).
 		AssertOK().AssertJSONPath("status", "email-changed")
 	if addressOf(t, client, id) != "new@example.test" {
 		t.Error("the change didn't apply")
@@ -341,6 +349,8 @@ func TestASessionThatProvedAnEstablishedSecondFactorConfirmsFromTheNewAddressAlo
 }
 
 func TestASecondFactorAddedSinceItWasEstablishedStillAsksTheCurrentAddress(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	app := addTotp(t, client, id, 1)
@@ -353,10 +363,15 @@ func TestASecondFactorAddedSinceItWasEstablishedStillAsksTheCurrentAddress(t *te
 }
 
 func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
-	client, fake := changingEmails(t, emailChanges())
+	parallel(t)
+
+	client, fake := changingEmails(t, emailChanges(func(cfg *keyring.Config) {
+		cfg.Devices.Locator = mustFakeLocator(t)(keyring.NewFakeLocator(keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}}))
+	}))
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 	revert := changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/revert/")
 
@@ -414,7 +429,8 @@ func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
 		t.Errorf("the sessions ended for %v, want email_change_undone", reasons)
 	}
 
-	// Both addresses hear of it, the new one without the owner's device.
+	// Both addresses hear of it, the new one without the owner's device or
+	// where the owner was.
 	for _, address := range []string{"taylor@example.test", "new@example.test"} {
 		var told *mail.Email
 		for _, queued := range queuedTo(fake, address) {
@@ -425,8 +441,11 @@ func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
 		if told == nil {
 			t.Fatalf("%s wasn't told", address)
 		}
-		if address == "new@example.test" && strings.Contains(told.Text, "Device:") {
-			t.Errorf("the new address was told the owner's device: %q", told.Text)
+		if address == "new@example.test" && (strings.Contains(told.Text, "Device:") || strings.Contains(told.Text, "Location")) {
+			t.Errorf("the new address was told the owner's device or place: %q", told.Text)
+		}
+		if address == "taylor@example.test" && !strings.Contains(told.Text, "Location: near Leeds, United Kingdom") {
+			t.Errorf("the owner wasn't told where it was undone from: %q", told.Text)
 		}
 	}
 
@@ -438,6 +457,8 @@ func TestTheOldAddressUndoesTheChangeAndSignsOutEverywhere(t *testing.T) {
 }
 
 func TestUndoingTakesRecoveryCodesWithTheLastFactorTheyRecover(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -464,12 +485,15 @@ func TestUndoingTakesRecoveryCodesWithTheLastFactorTheyRecover(t *testing.T) {
 }
 
 func TestTheOldAddressStaysReservedWhileTheChangeCanBeUndone(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, registering(registrar{}, func(cfg *keyring.Config) {
 		cfg.Features.EmailChanges = true
 	}).ValidateEmailChangesWith(emailAction{}))
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 	k := keyring.From[user](client.Context())
 
@@ -521,6 +545,8 @@ func TestTheOldAddressStaysReservedWhileTheChangeCanBeUndone(t *testing.T) {
 }
 
 func TestATakenAddressIsAskedForTheSameAndItsOwnerIsTold(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	createUser(t, client, "owner@example.test")
 	createUser(t, client, "taylor@example.test")
@@ -537,10 +563,13 @@ func TestATakenAddressIsAskedForTheSameAndItsOwnerIsTold(t *testing.T) {
 }
 
 func TestAChangeIsCancelledWhenTheNewAddressWasTakenMeanwhile(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	createUser(t, client, "new@example.test")
 
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-change-invalid")
@@ -551,10 +580,13 @@ func TestAChangeIsCancelledWhenTheNewAddressWasTakenMeanwhile(t *testing.T) {
 }
 
 func TestAChangeIsCancelledWhenTheAddressMovedSinceItWasAsked(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"email": "moved@example.test"}); err != nil {
 		t.Fatal(err)
 	}
@@ -567,6 +599,8 @@ func TestAChangeIsCancelledWhenTheAddressMovedSinceItWasAsked(t *testing.T) {
 }
 
 func TestAWrongTokenDoesNothingAndAChangeNobodyHasIsA404(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -594,6 +628,8 @@ func TestAWrongTokenDoesNothingAndAChangeNobodyHasIsA404(t *testing.T) {
 }
 
 func TestCancellingOrChangingThePasswordOrSigningOutEverywhereEndsTheChange(t *testing.T) {
+	parallel(t)
+
 	for name, end := range map[string]func(here *laraveltest.Client){
 		"cancelled": func(here *laraveltest.Client) {
 			here.DeleteJSON("/user/email").AssertOK().AssertExactJSON(map[string]any{"status": "email-change-cancelled", "message": "The email change was cancelled."})
@@ -630,6 +666,8 @@ func TestCancellingOrChangingThePasswordOrSigningOutEverywhereEndsTheChange(t *t
 }
 
 func TestAPasswordResetEndsTheChange(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -645,6 +683,8 @@ func TestAPasswordResetEndsTheChange(t *testing.T) {
 }
 
 func TestAskingNeedsAVerifiedAddressAndAValidOne(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.Features.EmailVerification = true }))
 	id := createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -663,6 +703,8 @@ func TestAskingNeedsAVerifiedAddressAndAValidOne(t *testing.T) {
 }
 
 func TestAskingForTheAddressTheUserHasDoesNothing(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -675,6 +717,8 @@ func TestAskingForTheAddressTheUserHasDoesNothing(t *testing.T) {
 }
 
 func TestAnAccountIsMailedForFiveChangesAnHour(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.Limits.Forms = 100 }))
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -688,6 +732,8 @@ func TestAnAccountIsMailedForFiveChangesAnHour(t *testing.T) {
 }
 
 func TestTheNewAddressIsMailedFiveTimesAnHourWhoeverAsks(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	for account := range 6 {
 		createUser(t, client, "user"+itoa(int64(account))+"@example.test")
@@ -702,6 +748,8 @@ func TestTheNewAddressIsMailedFiveTimesAnHourWhoeverAsks(t *testing.T) {
 }
 
 func TestAskingNeedsARecentVerificationAndASignedInUser(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges())
 	createUser(t, client, "taylor@example.test")
 	here := signedInBrowser(t, client, "Browser 1")
@@ -716,12 +764,15 @@ func TestAskingNeedsARecentVerificationAndASignedInUser(t *testing.T) {
 }
 
 func TestWithSignOutOthersOffTheOtherSessionsStay(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.EmailChanges.SignOutOthers = false }))
 	id := createUser(t, client, "taylor@example.test")
 	elsewhere := signedInBrowser(t, client, "Browser 2")
 	here, _ := atAAL2(t, client, id)
 	askFor(t, here, "new@example.test")
 
+	pressLink(t, here, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, here, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 
 	if !signedIn(t, elsewhere) || !signedIn(t, here) {
@@ -730,6 +781,8 @@ func TestWithSignOutOthersOffTheOtherSessionsStay(t *testing.T) {
 }
 
 func TestAConfirmFromAnotherAccountsBrowserLeavesItAlone(t *testing.T) {
+	parallel(t)
+
 	client, fake := changingEmails(t, emailChanges())
 	id := createUser(t, client, "taylor@example.test")
 	here, _ := atAAL2(t, client, id)
@@ -739,6 +792,7 @@ func TestAConfirmFromAnotherAccountsBrowserLeavesItAlone(t *testing.T) {
 	signIn(other, "other@example.test", password).AssertOK()
 	before := other.GetJSON("/user/sessions").Cookie(sessionCookie(client))
 
+	pressLink(t, other, changeLinkIn(t, fake, "taylor@example.test", "Your email address is being changed", "/confirm/")).AssertJSONPath("status", "email-change-confirmed")
 	pressLink(t, other, changeLinkIn(t, fake, "new@example.test", "Confirm your new email address", "/email-changes/")).AssertJSONPath("status", "email-changed")
 
 	if !signedIn(t, other) || other.GetJSON("/user/sessions").Cookie(sessionCookie(client)) != nil && before == nil {
@@ -748,6 +802,8 @@ func TestAConfirmFromAnotherAccountsBrowserLeavesItAlone(t *testing.T) {
 }
 
 func TestRegisterRefusesEmailChangesItCantRun(t *testing.T) {
+	parallel(t)
+
 	for name, k := range map[string]*keyring.Keyring[user]{
 		"no validator": quick(func(cfg *keyring.Config) { cfg.Features.EmailChanges = true }),
 		"no notice": quick(func(cfg *keyring.Config) {
@@ -768,6 +824,8 @@ func TestRegisterRefusesEmailChangesItCantRun(t *testing.T) {
 }
 
 func TestProtectedAttributesOnlyChangeInKeyringsFlows(t *testing.T) {
+	parallel(t)
+
 	client, _ := changingEmails(t, emailChanges(func(cfg *keyring.Config) { cfg.Protected = []string{"phone"} }))
 	id := createUser(t, client, "taylor@example.test")
 	k := keyring.From[user](client.Context())
@@ -812,7 +870,9 @@ func TestProtectedAttributesOnlyChangeInKeyringsFlows(t *testing.T) {
 }
 
 func TestABypassThatCantBeLoggedDoesntHappen(t *testing.T) {
-	client, _ := changingEmails(t, emailChanges())
+	parallel(t)
+
+	client, _ := changingEmails(t, emailChanges(), withDDL)
 	k := keyring.From[user](client.Context())
 	if _, err := db.Exec(client.Context(), "drop table keyring_events"); err != nil {
 		t.Fatal(err)
@@ -830,6 +890,8 @@ func TestABypassThatCantBeLoggedDoesntHappen(t *testing.T) {
 }
 
 func TestThePasswordActionRunsInAFlowThatMayChangeThePasswordAlone(t *testing.T) {
+	parallel(t)
+
 	var refused []error
 	action := passwordAction{before: func(ctx context.Context) {
 		k := keyring.From[user](ctx)

@@ -288,6 +288,13 @@ trait KeyringConformance
             ->assertStatus(423);
     }
 
+    public function test_keyring_requires_a_recent_verification_to_end_other_sessions(): void
+    {
+        $this->actingAs($this->keyringUser())->withAssurance(Assurance::AAL1)->freshAt(now()->subDay())
+            ->deleteJson(route('keyring.sessions.destroy-others'))
+            ->assertStatus(423);
+    }
+
     public function test_keyring_lets_every_enrollable_factor_begin_enrolling(): void
     {
         $user = $this->keyringUser();
@@ -351,6 +358,40 @@ trait KeyringConformance
         // The sessions list, and anything that looks a handle up, read
         // through forUser().
         $this->assertSame($moved->id, $sessions->find($user, $handle)?->id, $hint.' forUser() should return it too.');
+    }
+
+    /**
+     * Revoking or reporting a device follows a session from the record it
+     * started on along each record's replacedBy, to end one "remember me"
+     * moved to another browser since (Sessions::revokeDevice()). So a
+     * replaced record has to stay findable, with where it went and the
+     * device it was on, until the session expires.
+     */
+    public function test_keyring_registry_keeps_a_replaced_record_findable(): void
+    {
+        $user = $this->keyringUser();
+        $registry = app(SessionRegistry::class);
+        $now = now()->getTimestamp();
+
+        $first = new RegisteredSession(Str::random(40), (string) $user->getAuthIdentifier(), RegisteredSession::typeOf($user), (string) config('keyring.guard'), 'conformance-'.Str::random(10), Assurance::AAL1, null, null, $now, $now, $now + 3600);
+        $registry->save($first);
+
+        // What "remember me" does in a browser without the device's cookie:
+        // move the session to a new record, on another device.
+        $moved = $first->with(['id' => Str::random(40), 'origin' => $first->origin(), 'deviceId' => null]);
+        $hint = 'Revoking or reporting a device follows a session from the record it started on, along each record\'s replacedBy, so a moved session ends with the device it signed in on.';
+
+        try {
+            $registry->replace($first->id, $moved);
+        } catch (Throwable $e) {
+            $this->fail($hint.' On the database driver, publish and run Keyring\'s migrations. Moving a session failed: '.$e->getMessage());
+        }
+
+        $found = $registry->find($first->id);
+
+        $this->assertNotNull($found, $hint.' Your SessionRegistry\'s find() should return a replaced record until it expires.');
+        $this->assertSame($moved->id, $found->replacedBy, $hint.' Your SessionRegistry\'s find() should return a replaced record with replacedBy naming the record it moved to.');
+        $this->assertSame($first->deviceId, $found->deviceId, $hint.' Your SessionRegistry\'s find() should return a replaced record with the device it was on (deviceId).');
     }
 
     /**

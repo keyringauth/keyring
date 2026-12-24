@@ -36,7 +36,7 @@ Most events are safe to queue. Check these before you queue one:
 > [!WARNING]
 > Don't queue a listener for `Attempting`, `FactorFailed` or `Lockout`, or for Laravel's `Failed`. They carry the request as it arrived, including what the user typed, or your user model as it is. Don't log or serialise the whole request.
 
-- No event carries a password, code or token, except the registry ID in the `session` of `SessionResumed`, `RememberMeReused` and `SessionContested`, and the state, nonce and code verifier in `ProviderIdentityAccepted`'s `identity->request`, and the provider's refresh token in its `identity->refreshToken`. A listener in the request sees these. A queued one gets them blank.
+- Treat session IDs and provider credentials as secrets. In a request, `SessionResumed`, `RememberMeReused` and `SessionContested` expose the registry ID in `session`. On `ProviderIdentityAccepted`, `identity->request` includes the state, nonce and code verifier. The provider's refresh token is in `identity->refreshToken`. Queued listeners get these fields blank.
 - A queued listener gets `user` reloaded by its ID, as with any Laravel event that uses `SerializesModels`.
 - An `attempt` is queued as plain data. `attempt->user()` or `attempt->keyring()` throws `AttemptExpired` if the user has since been deleted. That happens inside your listener, after the job is restored, so `deleteWhenMissingModels` doesn't cover it. Catch the exception, or let the job fail.
 - `AuthenticatorRemoved` queues the authenticator without its `secret`. `FactorChallenged` and `FactorVerified` queue a stored authenticator by ID. An unsaved one, such as the password's, is queued as it is, without its `secret` or its user loaded.
@@ -115,6 +115,7 @@ Laravel stops calling listeners at the first that throws or returns `false`, so 
 | `provider_signed_out` | An identity provider told your app the user stopped using it with your app, or deleted their account there: Apple's [`consent-revoked` and `account-delete`](sso-providers.md#when-a-user-leaves). |
 | `password_changed` | The password was changed, and other sessions were signed out. |
 | `password_reset` | The password was reset from a reset link. |
+| `password_removed` | The password was removed, by the user or with `PasswordChanges::forceRemove()`. |
 | `email_changed` | The email address changed, and other sessions were signed out (`email_changes.sign_out_others`). |
 | `email_change_undone` | The old address undid an email change. |
 | `risk` | A [risk response](risk.md#actions) ended the session, or every session of the account. |
@@ -152,10 +153,14 @@ Confirming the `recovery` factor dispatches `RecoveryCodesGenerated` instead of 
 | `EmailChangeReverted` | The old address undid a change. Every session was signed out. | `user`, `change` |
 | `PasswordChanged` | The user changed their password. | `user` |
 | `PasswordReset` | The password was reset from a reset link. Every session was signed out. | `user` |
+| `PasswordRemoved` | The password was [removed](protected-changes.md#removing-the-password), by the user or with `PasswordChanges::forceRemove()`. | `user` |
+| `PasswordRemovalRefused` | The password was kept, because removing it would break the policy (`last_factor`) or sign-in methods are frozen (`frozen`). | `user`, `reason` |
 | `PasswordChangeRequired` | A user was [held until they choose a new password](protected-changes.md#requiring-a-password-change). | `user`, `reason` (nullable) |
 | `ProtectionBypassed` | Protected attributes were changed with [`Keyring::withoutProtection`](protected-changes.md#bypassing-protection). | `reason` (nullable) |
 
 The `change` property is a `Keyring\Models\PendingChange`, whose tokens and addresses are hidden when serialised. See [Protected Changes](protected-changes.md#events).
+
+The [Rust crate](rust/events.md#account-changes) and the [Go module](go/events.md#account-changes) also have `PasswordOutcomeUnknown`, for a reset or change whose action they stopped at its deadline. This package runs your action to the end, so it never dispatches one. Its nearest case is a worker killed between your action's commit and what Keyring does after it, which no package can catch.
 
 ## Risk
 

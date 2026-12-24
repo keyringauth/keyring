@@ -367,7 +367,7 @@ func (k *Keyring[U]) forgetOldestDevices(ctx context.Context, owner account, kep
 	}
 	oldest := devices[k.config.Devices.Limit-1:]
 
-	if _, err := endOnDevices(ctx, owner, oldest, reasonDeviceLimit, unixNow(ctx)); err != nil {
+	if _, err := endOnDevices(ctx, owner, oldest, reasonDeviceLimit, unixNow(ctx), false); err != nil {
 		return err
 	}
 
@@ -443,7 +443,11 @@ func storedUserAgent(agent string) *string {
 
 // recordedIP is the request's IP address as Keyring keeps it, or nil.
 func recordedIP(r *web.Request) *string {
-	return nullable(clientIP(r))
+	if noted, ok := r.Value(visitorKey{}).(visitor); ok {
+		return noted.ip
+	}
+
+	return cleanRecordedIP(clientIP(r))
 }
 
 // cut is text cut to at most n characters, as PHP's mb_substr($text, 0,

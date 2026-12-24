@@ -98,7 +98,7 @@ describe('keyring:install', function () {
             ->and($config['enrollment_url'])->toBeNull()
             // There to fill in: nobody but the app knows where its support is.
             ->and($config)->toHaveKey('support_contact', null)
-            ->and(file_get_contents(config_path('keyring.php')))->toContain('// Features::devices(),')
+            ->and(file_get_contents(config_path('keyring.php')))->toContain('// Features::devices(),')->toContain('// Features::bearerTokens(),')
             // Keyring's emails are its own, so the provider lists none and
             // none are published.
             ->and($provider)->not->toContain('Notifications')
@@ -150,6 +150,20 @@ describe('keyring:install', function () {
             ->toContain("\n            // Factors\WebAuthn::securityKeys(),\n")->toContain("\n            // Factors\EmailCode::asExtraStep(),\n");
 
         expectValidPhp($this->sandbox.'/app/Providers/KeyringServiceProvider.php');
+        expectValidPhp(config_path('keyring.php'));
+    });
+
+    it('writes bearer tokens into the config when they are picked', function () {
+        $this->artisan('keyring:install', [
+            '--feature' => [Features::securityLog(), Features::bearerTokens()],
+            '--no-interaction' => true,
+        ])->assertSuccessful();
+
+        $config = require config_path('keyring.php');
+
+        expect($config['features'])->toBe([Features::securityLog(), Features::bearerTokens()])
+            ->and(file_get_contents(config_path('keyring.php')))->toContain("\n        Features::bearerTokens(),\n")->not->toContain('// Features::bearerTokens(),');
+
         expectValidPhp(config_path('keyring.php'));
     });
 
@@ -907,6 +921,35 @@ describe('keyring:import fortify', function () {
 
         $name = Authenticator::query()->where('factor', 'passkey')->sole()->name;
         expect(mb_check_encoding($name, 'UTF-8'))->toBeTrue()->and($name)->toStartWith('MacBook ');
+    });
+
+    it('fails passkeys with oversized or missing credential ids instead of crashing or counting them as imported', function () {
+        // An existing TOTP row (credential_id = null) must not make a null-id passkey look already imported.
+        $other = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password']);
+        Authenticator::factory()->totp()->for($other, 'authenticatable')->create();
+
+        Schema::create('passkeys', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id');
+            $table->string('name');
+            $table->text('credential_id')->nullable();
+            $table->text('credential');
+            $table->timestamp('last_used_at')->nullable();
+            $table->timestamps();
+        });
+
+        ['credential' => $credential] = passkeyRow($this->user);
+        DB::table('passkeys')->insert([
+            ['id' => 1, 'user_id' => $this->user->id, 'name' => 'Null ID', 'credential_id' => null, 'credential' => $credential],
+            ['id' => 2, 'user_id' => $this->user->id, 'name' => 'Too Long', 'credential_id' => str_repeat('a', 516), 'credential' => $credential],
+        ]);
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain('passkey 1 of user '.$this->user->id.': its credential is in an unexpected format')
+            ->expectsOutputToContain('passkey 2 of user '.$this->user->id.': its credential is in an unexpected format')
+            ->assertExitCode(1);
+
+        expect(Authenticator::where('factor', 'passkey')->exists())->toBeFalse();
     });
 
     it('imports a passkey whose algorithm the app does not take, and says it will be refused', function (bool $dryRun) {

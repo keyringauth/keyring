@@ -172,11 +172,8 @@ async fn a_session_short_of_the_level_confirms_and_then_goes_through(
         .assert_status(423)
         .assert_json_path("page", "confirm");
 
-    // The level is asked for afresh: the password, then the code.
-    browser
-        .post("/confirm/password", json!({ "password": PASSWORD }))
-        .await
-        .assert_status(202);
+    // The confirm builds on the password the session already proved, so the
+    // second factor alone reaches AAL2, matching the PHP and Go ports.
     browser
         .post("/confirm/totp", json!({ "code": code(0) }))
         .await
@@ -211,6 +208,40 @@ async fn without_the_session_it_fails_closed(app: Application) -> laravel::Resul
         .header("accept", "application/json")
         .await
         .assert_server_error();
+
+    Ok(())
+}
+
+#[laravel::test(app = one_factor)]
+async fn an_unregistered_sso_factor_fails_closed_at_sign_in_and_step_up(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // Insert an SSO link while features.sso is off: sign-in and step-up must fail closed.
+    let now = laravel::now();
+    laravel::db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ('unregistered-sso', {MORPH_CLASS}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let mut fresh = Browser::new(&app, "Browser 2");
+    fresh
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "unavailable");
+
+    browser
+        .get("/aal1")
+        .await
+        .assert_status(423)
+        .assert_json_path("page", "confirm");
 
     Ok(())
 }

@@ -51,6 +51,8 @@ describe('routes', () => {
     expect(routes.session('9f2c')).toBe('/account/user/sessions/9f2c')
     expect(routes.impersonate('42')).toBe('/account/impersonate/42')
     expect(routes.stopImpersonating()).toBe('/account/impersonate')
+    expect(routes.emailSignInSend()).toBe('/account/login/email-code/send')
+    expect(routes.emailSignIn()).toBe('/account/login/email-code')
 
     configureRoutes({ prefix: '' })
 

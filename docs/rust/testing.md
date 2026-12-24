@@ -10,6 +10,7 @@
 - [Virtual Authenticators](#virtual-authenticators)
     - [Keys That Attest](#keys-that-attest)
 - [Identity Providers](#identity-providers)
+- [Locations](#locations)
 - [The Conformance Suite](#the-conformance-suite)
 
 ## Introduction
@@ -22,7 +23,7 @@ Add the crate's `testing` feature to your dev-dependencies only. Cargo unifies i
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { version = "0.2", features = ["testing"] }
+laravel-keyring = { version = "0.8", features = ["testing"] }
 ```
 
 Refused checks take at least `timebox` (500 ms). `testing::instant_timebox(&app)` has them answer at once, where the PHP package's `InteractsWithKeyring` does it by itself:
@@ -102,7 +103,7 @@ app.get("/admin")
 
 ## Impersonating
 
-There's no helper to act as an impersonated session. Start one through `POST /impersonate/{user}` with a session that has proved what `impersonation.requires_aal2` and `fresh_for` ask, and carry the session cookie to the next request.
+There's no helper to act as an impersonated session. Start one through `POST /impersonate/{user}` with a session that has proved what `impersonation.requires_aal2` (two counted factors) and `fresh_for` ask, and carry the session cookie to the next request. `with_assurance(Assurance::Aal2)` stands for a password and an authenticator app, so give the admin an established authenticator app or use `verified_with()` for a passkey.
 
 ## Faking Factors
 
@@ -160,7 +161,7 @@ let credential = key.register(&options);
 let answer = key.assert(&options);
 ```
 
-`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, `rsa(bits)` makes an RS256 key, `ml_dsa(level)` an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key (Keyring only takes one once `webauthn.algorithms` lists its algorithm), and `rewind_counter()` makes it look cloned. `VirtualAuthenticator::eddsa()` makes Ed25519 keys, which the crate refuses, for testing that refusal.
+`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, and `rewind_counter()` makes it look cloned. `eddsa()` makes an Ed25519 key, `rsa(bits)` makes an RS256 key, and `ml_dsa(level)` makes an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key (accepted once `webauthn.algorithms` lists it).
 
 ### Keys That Attest
 
@@ -179,6 +180,27 @@ let mut key = VirtualAuthenticator::new().attested_by(&maker, AttestationFormat:
 ## Identity Providers
 
 `FakeIdentityProvider` stands in for a provider, with really signed ID tokens. See [Single Sign-On](sso.md#testing).
+
+## Locations
+
+`location::FakeLocator` is a [locator](devices-and-sessions.md#locations) that places each request where you say, so a test needs no locator of its own, as the PHP package's `Keyring\Testing\FakeLocator`. It needs no `testing` feature. Give it one location for every request, or several to take in turn, one for each request Keyring locates:
+
+```rust
+use std::sync::Arc;
+use laravel_keyring::location::FakeLocator;
+use serde_json::json;
+
+keyring.devices.locator = Some(Arc::new(FakeLocator::new([
+    json!({ "city": "Leeds", "country": "GB", "latitude": 53.8, "longitude": -1.55 }),
+    json!({ "country": "BR", "latitude": -23.55, "longitude": -46.63 }),
+])?));
+
+browser.sign_in(EMAIL, PASSWORD).await;           // Leeds
+browser.post("/logout", json!({})).await;         // not located
+browser.sign_in(EMAIL, PASSWORD).await;           // Brazil
+```
+
+Each location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. Keyring asks the locator once for each request it needs a location for, not for every request: a sign in is located, `/logout` isn't. So each location goes to the next request Keyring locates. A sign in with a second factor can take two: with a location signal on, the login request is assessed with one location, and the device is saved with the next, from the request that verifies the code. So does any other request that sends a [security email](security-log-and-emails.md#where-a-sign-in-came-from), such as a password change: with Leeds then Brazil, a password change between two sign ins takes Brazil, and the second sign in is back in Leeds. To keep a test in one place, give the locator one location. `randomly()` picks one at random instead of in turn. Outside the `local` and `testing` environments (whatever the case of `APP_ENV`), and outside an application, it fails with `FakeLocatorInProduction`, which is reported. `FakeLocator::from_string("city=Leeds,country=GB;country=BR")` reads the same from text, as for [local development](devices-and-sessions.md#locations-in-local-development).
 
 ## The Conformance Suite
 

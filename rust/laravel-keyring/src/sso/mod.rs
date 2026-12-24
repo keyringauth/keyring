@@ -55,6 +55,7 @@ mod token;
 
 use std::fmt;
 
+use laravel::db;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -191,6 +192,34 @@ impl fmt::Display for SsoFailed {
 }
 
 impl std::error::Error for SsoFailed {}
+
+/// Why [`link_new_account`] refused, found on its error with
+/// `downcast_ref::<LinkRefused>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LinkRefused {
+    /// The user isn't new: they have a password, a stored authenticator, a
+    /// session record or a device.
+    NotNew,
+    /// Someone already linked the account at this provider.
+    Taken { provider: String },
+}
+
+impl fmt::Display for LinkRefused {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotNew => formatter.write_str(
+                "Keyring only links a provider's account to a user with no sign-in method yet. \
+                 Link it from the user's settings instead.",
+            ),
+            Self::Taken { provider } => {
+                write!(formatter, "That account at [{provider}] is linked already.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LinkRefused {}
 
 /// Who an identity provider says signed in, once everything it sent has
 /// been checked, as the PHP package's `Identity`. The issuer and subject
@@ -352,6 +381,7 @@ pub struct StartOptions {
 /// #     fn remember_token(&self) -> Option<&str> { None }
 /// # }
 /// # async fn create_user(_: &sso::Identity) -> laravel::Result<User> { Ok(User) }
+/// # async fn delete_user(_: &User) -> laravel::Result<()> { Ok(()) }
 ///
 /// async fn sign_up_with_google(session: Session) -> laravel::Result<Response> {
 ///     let url = sso::start(
@@ -382,8 +412,21 @@ pub struct StartOptions {
 ///
 ///     // Only once the address is one the provider vouches for, and nobody
 ///     // has it: see the sign-up docs.
+///     // A user this request inserted, never one it found.
 ///     let user = create_user(&identity).await?;
-///     let link = sso::link_new_account(&user, &identity).await?;
+///
+///     // A refused link takes the new user with it. A user who isn't new
+///     // existed before, so they stay.
+///     let link = match sso::link_new_account(&user, &identity).await {
+///         Ok(link) => link,
+///         Err(error) if matches!(error.downcast_ref(), Some(sso::LinkRefused::NotNew)) => return Err(error),
+///         Err(error) => {
+///             // Yours: delete the row, then call laravel_keyring::user_deleted().
+///             delete_user(&user).await?;
+///
+///             return Err(error);
+///         }
+///     };
 ///     let signed_in = sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], false).await;
 ///
 ///     to_login(&request, signed_in.map(|_| Redirect::to("/settings/security").into_response()))
@@ -451,11 +494,11 @@ pub async fn start_with_cookie(
 ) -> laravel::Result<(String, Option<bindings::BindingCookie>)> {
     applications_own(purpose)?;
 
-    let config = laravel::config();
+    let config = crate::config::current();
 
     flow::start(
         session,
-        config.section::<KeyringConfig>(),
+        &config,
         provider,
         purpose,
         redirect_uri,
@@ -487,9 +530,9 @@ fn applications_own(purpose: &str) -> laravel::Result<()> {
 ///
 /// As [`provider()`].
 pub fn posts_back(name: &str) -> laravel::Result<bool> {
-    let config = laravel::config();
+    let config = crate::config::current();
 
-    match self::provider_of(config.section::<KeyringConfig>(), name)? {
+    match self::provider_of(&config, name)? {
         Some(provider) => Ok(provider.posts_back()),
         None => Err(laravel::abort(404)),
     }
@@ -546,11 +589,10 @@ pub async fn complete(
     request: &laravel::http::Request,
     provider: &str,
 ) -> laravel::Result<Identity> {
-    let config = laravel::config();
-    let config = config.section::<KeyringConfig>();
-    let query = flow::received(request, session, config, provider).await?;
+    let config = crate::config::current();
+    let query = flow::received(request, session, &config, provider).await?;
 
-    flow::complete(session, config, &query, provider).await
+    flow::complete(session, &config, &query, provider).await
 }
 
 /// A provider as it's configured and built, as the PHP package's
@@ -580,8 +622,7 @@ impl ConfiguredProvider {
 /// Whether a provider is configured under the name, as the PHP package's
 /// `Keyring::sso()->has()`, without building it.
 pub fn has(name: &str) -> bool {
-    laravel::config()
-        .section::<KeyringConfig>()
+    crate::config::current()
         .sso
         .providers
         .iter()
@@ -591,8 +632,7 @@ pub fn has(name: &str) -> bool {
 /// The name of every configured provider, in the config's order, without
 /// building any of them, as the PHP package's `Keyring::sso()->names()`.
 pub fn names() -> Vec<String> {
-    laravel::config()
-        .section::<KeyringConfig>()
+    crate::config::current()
         .sso
         .providers
         .iter()
@@ -610,9 +650,9 @@ pub fn names() -> Vec<String> {
 /// empty `client_id`, say, or a driver of the application's own reporting
 /// another name).
 pub fn provider(name: &str) -> laravel::Result<ConfiguredProvider> {
-    let config = laravel::config();
+    let config = crate::config::current();
 
-    match self::provider_of(config.section::<KeyringConfig>(), name)? {
+    match self::provider_of(&config, name)? {
         Some(provider) => Ok(ConfiguredProvider::of(&provider)),
         None => Err(laravel::abort(404)),
     }
@@ -635,8 +675,7 @@ pub fn freshness(name: &str) -> laravel::Result<SsoFreshness> {
 /// left out, so it doesn't take the page down with it; asked for by name
 /// with [`provider()`], it's still an error.
 pub fn providers() -> Vec<ConfiguredProvider> {
-    let config = laravel::config();
-    let config = config.section::<KeyringConfig>();
+    let config = crate::config::current();
 
     config
         .sso
@@ -677,62 +716,135 @@ pub async fn linked(identity: &Identity) -> laravel::Result<Option<String>> {
 }
 
 /// Link the account at the provider an [`Identity`] names to a user the
-/// application has just created with it, as the PHP package's sign-up
-/// example creates the authenticator: a confirmed single sign-on link,
-/// named after the provider and the address, stored under
-/// [`credential_id`] with the provider, issuer, subject and address in its
-/// `meta`, so Keyring's own button signs the same user in and a password
-/// reset unlinks it. `AuthenticatorAdded` is dispatched, and logged, as for
-/// any new sign-in method. Returns the authenticator's ID.
+/// application has just created with it. It stores a confirmed single
+/// sign-on link, as the PHP package's sign-up example creates the
+/// authenticator. The link is named after the provider and the address. It's
+/// stored under [`credential_id`], with the provider, issuer, subject and
+/// address in its `meta`. So Keyring's own button signs the same user in,
+/// and a password reset unlinks it. `AuthenticatorAdded` is dispatched, and
+/// logged, as for any new sign-in method. Returns the authenticator's ID.
 ///
-/// It skips what adding a sign-in method asks of an account that has one
-/// (the password, the freeze), so it only links to an account with no
-/// sign-in method at all, password included: anyone else links from their
-/// settings, with `POST /user/authenticators/sso`. An account at the
-/// provider someone already linked is refused too.
+/// Pass only a user you just created, never one you looked up. It skips
+/// what adding a sign-in method asks of an existing account: the password,
+/// and the freeze. What protects existing accounts is your check that the
+/// address isn't taken, before you create the user. Under the lock on the
+/// user, it refuses:
+///
+/// - a user with a password stored on their row, even one
+///   `allow_passwords_when()` turns off now;
+/// - a user with any stored authenticator;
+/// - a user with a session record or a device;
+/// - an account at the provider someone already linked.
+///
+/// The session and device check is only a backstop. Both are pruned in
+/// time, so a user who hasn't signed in for a while may have neither. Ended
+/// sessions only count with the `database` session driver, which keeps
+/// them. The emailed code every user has while codes sign in
+/// (`EmailCodes::as_sign_in()`) doesn't count, as nobody adds it. Nor does
+/// a stored `email-code` row, which is set aside then.
+///
+/// # Errors
+///
+/// A refusal is a [`LinkRefused`]. It also fails when:
+///
+/// - the user provider doesn't find the user;
+/// - Keyring's service provider wasn't added for the user type;
+/// - the database can't be read or written.
+///
+/// If it fails, delete the user only if this request inserted them. A
+/// [`LinkRefused::NotNew`] user existed before, so never delete one.
 pub async fn link_new_account<U>(user: &U, identity: &Identity) -> laravel::Result<String>
 where
     U: laravel::auth::Authenticatable,
     U::Id: crate::user::IntegerId,
 {
-    let config = laravel::config();
-    let config = config.section::<KeyringConfig>();
+    let config = crate::config::current();
+    let config = &config;
+    let account = crate::account::Account::of(user, config)?;
 
-    if !crate::changes::load(user, config).await?.is_empty() {
-        return Err(laravel::Error::msg(
-            "Keyring only links a provider's account to a user with no sign-in method yet. \
-             Link it from the user's settings instead.",
-        ));
-    }
+    let check = || async {
+        // The user as stored now: a password set since the caller loaded
+        // them counts, even one `allow_passwords_when()` turns off now.
+        let Some(stored) = crate::user::stored(user, "link_new_account()").await? else {
+            return Err(laravel::Error::msg(
+                "Keyring found no such user to link a provider's account to.",
+            ));
+        };
+        // The emailed code every user signs in with while codes sign in
+        // isn't one they added, and a new account always has it.
+        let held = crate::changes::load(&stored, config).await?;
+        let holds_any = held.iter().any(|authenticator| {
+            !(authenticator.is_virtual() && authenticator.factor == crate::login::Factor::EmailCode)
+        });
 
-    if flow::taken(identity).await? {
-        return Err(laravel::Error::msg(format!(
-            "That account at [{}] is linked already.",
-            identity.provider
-        )));
-    }
+        let stored_password = stored
+            .auth_password()
+            .is_some_and(|hash| !hash.as_str().is_empty());
+
+        // A user who signed in before isn't new, whatever they hold.
+        if holds_any || stored_password || signed_in_before(&account).await? {
+            return Err(LinkRefused::NotNew.into());
+        }
+
+        if flow::taken(identity).await? {
+            return Err(LinkRefused::Taken {
+                provider: identity.provider.clone(),
+            }
+            .into());
+        }
+
+        Ok(())
+    };
 
     let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
-    let added = crate::changes::add(
+    let added = crate::changes::add_checked(
         user,
         flow::adding(config, identity, &label_of(config, &identity.provider)),
         None,
         false,
+        false,
         true,
         config,
         &encrypter,
+        check,
     )
     .await;
 
     match added {
         Ok(added) => Ok(added.authenticator.id),
+        Err(crate::changes::Refused::Error(error)) if db::is_unique_violation(&error) => {
+            Err(LinkRefused::Taken {
+                provider: identity.provider.clone(),
+            }
+            .into())
+        }
         Err(
             crate::changes::Refused::Error(error) | crate::changes::Refused::AfterSaved(_, error),
         ) => Err(error),
-        Err(crate::changes::Refused::Frozen(_)) => Err(laravel::Error::msg(
+        Err(crate::changes::Refused::Frozen(_, _)) => Err(laravel::Error::msg(
             "The user's sign-in methods are frozen, so nothing can be linked now.",
         )),
     }
+}
+
+/// Whether the account has a session record or a device. Ended sessions
+/// only count with the database registry, which keeps them. Both are pruned
+/// in time, so a user who hasn't signed in for a while may have neither.
+async fn signed_in_before(account: &crate::account::Account) -> laravel::Result<bool> {
+    if crate::sessions::ever_recorded(account, laravel::now().timestamp().as_second()).await? {
+        return Ok(true);
+    }
+
+    let (kind, id) = (account.kind.clone(), account.id);
+    let devices = db::query!(
+        "SELECT COUNT(*) FROM keyring_devices
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0);
+
+    Ok(devices > 0)
 }
 
 /// The query string, as the provider sent it: the last of a name given
@@ -767,6 +879,126 @@ pub(crate) fn freshness_of(config: &KeyringConfig, name: Option<&str>) -> Option
         .ok()
         .flatten()
         .map(|provider| provider.freshness())
+}
+
+/// The name a link's provider is configured under, as the PHP package's
+/// `Sso::nameOf()`: the one it was made with, unless that's another
+/// provider's by now, or else the one with its issuer, for a provider that
+/// was renamed. `None` when the app has none. Nothing is built, so one that
+/// can't be just now is still named.
+///
+/// With `maybe`, one that might be it will do where nothing else is: a
+/// Microsoft provider whose tenant is named by its domain, and then whatever
+/// has the name now. That's only for what an account counts on.
+pub(crate) fn name_of(
+    config: &KeyringConfig,
+    name: Option<&str>,
+    issuer: Option<&str>,
+    maybe: bool,
+) -> Option<String> {
+    let named = name.filter(|name| config.sso.providers.iter().any(|p| p.name == *name));
+
+    let Some(issuer) = issuer else {
+        return named.map(str::to_owned);
+    };
+
+    if let Some(named) = named
+        && is_issuer(config, named, issuer) != Some(false)
+    {
+        return Some(named.to_owned());
+    }
+
+    if let Some(found) = config
+        .sso
+        .providers
+        .iter()
+        .find(|p| is_issuer(config, &p.name, issuer) == Some(true))
+    {
+        return Some(found.name.clone());
+    }
+
+    if maybe {
+        config
+            .sso
+            .providers
+            .iter()
+            .find(|p| {
+                built_in_driver(config, p) == Some(&Driver::Microsoft)
+                    && is_issuer(config, &p.name, issuer).is_none()
+            })
+            .map(|p| p.name.clone())
+            .or_else(|| named.map(str::to_owned))
+    } else {
+        None
+    }
+}
+
+/// Whether the configured provider named `name` issues tokens for `issuer`,
+/// or `None` when its config can't say.
+fn is_issuer(config: &KeyringConfig, name: &str, issuer: &str) -> Option<bool> {
+    let configured = config.sso.providers.iter().find(|p| p.name == name)?;
+
+    match built_in_driver(config, configured) {
+        Some(Driver::Google) => Some(issuer == providers::GOOGLE_ISSUER),
+        Some(Driver::GitHub) => Some(issuer == providers::GITHUB_ISSUER),
+        Some(Driver::Microsoft) => Microsoft::issues(configured.tenant.as_deref(), issuer),
+        _ => configured
+            .issuer
+            .as_deref()
+            .map(|configured| configured == issuer),
+    }
+}
+
+/// Keyring's own driver for the provider, or `None` when overridden by
+/// `SsoConfig::extend` or a custom driver.
+fn built_in_driver<'a>(config: &KeyringConfig, provider: &'a SsoProvider) -> Option<&'a Driver> {
+    if config.sso.driver(provider.driver.key()).is_some() {
+        return None;
+    }
+
+    match &provider.driver {
+        Driver::Custom(_) => None,
+        driver => Some(driver),
+    }
+}
+
+/// The name the link's provider is configured under now, if any, as the PHP
+/// package's `SingleSignOn::providerOf()`.
+pub(crate) fn provider_name_of(
+    config: &KeyringConfig,
+    authenticator: &crate::login::authenticators::Authenticator,
+) -> Option<String> {
+    name_of(
+        config,
+        authenticator.link_provider(),
+        authenticator.link_issuer(),
+        false,
+    )
+}
+
+/// Whether the link's provider is still configured, even if it can't be
+/// built right now or is a Microsoft domain tenant that might be it, as the
+/// PHP package's `SingleSignOn::mayHaveProvider()`.
+pub(crate) fn may_have_provider(
+    config: &KeyringConfig,
+    authenticator: &crate::login::authenticators::Authenticator,
+) -> bool {
+    name_of(
+        config,
+        authenticator.link_provider(),
+        authenticator.link_issuer(),
+        true,
+    )
+    .is_some()
+}
+
+/// Whether the link's provider is configured and can be built right now, as
+/// the PHP package's `SingleSignOn::hasProvider()`.
+pub(crate) fn has_provider(
+    config: &KeyringConfig,
+    authenticator: &crate::login::authenticators::Authenticator,
+) -> bool {
+    freshness_of(config, provider_name_of(config, authenticator).as_deref()).is_some()
 }
 
 /// Whether single sign-on is on: `features.sso`, with at least one provider
@@ -827,4 +1059,229 @@ fn label_of(config: &KeyringConfig, name: &str) -> String {
         .ok()
         .flatten()
         .map_or_else(|| name.to_owned(), |provider| provider.label())
+}
+
+#[cfg(test)]
+mod name_of_tests {
+    use super::*;
+    use crate::config::KeyringConfig;
+    use crate::sso::{Driver, SsoProvider};
+
+    const CONTOSO: &str = "22222222-3333-4444-5555-666666666666";
+
+    fn oidc(name: &str, issuer: &str) -> SsoProvider {
+        SsoProvider::oidc(name, issuer, "id", Some("secret".to_owned()))
+    }
+
+    fn tenant(name: &str, tenant: &str) -> SsoProvider {
+        SsoProvider::microsoft(
+            name,
+            Some(tenant.to_owned()),
+            "id",
+            Some("secret".to_owned()),
+        )
+    }
+
+    fn custom(name: &str) -> SsoProvider {
+        SsoProvider {
+            driver: Driver::Custom("own".to_owned()),
+            issuer: None,
+            ..SsoProvider::oidc(
+                name,
+                "https://unused.example",
+                "id",
+                Some("secret".to_owned()),
+            )
+        }
+    }
+
+    #[test]
+    fn finds_a_links_provider_by_name_unless_taken_then_by_issuer() {
+        let contoso = format!("https://login.microsoftonline.com/{CONTOSO}/v2.0");
+        let another = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0";
+        let personal =
+            "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
+
+        type NameCase<'a> = (
+            &'a str,
+            Vec<SsoProvider>,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+
+        let cases: Vec<NameCase<'_>> = vec![
+            (
+                "its own name",
+                vec![
+                    oidc("work", "https://a.test"),
+                    oidc("same", "https://a.test"),
+                ],
+                "same",
+                Some("https://a.test"),
+                Some("same"),
+                Some("same"),
+            ),
+            (
+                "renamed",
+                vec![oidc("work", "https://a.test")],
+                "old",
+                Some("https://a.test"),
+                Some("work"),
+                Some("work"),
+            ),
+            (
+                "renamed, and the name is another one's",
+                vec![
+                    oidc("old", "https://b.test"),
+                    oidc("work", "https://a.test"),
+                ],
+                "old",
+                Some("https://a.test"),
+                Some("work"),
+                Some("work"),
+            ),
+            (
+                "the name is another one's, and it's nowhere",
+                vec![oidc("old", "https://b.test")],
+                "old",
+                Some("https://a.test"),
+                None,
+                Some("old"),
+            ),
+            (
+                "dropped",
+                vec![oidc("work", "https://b.test")],
+                "old",
+                Some("https://a.test"),
+                None,
+                None,
+            ),
+            (
+                "google and github, whatever they're called",
+                vec![
+                    SsoProvider::google("g", "id", Some("secret".to_owned())),
+                    SsoProvider::github("h", "id", Some("secret".to_owned())),
+                ],
+                "old",
+                Some(providers::GITHUB_ISSUER),
+                Some("h"),
+                Some("h"),
+            ),
+            (
+                "a driver of the app's",
+                vec![custom("own"), oidc("work", "https://a.test")],
+                "own",
+                Some("https://a.test"),
+                Some("own"),
+                Some("own"),
+            ),
+            (
+                "a driver of the app's under another name",
+                vec![custom("own")],
+                "old",
+                Some("https://a.test"),
+                None,
+                None,
+            ),
+            (
+                "a link from before issuers were kept",
+                vec![oidc("work", "https://a.test")],
+                "work",
+                None,
+                Some("work"),
+                Some("work"),
+            ),
+            (
+                "a tenant by its ID, in capitals",
+                vec![tenant("now", &CONTOSO.to_uppercase())],
+                "old",
+                Some(&contoso),
+                Some("now"),
+                Some("now"),
+            ),
+            (
+                "another tenant",
+                vec![tenant("now", CONTOSO)],
+                "old",
+                Some(another),
+                None,
+                None,
+            ),
+            (
+                "any tenant",
+                vec![tenant("now", "common")],
+                "old",
+                Some(another),
+                Some("now"),
+                Some("now"),
+            ),
+            (
+                "a personal account, for organisations",
+                vec![tenant("now", "organizations")],
+                "old",
+                Some(personal),
+                None,
+                None,
+            ),
+            (
+                "an organisation, for personal accounts",
+                vec![tenant("now", "consumers")],
+                "old",
+                Some(&contoso),
+                None,
+                None,
+            ),
+            (
+                "what isn't a tenant",
+                vec![tenant("now", "common")],
+                "old",
+                Some("https://login.microsoftonline.com/common/v2.0"),
+                None,
+                None,
+            ),
+            (
+                "a tenant by its domain",
+                vec![tenant("now", "contoso.example")],
+                "old",
+                Some(&contoso),
+                None,
+                Some("now"),
+            ),
+            (
+                "a tenant by its domain, under its own name",
+                vec![tenant("now", "contoso.example")],
+                "now",
+                Some(&contoso),
+                Some("now"),
+                Some("now"),
+            ),
+            (
+                "a tenant by its domain, beside one that's certain",
+                vec![tenant("now", "contoso.example"), tenant("by-id", CONTOSO)],
+                "old",
+                Some(&contoso),
+                Some("by-id"),
+                Some("by-id"),
+            ),
+        ];
+
+        for (case, providers, name, issuer, is, may_be) in cases {
+            let mut config = KeyringConfig::default();
+            config.features.sso = true;
+            config.sso.providers = providers;
+
+            assert_eq!(
+                name_of(&config, Some(name), issuer, false).as_deref(),
+                is,
+                "{case} (maybe = false)"
+            );
+            assert_eq!(
+                name_of(&config, Some(name), issuer, true).as_deref(),
+                may_be,
+                "{case} (maybe = true)"
+            );
+        }
+    }
 }

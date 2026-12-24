@@ -1,9 +1,9 @@
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
 // Who is signed in to a session as its user, for impersonation: their ID,
 // the table it's one of, and the record of their own session, parked until
 // they stop.
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .alter("keyring_sessions", |table| {
             table.string("impersonator_id").nullable();

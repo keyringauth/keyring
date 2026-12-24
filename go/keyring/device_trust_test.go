@@ -55,6 +55,8 @@ func trustedFrom(client *laraveltest.Client) time.Time {
 }
 
 func TestARightCodeWithTrustTrustsTheDeviceForTrustFor(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -75,6 +77,8 @@ func TestARightCodeWithTrustTrustsTheDeviceForTrustFor(t *testing.T) {
 }
 
 func TestTrustAskedForWithThePasswordCountsOnceTheCodeIsRight(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -89,6 +93,8 @@ func TestTrustAskedForWithThePasswordCountsOnceTheCodeIsRight(t *testing.T) {
 }
 
 func TestTrustAndRememberMeAskedForWithPaddedWordsAreTrimmedAsLaravelTrimsThem(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -106,6 +112,8 @@ func TestTrustAndRememberMeAskedForWithPaddedWordsAreTrimmedAsLaravelTrimsThem(t
 }
 
 func TestTrustAskedForWithAWrongAnswerIsntKept(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -121,6 +129,8 @@ func TestTrustAskedForWithAWrongAnswerIsntKept(t *testing.T) {
 }
 
 func TestWithoutTrustTheDeviceIsntTrusted(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -135,6 +145,8 @@ func TestWithoutTrustTheDeviceIsntTrusted(t *testing.T) {
 }
 
 func TestAPasswordAloneNeverEarnsTrust(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
@@ -148,6 +160,8 @@ func TestAPasswordAloneNeverEarnsTrust(t *testing.T) {
 }
 
 func TestWithoutTrustForNoDeviceIsTrusted(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) { cfg.Devices.TrustFor = 0 }))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -163,6 +177,8 @@ func TestWithoutTrustForNoDeviceIsTrusted(t *testing.T) {
 }
 
 func TestAConfirmNeverTrustsTheDevice(t *testing.T) {
+	parallel(t)
+
 	client := steppingUp(t, quick(withDevices))
 	userWithApp(t, client, "taylor@example.test")
 	b := atAAL2WithApp(t, client, "Browser 1")
@@ -210,6 +226,8 @@ func TestASignInEndedByAChangeMeanwhileLeavesNoDeviceTrusted(t *testing.T) {
 }
 
 func TestALaterSignInOnATrustedDeviceStillAsksForTheCodeAndKeepsItsTrust(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
@@ -242,6 +260,8 @@ func TestALaterSignInOnATrustedDeviceStillAsksForTheCodeAndKeepsItsTrust(t *test
 }
 
 func TestACopyOfTheDeviceCookieFromBeforeTheTrustIsntTrusted(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	createUser(t, client, "other@example.test")
@@ -294,6 +314,8 @@ func TestACopyOfTheDeviceCookieFromBeforeTheTrustIsntTrusted(t *testing.T) {
 }
 
 func TestASecondFactorGivesAKnownDeviceANewTokenSoACopyOfTheOldOneIsAnotherDevice(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")

@@ -92,6 +92,8 @@ func failingAnnouncements() laraveltest.Option {
 // Announcements.
 
 func TestAListenerThatFailsLeavesTheSessionForTheSweep(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(), failingAnnouncements())
 	client.FreezeSecond()
 	id := createUser(t, client, consoleEmail)
@@ -122,6 +124,8 @@ func TestAListenerThatFailsLeavesTheSessionForTheSweep(t *testing.T) {
 }
 
 func TestTheSweepAnnouncesAgainWhatWasLost(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, quick(), announcements(&announced))
 	client.FreezeSecond()
@@ -159,6 +163,8 @@ func TestTheSweepAnnouncesAgainWhatWasLost(t *testing.T) {
 }
 
 func TestTheSweepEndsSessionsThatTimedOut(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, quick(), announcements(&announced))
 	client.FreezeSecond()
@@ -203,6 +209,8 @@ func TestTheSweepEndsSessionsThatTimedOut(t *testing.T) {
 }
 
 func TestTheSweepLeavesWhatOneRunCantTakeForTheNext(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.SweepLimit = 2 }))
 	client.FreezeSecond()
 	for _, email := range []string{consoleEmail, consoleOther, "sam@example.test"} {
@@ -224,6 +232,8 @@ func TestTheSweepLeavesWhatOneRunCantTakeForTheNext(t *testing.T) {
 // A reason the PHP package doesn't know is announced as revoked, as its
 // SessionEndReason::tryFrom() ?? Revoked.
 func TestTheSweepAnnouncesAnUnknownReasonAsRevoked(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, quick(), announcements(&announced))
 	client.FreezeSecond()
@@ -335,7 +345,7 @@ func ownerLockFree(free *[]bool) laraveltest.Option {
 	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Listeners = append(options.Listeners, laravel.Listen(func(ctx context.Context, e keyring.RegisteredSessionEnded) error {
 			sum := sha256.Sum256([]byte(e.UserType + "|" + e.UserID))
-			got, err := cache.Lock(ctx, "keyring:sessions:"+hex.EncodeToString(sum[:]), time.Second).Run(ctx, func(context.Context) error { return nil })
+			got, err := cache.Lock("keyring:sessions:"+hex.EncodeToString(sum[:]), time.Second).Run(ctx, func(context.Context) error { return nil })
 			*free = append(*free, err == nil && got)
 
 			return err
@@ -344,6 +354,8 @@ func ownerLockFree(free *[]bool) laraveltest.Option {
 }
 
 func TestAListenerRunsOnceTheOwnersLockIsLetGo(t *testing.T) {
+	parallel(t)
+
 	var free []bool
 	client := newApp(t, quick(), ownerLockFree(&free))
 	createUser(t, client, consoleEmail)
@@ -362,6 +374,8 @@ func TestAListenerRunsOnceTheOwnersLockIsLetGo(t *testing.T) {
 // Signing out.
 
 func TestSigningEveryoneOutEndsEverySessionAndSaysSoOnce(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	var said []keyring.EveryoneSignedOut
 	client := newApp(t, quick(), announcements(&announced), everyoneSignedOut(&said))
@@ -392,6 +406,8 @@ func TestSigningEveryoneOutEndsEverySessionAndSaysSoOnce(t *testing.T) {
 }
 
 func TestSigningEveryoneOutAsksFirst(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	id := createUser(t, client, consoleEmail)
 	b := signedInBrowser(t, client, "Browser 1")
@@ -417,6 +433,8 @@ func TestSigningEveryoneOutAsksFirst(t *testing.T) {
 }
 
 func TestALostSignOutOfEveryoneIsSaidAgainByTheSweep(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	var said []keyring.EveryoneSignedOut
 	client := newApp(t, quick(), announcements(&announced), everyoneSignedOut(&said))
@@ -460,6 +478,8 @@ func revocations(revoked *[]keyring.SessionsRevoked[user]) laraveltest.Option {
 }
 
 func TestSigningOneUserOutEndsTheirSessionsAndNoOneElses(t *testing.T) {
+	parallel(t)
+
 	var announced []keyring.RegisteredSessionEnded
 	var revoked []keyring.SessionsRevoked[user]
 	client := newApp(t, quick(), announcements(&announced), revocations(&revoked))
@@ -500,6 +520,8 @@ func TestSigningOneUserOutEndsTheirSessionsAndNoOneElses(t *testing.T) {
 }
 
 func TestANameThatCouldBeTwoPeopleSignsOutNeither(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	first := createUser(t, client, consoleEmail)
 	named := createUser(t, client, itoa(first))
@@ -519,6 +541,8 @@ func TestANameThatCouldBeTwoPeopleSignsOutNeither(t *testing.T) {
 }
 
 func TestSigningOutNeedsOneUserOrEveryone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, consoleEmail)
 
@@ -534,6 +558,8 @@ func TestSigningOutNeedsOneUserOrEveryone(t *testing.T) {
 // Pruning.
 
 func TestPruningForgetsWhatIsPastItsTime(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, consoleEmail)
@@ -619,6 +645,8 @@ func TestPruningForgetsWhatIsPastItsTime(t *testing.T) {
 }
 
 func TestPruningKeepsAnEndedSessionUntilItIsAnnounced(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	id := createUser(t, client, consoleEmail)
@@ -636,6 +664,8 @@ func TestPruningKeepsAnEndedSessionUntilItIsAnnounced(t *testing.T) {
 }
 
 func TestPruningKeepsEachRecordAsLongAsThePHPPackageDoes(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	ctx := client.Context()
@@ -800,6 +830,8 @@ func (p prunable) left(table string) []string {
 // Each keep-for setting goes by its own time, with each way an email change
 // ends, as the PHP package's prunable() scopes have them.
 func TestPruningGoesByEachKeepFor(t *testing.T) {
+	parallel(t)
+
 	day := 24 * time.Hour
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.SecurityLog.KeepFor = 10 * day
@@ -842,6 +874,8 @@ func TestPruningGoesByEachKeepFor(t *testing.T) {
 // A Config that sets a struct whole leaves its keep-for at zero, which
 // keeps the PHP package's default rather than deleting the whole table.
 func TestAZeroKeepForKeepsThePHPPackagesDefault(t *testing.T) {
+	parallel(t)
+
 	day := 24 * time.Hour
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.SecurityLog = keyring.SecurityLog{}
@@ -877,6 +911,8 @@ func TestAZeroKeepForKeepsThePHPPackagesDefault(t *testing.T) {
 // A sign-in change goes only once neither of its times holds anything
 // back.
 func TestPruningKeepsASignInChangeWhileEitherOfItsTimesCounts(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	client.FreezeSecond()
 	rows := prunable{t, client, createUser(t, client, consoleEmail)}
@@ -925,6 +961,8 @@ func scheduled(t testing.TB, client *laraveltest.Client, command string) map[str
 }
 
 func TestPruneAndSweepAreScheduledAsThePHPPackageSchedulesThem(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.SweepEvery = 5 * time.Minute }))
 
 	sweep := scheduled(t, client, "keyring:sweep")
@@ -937,6 +975,8 @@ func TestPruneAndSweepAreScheduledAsThePHPPackageSchedulesThem(t *testing.T) {
 }
 
 func TestTheSweepIsntScheduledUntilItIsSet(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.PruneAt = "" }))
 
 	if sweep := scheduled(t, client, "keyring:sweep"); sweep != nil {
@@ -948,6 +988,8 @@ func TestTheSweepIsntScheduledUntilItIsSet(t *testing.T) {
 }
 
 func TestRegisterRefusesPruningAndSweepSettingsThatCantWork(t *testing.T) {
+	parallel(t)
+
 	for name, change := range map[string]func(cfg *keyring.Config){
 		"PruneAt":                   func(cfg *keyring.Config) { cfg.PruneAt = "3am" },
 		"Sessions.SweepEvery":       func(cfg *keyring.Config) { cfg.Sessions.SweepEvery = -time.Minute },

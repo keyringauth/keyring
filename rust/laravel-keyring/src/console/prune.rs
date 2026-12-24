@@ -87,16 +87,22 @@ async fn security_log(config: &KeyringConfig) -> laravel::Result<u64> {
         .await
 }
 
-/// Sign-in changes that no longer freeze anything: neither an
-/// authenticator change nor a first password inside
-/// `authenticator_changes.established_after`, as the PHP package's
-/// `SignInChange::prunable()`.
+/// Sign-in changes that no longer freeze anything and can no longer affect
+/// undoing a pending email change, as the PHP package's
+/// `SignInChange::prunable()`: `changed_at` is kept for at least the longer
+/// of `authenticator_changes.established_after` and
+/// `email_changes.confirmable_for + email_changes.revertable_for`.
 async fn sign_in_changes(config: &KeyringConfig) -> laravel::Result<u64> {
     let before = ago(config.authenticator_changes.established_after)?;
+    let undoable = config
+        .email_changes
+        .confirmable_for
+        .saturating_add(config.email_changes.revertable_for);
+    let changed_before = ago(config.authenticator_changes.established_after.max(undoable))?;
 
     db::query!(
         "DELETE FROM keyring_sign_in_changes
-        WHERE (changed_at IS NULL OR changed_at < {before})
+        WHERE (changed_at IS NULL OR changed_at < {changed_before})
             AND (password_set_at IS NULL OR password_set_at < {before})"
     )
     .delete()

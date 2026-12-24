@@ -25,6 +25,7 @@ use Keyring\Notifications\AuthenticatorAdded as AuthenticatorAddedNotice;
 use Keyring\Notifications\PasswordChanged as PasswordChangedNotice;
 use Keyring\Notifications\RecoveryCodesGenerated as RecoveryCodesGeneratedNotice;
 use Keyring\Sessions\Sessions;
+use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\SigningToken;
 use Keyring\Tests\Fixtures\User;
@@ -282,8 +283,9 @@ describe('a frozen account', function () {
         expect($codes)->not->toBeEmpty();
         $this->postJson(route('keyring.authenticators.confirm', 'recovery'))->assertOk();
 
+        // The account has all that it had, so nothing more is kept for it.
         expect($this->codes->fresh())->toBeNull()
-            ->and(SignInChange::query()->count())->toBe(1);
+            ->and(SignInChange::query()->count())->toBe(0);
     });
 
     it('doesn\'t take a challenge for replacing another factor\'s', function () {
@@ -527,7 +529,7 @@ describe('with an authenticator app', function () {
 
     it('gives back what it counted when the factor fails to check', function () {
         config(['keyring.authenticator_changes.skip_with_totp' => true, 'keyring.limits.consecutive' => 1]);
-        Keyring::factors([Password::class, new class(app(Google2FA::class)) extends Totp
+        Keyring::factors([Password::class, WebAuthn::passkeys(), new class(app(Google2FA::class)) extends Totp
         {
             public function verify(Attempt $attempt, Authenticator $authenticator, Request $request): ?Verification
             {
@@ -547,6 +549,7 @@ describe('with an authenticator app', function () {
 describe('with a link at an identity provider', function () {
     beforeEach(function () {
         Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        new FakeIdentityProvider()->register('fake');
         $this->link = Authenticator::factory()->sso()->established()->for($this->user, 'authenticatable')->create();
         signInForSkip($this->totp);
         plantPasskey($this->user);

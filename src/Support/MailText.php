@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Keyring\Support;
 
+use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
+use Keyring\KeyringManager;
 
 /**
  * Mail lines are parsed as Markdown, so a value a user or client can influence
@@ -22,6 +24,19 @@ final class MailText
             fn (array $match) => '&#'.ord($match[0]).';',
             Str::squish(mb_scrub($text)),
         ));
+    }
+
+    /**
+     * A new mail message for who it's to, opening with the greeting
+     * Keyring::greetUsing() gives them, kept plain text like a line, or
+     * with Laravel's "Hello!".
+     */
+    public static function message(object $notifiable): MailMessage
+    {
+        $greeting = app(KeyringManager::class)->greeting($notifiable);
+
+        // @phpstan-ignore argument.type (Laravel's template prints it with {{ }}, which leaves an HtmlString as it is)
+        return $greeting === null ? new MailMessage : new MailMessage()->greeting(self::plain($greeting));
     }
 
     /**

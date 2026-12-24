@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { enroll, frozenChanges, makeDefault, proveWithKey, removeAuthenticator, renameAuthenticator } from '../src/enroll'
+import { followSignInLink, requestSignInCode, signInWithCode } from '../src/email-sign-in'
 import { KeyringRequestError } from '../src/http'
 import { endOtherSessions, endSession, listSessions } from '../src/sessions'
 import { impersonate, stopImpersonating } from '../src/impersonation'
-import { createCredential, fromBase64Url, getCredential, toBase64Url } from '../src/webauthn'
+import { configureRoutes, routes } from '../src/routes'
+import { confirmWithProvider, linkProvider, signInWithProvider } from '../src/sso'
+import { createCredential, fromBase64Url, getCredential, isAbort, supportsAutofill, supportsWebAuthn, toBase64Url } from '../src/webauthn'
 import { standIn } from './browser'
 
 // A browser without the JSON helpers (parse*FromJSON, toJSON), so the
@@ -263,6 +266,21 @@ describe('enrolling', () => {
     expect(requests[1].body.proof.credential.id).toBe('key-1')
   })
 
+  test('proves an email change or password removal with a key', async () => {
+    answers.push(
+      { status: 200, body: { options: { challenge: 'AQID', rpId: 'localhost', allowCredentials: [{ id: 'BAU', type: 'public-key' }] } } },
+      { status: 200, body: { options: { challenge: 'AQID', rpId: 'localhost', allowCredentials: [{ id: 'BAU', type: 'public-key' }] } } },
+    )
+
+    const emailProof = await proveWithKey('passkey', { action: 'email', target: 'new@example.test' })
+    const passwordProof = await proveWithKey('passkey', { action: 'remove', target: 'password' })
+
+    expect(requests[0].body).toEqual({ action: 'email', target: 'new@example.test' })
+    expect(requests[1].body).toEqual({ action: 'remove', target: 'password' })
+    expect(emailProof).toMatchObject({ factor: 'passkey', credential: { id: 'key-1' } })
+    expect(passwordProof).toMatchObject({ factor: 'passkey', credential: { id: 'key-1' } })
+  })
+
   test('renames a frozen authenticator with a proof', async () => {
     answers.push({ status: 200, body: { authenticator: { id: 'a1', name: 'Laptop' } } })
 
@@ -375,6 +393,249 @@ describe('impersonation', () => {
   })
 })
 
-test('base64url decoding accepts what the server sends', () => {
+test('base64url decoding accepts what the server sends, and encoding handles large buffers', () => {
   expect(new Uint8Array(fromBase64Url('-_8'))).toEqual(Uint8Array.from([251, 255]))
+
+  const large = new Uint8Array(150_000)
+  for (let i = 0; i < large.length; i++) {
+    large[i] = i & 0xFF
+  }
+
+  expect(new Uint8Array(fromBase64Url(toBase64Url(large.buffer)))).toEqual(large)
+})
+
+test('empty segments are refused so session and impersonation helpers cannot hit collection routes', () => {
+  expect(() => endSession('')).toThrow(TypeError)
+  expect(() => impersonate('')).toThrow(TypeError)
+  expect(requests).toEqual([])
+})
+
+describe('single sign-on redirects', () => {
+  test('only redirects to http or https URLs and preserves existing query parameters', async () => {
+    const visited: string[] = []
+    const originalSsoRedirect = routes.ssoRedirect
+    const restoreLocation = standIn({ location: { origin: 'https://app.example.test', assign: (url: string) => visited.push(url) } })
+
+    try {
+      answers.push({ status: 200, body: { url: 'javascript:alert(1)' } })
+      await expect(signInWithProvider('github')).rejects.toThrow(TypeError)
+
+      answers.push({ status: 200, body: { url: 'data:text/html,hi' } })
+      await expect(confirmWithProvider('auth-1')).rejects.toThrow(TypeError)
+
+      answers.push({ status: 200, body: { enrollment: { url: 'javascript:alert(1)' } } })
+      await expect(linkProvider('github')).rejects.toThrow(TypeError)
+
+      answers.push({ status: 200, body: {} })
+      await expect(linkProvider('github')).rejects.toThrow(TypeError)
+
+      answers.push({ status: 200, body: { enrollment: { url: 'not a url' } } })
+      await expect(linkProvider('github')).rejects.toThrow(TypeError)
+
+      configureRoutes({ ssoRedirect: provider => `/auth/${provider}/redirect?prompt=select` })
+      answers.push({ status: 200, body: { url: 'https://idp.example.test/authorize' } })
+      await signInWithProvider('github', { remember: true })
+
+      expect(requests.at(-1)?.url).toBe('/auth/github/redirect?prompt=select&remember=1')
+      expect(visited).toEqual(['https://idp.example.test/authorize'])
+    } finally {
+      configureRoutes({ ssoRedirect: originalSsoRedirect })
+      restoreLocation()
+    }
+  })
+})
+
+describe('signing in with an emailed code', () => {
+  test('asks for a code for the address, then signs in with it', async () => {
+    answers.push(
+      { status: 200, body: { status: 'code-sent', message: 'We sent you a new code.' } },
+      { status: 200, body: { status: 'authenticated', redirect: '/dashboard', alerts: [] } },
+    )
+
+    expect(await requestSignInCode('taylor@example.com')).toEqual({ status: 'code-sent', message: 'We sent you a new code.' })
+    expect(await signInWithCode('12345678', { remember: true })).toEqual({ status: 'authenticated', redirect: '/dashboard', alerts: [] })
+
+    expect(requests.map(({ method, url, body }) => ({ method, url, body }))).toEqual([
+      { method: 'POST', url: '/login/email-code/send', body: { email: 'taylor@example.com' } },
+      { method: 'POST', url: '/login/email-code', body: { code: '12345678', remember: true } },
+    ])
+  })
+
+  test('asks under the username field the app names', async () => {
+    answers.push({ status: 200, body: { status: 'code-sent', message: 'We sent you a new code.' } })
+
+    await requestSignInCode('taylor@example.com', { field: 'login' })
+
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/login/email-code/send', body: { login: 'taylor@example.com' } })
+  })
+
+  test('throws a wrong code as a refusal on "code"', async () => {
+    answers.push({ status: 422, body: { message: 'These credentials do not match our records.', errors: { code: ['These credentials do not match our records.'] }, reason: 'invalid_credentials' } })
+
+    const error = await signInWithCode('00000000').catch(error => error)
+
+    expect(error).toBeInstanceOf(KeyringRequestError)
+    expect(error.errors).toEqual({ code: ['These credentials do not match our records.'] })
+    expect(error.reason).toBe('invalid_credentials')
+  })
+
+  test('presses the link page\'s button in the browser that asked', async () => {
+    answers.push({ status: 200, body: { status: 'authenticated', redirect: '/dashboard', alerts: [] } })
+
+    await followSignInLink({ code: '12345678', sameBrowser: true, url: '/login/challenge/email-code/link', expiresAt: '2026-12-05T10:00:00+00:00' })
+
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/login/challenge/email-code/link', body: { code: '12345678' } })
+  })
+
+  test('posts nothing from another browser, or to anywhere but a path on this site, and rejects', async () => {
+    await expect(followSignInLink({ code: null, sameBrowser: false, url: null, expiresAt: null })).rejects.toThrow(TypeError)
+
+    for (const url of ['https://elsewhere.example/steal', '//elsewhere.example/steal', '/\\elsewhere.example', '/\t/elsewhere.example', '/\n/elsewhere.example', '/\r\n/elsewhere.example', '/x\u0000', '//[elsewhere']) {
+      await expect(followSignInLink({ code: '12345678', sameBrowser: true, url, expiresAt: null })).rejects.toThrow(TypeError)
+    }
+
+    const restoreBase = standIn({
+      location: { origin: 'https://app.example.test' },
+      document: { cookie: 'XSRF-TOKEN=abc%3D', baseURI: 'https://cdn.example.test/assets/' },
+    })
+
+    try {
+      await expect(followSignInLink({ code: '12345678', sameBrowser: true, url: '/login/challenge/email-code/link', expiresAt: null })).rejects.toThrow(TypeError)
+    } finally {
+      restoreBase()
+    }
+
+    expect(requests).toEqual([])
+  })
+})
+
+describe('browser & password manager extension resilience', () => {
+  test('supportsAutofill returns false when unavailable or rejecting', async () => {
+    expect(await supportsAutofill()).toBe(false)
+
+    ;(FakeCredential as any).isConditionalMediationAvailable = () => Promise.reject(new Error('blocked'))
+    try {
+      expect(await supportsAutofill()).toBe(false)
+    } finally {
+      delete (FakeCredential as any).isConditionalMediationAvailable
+    }
+
+    const restoreInsecure = standIn({ window: { isSecureContext: false, PublicKeyCredential: FakeCredential } })
+    try {
+      expect(supportsWebAuthn()).toBe(false)
+    } finally {
+      restoreInsecure()
+    }
+  })
+
+  test('strips timeout for conditional autofill and omits mediation for modal prompts', async () => {
+    await getCredential({ challenge: toBase64Url(bytes(1, 2)), timeout: 60000 }, { autofill: true })
+    expect(calls[0].options.mediation).toBe('conditional')
+    expect('timeout' in calls[0].options.publicKey).toBe(false)
+
+    await getCredential({ challenge: toBase64Url(bytes(1, 2)), timeout: 60000 })
+    expect('mediation' in calls[1].options).toBe(false)
+    expect(calls[1].options.publicKey.timeout).toBe(60000)
+  })
+
+  test('serializes synthetic extension credentials even when toJSON or prototype getters throw Illegal invocation', async () => {
+    const throwingProto = {
+      get authenticatorAttachment() {
+        throw new TypeError('Illegal invocation')
+      },
+      toJSON() {
+        throw new TypeError('Illegal invocation')
+      },
+      getClientExtensionResults() {
+        throw new TypeError('Illegal invocation')
+      },
+    }
+    const throwingResponseProto = {
+      getTransports() {
+        throw new TypeError('Illegal invocation')
+      },
+    }
+
+    // 1. Synthetic assertion with Object.create prototype throwing Illegal invocation
+    // and Uint8Array slice views with non-zero byteOffset + attestationObject: undefined.
+    const rawBuf = Uint8Array.from([99, 1, 2, 3, 99]).subarray(1, 4)
+    const syntheticAssertion = Object.assign(Object.create(throwingProto), {
+      id: 'ext-key-1',
+      rawId: rawBuf,
+      type: 'public-key',
+      response: {
+        clientDataJSON: Uint8Array.from([9]),
+        authenticatorData: Uint8Array.from([7]),
+        signature: Uint8Array.from([6]),
+        userHandle: new ArrayBuffer(0),
+        attestationObject: undefined,
+      },
+    })
+
+    // 2. Synthetic registration whose getTransports throws Illegal invocation.
+    const syntheticRegistration = Object.assign(Object.create(throwingProto), {
+      id: 'ext-key-2',
+      rawId: bytes(4, 5),
+      type: 'public-key',
+      response: Object.assign(Object.create(throwingResponseProto), {
+        clientDataJSON: bytes(9),
+        attestationObject: bytes(8),
+      }),
+    })
+
+    const restoreNav = standIn({
+      navigator: {
+        credentials: {
+          get: async () => syntheticAssertion,
+          create: async (opts: any) => {
+            calls.push({ method: 'create', options: opts })
+            return syntheticRegistration
+          },
+        },
+      },
+    })
+
+    try {
+      const asserted = await getCredential({ challenge: 'AQI=' })
+      expect(asserted).toEqual({
+        id: 'ext-key-1',
+        rawId: 'AQID',
+        type: 'public-key',
+        authenticatorAttachment: null,
+        clientExtensionResults: {},
+        response: {
+          clientDataJSON: 'CQ',
+          authenticatorData: 'Bw',
+          signature: 'Bg',
+          userHandle: null,
+        },
+      })
+      expect('attestationObject' in asserted.response).toBe(false)
+
+      const controller = new AbortController()
+      const created = await createCredential({ challenge: 'AQI', user: { id: 'Aw', name: 'a@b.c' } }, { signal: controller.signal })
+      expect(calls[0].options.signal).toBe(controller.signal)
+      expect(created).toEqual({
+        id: 'ext-key-2',
+        rawId: 'BAU',
+        type: 'public-key',
+        authenticatorAttachment: null,
+        clientExtensionResults: {},
+        response: {
+          clientDataJSON: 'CQ',
+          attestationObject: 'CA',
+          transports: [],
+        },
+      })
+    } finally {
+      restoreNav()
+    }
+  })
+
+  test('isAbort recognizes cross-realm extension errors by name and fromBase64Url handles padding', () => {
+    expect(isAbort(Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }))).toBe(true)
+    expect(isAbort({ name: 'AbortError' })).toBe(true)
+    expect(isAbort(null)).toBe(false)
+    expect(new Uint8Array(fromBase64Url(' AQI= '))).toEqual(Uint8Array.from([1, 2]))
+  })
 })

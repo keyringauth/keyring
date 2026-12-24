@@ -30,6 +30,8 @@ func passes(rules PasswordRules, password string) bool {
 }
 
 func TestPasswordsAreComparedInNFC(t *testing.T) {
+	t.Parallel()
+
 	if got := normalizePassword("é"); got != "é" {
 		t.Errorf("e and a combining acute are %q, want é", got)
 	}
@@ -39,6 +41,8 @@ func TestPasswordsAreComparedInNFC(t *testing.T) {
 }
 
 func TestANewPasswordBreaksTheRulesInThePHPPackagesOrderWithItsMessages(t *testing.T) {
+	t.Parallel()
+
 	rules := rulesFor("Keyring Example", nil, nil, false)
 	background := context.Background()
 
@@ -70,6 +74,8 @@ func TestANewPasswordBreaksTheRulesInThePHPPackagesOrderWithItsMessages(t *testi
 }
 
 func TestAnApplicationMayAllowFewerCharactersAtMost(t *testing.T) {
+	t.Parallel()
+
 	rules := rulesFor("Keyring", nil, nil, false).AtMost(20)
 
 	if got := failuresOf(rules, "a long passphrase for me and more"); !slices.Equal(got, []string{"The :attribute field must not be greater than 20 characters."}) {
@@ -81,6 +87,8 @@ func TestAnApplicationMayAllowFewerCharactersAtMost(t *testing.T) {
 }
 
 func TestTheMinimumIsOnlyEverRaised(t *testing.T) {
+	t.Parallel()
+
 	// Never lower than the settings ask, nor under eight.
 	if got := rulesFor("Keyring", nil, nil, false).AtLeast(4).MinLength(); got != 15 {
 		t.Errorf("asking for four leaves %d, want 15", got)
@@ -103,12 +111,16 @@ func TestTheMinimumIsOnlyEverRaised(t *testing.T) {
 
 // The package's suite checks the copy matches its resources/passwords.
 func TestTheCommonPasswordsAreThePHPPackagesOwn(t *testing.T) {
+	t.Parallel()
+
 	if got := len(commonPasswords()); got != 13_052 {
 		t.Errorf("the list has %d passwords, want 13,052", got)
 	}
 }
 
 func TestAPasswordThatIsntTextIsRefusedAsLaravelsRulesRefuseIt(t *testing.T) {
+	t.Parallel()
+
 	// The messages Laravel's required|string|confirmed and Password::min(15)
 	// ->max(128) give, run in PHP: what isn't text is measured as the size
 	// rules measure it beside string, and isn't read for the user's words.
@@ -138,6 +150,8 @@ func TestAPasswordThatIsntTextIsRefusedAsLaravelsRulesRefuseIt(t *testing.T) {
 }
 
 func TestTheMostCommonPasswordsAreRefusedWhateverTheirCaseAndSpaces(t *testing.T) {
+	t.Parallel()
+
 	rules := rulesFor("Keyring", nil, nil, true)
 
 	if !passes(rules, "qz7vbn3k") {
@@ -151,6 +165,8 @@ func TestTheMostCommonPasswordsAreRefusedWhateverTheirCaseAndSpaces(t *testing.T
 }
 
 func TestAPasswordMadeUpOfTheUsersOrTheSitesWordsIsRefused(t *testing.T) {
+	t.Parallel()
+
 	rules := rulesFor("Keyring Example", nil, []string{"Taylor Otwell", "tayotw@example.com"}, false)
 
 	for _, password := range []string{"taylor otwell keyring", "TaylorOtwell-Taylor", "tayotw.keyring.example", "keyring example 2026!!", "keyringkeyringkeyring"} {
@@ -166,6 +182,8 @@ func TestAPasswordMadeUpOfTheUsersOrTheSitesWordsIsRefused(t *testing.T) {
 }
 
 func TestShortWordsDontCountButAWholeNameOfTheAppsDoesFromThree(t *testing.T) {
+	t.Parallel()
+
 	short := rulesFor("Keyring", nil, []string{"Jo", "jr@example.com"}, false)
 	if !passes(short, "jr jo jr jo jr jo jr jo") {
 		t.Error("words under four characters were counted")
@@ -193,6 +211,8 @@ func TestShortWordsDontCountButAWholeNameOfTheAppsDoesFromThree(t *testing.T) {
 }
 
 func TestTheOrganisationInAnAddressCountsUnlessAnyoneCanHaveOneThere(t *testing.T) {
+	t.Parallel()
+
 	for _, test := range []struct {
 		email, password string
 		passes          bool
@@ -213,6 +233,8 @@ func TestTheOrganisationInAnAddressCountsUnlessAnyoneCanHaveOneThere(t *testing.
 }
 
 func TestLookAlikeCharactersReadAsTheirLetters(t *testing.T) {
+	t.Parallel()
+
 	rules := rulesFor("Keyring Example", []string{"Cash Desk"}, []string{"Taylor Otwell", "tayotw@megacorp.example"}, false)
 
 	for _, password := range []string{"k3yr1ng 3x4mpl3 k3yr1ng", "K3YRLNG-K3YRLNG-K3YRLNG", "0tw3ll 7@yl0r 0tw3ll", "7ay07w.m3g4c0rp.7ay07w", "ca$h d35k c4$hd35k", "keyring2026example1999"} {
@@ -231,6 +253,8 @@ func TestLookAlikeCharactersReadAsTheirLetters(t *testing.T) {
 }
 
 func TestAnyCompositionPassesAndAnApplicationCanAskForMoreLength(t *testing.T) {
+	t.Parallel()
+
 	rules := rulesFor("Keyring", nil, nil, false)
 
 	for _, password := range []string{"  . , ; : ! ? - _  ", "!?.,;:-_()[]{}<>", "alllowercaselettersonly", "1357924680135792468", "пароль из многих слов", "🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑🔑"} {
@@ -246,6 +270,8 @@ func TestAnyCompositionPassesAndAnApplicationCanAskForMoreLength(t *testing.T) {
 }
 
 func TestTheBreachCheckRunsInProductionUnlessToldOtherwise(t *testing.T) {
+	t.Parallel()
+
 	settings := configFromEnv(config.NewEnv(nil)).Passwords
 	check := func(production bool) breachCheck {
 		return passwordRulesUnder(settings, "Keyring", production, false).breach
@@ -274,6 +300,8 @@ func TestTheBreachCheckRunsInProductionUnlessToldOtherwise(t *testing.T) {
 }
 
 func TestABcryptPasswordTooLongOrWithANulIsUnhashable(t *testing.T) {
+	t.Parallel()
+
 	if unhashable(strings.Repeat("a", 72)) != "" || unhashable(strings.Repeat("é", 36)) != "" {
 		t.Error("72 bytes are refused")
 	}
@@ -322,6 +350,8 @@ type embeddingUser struct {
 }
 
 func TestAColumnThroughANilEmbeddedPointerIsThereAndEmpty(t *testing.T) {
+	t.Parallel()
+
 	text, ok := columnText(&embeddingUser{ID: 1}, "username")
 	if text != "" || !ok {
 		t.Errorf("columnText = %q, %v, want \"\", true", text, ok)

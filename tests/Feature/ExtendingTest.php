@@ -261,8 +261,9 @@ it('asks for the current password itself, whatever the app\'s password action ch
 it('lets a user with no password set one through any action, with the fresh verification alone', function () {
     Keyring::updateUserPasswordsUsing(ChecksNothing::class);
     $this->user->forceFill(['password' => null])->saveQuietly();
+    $passkey = Authenticator::factory()->passkey()->established()->for($this->user, 'authenticatable')->create();
 
-    $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL1)
+    $this->actingAs($this->user->fresh())->verifiedWith($passkey)
         ->putJson(route('user-password.update'), ['password' => 'a much longer passphrase'])
         ->assertOk();
 

@@ -18,7 +18,7 @@
 
 Fortify is a PHP package, so there's no Fortify for Rust to upgrade from. This page is for a Laravel for Rust application that takes over users from a PHP application that used Fortify, sharing its database. The crate's `keyring:import fortify` reads Fortify's two-factor columns, and `laravel/passkeys`' passkeys, into Keyring's tables, as the PHP package's does.
 
-Your users keep their passwords, authenticator apps, recovery codes and passkeys, with the PHP package's two caveats (passwords over 72 bytes on a bcrypt hash, and passwords typed in a form other than NFC), and one of the crate's own: an Ed25519 passkey is imported but can't sign in here. See [Signature Algorithms](passkeys.md#signature-algorithms).
+Your users keep their passwords, authenticator apps, recovery codes and passkeys, with the PHP package's two caveats: passwords over 72 bytes on a bcrypt hash, and passwords typed in a form other than NFC. See [Signature Algorithms](passkeys.md#signature-algorithms).
 
 ## Steps
 
@@ -58,7 +58,7 @@ The crate's command differs in a few ways:
 - **The table.** It reads Fortify's columns from the user provider's table, as `session_user_type` names it, or the one `--table` names, and warns that it files every row under `authenticatable_type` when that's another table. It reads `passkeys.user_id` against the same table.
 - **Keys.** It decrypts with the application key, where the PHP package asks Fortify for its encrypter. If the PHP application used `Fortify::encryptUsing()`, import from the PHP side instead.
 - **Confirmation.** It can't read `config/fortify.php`, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret, or `--unconfirmed` to import them anyway.
-- **Passkeys.** One that can't sign in here, an Ed25519 key say, is still imported, since it may be the user's only method, and listed with the PHP package's warnings, naming `KeyringConfig` where they say `config/keyring.php`. It counts as refused when the crate couldn't verify with its key. A key stored as a bare FIDO U2F key is one it can't read, so it gets the "can't check those signatures" warning where the PHP package gives its FIDO U2F one: see [differences](differences.md#passkeys-and-attestation). An AAGUID is taken in its 36-character form alone.
+- **Passkeys.** One that can't sign in here, an ES384 key say, is still imported, since it may be the user's only method, and listed with the PHP package's warnings, naming `KeyringConfig` where they say `config/keyring.php`. It counts as refused when the crate couldn't verify with its key. A key stored as a bare FIDO U2F key is one it can't read, so it gets the "can't check those signatures" warning where the PHP package gives its FIDO U2F one: see [differences](differences.md#passkeys-and-attestation). An AAGUID is taken in its 36-character form alone.
 - **Factors.** There's no "Register … first" check, as the crate has passkeys unless `factors.passkeys` is off.
 
 ## How Fortify Concepts Map
@@ -106,7 +106,7 @@ Replace Keyring's responses with `responses.respond_with()`: `Authenticated` for
 
 ### Events
 
-The events map as in the [PHP table](../upgrading-from-fortify.md#events), in `laravel_keyring::events`. Laravel's `Login`, `Logout`, `Registered`, `Verified`, `Failed`, `Lockout` and `PasswordReset` aren't dispatched, as Laravel for Rust has none of them.
+The events map as in the [PHP table](../upgrading-from-fortify.md#events), in `laravel_keyring::events`. Laravel for Rust's `LoggedIn`, `UserAuthenticated`, `LoggedOut`, `CurrentDeviceLoggedOut`, `LoginFailed`, `LoginThrottled`, `Registered`, `EmailVerified`, `PasswordResetLinkSent` and `PasswordReset` events (`laravel::auth::events`) are also dispatched alongside Keyring's.
 
 ### Rate Limiting
 

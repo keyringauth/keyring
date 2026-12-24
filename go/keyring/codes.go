@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
@@ -84,7 +85,8 @@ func init() {
 // 800-63B-4 doesn't take email as an authenticator at any level: a code is
 // a step that proves the address, never a factor, so it doesn't raise the
 // session's assurance level, and an account whose only other step it is
-// hasn't got a second factor. Turn them on with [EmailCodesAsExtraStep].
+// hasn't got a second factor. Turn them on with [EmailCodesAsExtraStep],
+// or with [EmailCodesAsSignIn] to have them sign users in.
 type EmailCodes struct {
 	// Length is how many digits each code has: 8, and at least 6.
 	Length int
@@ -107,6 +109,10 @@ type EmailCodes struct {
 	// started, and shows no code. Step-up and enrollment emails carry the
 	// code alone. See sign_in_links.go.
 	Link bool
+	// SignIn has the codes sign users in, in place of the password, as the
+	// PHP package's EmailCode::asSignIn(), rather than being a step after
+	// it: see [EmailCodesAsSignIn].
+	SignIn bool
 }
 
 // WithLink is the settings with the sign-in link on ([EmailCodes.Link]),
@@ -132,6 +138,28 @@ func (e *EmailCodes) WithLink() *EmailCodes {
 //	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
 func EmailCodesAsExtraStep() *EmailCodes {
 	return &EmailCodes{Length: 8, ExpireAfter: LongestCodeLife, MaxGuesses: 5}
+}
+
+// EmailCodesAsSignIn turns emailed codes on as a way to sign in, as the
+// PHP package's EmailCode::asSignIn(): eight digits, good for ten minutes
+// and five wrong guesses, unless the fields say otherwise. Every user can
+// ask for a code at POST /login/email-code/send and type it at POST
+// /login/email-code, and the confirm page offers one too. Nobody adds or
+// removes it: it's every user's, and goes to the address their account
+// has.
+//
+// NIST SP 800-63B-4 doesn't take email as an authenticator at any level
+// (Sec. 3.1.3.1), so a code is never a factor: it proves the address.
+// Alone it's AAL1, standing in for the password the inbox could reset
+// anyway; beside a second factor only that factor counts, so a code and an
+// authenticator app are still AAL1, and a code and a passkey that verified
+// the user are AAL2 through the passkey. With password resets off it's a
+// new way in, which an application turning it on accepts. A policy can
+// still ask for a second factor after it.
+//
+//	cfg.Factors.EmailCodes = keyring.EmailCodesAsSignIn().WithLink()
+func EmailCodesAsSignIn() *EmailCodes {
+	return &EmailCodes{Length: 8, ExpireAfter: LongestCodeLife, MaxGuesses: 5, SignIn: true}
 }
 
 // CodeFactor is a code factor of the application's own, as a PHP
@@ -308,7 +336,8 @@ func (f CodeFactor[U]) settings() codeSettings {
 }
 
 // emailCodeSettings are emailed codes' settings: a step that proves the
-// address, one per user, called Email.
+// address, one per user, called Email. Signing users in, it's still proof
+// of the address and never a factor (verification.SignsIn).
 func emailCodeSettings(email EmailCodes) codeSettings {
 	return codeSettings{
 		key:         "email-code",
@@ -357,15 +386,18 @@ func (c Config) codeFactorKeys() []string {
 
 // categoriesOf is what an answer for the factor proves, and false for a
 // factor this application doesn't have: one Keyring for Go can't check
-// yet, passkeys turned off, or a code factor it wasn't given.
+// yet, passkeys or security keys turned off, or a code factor it wasn't given.
 func (c Config) categoriesOf(factor string) ([]string, bool) {
+	if _, _, ok := c.webAuthnProfile(factor); ok {
+		return []string{possession, inherence}, true
+	}
 	if settings, ok := c.codeSettingsOf(factor); ok {
 		return settings.categories, true
 	}
 	if settings, ok := c.primarySettingsOf(factor); ok {
 		return settings.categories, true
 	}
-	if factor == "passkey" && !c.Factors.Passkeys || factor == "sso" && !c.Factors.SingleSignOn {
+	if factor == "passkey" && !c.Factors.Passkeys || factor == "security-key" && c.WebAuthn.SecurityKeys == nil || factor == "sso" && !c.Factors.SingleSignOn {
 		return factorCategories[factor], false
 	}
 	categories, ok := factorCategories[factor]
@@ -433,8 +465,8 @@ func checkCodeFactors[U any](cfg Config, factors []CodeFactor[U]) error {
 		switch {
 		case !valid:
 			problems = append(problems, fmt.Sprintf("a code factor's key is lowercase letters, digits and dashes, as a route names it, which %q isn't", key))
-		case slices.Contains(ownKeys, key):
-			problems = append(problems, fmt.Sprintf("the code factor %q has the key of one of Keyring's own factors or routes: give it a key of its own", key))
+		case slices.Contains(ownKeys, key) || cfg.isWebAuthnFactor(key):
+			problems = append(problems, fmt.Sprintf("the code factor %q has the key of one of Keyring's own factors or routes, or of a WebAuthn key factor: give it a key of its own", key))
 		case seen[key]:
 			problems = append(problems, fmt.Sprintf("the code factor %q was given to Keyring twice", key))
 		}
@@ -757,7 +789,7 @@ func (k *Keyring[U]) deliverCode(ctx context.Context, user *U, settings codeSett
 		return fmt.Errorf("keyring: there's no sender for the %s factor", settings.key)
 	}
 
-	return k.emailCode(ctx, user, to, code, "")
+	return k.emailCode(ctx, user, to, code, "", false)
 }
 
 // deliverCodeFor sends the code for a sign in or step-up, as the PHP
@@ -777,7 +809,7 @@ func (k *Keyring[U]) deliverCodeFor(ctx context.Context, user *U, settings codeS
 			return err
 		}
 
-		return k.emailCode(ctx, user, to, code, link)
+		return k.emailCode(ctx, user, to, code, link, false)
 	}
 
 	for _, factor := range k.codeFactors {
@@ -793,8 +825,9 @@ func (k *Keyring[U]) deliverCodeFor(ctx context.Context, user *U, settings codeS
 
 // emailCode emails the code to the user's address, in [VerificationCode]
 // or the application's own email (EmailCodes.Mail), with the sign-in link
-// when there's one.
-func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, code, link string) error {
+// when there's one. signingIn is true for a code that signs in on its own
+// ([EmailCodesAsSignIn]).
+func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, code, link string, signingIn bool) error {
 	// As the PHP package's mail channel: a user with no address is sent
 	// nothing.
 	recipient := recipientOf(user)
@@ -802,7 +835,10 @@ func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, c
 		return nil
 	}
 
-	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link}
+	message := VerificationCode{
+		Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link, SigningIn: signingIn,
+		WithoutPassword: !k.hasPassword(ctx, user), Greeting: k.Greeting(ctx, user, recipient.Email),
+	}
 	var mailable mail.Mailable = message
 	if build := k.config.Factors.EmailCodes.Mail; build != nil {
 		var err error
@@ -863,6 +899,11 @@ func (k *Keyring[U]) sendCode(ctx context.Context, user *U, settings codeSetting
 // secret decrypted.
 func recipientFor(ctx context.Context, to authenticator, settings codeSettings) (CodeRecipient, error) {
 	recipient := CodeRecipient{ID: to.ID, Name: to.Name, ExpiresIn: settings.ttl}
+	if to.virtual {
+		recipient.ID = ""
+
+		return recipient, nil
+	}
 
 	rows, err := db.Table("keyring_authenticators").Select("secret", "meta").Where("id", "=", to.ID).Get[spendableRow](ctx)
 	if err != nil || len(rows) == 0 {
@@ -899,7 +940,7 @@ func metaOf(stored *string) Meta {
 // to, and a guess aimed at another leaves it be. The count lasts as long as
 // the attempt can, and out of guesses the attempt is exhausted: only
 // starting again goes on. A right code marks the authenticator used.
-func verifyCode[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, input map[string]any) (*verification, error) {
+func verifyCode[U auth.Authenticatable](k *Keyring[U], r *web.Request, _ *U, current *attempt, shown authenticator, _ []authenticator, input map[string]any) (*verification, error) {
 	settings, ok := k.config.codeSettingsOf(shown.Factor)
 	if !ok {
 		return nil, nil
@@ -922,8 +963,10 @@ func verifyCode[U any](k *Keyring[U], r *web.Request, _ *U, current *attempt, sh
 		return nil, err
 	}
 
-	if err := markUsed(r, shown.ID); err != nil {
-		return nil, err
+	if !shown.virtual {
+		if err := markUsed(r, shown.ID); err != nil {
+			return nil, err
+		}
 	}
 	proof := shown.wouldProve(unixNow(r))
 
@@ -1092,6 +1135,17 @@ type VerificationCode struct {
 	// that started, and anywhere else opens a page asking for the code to
 	// be typed in the browser that started.
 	URL string
+	// SigningIn is whether the code signs in on its own
+	// ([EmailCodesAsSignIn]), which anyone can ask for with the address:
+	// one nobody asked for says nothing about the password.
+	SigningIn bool
+	// WithoutPassword is whether the user has no password to change, so
+	// they're told to sign out of their other sessions instead.
+	WithoutPassword bool
+	// Greeting is the greeting for the user, such as "Hello Taylor,", from
+	// [Keyring.GreetUsing], or "" for none. It's plain text, so escape it in
+	// HTML.
+	Greeting string
 }
 
 // String hides the code and the link, so they never reach a log.
@@ -1105,7 +1159,7 @@ func (c VerificationCode) GoString() string {
 }
 
 // Build returns Keyring's own email, with the PHP package's lines: the
-// code (Your verification code is 48291374), how long it works, the "Sign
+// Greeting when there's one, the code (Your verification code is 48291374), how long it works, the "Sign
 // in" button and which browser it works in when there's a link, what to do
 // if it wasn't the user, and who to contact. A plain-text body, its lines
 // a blank line apart and the button as "Sign in: " and its URL, and an
@@ -1113,14 +1167,20 @@ func (c VerificationCode) GoString() string {
 // as the other emails have it.
 func (c VerificationCode) Build() mail.Message {
 	notYou := "If you didn't try to sign in, someone may know your password. Please change it."
-	if c.Enrolling {
+	switch {
+	case c.SigningIn:
+		notYou = "If you didn't try to sign in, you can ignore this email. Nobody can sign in without this code."
+	case c.WithoutPassword:
+		notYou = "If you didn't ask for this code, someone may be signed in to your account. Please sign out of your other sessions and check your sign-in methods."
+	case c.Enrolling:
 		notYou = "If you didn't ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password."
 	}
 	first := "Your verification code is " + c.Code
 	expires := "It expires in " + strconv.Itoa(c.Minutes) + " minutes."
 
-	text := []string{first, expires}
-	htmlLines := []string{paragraph(first), paragraph(expires)}
+	text, htmlLines := opening(c.Greeting)
+	text = append(text, first, expires)
+	htmlLines = append(htmlLines, paragraph(first), paragraph(expires))
 
 	if c.URL != "" {
 		const which = "The button only works in the browser where you started signing in. Anywhere else, type the code in that browser instead."

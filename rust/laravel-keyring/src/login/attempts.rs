@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::authenticators::Authenticator;
+use super::confirming::{Confirming, Confirms};
 use super::factor::{Factor, Proof};
 use super::requirement::Requirement;
 use crate::config::KeyringConfig;
@@ -106,6 +107,11 @@ pub(crate) struct Attempt {
     /// second factor would give, as far as the user can give it.
     #[serde(default)]
     pub step_up: bool,
+    /// What a confirm is for, when it checks against what the account counts
+    /// on, as the PHP package's `Attempt::$confirms`. `None` for sign-in
+    /// attempts and uncounted level step-ups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirms: Option<Confirms>,
     /// Stands in for the user's password hash and address, so a password
     /// or address changed since ends the sign in. Taken from the user the password check returned,
     /// after any rehash.
@@ -114,8 +120,9 @@ pub(crate) struct Attempt {
 
 impl Attempt {
     /// An attempt for `purpose` by `user`, which has to meet `requirement`,
-    /// with what's been `proved` so far: the password for a sign in, nothing
-    /// for a confirm, which asks afresh.
+    /// with what's been `proved` so far: the password for a sign in, what still
+    /// counts toward a level confirm (marked via `carried`), or nothing for a
+    /// fresh confirm.
     pub fn start<U>(
         purpose: Purpose,
         user: &U,
@@ -148,6 +155,7 @@ impl Attempt {
             carried: 0,
             risk: None,
             step_up: false,
+            confirms: None,
             credentials: credentials(user),
         })
     }
@@ -157,15 +165,37 @@ impl Attempt {
     pub fn options<'a>(
         &self,
         authenticators: &'a [Authenticator],
+        changed_at: Option<i64>,
         config: &KeyringConfig,
     ) -> Vec<&'a Authenticator> {
-        self.requirement
-            .options(&self.verifications, authenticators, config, self.purpose)
+        match self.confirms {
+            Some(confirms) => Confirming::new(authenticators, changed_at, config).options(
+                &self.requirement,
+                &self.verifications,
+                confirms,
+            ),
+            None => {
+                self.requirement
+                    .options(&self.verifications, authenticators, config, self.purpose)
+            }
+        }
     }
 
     /// Whether what it has proved meets its requirement.
-    pub fn complete(&self) -> bool {
-        self.requirement.is_met_by(&self.verifications)
+    pub fn complete(
+        &self,
+        authenticators: &[Authenticator],
+        changed_at: Option<i64>,
+        config: &KeyringConfig,
+    ) -> bool {
+        match self.confirms {
+            Some(confirms) => Confirming::new(authenticators, changed_at, config).is_met(
+                &self.requirement,
+                &self.verifications,
+                confirms,
+            ),
+            None => self.requirement.is_met_by(&self.verifications),
+        }
     }
 
     /// What it proved itself, without what it started with.
@@ -225,9 +255,11 @@ pub(crate) fn save(session: &Session, attempt: &Attempt) -> laravel::Result<()> 
     Ok(())
 }
 
-/// Forget the pending login.
+/// Forget the pending login, as starting a sign in does, and a pending
+/// email sign-in with it.
 pub(crate) fn forget(session: &Session) {
     forget_for(session, Purpose::Login);
+    super::email_sign_in::forget(session);
 }
 
 pub(crate) fn forget_for(session: &Session, purpose: Purpose) {
@@ -378,5 +410,35 @@ mod tests {
         older.as_object_mut().unwrap().remove("requirement");
         let attempt: Attempt = serde_json::from_value(older).unwrap();
         assert_eq!(attempt.requirement, Requirement::aal2());
+    }
+
+    #[test]
+    fn added_returns_only_proofs_after_carried() {
+        let carried = Proof {
+            at: 100,
+            ..Proof::by(Factor::Totp, "app")
+        };
+        let added = Proof {
+            at: 200,
+            authenticated_at: Some(Proof::UNKNOWN),
+            ..Proof::by(Factor::Sso, "link")
+        };
+        let kept = json!({
+            "id": "x",
+            "purpose": "confirm",
+            "guard": "web",
+            "user_id": 1,
+            "expires_at": 0,
+            "remember": false,
+            "verifications": [carried, added],
+            "carried": 1,
+            "requirement": null,
+            "credentials": "",
+        });
+
+        let attempt: Attempt = serde_json::from_value(kept).unwrap();
+        assert_eq!(attempt.added().len(), 1);
+        assert_eq!(attempt.added()[0].factor, Factor::Sso);
+        assert_eq!(attempt.added()[0].proved_at(), 0);
     }
 }

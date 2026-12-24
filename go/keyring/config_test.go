@@ -12,6 +12,8 @@ import (
 )
 
 func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	for _, c := range []struct {
 		name, setting string
 		change        func(cfg *keyring.Config)
@@ -43,6 +45,14 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Limits.LongestIPLock", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = -time.Minute }},
 		{"Limits.LongestIPLock under a second", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = time.Millisecond }},
 		{"Devices.CookieLifetime", "Devices.CookieLifetime", func(cfg *keyring.Config) { cfg.Devices.CookieLifetime = -time.Hour }},
+		{"LastLoginMethod.CookieLifetime under a minute", "LastLoginMethod.CookieLifetime", func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod.CookieLifetime = 30 * time.Second
+		}},
+		{"LastLoginMethod.CookieLifetime assigned whole", "LastLoginMethod.CookieLifetime", func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod = keyring.LastLoginMethod{HTTPOnly: true}
+		}},
 		{"Devices.TrustFor", "Devices.TrustFor", func(cfg *keyring.Config) {
 			cfg.Features.Devices = true
 			cfg.Devices.TrustFor = -time.Hour
@@ -68,6 +78,7 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 			cfg.Features.Devices = true
 			cfg.Devices.ReportLinkFor = 0
 		}},
+		{"Notifications.On", "Notifications.On", func(cfg *keyring.Config) { cfg.Notifications.On = []string{"cloned_key"} }},
 		{"Notifications.Off", "Notifications.Off", func(cfg *keyring.Config) { cfg.Notifications.Off = []string{"new_devices"} }},
 		{"Limits.Codes", "Limits.Codes", func(cfg *keyring.Config) {
 			cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
@@ -78,6 +89,7 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 			cfg.Limits.CodesPer = time.Millisecond
 		}},
 		{"Sessions.ContinueAsGuest", "Sessions.ContinueAsGuest", func(cfg *keyring.Config) { cfg.Sessions.ContinueAsGuest = []string{"docs.*", " "} }},
+		{"Impersonation.SignOutRoutes", "Impersonation.SignOutRoutes", func(cfg *keyring.Config) { cfg.Impersonation.SignOutRoutes = []string{"account.sign-out", ""} }},
 		{"Passwords.Max under the minimum", "Passwords.Max", func(cfg *keyring.Config) { cfg.Passwords.Max = 14 }},
 		{"Passwords.Max under the minimum with a second factor", "Passwords.Max", func(cfg *keyring.Config) {
 			cfg.Passwords.MinWithoutMFA, cfg.Passwords.MinWithMFA, cfg.Passwords.Max = 8, 12, 10
@@ -93,6 +105,8 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 }
 
 func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
+	parallel(t)
+
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Limits.PerIP, cfg.Limits.Consecutive, cfg.Limits.ConsecutiveElsewhere = 0, 0, 0
 		cfg.Sessions.Max, cfg.Sessions.Idle, cfg.Sessions.RememberIdle = 0, 0, 0
@@ -104,6 +118,7 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.Limits.Notices, cfg.Limits.NoticesPer = 0, 0
 		// Only read with a code factor on.
 		cfg.Limits.Codes, cfg.Limits.CodesPer = 0, 0
+		cfg.Notifications.On = []string{"clone_suspected"}
 		cfg.Notifications.Off = []string{"new_device", "already_registered"}
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
@@ -111,7 +126,51 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 	}
 }
 
+func TestALastLoginMethodCookieLifetimeOfAMinuteStartsAndIsntCheckedWithTheFeatureOff(t *testing.T) {
+	parallel(t)
+
+	for _, change := range []func(cfg *keyring.Config){
+		func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod.CookieLifetime = time.Minute
+		},
+		func(cfg *keyring.Config) { cfg.LastLoginMethod.CookieLifetime = 0 },
+	} {
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](change)}}); err != nil && strings.Contains(err.Error(), "keyring:") {
+			t.Errorf("Keyring refused to start: %v", err)
+		}
+	}
+}
+
+func TestALastLoginMethodCookieAnotherCookieHasStopsTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
+	for _, name := range []string{"laravel_session", "my_device", "__Host-known_device", "remembered_session", "__Secure-remembered_session", "known_browser"} {
+		k := keyring.New[user](func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.Devices.Cookie = "my_device"
+			cfg.LastLoginMethod.Cookie = name
+		})
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err == nil || !strings.Contains(err.Error(), "which another cookie has") {
+			t.Errorf("%s started with %v", name, err)
+		}
+	}
+	for _, change := range []func(cfg *keyring.Config){
+		func(cfg *keyring.Config) {
+			cfg.Features.LastLoginMethod = true
+			cfg.LastLoginMethod.Cookie = "signed_in_with"
+		},
+		func(cfg *keyring.Config) { cfg.LastLoginMethod.Cookie = "known_device" },
+	} {
+		if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](change)}}); err != nil && strings.Contains(err.Error(), "keyring:") {
+			t.Errorf("Keyring refused to start: %v", err)
+		}
+	}
+}
+
 func TestWithDevicesOffTheirSettingsArentChecked(t *testing.T) {
+	parallel(t)
+
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Features.Devices = false
 		cfg.Devices.ReportLinkFor = 0
@@ -124,6 +183,8 @@ func TestWithDevicesOffTheirSettingsArentChecked(t *testing.T) {
 }
 
 func TestWithNoIdleLimitASessionUnusedForLongCarriesOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = 0
 	}), laraveltest.Env(map[string]string{"SESSION_LIFETIME": "100000"}))
@@ -140,39 +201,29 @@ func TestWithNoIdleLimitASessionUnusedForLongCarriesOn(t *testing.T) {
 }
 
 func TestAUserTypeKeyringCantReadStopsTheApplicationStarting(t *testing.T) {
+	parallel(t)
+
 	type noEmail struct {
+		authenticatable
 		ID       int64
 		Password string
 	}
 	type textID struct {
+		authenticatable
 		ID       string
 		Email    string
 		Password *string
 	}
-	type numberPassword struct {
-		ID            uint
-		Email         *string
-		Password      int
-		RememberToken string
-	}
-	type noRememberToken struct {
-		ID       int64
-		Email    string
-		Password *string
-	}
-	type numberRememberToken struct {
-		ID            int64
-		Email         string
-		Password      string
-		RememberToken int
+	type numberEmail struct {
+		authenticatable
+		ID    uint
+		Email int
 	}
 
 	for name, k := range map[string]laravel.Package{
-		"no Email":               keyring.New[noEmail](),
-		"a text ID":              keyring.New[textID](),
-		"a number password":      keyring.New[numberPassword](),
-		"no RememberToken":       keyring.New[noRememberToken](),
-		"a number RememberToken": keyring.New[numberRememberToken](),
+		"no Email":       keyring.New[noEmail](),
+		"a text ID":      keyring.New[textID](),
+		"a number Email": keyring.New[numberEmail](),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}})

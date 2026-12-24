@@ -4,7 +4,9 @@
 use std::marker::PhantomData;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
+use laravel::axum::extract::FromRequestParts;
 use laravel::http::{Middleware, Next, Request, Response, header};
+use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 
 use super::{config, session_ended};
@@ -52,9 +54,12 @@ use crate::user::IntegerId;
 /// signs out a browser "remember me" would bring back.
 ///
 /// A handler of the application's own that signs the browser out with
-/// `Auth::logout` has its session's record ended once it's done, as
-/// `logged_out`, as the PHP package's `Logout` listener ends it; a browser
-/// that was impersonating someone ends the impersonation too.
+/// `Auth::logout` or `Auth::logout_current_device` has its session's record
+/// ended as soon as the guard fires `LoggedOut` or `CurrentDeviceLoggedOut`,
+/// as the PHP package's `Sessions::signedOut()` listener ends it; a browser
+/// that was impersonating someone ends the impersonation too. Likewise, an
+/// application's own `Auth::login` is recorded as soon as `LoggedIn` fires,
+/// with its `remember` flag intact.
 ///
 /// It also gives the browser the device cookie a sign in during the request
 /// made for it, and keeps the browser's "remember me" cookie naming the
@@ -65,10 +70,9 @@ use crate::user::IntegerId;
 /// ([`Sessions::middleware`](crate::config::Sessions::middleware)): then
 /// the application adds it itself, ahead of [`RequirePasswordChange`](super::RequirePasswordChange).
 ///
-/// Signing out here uses `Auth::logout`, which also gives the user a new
-/// remember token. The PHP package signs out only this browser
-/// (`logoutCurrentDevice`); Laravel for Rust has no way to leave the token as
-/// it is, so the user's other remembered browsers are signed out too.
+/// Signing out a browser here uses `Auth::logout_current_device`, leaving the
+/// user's remember token alone so their other remembered browsers keep working,
+/// as the PHP package's `logoutCurrentDevice()` does.
 ///
 /// `P` is the user provider, as for [`KeyringServiceProvider`](crate::KeyringServiceProvider)
 /// and [`RequireFreshVerification`](super::RequireFreshVerification).
@@ -101,12 +105,13 @@ impl<P> std::fmt::Debug for AuthenticateSession<P> {
 impl<P> Middleware for AuthenticateSession<P>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         // Where the security log and emails take the request's address and
         // browser from, wherever in the request they're written.
-        crate::security_log::note_request(&request).await;
+        crate::security_log::note_request(&mut request).await;
 
         let queued = QueuedCookies::default();
         request.extensions_mut().insert(queued.clone());
@@ -119,8 +124,27 @@ where
         let sent = cookies::Sent::of(&request);
         let held = remember::held(&request, &config);
         let session = request.extension::<Session>().cloned();
+        let encrypter = request.encrypter().ok().cloned();
+        let visit = Visit::of(&request);
 
-        let response = match self.check(request, next).await {
+        let checked = crate::auth_events::scope(
+            encrypter,
+            visit,
+            session.as_ref(),
+            Box::pin(self.check(request, next)),
+        )
+        .await;
+
+        // A login the application did itself that couldn't be recorded was
+        // signed out as it happened, by Keyring's `LoggedIn` listener. The
+        // request fails with what kept it from being recorded, whatever the
+        // handler answered.
+        let checked = match crate::auth_events::take_failed_login().await {
+            Some(error) => Err(error),
+            None => checked,
+        };
+
+        let response = match checked {
             Ok(response) => response,
             // A failure after a cookie was queued, such as a listener's after
             // a sign in gave the browser a new device token, still gives the
@@ -151,6 +175,7 @@ where
 impl<P> AuthenticateSession<P>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     async fn check(&self, request: Request, next: Next) -> laravel::Result<Response> {
@@ -158,20 +183,14 @@ where
             return Ok(next.run(request).await);
         };
         let (request, auth) = auth_of::<P::User>(request).await?;
+        crate::auth_events::note_auth(&auth).await;
         let config = config();
 
-        // The guard gives the session a new ID when its remember cookie
-        // signs the user in, and only then: a user it finds in the session
-        // keeps the ID. Laravel for Rust doesn't say how the user was loaded any
-        // other way. This only sees it while nothing ahead of it in the
-        // request has loaded the user, which is why the provider puts it at
-        // the end of the `web` group and the README says to keep it there.
-        let before = session.id();
         // Read first: a guard that lets the user go empties the session.
         let recorded = session.get::<String>(sessions::KEY);
         let parked = impersonation::parked(&session);
         let user = auth.user().await?;
-        let recalled = user.is_some() && session.id() != before;
+        let recalled = user.is_some() && auth.via_remember().await?;
 
         // Noted at once, before anything can fail: a request that fails
         // before the session is bound to a record or signed out still has
@@ -216,6 +235,18 @@ where
             // Keyring. The browser is told it was signed out, as the PHP
             // package tells one whose record ended, and the record ends.
             if let Some(id) = recorded {
+                // The password may have changed under a reset or change
+                // that was stopped early: what was started with the old
+                // one since goes now ([`unsettled`](crate::passwords::unsettled)).
+                if let Some(record) = sessions::find(&id).await? {
+                    let users = laravel::container::resolve::<P>().await?;
+                    if let Err(error) =
+                        crate::passwords::unsettled::settle_for_record(&*users, &record).await
+                    {
+                        laravel::report(error);
+                    }
+                }
+
                 sessions::end(&id, EndReason::Revoked, unix_now()).await?;
                 session.forget(sessions::KEY);
                 remember::bind(&session, false);
@@ -225,20 +256,29 @@ where
             }
 
             let visit = Visit::of(&request);
+            crate::auth_events::entering_handler().await;
             let response = next.run(request).await;
 
-            // A sign in the application did itself, which Keyring's own
-            // would have recorded by now.
+            // A sign in the application did itself is registered immediately
+            // by Keyring's `Login` listener; this fallback covers tests that
+            // fake `Login`.
             if let Some(user) = auth.user().await?
                 && !session.has(sessions::KEY)
             {
-                register(&session, &config, &user, &visit).await?;
+                register(&session, &config, &user, &visit, false).await?;
             }
 
             return Ok(response);
         };
 
         let account = Account::of(&user, &config)?;
+
+        // A reset or change stopped early may have saved since: if so, what
+        // the old password started goes, this session's record with it,
+        // which the rest of this signs the browser out for, back to the
+        // impersonator for one impersonating the user.
+        Box::pin(settle_unsettled::<P>(&user, &account)).await;
+
         let idle = Idle::of(&config);
         let current = match session.get::<String>(sessions::KEY) {
             Some(id) => sessions::find(&id).await?,
@@ -302,13 +342,18 @@ where
                     .await?
                 {
                     Some(response) => Ok(response),
-                    None => hand_on(&auth, &session, request, next).await,
+                    None => {
+                        crate::auth_events::entering_handler().await;
+                        Ok(next.run(request).await)
+                    }
                 };
             }
 
-            register(&session, &config, &user, &Visit::of(&request)).await?;
+            let remembered = crate::auth_events::take_pre_handler_remember().await;
+            register(&session, &config, &user, &Visit::of(&request), remembered).await?;
 
-            return hand_on(&auth, &session, request, next).await;
+            crate::auth_events::entering_handler().await;
+            return Ok(next.run(request).await);
         };
 
         // The session was recorded, but its record is gone: treated as
@@ -368,104 +413,32 @@ where
         let mut request = request;
         request.extensions_mut().insert(sessions::Checked(record));
 
-        hand_on(&auth, &session, request, next).await
+        crate::auth_events::entering_handler().await;
+        Ok(next.run(request).await)
     }
 }
 
-/// Hand a signed-in request on, then end its record if the application
-/// signed the browser out itself, with `Auth::logout()`, as the PHP package
-/// listens for Laravel's `Logout` event (`Sessions::signedOut()`). The
-/// guard only forgets who is signed in: left at that, the record would stay
-/// good until it timed out, and stay listed. Laravel for Rust announces no
-/// sign-out, so this looks at the request's `Auth`, which the handler
-/// shares, once the handler is done.
-///
-/// The record ends as `logged_out`. A browser that was impersonating
-/// someone ends the impersonation too: the impersonator's parked session
-/// ends with it, as nobody can come back to it now, and `ImpersonationEnded`
-/// fires with `signed_out`. Neither fails the application's answer: a
-/// registry that can't be reached is reported, as the PHP package rescues
-/// both.
-///
-/// Keyring's own sign-outs have ended the record by the time the guard lets
-/// go, and this finds nothing left to do. A handler that signs the user out
-/// and someone in again isn't seen: the guard holds a user, as the PHP
-/// package's `Login` isn't a sign-out either, though its `Logout` before it
-/// is.
-///
-/// The record ended is the one the session was on when the handler signed
-/// out, as the PHP package reads it when `Logout` fires: a handler that
-/// moved the session to a new record first, with
-/// [`Sessions::sign_out_others`](crate::Sessions::sign_out_others), ends
-/// the new one.
-async fn hand_on<U>(
-    auth: &Auth<U>,
-    session: &Session,
-    request: Request,
-    next: Next,
-) -> laravel::Result<Response>
+/// Settle the account's mark ([`unsettled`](crate::passwords::unsettled)), if
+/// it has one. A failure is reported, not answered: a cache that can't be
+/// read doesn't sign anyone out.
+async fn settle_unsettled<P>(user: &P::User, account: &Account)
 where
-    U: Authenticatable,
-    U::Id: IntegerId,
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
 {
-    // Read first: signing out empties the session.
-    let parked = impersonation::parked(session);
-    let encrypter = request.encrypter().ok().cloned();
+    let settled = async {
+        if !crate::passwords::unsettled::marked(account).await? {
+            return Ok(None);
+        }
+        let users = laravel::container::resolve::<P>().await?;
 
-    let (response, recorded) =
-        sessions::noting_the_record(session.get::<String>(sessions::KEY), next.run(request)).await;
+        crate::passwords::unsettled::settle(&*users, user, account).await
+    };
 
-    if let Some(id) = recorded
-        && let Err(error) = Box::pin(signed_out_by_app(
-            auth,
-            session,
-            &id,
-            parked,
-            encrypter.as_ref(),
-        ))
-        .await
-    {
+    if let Err(error) = settled.await {
         laravel::report(error);
     }
-
-    Ok(response)
-}
-
-/// [`hand_on`]'s look at what the handler did.
-async fn signed_out_by_app<U>(
-    auth: &Auth<U>,
-    session: &Session,
-    id: &str,
-    parked: Option<impersonation::Parked>,
-    encrypter: Option<&laravel::crypt::Encrypter>,
-) -> laravel::Result<()>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    if auth.user().await?.is_some() {
-        return Ok(());
-    }
-
-    // Ended already, by Keyring's own sign-out, or moved on.
-    if !sessions::find(id)
-        .await?
-        .is_some_and(|record| record.revoked_at.is_none() && record.replaced_by.is_none())
-    {
-        return Ok(());
-    }
-
-    // First, as the PHP package's listener has it, and reported rather than
-    // returned, so the record still ends.
-    if let (Some(parked), Some(encrypter)) = (parked, encrypter)
-        && let Err(error) = impersonation::signed_out_of::<U>(parked, session, encrypter).await
-    {
-        laravel::report(error);
-    }
-
-    sessions::end(id, EndReason::LoggedOut, unix_now()).await?;
-
-    Ok(())
 }
 
 /// Cheap mid-session checks, like the session cookie turning up in another
@@ -643,7 +616,8 @@ where
         request.extensions_mut().insert(sessions::Checked(record));
     }
 
-    hand_on(auth, session, request, next).await
+    crate::auth_events::entering_handler().await;
+    Ok(next.run(request).await)
 }
 
 /// Let "remember me" carry on the session it was ticked for, and nothing
@@ -747,7 +721,7 @@ where
     crate::assurance::flush(session);
 
     if joining {
-        sessions::put_record(session, &record.id);
+        sessions::put_record(session, &record.id).await;
         remember::bind(session, true);
         crate::assurance::touch(session, config);
 
@@ -772,7 +746,7 @@ where
         };
     };
 
-    sessions::put_record(session, &current);
+    sessions::put_record(session, &current).await;
     remember::bind(session, true);
 
     // Not noted for `EndUnsavedSignIns`, as a sign in's record is: the page
@@ -785,6 +759,8 @@ where
     // announced as a new device. The cookie proved nothing, so it never
     // makes room for one under the device limit: at the limit, a browser
     // the account hasn't used gets none, and the owner is told all the same.
+    // Revoking or reporting the device it signed in on still ends it
+    // (`sessions::end_on_devices`).
     let device = devices::sign_in(request, config, account, devices::Proved::default()).await?;
     let unrecorded = device.is_none() && config.features.devices;
     let device_id = if unrecorded {
@@ -956,7 +932,8 @@ fn ended(record: &Record, account: &Account, now: i64, idle: Idle) -> Option<End
     }
 }
 /// Sign the browser out for `reason`, say so ([`SessionEnded`](crate::events::SessionEnded)),
-/// and answer as a signed-out session.
+/// and answer as a signed-out session. Only this browser is signed out, leaving
+/// the user's remember token alone so other remembered browsers stay signed in.
 async fn sign_out<U: Authenticatable>(
     auth: &Auth<U>,
     session: &Session,
@@ -964,7 +941,7 @@ async fn sign_out<U: Authenticatable>(
     user: &U,
     reason: EndReason,
 ) -> laravel::Result<Response> {
-    login::sign_out(auth, session, reason).await?;
+    login::sign_out_current_device(auth, session, reason).await?;
 
     crate::events::dispatch(crate::events::SessionEnded {
         user: user.clone(),
@@ -977,14 +954,15 @@ async fn sign_out<U: Authenticatable>(
 
 /// What a record keeps of the request that started it, read before the
 /// request is handed on.
-struct Visit {
+#[derive(Clone)]
+pub(crate) struct Visit {
     ip: Option<String>,
     user_agent: Option<String>,
     device: Option<String>,
 }
 
 impl Visit {
-    fn of(request: &Request) -> Self {
+    pub(crate) fn of(request: &Request) -> Self {
         let config = config();
 
         Self {
@@ -999,11 +977,12 @@ impl Visit {
 
 /// Record a session that started some other way than Keyring's own sign
 /// in. Nothing Keyring saw was proved, so it's at no assurance level.
-async fn register<U>(
+pub(crate) async fn register<U>(
     session: &Session,
     config: &KeyringConfig,
     user: &U,
     visit: &Visit,
+    remembered: bool,
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
@@ -1025,14 +1004,14 @@ where
         user_agent: visit.user_agent.clone(),
         now,
         expires_at: now.saturating_add(absolute),
-        remembered: false,
+        remembered,
         max: config.sessions.max,
         idle: sessions::Idle::of(config),
     })
     .await?;
 
-    sessions::put_record(session, &id);
-    remember::bind(session, false);
+    sessions::put_record(session, &id).await;
+    remember::bind(session, remembered);
 
     Ok(())
 }
@@ -1042,8 +1021,8 @@ where
 pub(super) async fn auth_of<U: Authenticatable>(
     request: Request,
 ) -> laravel::Result<(Request, Auth<U>)> {
-    let (parts, body) = request.into_http().into_parts();
-    let auth = Auth::<U>::of(&parts).await;
+    let (mut parts, body) = request.into_http().into_parts();
+    let auth = <Auth<U> as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     let request = Request::from_http(laravel::axum::http::Request::from_parts(parts, body));
 
     Ok((request, auth?))

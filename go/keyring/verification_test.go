@@ -91,6 +91,8 @@ func registered(t testing.TB, configure ...func(cfg *keyring.Config)) (*laravelt
 }
 
 func TestFollowingTheLinkSignedOutThenSigningInFromThatBrowserVerifiesTheAddress(t *testing.T) {
+	parallel(t)
+
 	client, _, link := registered(t)
 	verified := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}))
 	b := browser(client, "Browser 1")
@@ -124,6 +126,8 @@ func TestFollowingTheLinkSignedOutThenSigningInFromThatBrowserVerifiesTheAddress
 }
 
 func TestABrowserVisitingTheLinkIsSentToSignInAndBack(t *testing.T) {
+	parallel(t)
+
 	client, _, link := registered(t)
 	b := client.NewBrowser()
 
@@ -135,6 +139,8 @@ func TestABrowserVisitingTheLinkIsSentToSignInAndBack(t *testing.T) {
 }
 
 func TestAnotherBrowsersFollowedLinkDoesntLetThisOneSignIn(t *testing.T) {
+	parallel(t)
+
 	client, _, link := registered(t)
 
 	browser(client, "Browser 1").GetJSON(link).AssertUnauthorized()
@@ -146,6 +152,8 @@ func TestAnotherBrowsersFollowedLinkDoesntLetThisOneSignIn(t *testing.T) {
 }
 
 func TestAFollowedLinkLetsTheBrowserSignInOnlyWhileItsGood(t *testing.T) {
+	parallel(t)
+
 	client, _, link := registered(t, func(cfg *keyring.Config) { cfg.VerificationLinkFor = 5 * time.Minute })
 	b := browser(client, "Browser 1")
 	b.GetJSON(link).AssertUnauthorized()
@@ -156,6 +164,8 @@ func TestAFollowedLinkLetsTheBrowserSignInOnlyWhileItsGood(t *testing.T) {
 }
 
 func TestAFollowedLinkLetsOnlyItsOwnAccountSignIn(t *testing.T) {
+	parallel(t)
+
 	client, fake, link := registered(t)
 	browser(client, "Browser 0").PostJSON("/register", registration("grace@example.test")).AssertOK()
 	mailedLink(t, client, fake, "grace@example.test")
@@ -166,6 +176,8 @@ func TestAFollowedLinkLetsOnlyItsOwnAccountSignIn(t *testing.T) {
 }
 
 func TestAFollowedLinkLetsAPasskeyAloneSignInAndAnUnfollowedOneDoesnt(t *testing.T) {
+	parallel(t)
+
 	client, _, link := registered(t)
 	id := userID(t, client, "ada@example.test")
 	key := newPasskey(t)
@@ -183,6 +195,8 @@ func TestAFollowedLinkLetsAPasskeyAloneSignInAndAnUnfollowedOneDoesnt(t *testing
 }
 
 func TestASignInWaitingForItsSecondFactorEndsWhenTheFollowedLinkRunsOut(t *testing.T) {
+	parallel(t)
+
 	client, _, link := registered(t, func(cfg *keyring.Config) { cfg.VerificationLinkFor = 2 * time.Minute })
 	addApp(t, client, userID(t, client, "ada@example.test"), appSecret, "sha1")
 	b := browser(client, "Browser 1")
@@ -200,6 +214,8 @@ func TestASignInWaitingForItsSecondFactorEndsWhenTheFollowedLinkRunsOut(t *testi
 }
 
 func TestALinkThePHPPackageSignedOpensAndOneTamperedWithOrRunOutIsRefused(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := registered(t)
 	id := userID(t, client, "ada@example.test")
 	b := browser(client, "Browser 1")
@@ -226,6 +242,8 @@ func TestALinkThePHPPackageSignedOpensAndOneTamperedWithOrRunOutIsRefused(t *tes
 }
 
 func TestOpenedSignedOutWhereRegistrationRevealsTakenAddressesItsTheSignInPage(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	id := unverifiedUser(t, client, "ada@example.test")
 
@@ -234,6 +252,8 @@ func TestOpenedSignedOutWhereRegistrationRevealsTakenAddressesItsTheSignInPage(t
 }
 
 func TestTheLinksPageForItsOwnerPostsItsSignatureBackAndThatVerifies(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	client.FreezeSecond()
 	verified := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}))
@@ -267,6 +287,8 @@ func TestTheLinksPageForItsOwnerPostsItsSignatureBackAndThatVerifies(t *testing.
 }
 
 func TestTheButtonTakesItsSignatureFromTheBodyAlone(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	id := unverifiedUser(t, client, "ada@example.test")
 	b := browser(client, "Browser 1")
@@ -283,6 +305,8 @@ func TestTheButtonTakesItsSignatureFromTheBodyAlone(t *testing.T) {
 }
 
 func TestAnotherUsersLinkIsRefusedAndPutOnRecord(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	id := unverifiedUser(t, client, "ada@example.test")
 	someone := createUser(t, client, "taylor@example.test")
@@ -296,7 +320,7 @@ func TestAnotherUsersLinkIsRefusedAndPutOnRecord(t *testing.T) {
 	refused := 0
 	for _, row := range events(t, client) {
 		if row.Type == "access_refused" && row.AuthenticatableID != nil && *row.AuthenticatableID == someone &&
-			*row.Meta == `{"resource":"email_verification","id":"`+strconv.FormatInt(id, 10)+`"}` {
+			sameJSON(client.Context(), text(row.Meta), `{"resource":"email_verification","id":"`+strconv.FormatInt(id, 10)+`"}`) {
 			refused++
 		}
 	}
@@ -309,6 +333,8 @@ func TestAnotherUsersLinkIsRefusedAndPutOnRecord(t *testing.T) {
 }
 
 func TestTheNoticePageAndAskingForAnotherLink(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	fake := mailtest.New(client)
 	unverifiedUser(t, client, "ada@example.test")
@@ -331,6 +357,8 @@ func TestTheNoticePageAndAskingForAnotherLink(t *testing.T) {
 }
 
 func TestAnotherLinkIsMailedNoMoreOftenThanRegisteringWouldMailIt(t *testing.T) {
+	parallel(t)
+
 	client, fake, _ := registered(t, revealing, func(cfg *keyring.Config) { cfg.Limits.Notices = 2 })
 	b := browser(client, "Browser 1")
 	signIn(b, "ada@example.test", newcomer).AssertOK()
@@ -345,6 +373,8 @@ func TestAnotherLinkIsMailedNoMoreOftenThanRegisteringWouldMailIt(t *testing.T) 
 }
 
 func TestPressingTheButtonsIsLimitedForTheSignedInUser(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -357,7 +387,8 @@ func TestPressingTheButtonsIsLimitedForTheSignedInUser(t *testing.T) {
 
 	found := false
 	for _, row := range events(t, client) {
-		found = found || row.Type == "rate_limited" && row.Severity == "warning" && strings.Contains(*row.Meta, `"limiter":"keyring","route":"verification.send"`)
+		found = found || row.Type == "rate_limited" && row.Severity == "warning" &&
+			strings.Contains(text(row.Meta), `"limiter":"keyring"`) && strings.Contains(text(row.Meta), `"route":"verification.send"`)
 	}
 	if !found {
 		t.Error("the refusal wasn't logged as rate_limited")
@@ -365,6 +396,8 @@ func TestPressingTheButtonsIsLimitedForTheSignedInUser(t *testing.T) {
 }
 
 func TestVerificationIsOnlyThereOnceItsTurnedOn(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
@@ -374,6 +407,8 @@ func TestVerificationIsOnlyThereOnceItsTurnedOn(t *testing.T) {
 }
 
 func TestAnUnverifiedAddressIsSentNoNoticeAndEarnsNoTrust(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing, withDevices))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -436,6 +471,10 @@ func (u usersThatCantVerify) FindForLogin(ctx context.Context, login string) (*u
 	return u.models.FindForLogin(ctx, login)
 }
 
+func (u usersThatCantVerify) FindByEmail(ctx context.Context, email string) (*user, error) {
+	return u.models.FindByEmail(ctx, email)
+}
+
 func (u usersThatCantVerify) UpdatePassword(ctx context.Context, found *user, hash string) error {
 	return u.models.UpdatePassword(ctx, found, hash)
 }
@@ -445,6 +484,8 @@ func (u usersThatCantVerify) UpdateRememberToken(ctx context.Context, found *use
 }
 
 func TestVerificationNeedsUsersThatCanRecordIt(t *testing.T) {
+	parallel(t)
+
 	err := registerError(t, keyring.New[user](func(cfg *keyring.Config) { cfg.Features.EmailVerification = true }).FindUsersWith(usersThatCantVerify{}))
 	if err == nil || !strings.Contains(err.Error(), "has no MarkEmailAsVerified method") {
 		t.Errorf("Register answered %v", err)
@@ -452,6 +493,8 @@ func TestVerificationNeedsUsersThatCanRecordIt(t *testing.T) {
 }
 
 func TestWithoutVerificationAnUnverifiedAddressIsSentNoticesAndEarnsTrust(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()
 	fake := mailtest.New(client)
@@ -471,6 +514,8 @@ func TestWithoutVerificationAnUnverifiedAddressIsSentNoticesAndEarnsTrust(t *tes
 }
 
 func TestTheApplicationsOwnEmailsAreSentInKeyringsPlace(t *testing.T) {
+	parallel(t)
+
 	var given []keyring.AccountEmail
 	client := newApp(t, registering(registrar{}, func(cfg *keyring.Config) {
 		cfg.Notifications.AccountMail = func(_ context.Context, email keyring.AccountEmail) mail.Mailable {
@@ -507,6 +552,8 @@ func changeAddress(t testing.TB, client *laraveltest.Client, from, to string) {
 }
 
 func TestALinkFollowedBeforeTheAddressChangedDoesntLetTheBrowserSignIn(t *testing.T) {
+	parallel(t)
+
 	client, _, link := registered(t)
 	b := browser(client, "Browser 1")
 	b.GetJSON(link).AssertUnauthorized()
@@ -520,6 +567,8 @@ func TestALinkFollowedBeforeTheAddressChangedDoesntLetTheBrowserSignIn(t *testin
 }
 
 func TestALinkForTheAddressTheAccountHadIsRefused(t *testing.T) {
+	parallel(t)
+
 	client := newApp(t, registering(registrar{}, revealing))
 	id := unverifiedUser(t, client, "ada@example.test")
 	link := signedVerificationLink(client, id, "ada@example.test", client.Now().Add(time.Hour))
@@ -552,6 +601,8 @@ func (u usersThatFailToVerify) MarkEmailAsVerified(ctx context.Context, found *u
 }
 
 func TestAFollowedLinkIsKeptWhenVerifyingOnSignInFails(t *testing.T) {
+	parallel(t)
+
 	failures := &atomic.Int32{}
 	client := newApp(t, registering(registrar{}).FindUsersWith(usersThatFailToVerify{failures: failures}))
 	fake := mailtest.New(client)
@@ -570,6 +621,8 @@ func TestAFollowedLinkIsKeptWhenVerifyingOnSignInFails(t *testing.T) {
 }
 
 func TestAnotherLinkCountsDownHoweverLongTheLimitHasLeft(t *testing.T) {
+	parallel(t)
+
 	client, _, _ := registered(t, revealing, func(cfg *keyring.Config) {
 		cfg.Limits.Notices = 1
 		cfg.Limits.LongestLock = time.Minute

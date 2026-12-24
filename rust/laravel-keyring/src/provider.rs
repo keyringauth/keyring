@@ -9,11 +9,15 @@ use laravel::session::StartSession;
 
 use crate::actions::{
     Actions, AuthorizesEnrollment, AuthorizesImpersonation, AuthorizesSignIn, ChangesEmails,
-    CreatesNewUsers, Emails, ResetsUserPasswords, SignsInAfterRegistering, UpdatesUserPasswords,
+    CreatesNewUsers, Emails, RemembersLastLoginMethod, ResetsUserPasswords,
+    SignsInAfterRegistering, UpdatesUserPasswords,
 };
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
-use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
+use crate::http::{
+    AuthenticateSession, BearerCsrf, BearerSession, BearerTokens, BlockSession, EndUnsavedSignIns,
+    RequirePasswordChange,
+};
 use crate::primary::{PrimaryFactor, PrimaryFactors};
 use crate::second::{SecondFactor, SecondFactors};
 use crate::user::IntegerId;
@@ -33,7 +37,7 @@ laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 /// Keyring's [security emails](crate::notifications) go to: `None` for a
 /// user who gets none.
 ///
-/// ```no_run
+/// ```no_run,standalone_crate
 /// # #[derive(Clone)] struct User;
 /// # impl laravel::auth::Authenticatable for User {
 /// #     type Id = i64;
@@ -71,7 +75,10 @@ laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 /// [`RequirePasswordChange`] at the end, unless `sessions.middleware` is
 /// off ([`Sessions::middleware`](crate::config::Sessions::middleware)). An
 /// application that replaces `StartSession` with middleware of its own type
-/// gets neither of the first two.
+/// gets neither of the first two. With `features.bearer_tokens` it also puts
+/// [`BearerTokens`](crate::http::BearerTokens) first in the group,
+/// [`BearerSession`](crate::http::BearerSession) ahead of [`BlockSession`]
+/// and [`BearerCsrf`](crate::http::BearerCsrf) just after `StartSession`.
 ///
 /// It registers Keyring's own listeners for its [events](crate::events):
 /// the [security log](crate::security_log)'s and the
@@ -92,13 +99,18 @@ pub struct KeyringServiceProvider<P: UserProvider> {
     primaries: Vec<PrimaryFactor<P::User>>,
     seconds: Vec<SecondFactor<P::User>>,
     policy: Option<std::sync::Arc<PolicyClosure<P::User>>>,
+    passwords_when: Option<std::sync::Arc<PasswordsWhen<P::User>>>,
     steps: crate::pipeline::Steps,
     normalizer: Option<std::sync::Arc<Normalize>>,
     link_root: Option<std::sync::Arc<Root>>,
+    timezone: Option<std::sync::Arc<crate::notifications::TimezoneOf<P::User>>>,
     provider: PhantomData<fn() -> P>,
 }
 
 type PolicyClosure<U> = dyn Fn(&U, &crate::policy::Attempt) -> crate::Requirement + Send + Sync;
+/// Which users may have a password, as `allow_passwords_when()` takes it.
+type PasswordsWhen<U> = dyn Fn(&U) -> bool + Send + Sync;
+
 type Normalize = dyn Fn(&str) -> String + Send + Sync;
 type Root = dyn Fn() -> String + Send + Sync;
 
@@ -110,9 +122,11 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
             primaries: Vec::new(),
             seconds: Vec::new(),
             policy: None,
+            passwords_when: None,
             steps: crate::pipeline::Steps::defaults(),
             normalizer: None,
             link_root: None,
+            timezone: None,
             provider: PhantomData,
         }
     }
@@ -212,6 +226,24 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         self
     }
 
+    /// Whether to remember how the browser signed in, for
+    /// `features.last_login_method`, as the PHP package's
+    /// `Keyring::rememberLastLoginMethodWhen()`: a closure given the request,
+    /// the user and the method, or a [`RemembersLastLoginMethod`], such as
+    /// one that asks the application's consent records. Until it's given
+    /// one, every sign in is remembered.
+    #[must_use]
+    pub fn remember_last_login_method_when(
+        mut self,
+        when: impl RemembersLastLoginMethod<P::User>,
+    ) -> Self
+    where
+        P::User: Sync,
+    {
+        self.actions.set_last_login_method(when);
+        self
+    }
+
     /// What signing in asks of each user and attempt, as the PHP package's
     /// `Keyring::require()` with a closure: given the user and the
     /// [`policy::Attempt`](crate::policy::Attempt), it returns the
@@ -239,6 +271,25 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         change: impl FnOnce(crate::pipeline::Steps) -> crate::pipeline::Steps,
     ) -> Self {
         self.steps = change(self.steps);
+        self
+    }
+
+    /// Show the time in each user's security emails in the timezone the
+    /// closure gives for them, such as their own, as the PHP package's
+    /// `SecurityNotice::timezoneUsing()`. It's asked as the notice is
+    /// queued, in the request, since Laravel for Rust builds the email
+    /// there. `None` or a blank name means UTC, the timezone the notices are
+    /// made in, and so does a name that isn't a timezone, which is reported
+    /// ([`UnknownTimezone`](crate::notifications::UnknownTimezone)), and the
+    /// email still goes. The copies sent to an address the account no longer
+    /// has aren't for a user, so they're in UTC, as the PHP package's
+    /// `AnonymousNotifiable` has no timezone.
+    #[must_use]
+    pub fn timezone_using(
+        mut self,
+        timezone: impl Fn(&P::User) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.timezone = Some(std::sync::Arc::new(timezone));
         self
     }
 
@@ -270,6 +321,24 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         P::User: Sync,
     {
         self.actions.set_sign_in(gate);
+        self
+    }
+
+    /// Which users may have a password, as the PHP package's
+    /// `Keyring::allowPasswordsWhen()`: a closure given the user. For one it
+    /// says no to, a password still in the users table counts nowhere, as
+    /// though `factors.password` were off for them: signing in with it fails
+    /// as a wrong one does, `PUT` and `DELETE /user/password` answer `404`, a
+    /// reset sends nothing and its link is refused, and nothing holds them
+    /// until they change it. Saying yes again brings back a hash left in
+    /// place. [`allows_password()`](crate::allows_password) asks it from your
+    /// own code.
+    #[must_use]
+    pub fn allow_passwords_when(
+        mut self,
+        allowed: impl Fn(&P::User) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.passwords_when = Some(std::sync::Arc::new(allowed));
         self
     }
 
@@ -364,6 +433,12 @@ where
         if let Some(policy) = &self.policy {
             config.set(crate::policy::Policy(std::sync::Arc::clone(policy)));
         }
+        // Which users may have a password, read wherever one counts.
+        if let Some(allowed) = &self.passwords_when {
+            config.set(crate::passwords::PasswordsWhen(std::sync::Arc::clone(
+                allowed,
+            )));
+        }
         // The application's own way of normalising usernames, and of rooting
         // emailed links, read wherever Keyring does either.
         if let Some(normalizer) = &self.normalizer {
@@ -374,10 +449,21 @@ where
         if let Some(root) = &self.link_root {
             config.set(crate::emails::LinkRoot(std::sync::Arc::clone(root)));
         }
+        // The timezone each user's security emails show their time in.
+        if let Some(timezone) = &self.timezone {
+            config.set(crate::notifications::NoticeTimezone(std::sync::Arc::clone(
+                timezone,
+            )));
+        }
         // The steps a verification runs through, as the application changed
         // them, and how their risk step carries out what it decides.
         config.set(crate::pipeline::Pipeline(self.steps.clone()));
         config.set(crate::risk::Enforcer::<P::User>::of::<P>());
+        // How the app's own code takes a password away, which saves through
+        // the provider.
+        config.set(crate::passwords::ForceRemove::<P::User>::of::<P>());
+        // How a function that takes only the user finds it again as stored.
+        config.set(crate::user::Find::<P::User>::of::<P>());
     }
 
     // A setting that can't work stops the application at startup, as the PHP
@@ -423,6 +509,14 @@ where
                 );
             }
         }
+        for entry in &config.impersonation.sign_out_routes {
+            if !entry.starts_with('/') {
+                tracing::warn!(
+                    target: "keyring",
+                    "Keyring's impersonation.sign_out_routes lists {entry:?}, which isn't a path starting with /. It never matches.",
+                );
+            }
+        }
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
         crate::primary::check_settings(&self.primaries)?;
@@ -454,6 +548,18 @@ where
             ));
         }
 
+        // A cookie kept for less than a minute would be gone before the
+        // next sign in, as the PHP package checks it at boot.
+        if config.features.last_login_method
+            && config.last_login_method.cookie_lifetime < std::time::Duration::from_secs(60)
+        {
+            return Err(laravel::Error::msg(format!(
+                "Keyring: last_login_method.cookie_lifetime is {:?}. Set it to a duration of a minute or more, such as 30 days.",
+                config.last_login_method.cookie_lifetime
+            )));
+        }
+        crate::last_login_method::check_settings(&config, &laravel::config())?;
+
         self.actions.check(&config)
     }
 
@@ -462,6 +568,7 @@ where
         app.instance(self.actions.clone());
         app.instance(crate::impersonation::Accounts::<P::User>::of::<P>());
         app.instance(crate::sign_in::SignIns::<P::User>::of::<P>());
+        app.instance(crate::passwords::unsettled::Settler::<P::User>::of::<P>());
         app.instance(crate::deletion::Deletions::<P::User>::of::<P>());
         // `sign_in::as_user()` refusing a browser that's impersonating
         // someone, answered as Keyring's routes answer it: the
@@ -502,7 +609,24 @@ where
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the
             // session is read.
-            web.replace((BlockSession, EndUnsavedSignIns, StartSession));
+            //
+            // With bearer tokens, the token is read ahead of the cookies
+            // being decrypted, its session put in the session cookie's
+            // place once they are, and the request let through the CSRF
+            // check once the session has started. An application that
+            // replaced StartSession gets none of them.
+            if config.features.bearer_tokens && web.contains::<StartSession>() {
+                web.prepend(BearerTokens);
+                web.replace((
+                    BearerSession,
+                    BlockSession,
+                    EndUnsavedSignIns,
+                    StartSession,
+                    BearerCsrf,
+                ));
+            } else {
+                web.replace((BlockSession, EndUnsavedSignIns, StartSession));
+            }
             // Unless the application adds them itself, with
             // `sessions.middleware` off.
             if config.sessions.middleware {
@@ -512,8 +636,13 @@ where
         });
         // Ahead of the application's own, as the PHP package subscribes
         // its listeners when it boots.
+        crate::auth_events::listen::<P>(app.events());
         crate::security_log::listen::<P::User>(app.events());
         crate::notifications::listen::<P::User>(app.events());
+        // After Keyring's own listeners, so an application's listener on
+        // Laravel for Rust's auth events that fails can't keep the security
+        // log's entry or a notice from being written.
+        crate::auth_events::forward::<P::User>(app.events());
         app.commands()
             .add::<crate::console::Prune>()
             .add::<crate::console::Sweep>()

@@ -15,6 +15,7 @@ use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Routing\Router;
@@ -43,12 +44,14 @@ use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
+use Workbench\App\Actions\CreateUserWithoutPassword;
 use Workbench\App\Factors\Partner;
 use Workbench\App\Factors\TextMessage;
 use Workbench\App\Http\Controllers\SignUpController;
 use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\HandleInertiaRequests;
 use Workbench\App\Http\Middleware\MoveClock;
+use Workbench\App\Http\Middleware\OtherProvider;
 use Workbench\App\Models\User;
 use Workbench\App\Pipeline\RefuseBlocked;
 use Workbench\App\Risk\OnlyWhenAsked;
@@ -178,6 +181,11 @@ class ContractServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // The suite is the app's trusted proxy: it sends Cloudflare's
+        // location headers with X-Forwarded-For, as Cloudflare would, and
+        // the locator only believes them from a trusted proxy.
+        TrustProxies::at(['127.0.0.1', '::1']);
+
         // A full install: the usual sign-in methods, and the actions
         // registered like the published provider does. Plus `text`, a step
         // sent to an address of its own (Workbench\App\Factors\TextMessage),
@@ -185,8 +193,20 @@ class ContractServiceProvider extends ServiceProvider
         // factor of the app's own that signs in whoever a partner's one-time
         // token names (Workbench\App\Factors\Partner).
         Keyring::sso()->extend('contract-form-post', fn (array $config, string $name) => new FormPostProvider($name, $config));
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]);
-        Keyring::createUsersUsing(CreateNewUser::class)
+
+        //
+        // In passwordless mode (KEYRING_CONTRACT_PASSWORDLESS, which
+        // contract/bin/run-php sets for tests/passwordless), there's no
+        // password factor, emailed codes sign in (EmailCode::asSignIn()), and
+        // registering takes no password. In email sign-in mode
+        // (KEYRING_CONTRACT_EMAIL_SIGN_IN, for tests/email-sign-in), emailed
+        // codes sign in beside the password.
+        Keyring::factors(match (true) {
+            self::passwordless() => [WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class],
+            self::emailSignIn() => [Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class],
+            default => [Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class],
+        });
+        Keyring::createUsersUsing(self::passwordless() ? CreateUserWithoutPassword::class : CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
             ->validateEmailChangesUsing(ValidateEmailChange::class);
@@ -203,6 +223,9 @@ class ContractServiceProvider extends ServiceProvider
         // Someone whose name starts with "Admin" may sign in as anyone whose
         // name doesn't, as the Rust app has it.
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
+        // Nobody whose name starts with "Private" has their sign in
+        // remembered, as a consent record saying no would.
+        Keyring::rememberLastLoginMethodWhen(fn (Request $request, User $user) => ! str_starts_with($user->name, 'Private'));
         // A policy only users with certain names notice: "Trusting" signs in
         // with the password alone on a device they trust, and "Wary" with
         // the password alone unless the new_device signal found something.
@@ -215,6 +238,10 @@ class ContractServiceProvider extends ServiceProvider
         // Who may sign in at all: anyone whose name doesn't start with
         // "Banished", as the Rust app has it.
         Keyring::allowSignInWhen(fn (User $user) => ! str_starts_with((string) $user->name, 'Banished'));
+        // Who may have a password: anyone whose name doesn't start with
+        // "Keyless", as the Rust and Go apps have it. The name hook renames a
+        // user, so a test can turn their password off and on again.
+        Keyring::allowPasswordsWhen(fn (User $user) => ! str_starts_with((string) $user->name, 'Keyless'));
         // A step of the app's own: anyone whose name starts with "Blocked"
         // is refused as a wrong password is.
         Keyring::pipeline(fn (Steps $steps) => $steps->after(ResolveDevice::class, RefuseBlocked::class));
@@ -227,7 +254,7 @@ class ContractServiceProvider extends ServiceProvider
         // user who signed up with a provider can do without.
         $this->loadMigrationsFrom([dirname(__DIR__, 3).'/database/migrations', default_migration_path(), dirname(__DIR__, 2).'/database/migrations']);
 
-        $this->app->make(Kernel::class)->prependMiddleware(MoveClock::class);
+        $this->app->make(Kernel::class)->prependMiddleware(OtherProvider::class)->prependMiddleware(MoveClock::class);
 
         // Inertia, so an Inertia visit gets Keyring's pages as page objects.
         $this->app->make(Router::class)->pushMiddlewareToGroup('web', HandleInertiaRequests::class);
@@ -264,6 +291,8 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
+            Route::post('/support', [TestHooksController::class, 'support']);
+            Route::post('/name', [TestHooksController::class, 'name']);
             Route::post('/partner-token', [TestHooksController::class, 'partnerToken']);
         });
 
@@ -332,7 +361,31 @@ class ContractServiceProvider extends ServiceProvider
             $limiter->for('keyring-login-options', fn (Request $request) => Limit::perMinute(10000)
                 ->by((string) $request->ip())
                 ->response(new TooManyAttempts('keyring-login-options')));
+
+            // And the pages emailed links open, sixty a minute too.
+            $limiter->for('keyring-pages', fn (Request $request) => Limit::perMinute(10000)
+                ->by((string) $request->ip())
+                ->response(new TooManyAttempts('keyring-pages')));
         });
+    }
+
+    /**
+     * Whether the app runs in passwordless mode: no password factor, and
+     * emailed codes that sign in.
+     */
+    public static function passwordless(): bool
+    {
+        return getenv('KEYRING_CONTRACT_PASSWORDLESS') === '1';
+    }
+
+    /**
+     * Whether the app runs in email sign-in mode: the usual app, but with
+     * emailed codes that sign in beside the password, in place of the step
+     * after it.
+     */
+    public static function emailSignIn(): bool
+    {
+        return getenv('KEYRING_CONTRACT_EMAIL_SIGN_IN') === '1';
     }
 
     /**

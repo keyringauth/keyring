@@ -37,8 +37,8 @@ struct Aimed {
 /// The challenge page's URL.
 pub(super) const PAGE: &str = "/login/challenge";
 
-const EXPIRED: &str = "Your sign in timed out. Please start again.";
-const TOO_MANY_CODES: &str = "Too many wrong codes. Please start again.";
+pub(super) const EXPIRED: &str = "Your sign in timed out. Please start again.";
+pub(super) const TOO_MANY_CODES: &str = "Too many wrong codes. Please start again.";
 const INVALID: &str = "That didn't work. Check it and try again.";
 const UNAVAILABLE: &str =
     "Your account needs a sign-in method that isn't set up. Please contact support.";
@@ -143,6 +143,7 @@ where
                 &config,
                 user,
                 Requirement::aal1_without_recovery_codes().freshly_proved(),
+                Some(crate::login::Confirms::Visit),
             )?,
             user.clone(),
         ),
@@ -171,9 +172,30 @@ where
         .await;
     }
 
-    let authenticators =
-        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    let options = attempt.options(&authenticators, &config);
+    let authenticators = authenticators::load(
+        &config,
+        attempt.user_id,
+        crate::passwords::has_password(&user),
+    )
+    .await?;
+    let changed_at = authenticators::changed_at(&config, attempt.user_id).await?;
+    let mut options = attempt.options(&authenticators, changed_at, &config);
+
+    // A confirm that's already met (say, because what was left went away)
+    // starts over cleanly with the same requirement rather than looping.
+    if options.is_empty()
+        && purpose == Purpose::Confirm
+        && attempt.complete(&authenticators, changed_at, &config)
+    {
+        attempt = step_up::start(
+            session,
+            &config,
+            &user,
+            attempt.requirement.clone(),
+            attempt.confirms,
+        )?;
+        options = attempt.options(&authenticators, changed_at, &config);
+    }
 
     // Nothing the user has can finish it, and coming back here would only
     // loop.
@@ -187,6 +209,7 @@ where
                 &config.username,
                 (RefusalReason::Unavailable, UNAVAILABLE),
             )),
+            Purpose::Confirm if attempt.confirms.is_some() => step_up::cannot_confirm(request),
             // Once enrolled, they carry on to the page the confirm was for,
             // if they were sent here for one: on a visit of their own,
             // `url.intended` is whatever someone last left in it. It's
@@ -231,7 +254,7 @@ where
     .await?;
     let challenge = match own {
         Some(props) => Value::Object(props),
-        None => challenge_for(chosen, &mut attempt, &authenticators, &config).await?,
+        None => challenge_for(chosen, &mut attempt, &authenticators, changed_at, &config).await?,
     };
     attempts::save(session, &attempt)?;
 
@@ -247,7 +270,7 @@ where
     let alternatives: Vec<Value> = options
         .iter()
         .filter(|option| option.id != chosen.id)
-        .map(|option| option.present(email))
+        .map(|option| option.present(email, &config))
         .collect();
 
     let (name, purpose_name) = match purpose {
@@ -261,7 +284,7 @@ where
         json!({
             "purpose": purpose_name,
             "factor": chosen.factor.key(),
-            "authenticator": chosen.present(email),
+            "authenticator": chosen.present(email, &config),
             // What the factor sends the page to answer with.
             "challenge": challenge,
             "alternatives": alternatives,
@@ -312,11 +335,12 @@ async fn challenge_for(
     chosen: &Authenticator,
     attempt: &mut Attempt,
     authenticators: &[Authenticator],
+    changed_at: Option<i64>,
     config: &KeyringConfig,
 ) -> laravel::Result<Value> {
     if chosen.factor == Factor::Sso {
-        let provider = chosen.link_provider().unwrap_or_default();
-        let label = crate::sso::provider_of(config, provider)?
+        let provider = crate::sso::provider_name_of(config, chosen).unwrap_or_default();
+        let label = crate::sso::provider_of(config, &provider)?
             .ok_or_else(|| laravel::abort(404))?
             .label();
 
@@ -339,10 +363,14 @@ async fn challenge_for(
         return Ok(json!([]));
     }
 
-    let keys: Vec<&Authenticator> = authenticators
-        .iter()
+    let eligible = attempt.options(authenticators, changed_at, config);
+    let mut keys: Vec<&Authenticator> = eligible
+        .into_iter()
         .filter(|authenticator| authenticator.factor == chosen.factor)
         .collect();
+    if keys.is_empty() {
+        keys.push(chosen);
+    }
     let required = config
         .webauthn
         .profile(&chosen.factor)
@@ -393,6 +421,22 @@ where
 {
     if auth.check().await? {
         return Ok(home(&config()).into_response());
+    }
+
+    // The link of an email sign-in, in the browser that asked for it:
+    // answered as typing its code would be.
+    if !session.has(Purpose::Login.key()) && super::email_sign_in::pending(&session).is_some() {
+        let input: Map<String, Value> = request.parse()?;
+        let code = input
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+
+        return super::email_sign_in::sign_in::<P>(
+            &auth, &users, &session, &request, &input, &code,
+        )
+        .await;
     }
 
     verify_as::<P>(
@@ -513,13 +557,20 @@ where
             _ => Err(error),
         }
     };
-    let authenticators =
-        authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
+    let authenticators = authenticators::load(
+        config,
+        attempt.user_id,
+        crate::passwords::has_password(user),
+    )
+    .await?;
+    let changed_at = authenticators::changed_at(config, attempt.user_id).await?;
 
-    // One Keyring can't check would be skipped: refused, as at the password.
-    if authenticators
-        .iter()
-        .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
+    // One Keyring can't check would be skipped: refused, as at the password,
+    // except when confirming to take something away (`Confirms::TakeAway`).
+    if attempt.confirms != Some(crate::login::Confirms::TakeAway)
+        && authenticators
+            .iter()
+            .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
     {
         return Err(login::unavailable(field));
     }
@@ -538,6 +589,7 @@ where
     let answered = challenge::answer(
         attempt,
         &authenticators,
+        changed_at,
         Answer {
             request,
             user,
@@ -578,7 +630,16 @@ where
                 }
                 Purpose::Confirm => {
                     // No alerts: a confirm signs nobody in.
-                    step_up::confirmed(session, request, config, user, attempt).await?;
+                    step_up::confirmed(
+                        session,
+                        request,
+                        config,
+                        user,
+                        attempt,
+                        &authenticators,
+                        changed_at,
+                    )
+                    .await?;
 
                     respond(
                         request,
@@ -720,9 +781,14 @@ where
         return Err(laravel::abort(404));
     };
 
-    let authenticators =
-        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    let options = attempt.options(&authenticators, &config);
+    let authenticators = authenticators::load(
+        &config,
+        attempt.user_id,
+        crate::passwords::has_password(&user),
+    )
+    .await?;
+    let changed_at = authenticators::changed_at(&config, attempt.user_id).await?;
+    let options = attempt.options(&authenticators, changed_at, &config);
 
     // The one the request names, the one the page showed, or the only one
     // of the factor, as the PHP package's `authenticatorFor()`.
@@ -839,10 +905,16 @@ where
         config,
         user,
         Requirement::aal1_without_recovery_codes().freshly_proved(),
+        Some(crate::login::Confirms::Visit),
     )?;
-    let authenticators =
-        authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
-    let options = attempt.options(&authenticators, config);
+    let authenticators = authenticators::load(
+        config,
+        attempt.user_id,
+        crate::passwords::has_password(user),
+    )
+    .await?;
+    let changed_at = authenticators::changed_at(config, attempt.user_id).await?;
+    let options = attempt.options(&authenticators, changed_at, config);
     let field = default_of(&options).map_or(config.username.as_str(), |next| {
         next.factor.field(&config.username)
     });
@@ -854,7 +926,7 @@ where
 /// `startAgain()`: for JSON, the error as a validation error puts it, with
 /// the page to go to by name and the reason, and for a browser, a redirect
 /// there with the error.
-fn start_again(
+pub(super) fn start_again(
     request: &Request,
     purpose: Purpose,
     field: &str,

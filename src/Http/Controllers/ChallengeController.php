@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Keyring\Contracts\SendsCodes;
+use Keyring\Enums\Confirms;
 use Keyring\Enums\Purpose;
 use Keyring\Enums\RefusalReason;
 use Keyring\Events\FactorChallenged;
@@ -18,6 +19,7 @@ use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Login\Attempt;
 use Keyring\Login\AttemptStore;
+use Keyring\Login\EmailSignIns;
 use Keyring\Login\Requirement;
 use Keyring\Login\StepUp;
 use Keyring\Login\Verification;
@@ -67,8 +69,20 @@ class ChallengeController
 
         $options = $attempt->options();
 
+        // Nothing is missing, as what it still waited for is off the account
+        // by now. It starts again, to be finished with an answer.
+        if ($options->isEmpty() && $purpose === Purpose::Confirm && $attempt->complete) {
+            $attempt = $this->attempts->start($purpose, $attempt->user(), requirement: $attempt->requirement, confirms: $attempt->confirms);
+            $options = $attempt->options();
+        }
+
         if ($options->isEmpty()) {
             $this->attempts->forget($purpose);
+
+            // Nothing the account counts on can, and nothing they add could.
+            if ($attempt->confirms !== null) {
+                return $this->stepUp->cannotConfirm($request);
+            }
 
             // With nothing to confirm with, coming back here would only loop.
             // Once enrolled, they carry on to the page the confirm was for,
@@ -174,6 +188,13 @@ class ChallengeController
     {
         $purpose = $this->purpose($request);
         $attempt = $this->attempts->current($purpose);
+
+        // A sign-in link's button, in a browser that asked for a code to
+        // sign in with (EmailCode::asSignIn()) rather than one partway
+        // through a sign in: the code, as typing it there would be.
+        if ($attempt === null && $request->routeIs('keyring.login.link.store') && app(EmailSignIns::class)->current() !== null) {
+            return app(EmailSignInController::class)->store($request);
+        }
 
         if ($attempt === null) {
             return $this->expired($request, $purpose);
@@ -305,10 +326,12 @@ class ChallengeController
      * page without being sent there. That visit is how Laravel's
      * password.confirm sends users, which asks for a recent proof, so only
      * what can be proved recently counts (Requirement::freshlyProved()): not
-     * a link at an identity provider whose sign ins are never fresh.
+     * a link at an identity provider whose sign ins are never fresh. And
+     * only what the account counts on, as for any confirm that it's the
+     * owner.
      */
     protected function confirming(Request $request): Attempt
     {
-        return $this->stepUp->begin($request, Requirement::aal1()->withoutRecoveryCodes()->freshlyProved());
+        return $this->stepUp->begin($request, Requirement::aal1()->withoutRecoveryCodes()->freshlyProved(), confirms: Confirms::Visit);
     }
 }

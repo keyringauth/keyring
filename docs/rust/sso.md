@@ -202,7 +202,21 @@ As in the PHP package, Keyring never creates an account for someone who signs in
 
 `sso::start()` and `sso::complete()` send users to a provider and take them back at routes of your own, as `Keyring::sso()->start()` and `complete()` do. Give the request a purpose other than `login`, `link` or `confirm` (those are refused), build the URL the provider sends users back to with `sso::redirect_uri()`, from `APP_URL` as Keyring's own callback is, never with `laravel::url::to()`, which goes by the request's host, and check the purpose when the identity comes back.
 
-`sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, stored under `sso::credential_id()` so Keyring's own button signs them in, and dispatches `AuthenticatorAdded`. The PHP example creates the row itself. It refuses a user who already has any sign-in method, a password included, and an account someone already linked.
+`sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, and returns the link's ID. It stores the row under `sso::credential_id()`, so Keyring's own button signs them in. It dispatches `AuthenticatorAdded`, where the PHP example creates the row itself. Under the lock on the user, it refuses:
+
+- a user with a password stored on their row, even one `allow_passwords_when()` turns off now;
+- a user with any stored authenticator;
+- a user with a session record or a device;
+- an account at the provider someone already linked.
+
+The emailed code every user has while `email_codes` is `EmailCodes::as_sign_in()` doesn't count. Nobody adds it, so signing up works the same with email sign-in on. A stored `email-code` row is set aside while codes sign in, so it doesn't count either.
+
+Ended sessions only count with the `database` session driver, which keeps them. With `cache` or a driver of your own, only sessions still open count.
+
+A refusal is an `sso::LinkRefused`: `NotNew` for a user who isn't new, or `Taken` for an account someone already linked.
+
+> [!WARNING]
+> Pass only a user you just created, never one you looked up, such as one found by email. `link_new_account()` skips the password and the freeze that adding a sign-in method asks of an existing account. Your check that the address isn't taken is what protects existing accounts. The session and device check is only a backstop: Keyring prunes both in time, so a user who hasn't signed in for a while may have neither.
 
 `laravel_keyring::sign_in` signs people in from those routes, as `Keyring::attempt()` and `SignIn::as()` do. `sign_in::attempt(&auth, &session, &request, SignInWith::Sso { identity, remember })` signs in whoever linked the account, through Keyring's pipeline. `sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], remember)` signs in a new account with what creating it proved. The PHP example translates like this:
 
@@ -267,7 +281,20 @@ async fn signed_up_with_google(auth: Auth<User>, session: Session, request: Requ
 
     // Your own: a user with this address, verified, and no password.
     let user = create_user_without_password(&identity, &email).await?;
-    let link = sso::link_new_account(&user, &identity).await?;
+
+    // A refused link takes the new user with it, so nobody is left with an
+    // account they can't sign in to. A user who isn't new existed before,
+    // so they stay.
+    let link = match sso::link_new_account(&user, &identity).await {
+        Ok(link) => link,
+        Err(error) if matches!(error.downcast_ref(), Some(sso::LinkRefused::NotNew)) => return Err(error),
+        Err(error) => {
+            delete_user(&user).await?;
+            laravel_keyring::user_deleted(&user).await?;
+
+            return Err(error);
+        }
+    };
 
     // The account didn't exist until this request, so this sign in counts
     // as fresh: long enough to choose a password or add a passkey.
@@ -290,7 +317,9 @@ fn to_login(request: &Request, answer: laravel::Result<Response>) -> laravel::Re
 }
 ```
 
-The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold here too. `address_taken()` and `create_user_without_password()` are yours: check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction; here, delete the user you just created if `link_new_account()` fails, so nobody is left with an account they can't sign in to.
+The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold here too. `address_taken()`, `create_user_without_password()` and `delete_user()` are yours. Check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction. Here, delete the user if `link_new_account()` fails, then call `laravel_keyring::user_deleted()`. That clears a link saved before a listener failed.
+
+Delete only a row this request inserted. If `create_user_without_password()` can return a user who already exists, a refusal would delete a real account. The example keeps a `LinkRefused::NotNew` user for that reason, but an existing user with nothing stored isn't refused as `NotNew`.
 
 To sign people up with Apple, which posts its callback back, start the request with `sso::start_with_cookie()` and take the `POST` with `sso::hold()`, as [Sign in with Apple](sso-providers.md#sign-in-with-apple) shows.
 
@@ -420,7 +449,7 @@ The callback's checks, the authorization parameters, the exchange and the privat
 
 ## Testing
 
-`laravel_keyring::testing::FakeIdentityProvider`, behind the crate's `testing` feature, stands in for a provider. It answers Keyring's requests through Laravel for Rust's HTTP client fake: discovery, signing keys, the token endpoint and GitHub's API. `FakeIdentityProvider::apple()` is Apple: its token endpoint only takes a client secret signed with its `private_key()`, `named()` sets the name it posts on a user's first sign-in, it hands out refresh tokens (`refresh_tokens()`), records the ones it's asked to revoke (`revoked()`, or `fail_revocation()` to refuse), and `notification(kind, event, claims)` gives the body of a server-to-server notification it signed. Its ID tokens are really signed, so every check Keyring makes runs in your tests:
+Enable the `testing` feature to use `laravel_keyring::testing::FakeIdentityProvider`. It handles discovery, signing keys, the token endpoint and GitHub's API through Laravel for Rust's HTTP client fake. Use `FakeIdentityProvider::apple()` for Apple. Its token endpoint accepts only a client secret signed with its `private_key()`. Set the name on first approval with `named()`. Inspect the issued and revoked tokens with `refresh_tokens()` and `revoked()`, or simulate a refusal with `fail_revocation()`. `notification(kind, event, claims)` returns a signed server-to-server notification. The provider signs ID tokens, so your tests exercise every check.
 
 ```rust
 use laravel_keyring::testing::{AuthenticatorFactory, FakeIdentityProvider};
@@ -463,7 +492,7 @@ Laravel for Rust's test client doesn't carry cookies between requests, so carry 
 
 The Socialite recipe was for PHP, so there's no Rust version of it to migrate from. A PHP application that migrated already has links Keyring for Rust reads, since the rows are the same.
 
-If your Rust application stored GitHub IDs of its own, turn on `features.sso` with a `github` provider, and move each ID into a `keyring_authenticators` row as the [PHP migration](../sso.md#migrating-from-the-socialite-recipe) does: factor `sso`, `credential_id` from `sso::credential_id("https://github.com", &id)`, and `meta` `{ "provider", "issuer", "subject", "email" }`. For a user with no other sign-in method, `sso::link_new_account()` does it from an `Identity`.
+If your Rust application stored GitHub IDs of its own, turn on `features.sso` with a `github` provider, and move each ID into a `keyring_authenticators` row as the [PHP migration](../sso.md#migrating-from-the-socialite-recipe) does: factor `sso`, `credential_id` from `sso::credential_id("https://github.com", &id)`, and `meta` `{ "provider", "issuer", "subject", "email" }`. Write the rows directly, even for a user with no other sign-in method. `sso::link_new_account()` is only for a user you just created.
 
 ## Reference
 
@@ -477,7 +506,7 @@ The `sso` factor is the PHP package's `SingleSignOn`, as its [reference](../sso.
 
 ## How It Works
 
-The flow is the PHP package's, as its [How It Works](../sso.md#how-it-works) describes. Every request carries PKCE (S256), except to Apple, a 43-character `state` kept encrypted in the session under `keyring.sso` (five at most, the oldest making way) and claimed in the cache so it works once, even from a copy of the session, and for OpenID Connect a `nonce`, `login_hint` where there's one, and the `claims` parameter asking for `auth_time` where discovery says it's taken. The ID token has to be a compact JWS of at most 64 KiB with no `crit`, signed with RS256, PS256, ES256 or EdDSA by one of the provider's published keys that allows it, from the issuer, for this client, current within a minute, with this sign in's nonce and a subject of at most 255 bytes.
+The flow follows [How It Works](../sso.md#how-it-works). Keyring uses PKCE (S256) except with Apple. It keeps up to five encrypted requests under `keyring.sso` in the session, dropping the oldest first. Each 43-character `state` is claimed in the cache so even a copy of the session can't use it twice. OpenID Connect requests include a `nonce`, a `login_hint` if available, and a request for `auth_time` when discovery supports `claims`. The ID token must be a compact JWS up to 64 KiB without `crit`. An eligible published key must verify its RS256, PS256, ES256 or EdDSA signature. Keyring checks the issuer, audience, times with one minute of leeway, nonce and a subject of at most 255 bytes.
 
 Accounts are matched on issuer and subject, stored as the PHP package's `credential_id` (`sso:` and the SHA-256 of issuer, NUL, subject) with `meta` `{ "provider", "issuer", "subject", "email" }`, so a link either side made signs in on the other.
 

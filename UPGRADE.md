@@ -6,16 +6,9 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
-### A Reason in Refusals
+### Minimum `league/commonmark` Version (`PHP`)
 
-Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, or a wrong current password to change the password, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).
-
-- A client or test that matches the whole body, such as Pest's `assertExactJson()`, needs the new key.
-- `@keyringjs/keyring`'s headless `Answer` has a new `reason` field. Code of yours that builds an `Answer` itself, such as a mock, needs it, `null` where there's none.
-
-These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationException`, and the route limiters' as `Keyring\Exceptions\Throttled`, a `ThrottleRequestsException`. Each answers a request your exception handler would answer with JSON itself, through its own `render()` method, which Laravel calls before the `render()` callbacks in `bootstrap/app.php`. So a callback of yours for `ValidationException`, `ThrottleRequestsException`, `HttpException` or every `Throwable` no longer sees them for those requests. Callbacks given to `$exceptions->respond()` still see their responses, and a page visit is answered as before. To change what a sign in's refusal answers, swap [`FailedResponse` or `LockoutResponse`](docs/sign-in-flow.md#responses). For the rest, change the response in `$exceptions->respond()`, or define Keyring's limiters again with a response of your own.
-
-A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
+Keyring now conflicts with `league/commonmark` below 2.11.1, which has a known vulnerability. If your app has an older one installed, update both with `composer update keyring/keyring -W`.
 
 ### Drivers Built on `OAuth2Provider`
 
@@ -31,17 +24,301 @@ With a provider configured, Keyring now registers `POST /auth/{provider}/callbac
 
 `Keyring\Enums\SessionEndReason` has a new case, `ProviderSignedOut` (`provider_signed_out`), for the sessions Keyring ends when an identity provider says the user stopped using it with your app, or deleted their account there. A `match` over the reasons in a `RegisteredSessionEnded` listener of yours without a `default` arm throws for it: add the case.
 
-### Apple's Notifications
-
-If you set up Apple from an earlier build of this release, add your primary App ID's bundle ID to the provider's new `notification_audiences`: Apple may send its notifications for that App ID rather than the Services ID, and Keyring refuses them otherwise. Their answer is now `{}` rather than `[]`, and a `503` when Apple's keys can't be read, which Apple sends again. `consent-revoked` now signs the user out and keeps the link, rather than deleting it, and `ProviderNotification::unlinks()` is only true for `account-delete`: use `signsOut()` for both. See [When a User Leaves](docs/sso-providers.md#when-a-user-leaves).
-
-### Apple's `issuer`
-
-If you set up Apple from an earlier build of this release, take any `issuer` off its entry in `sso.providers`. The `apple` driver used to ignore it and always trust Apple's, `https://appleid.apple.com`. It now trusts the `issuer` you give it, which is only meant for a stand-in for Apple in tests, so outside the `local` and `testing` environments one other than Apple's stops the provider being built, and it's left off the login page. See [Sign in with Apple's config](docs/sso-providers.md#the-config).
-
 ### Links Keep a Refresh Token
 
 There's no migration. A link at a provider that revokes, Apple's, keeps the provider's refresh token in the `secret` column `keyring_authenticators` already has, encrypted with `APP_KEY` as an authenticator app's secret is. Links made before you upgrade have none until their next sign-in, and nothing is revoked for them. If you delete links in bulk with a query, fetch them first and revoke each with `app(Keyring\Sso\TokenRevocations::class)->revoke($link)` once they're deleted, since a bulk delete skips the model's events. A revocation that runs while its link is still there is skipped, since the account counts as linked again.
+
+## From 0.8.1 to 0.8.2
+
+### Account-Change Trust Hardening (All Ports)
+
+These changes apply across the PHP package, Go module, Rust crate, and browser package:
+
+- **Cancel pre-upgrade pending email changes with no current-address token.** Before this release, a session that proved an established authenticator app could start an email change without confirming the current address (`current_token` left `null`). After upgrading, cancel any open pending email changes that have `current_token IS NULL` (for example, `DELETE FROM keyring_pending_changes WHERE attribute = 'email' AND current_token IS NULL AND confirmed_at IS NULL AND cancelled_at IS NULL`). Do it once, right after deploying: a change signed with a passkey has no `current_token` either.
+- **Handle `403 cannot-confirm` and `keyring.owner`.** A `keyring.fresh` route no longer sends users to `enrollment_url` when nothing their account counts on can confirm recently (such as an account whose only method is a `never`-freshness identity provider like Google or GitHub); it now answers `403` with `{"status": "cannot-confirm", "message": "..."}`. Routes that only end something use the new `keyring.owner` (`RequireOwner`) middleware in place of `keyring.fresh`, and any assurance level listed in `changes_middleware` (such as `keyring:aal2`) also holds for taking something away.
+- **Add `,counted` to an impersonation route of your own (`PHP`).** Keyring's own route asks for two factors the account counts on, also where `impersonation.middleware` says `keyring:aal2`. A route of your own that calls `Keyring::impersonate()` has to ask for that itself: change its `keyring:aal2` to `keyring:aal2,counted`. In Go and Rust, `Impersonate()` and `impersonation::impersonate()` ask for it wherever you call them.
+- **Tell your administrators.** One who signs in through an identity provider and added their second factor this week can't impersonate anyone until it's a week old. They get a `403` `cannot-confirm`.
+- **Handle `423` / `403` on `DELETE /user/email`.** Cancelling a pending email change now requires a recent confirmation (`keyring.owner`), so frontend cancel buttons should handle `423` (redirect to `/confirm`) and `403` (`cannot-confirm` or `impersonating`).
+- **Email changes always need the current address unless signed by an established key.** An established authenticator app no longer skips current-address confirmation. To skip it, send a `proof` signed in the same request by an established passkey or security key for `{ "action": "email", "target": "<new address>" }`.
+- **Some users will need your support to change their address.** That's anyone who can't read their old mailbox and has no passkey or security key they've had for a week. Where passkeys are on, they can add one, wait a week, sign in again and sign the change with it.
+- **A password reset removes more.** It takes off a passkey, or anything else that signs in by itself, that was added within the week. Where there's no older second factor, the new ones go too, with their recovery codes.
+- **Longer passwords beside a new second factor.** A password between `min_with_mfa` and `min_without_mfa` (8 to 14 characters by default) is only accepted beside a second factor the account counts on. One added this week beside an identity provider, or beside a password set this week, doesn't count until it's a week old.
+- **Removing a lost method for a user.** Go through the account's sign-in methods with its owner first and remove what they don't recognize, and only then the one they lost. Removing a second factor the account counts on keeps the user from removing the others for up to a week.
+- **Pass `current` to programmatic password changes.** Callers using `PasswordChanges::change()` (or the Go/Rust equivalents) from a custom password form must pass the verified current password (`current:`); omitting it treats the new password as unestablished for 7 days and records a loss of the previous password.
+- **Use `forceRemove()` before disabling passwords or dropping a provider.** Removing a provider from config or disabling passwords via `allowPasswordsWhen()` no longer keeps those methods counted for the account; remove them cleanly when migrating users off them.
+- **Renaming SSO providers.** Renaming a provider key in config now keeps existing links working by matching `issuer`. For custom drivers, include `issuer` in the provider config; for Microsoft, prefer the tenant GUID over a domain name.
+- **`email_changes.established_after` is deprecated.** Undoing an email change now uses `authenticator_changes.established_after`, and `email_changes.established_after` only still applies where it's longer than that.
+- **A link whose provider you no longer have keeps nobody out (`Rust`).** With `features.sso` on and no provider left, an account with an `sso` row was refused at sign-in. It now signs in with what else it has, as with another provider still configured, and as in PHP and Go. Turning `features.sso` off refuses it as before.
+- **`Requirement::is_met_by()` takes a recovery code after `without_recovery_codes()` (`Rust`).** As in PHP and Go, `without_recovery_codes()` now only says that a code isn't offered. If your own code relies on `is_met_by()` to refuse one, leave out verifications whose factor is `recovery` first. `RequireAssurance` still refuses a recovery code alone.
+- **Tests using `withAssurance(AAL2)`.** `withAssurance(AAL2)` stands for a password and an authenticator app, and no longer starts an impersonation (or satisfies `keyring.fresh` where counted factors are checked) unless the user has those counted on their account. For a user with a passkey, use `verifiedWith($passkey)`.
+
+## From 0.8.0 to 0.8.1
+
+The Rust crate and the Go module in 0.8.1 need Laravel for Rust 0.4.0 and Laravel for Go v0.4.0. A `0.8` range takes 0.8.1, so move to the new framework release with it, as below, or pin `=0.8.0` (`go get keyringauth.com/go@v0.8.0` in Go) until you're ready. Nothing changes for the PHP and browser packages.
+
+### Laravel for Rust 0.4 in the Rust Crate
+
+The Rust crate now needs Laravel for Rust 0.4.0, pinned exactly as before. Change your application's pin to `laravel-rust = "=0.4.0"`, then work through the v0.4.0 section of Laravel for Rust's [upgrade guide](https://docs.rs/crate/laravel-rust/0.4.0/source/docs/upgrade.md). For Keyring:
+
+- **Keyring's tables don't change.** `laravel::str::Ulid` is now lowercase, and Keyring already stored its IDs that way. Your own tables keyed by ULIDs may need the guide's lowercasing migration.
+- **Remembered browsers sign in again once.** Laravel for Rust now checks the expiry inside each "remember me" cookie, and cookies made by 0.3 have none. A browser remembered before the upgrade is asked to sign in again when its session ends.
+- **A user provider of your own implements `find_by_email`, if your users sign in by a username.** Registration, password resets, emailed sign in and email changes now look users up with `UserProvider::find_by_email`. Laravel for Rust's default calls `find_for_login` when `LOGIN_FIELD` is `"email"` and fails otherwise, so a provider for `#[auth(username)]` users needs its own, or those routes answer `500`.
+- **Set the remember cookie's lifetime.** If you copied `.with_auth()` from the docs, set `auth.session::<Users>().remember_for(keyring.sessions.absolute)`, as [Installation](docs/rust/installation.md) now shows, so a remembered browser lasts as long as Keyring's session record.
+- **Your own sign outs are seen at once.** `auth.logout()` and `auth.logout_current_device()` in your own handlers now end Keyring's session record as Laravel for Rust dispatches `LoggedOut` or `CurrentDeviceLoggedOut`, not once the handler returns. If you worked around the old timing, such as signing out last in a handler that also signs someone in, you can drop it.
+- **Laravel for Rust's auth events now fire for Keyring's flows.** A listener of yours for `laravel::auth::events` hears Keyring's sign ins, sign outs, failures, lockouts, registrations, verifications and resets now. If it did something Keyring's own events also trigger, such as sending a welcome email on `Registered`, check it doesn't do it twice.
+
+### Laravel for Go v0.4.0 in the Go Module
+
+The Go module needs `go.laravel.com` v0.4.0. Run `go get go.laravel.com@v0.4.0`, and work through the v0.4.0 section of Laravel for Go's upgrade guide, `docs/upgrade.md` in the module. For Keyring:
+
+- **A user provider of your own implements `FindByEmail`.** Keyring's password resets look users up with `auth.Users.FindByEmail`. Laravel for Go's own providers have it.
+- **Remembered browsers sign in again once.** Laravel for Go now checks the expiry inside each "remember me" cookie, and cookies made by v0.3.0 have none, so a browser remembered before the upgrade is asked to sign in again when its session ends. Laravel for Go's own upgrade guide doesn't mention this.
+- **Your own sign outs are seen at once.** `auth.Logout` and `auth.LogoutCurrentDevice` in your own handlers now end Keyring's session record as Laravel for Go dispatches `auth.LoggedOut` or `auth.CurrentDeviceLoggedOut`, not once the handler returns.
+- **Laravel for Go's auth events now fire for Keyring's flows.** A listener of yours for `go.laravel.com/auth`'s events hears Keyring's sign ins, sign outs, failures, lockouts, registrations, verifications and resets now. If it did something Keyring's own `Registered`, `Verified` or `PasswordReset` also trigger, check it doesn't do it twice.
+- **`r.OnFinish` is `r.AfterResponse`.** Laravel for Go renamed it. Keyring doesn't call it, but your own code might.
+
+## From 0.7.1 to 0.8.0
+
+### Change the Version You Depend On
+
+As with any minor release before 1.0, a 0.7 range doesn't take 0.8.0. Change it in each package you use:
+
+- PHP: `"keyring/keyring": "^0.8"` in `composer.json`.
+- Rust: `laravel-keyring = { version = "0.8", features = [...] }` in `Cargo.toml`.
+- JavaScript: `"@keyringjs/keyring": "^0.8.0"` in `package.json`.
+- Go: `go get keyringauth.com/go@v0.8.0`.
+
+### Laravel for Rust 0.3 in the Rust Crate
+
+The Rust crate now needs Laravel for Rust 0.3.0, pinned exactly as before. Change your application's pin to `laravel-rust = "=0.3.0"`, then work through Laravel for Rust's [upgrade guide](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/upgrade.md). Laravel for Rust 0.3 replaced `sqlx` with its own database layer, so:
+
+- Each of your migrations takes `&mut laravel::db::Transaction<'_>` (or `&laravel::db::Connection`) where it took `&mut AnyTransaction<'_>`.
+- `laravel::db::AnyRow` is `Row`, `AnyConnection` is `Connection`, and `laravel::db::sqlx::AssertSqlSafe` is `laravel::db::AssertSqlSafe`, in your own queries and `FromRow` implementations.
+
+Keyring's own migrations and tables don't change.
+
+A missing or mismatched CSRF token is now a `403` with `X-CSRF-Error: token-mismatch` rather than a `419`, on Keyring's routes as on your own. A test of yours that expects a `419` gets the `403` now. For a frontend, see [A Refused CSRF Token Can Be a `403`](#a-refused-csrf-token-can-be-a-403).
+
+### Laravel for Go v0.3.0 in the Go Module
+
+The Go module needs `go.laravel.com` v0.3.0. Run `go get go.laravel.com@v0.3.0`, and work through the v0.2.0 and v0.3.0 sections of Laravel for Go's upgrade guide, `docs/upgrade.md` in the module. For Keyring:
+
+- **Your user type implements `auth.Authenticatable`.** Add `AuthIdentifier`, `AuthPassword` and `AuthRememberToken` with value receivers, as [Preparing Your User Model](docs/go/installation.md#preparing-your-user-model) shows. `AuthIdentifier` must return the `ID` as `strconv.FormatInt` writes it, since Keyring keeps users by their `ID`: Keyring refuses to sign in a user whose `AuthIdentifier` says otherwise, with an error. Keyring reads the password hash and the remember token through `AuthPassword` and `AuthRememberToken` now, so return `""` for a user with none.
+- **With `Features.EmailVerification` on, it implements `auth.MustVerifyEmail` too.** Add `HasVerifiedEmail` and `EmailForVerification`. Keep the `EmailVerifiedAt` field (or `EmailVerified bool`): Keyring still sets it as it verifies an address, and `Register` refuses a type without both.
+- **A CSRF token mismatch is a `403`.** Laravel for Go answers it with `403` and `X-CSRF-Error: token-mismatch` rather than `419`, on Keyring's routes as on your own. A test of yours that expects a `419` gets the `403` now. For a frontend, see [A Refused CSRF Token Can Be a `403`](#a-refused-csrf-token-can-be-a-403).
+- **A trusted proxy of `"*"` trusts only the proxy that calls the app.** Since Laravel for Go v0.2.0, `Middleware.Proxies = []string{"*"}` (Laravel Cloud's default) trusts the request's direct peer alone, where it trusted every hop in `X-Forwarded-For`. Behind more than one proxy, such as a CDN in front of a load balancer, every visitor now comes from the CDN's address, and shares its per-address limits, sessions list entries, devices, security log addresses and risk signals. List every proxy's networks instead. See [Trusted Proxies](docs/go/security.md#trusted-proxies).
+
+### A Refused CSRF Token Can Be a `403`
+
+Laravel for Go v0.3.0 and Laravel for Rust 0.3.0 answer a missing or mismatched CSRF token with a `403` and `X-CSRF-Error: token-mismatch`, where Laravel answers `419`. `@keyringjs/keyring` now counts either as the same failure, and its own handling needs nothing from you. Code of your own that checks `status === 419`, on a `KeyringRequestError`, a `Response` or the response Inertia's `onHttpException` gets, misses the `403` form: call `isCsrfMismatch(response)` instead, which is true for either form and false for any other `403`, such as an action the user isn't allowed.
+
+A frontend on another origin can only read `X-CSRF-Error` if the server's CORS exposes it, which neither framework does by default, so add it to the exposed headers: `ExposedHeaders` in Go's `middleware.HandleCORS` (see [CORS](docs/go/headless.md#cors)), `cors.exposed_headers` in Rust (see [CORS](docs/rust/headless.md#cors)). Without it, `isCsrfMismatch()` never counts the `403` form there. See [Cookies and CSRF](docs/frontend.md#cookies-and-csrf).
+
+## From 0.6.1 to 0.7.0
+
+### Change the Version You Depend On
+
+As with any minor release before 1.0, a 0.6 range doesn't take 0.7.0. Change it in each package you use:
+
+- PHP: `"keyring/keyring": "^0.7"` in `composer.json`.
+- Rust: `laravel-keyring = { version = "0.7", features = [...] }` in `Cargo.toml`.
+- JavaScript: `"@keyringjs/keyring": "^0.7.0"` in `package.json`.
+- Go: `go get keyringauth.com/go@v0.7.0`.
+
+### Other Bearer Tokens Keep the Cookie Session
+
+With `Features::bearerTokens()` on (`features.bearer_tokens` in Rust, `Features.BearerTokens` in Go), an `Authorization: Bearer` header that isn't one of Keyring's tokens no longer makes the request a bearer one. It keeps its session cookie and is CSRF-checked as a cookie request, and its answer carries no `Keyring-Session-Token`. If a client of yours sent such a header without `Keyring-Session: bearer` and counted on getting a guest session and a token back, have it send `Keyring-Session: bearer` too, as the browser package already does.
+
+That includes a token of Keyring's that stops being read as one, such as one made under a key you've since dropped from `APP_PREVIOUS_KEYS`. A native client that sends only `Authorization` after its first request then becomes a cookie request with no cookie. It gets `401`s with no new token, and a `419` when it tries to sign in again. Have every native client send both headers, `Keyring-Session: bearer` and `Authorization: Bearer <token>`, on every request, so such a token gets a new guest session and token instead.
+
+Bearer requests now pass origin-only CSRF checks, so if you left `originOnly` off only for bearer tokens, you can turn it on. To pass them, Keyring sets a bearer request's `X-CSRF-TOKEN` to the session's token and its `Sec-Fetch-Site` to `same-origin`, in every port. Code of yours that runs after the session middleware and reads `Sec-Fetch-Site` sees `same-origin` on a bearer request.
+
+### removeCookies() Takes the Request
+
+`SkipsReplacedSessions::removeCookies()` now takes the request being handled as a second, optional parameter: `removeCookies(Response $response, ?Request $request = null)`. If a subclass of Keyring's `StartSession` overrides it, add the parameter and pass it on to `parent::removeCookies($response, $request)`, or PHP refuses the class. An override in a class that uses the trait directly isn't refused, but it should take the parameter too, so it reads the request being handled.
+
+### Emailed Sign-In Counts Start Over
+
+The counts for emailed sign-in codes asked for and guessed from the account's own browsers are kept under new names (`email-code|sign-in-known|<address>` rather than the address followed by `|known`), in every port. Counts in progress for those browsers start over once when you upgrade. Run the PHP app and any Rust or Go app sharing the cache on the same release, or the two will count the same browser in different places until they match.
+
+### Replaced Session Records Stay Findable
+
+Revoking or reporting a device now follows a session's earlier records, from its `origin` along `replacedBy`, to find a session a "remember me" return moved to another device. The database and cache registries already keep those records until the session expires. If you wrote your own session registry (`SessionRegistry` in PHP, a custom registry in Rust), its `find()` needs to return a replaced record until then too. The record needs its `replacedBy` and `deviceId` (`replaced_by` and `device_id` in Rust), or a moved session isn't ended with its device. In PHP, [`KeyringConformance`](docs/testing.md#the-conformance-suite) checks this.
+
+### Linking a New Account in Rust and Go
+
+`sso::link_new_account()` and `LinkNewAccount` now also refuse a user who isn't new. That's a user with:
+
+- a session record or a device;
+- a password stored on their row, even if the user you pass has none, or the app turns it off now.
+
+If you only pass a user you just created, nothing changes. If you pass one you looked up, such as one found by email, stop: link it from the user's settings instead.
+
+In Rust, `link_new_account()` now reads the user again through your provider. It fails unless `KeyringServiceProvider` was added for the user type.
+
+### Stricter `json()` Responses and `followSignInLink()` in `@keyringjs/keyring`
+
+`json()` (and headless forms built on it) now throws a `KeyringRequestError` when a `2xx` response other than `204` or `205` has a non-JSON body, instead of silently resolving to `{}`. Keyring's own routes already answer JSON or `204`, so this only affects custom app routes or followed redirects that return HTML with `200 OK`.
+
+`followSignInLink()` now also rejects when a `<base href>` element on the page points to another origin (unless `baseUrl` is configured), since a relative path would post the sign-in code to that origin.
+
+### Custom WebAuthn Profile Keys in PHP
+
+`WebAuthn::passkeys()->as(...)` and `WebAuthn::securityKeys()->as(...)` now throw an `InvalidArgumentException` for keys that don't match `[a-z0-9-]+` or that equal `challenge`. If you registered a custom key with uppercase letters or underscores (such as `WorkKey`), rename it to lowercase kebab-case before upgrading.
+
+### Stored SSO Rows While `features.sso` Is Off in Rust
+
+In the Rust crate, `KeyringConfig::registers()` now treats `sso` as unregistered when `features.sso` is off or no provider is configured, matching PHP and Go. In a shared-database setup where an account already has a confirmed `sso` row in `keyring_authenticators`, sign-in and step-up will refuse (`unavailable` / confirm) on the Rust app until `features.sso` is enabled or the SSO link is removed.
+
+### Level Step-Up Carries Existing Proofs in Rust
+
+`RequireAssurance` and `StepUp::unless_met()` with a level now build on verifications that still count toward the level (matching PHP and Go) instead of asking for the whole level afresh. Fresh-verification gates (`RequireFreshVerification` and `StepUp::unless_met()` with `since`) still ask afresh. If tests in your Rust app assert that stepping up to AAL2 asks for the password again after a recent password sign-in, update them to expect only the missing factor.
+
+### Minimum PHP Dependency Versions
+
+To keep `composer audit` free of known security advisories, the PHP package now requires `laravel/framework` `^13.46.0`, `spomky-labs/cbor-php` `^3.4.3`, and `spomky-labs/pki-framework` `^1.6.4`, and conflicts with vulnerable releases of `guzzlehttp/guzzle`, `league/commonmark`, and `nesbot/carbon`. Run `composer update` when upgrading.
+
+## From 0.6.0 to 0.6.1
+
+### Passwordless Sign-In
+
+Nothing changes unless you use it, but a few things are new to code that matches on Keyring's values:
+
+- The login page has two more props, `canSignInWithPassword` and `emailSignIn`. A test that matches its props exactly, such as one with `assertExactJson()`, needs them.
+- `SessionEndReason` has a new case, `PasswordRemoved`. A `match` on it without a `default` arm needs one for it.
+- `EmailCode` now implements `PrimaryFactor`, for `asSignIn()`. A factor of your own that extends it gets its `startsLogin()`, which is `false` for `asExtraStep()`, so nothing changes for it.
+- The security log has two more types, `password_removed` and `password_removal_refused`, and the emails one more, `password_removed`.
+
+### Passwordless Sign-In in the Rust Crate
+
+Some public structs have new fields, so a struct literal of yours needs them: `signs_in: false` on `events::Verification` and `Proof`, `password_removed` on `Notifications`, `sign_in: false` on `EmailCodes` (or build it from `..EmailCodes::as_extra_step()`), and `signing_in: false, without_password: false` on `VerificationCode`. `NoticeKind` has a new variant, `PasswordRemoved`, so a `match` on it without a `_` arm needs one for it. A removed password is saved as an empty hash through your provider's `update_password`, and an empty `auth_password()` now counts as no password, so make sure your provider stores and returns it as it's given.
+
+### Passwordless Sign-In in the Go Module
+
+`Factors.Password` turns password sign-in on, and the default config sets it. If you assign the whole `Factors` struct, set it too, or nobody can sign in with a password.
+
+### A New Impersonation Refusal
+
+`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it. The Rust crate's `ImpersonationRefusal` gains `Bearer` too, but it's `#[non_exhaustive]`, so a `match` over it already has a wildcard arm and needs nothing. `Features::all()` now includes `Features::bearerTokens()`.
+
+### Your Own StartSession With Overlapping Requests Off
+
+A `StartSession` that runs `SkipsReplacedSessions`, whether it extends Keyring's or uses the trait, now saves every session as Laravel's does whenever `sessions.overlapping_requests` is off, whoever bound it. It used to keep requests that overlap a sign in from undoing it even then. If you bound one of your own and turned `overlapping_requests` off but still want that, turn it back on. Otherwise nothing changes unless you turn on `Features::bearerTokens()`. See [Requests That Overlap a Sign In](docs/devices-and-sessions.md#requests-that-overlap-a-sign-in).
+
+### A New Field in the Rust Crate's Features
+
+The Rust crate's `Features` has a new field, `bearer_tokens`. Code of yours that builds `Features` as a struct literal needs it, or `..Default::default()` at the end. Setting fields one at a time, as in `keyring.features.registration = true`, needs nothing.
+
+### Sign-Out Routes on GET
+
+The routes in `impersonation.sign_out_routes` (`Impersonation.SignOutRoutes` in Go) no longer sign out on `GET`, `HEAD` or `OPTIONS`. If a sign-out route of yours answers `GET`, a `GET` to it that finds the impersonation over now goes back to the impersonator rather than signing out: make the route answer `POST`, as Keyring's `POST /logout` does. The same goes for a route of your own named `logout`, with Keyring's routes off (`Routes` in Go). See [Signing Out While Impersonating](docs/impersonation.md#signing-out-while-impersonating).
+
+## From 0.5 to 0.6
+
+### One Version for Every Package
+
+From 0.6.0, the PHP package, `@keyringjs/keyring`, the `laravel-keyring` crate and the `keyringauth.com/go` module share one version number and are released together. The ports jump to it, so change the version you depend on:
+
+- Rust: `laravel-keyring = { version = "0.6", features = [...] }` in `Cargo.toml`. `"0.2"` doesn't take 0.6.0.
+- JavaScript: `"@keyringjs/keyring": "^0.6.0"` in `package.json`, or `0.6.0` if you pin it exactly. `^0.2.0` doesn't take 0.6.0.
+- Go: `go get keyringauth.com/go@v0.6.0`.
+
+Composer's `^0.5` doesn't take 0.6.0 either, as with any minor release before 1.0, so require `keyring/keyring:^0.6`. See [Versions and Releases](README.md#versions-and-releases).
+
+### A Reason in Refusals
+
+Keyring's `422` and `429` JSON for a refused sign in, step, code or enrollment, or a wrong current password to change the password, and its rate limiters' `429`, now carry `reason`, such as `throttled` or `account_locked`. See [Why a Request Was Refused](docs/headless.md#why-a-request-was-refused).
+
+- A client or test that matches the whole body, such as Pest's `assertExactJson()`, needs the new key.
+- `@keyringjs/keyring`'s headless `Answer` has a new `reason` field. Code of yours that builds an `Answer` itself, such as a mock, needs it, `null` where there's none.
+
+These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationException`, and the route limiters' as `Keyring\Exceptions\Throttled`, a `ThrottleRequestsException`. Each answers a request your exception handler would answer with JSON itself, through its own `render()` method, which Laravel calls before the `render()` callbacks in `bootstrap/app.php`. So a callback of yours for `ValidationException`, `ThrottleRequestsException`, `HttpException` or every `Throwable` no longer sees them for those requests. Callbacks given to `$exceptions->respond()` still see their responses, and a page visit is answered as before. To change what a sign in's refusal answers, swap [`FailedResponse` or `LockoutResponse`](docs/sign-in-flow.md#responses). For the rest, change the response in `$exceptions->respond()`, or define Keyring's limiters again with a response of your own.
+
+A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
+
+### A Greeting on the Rust Crate's Emails
+
+The values the Rust crate's emails are built from have a new `greeting` field, the line `notifications.greet_using()` gives (see [Greeting the Reader by Name](docs/rust/security-log-and-emails.md#greeting-the-reader-by-name)). Code of yours that builds a `SecurityNotice`, `VerificationCode`, `AlreadyRegistered`, `ConfirmEmailChange`, `EmailChangeNotice` or `EmailAddressInUse` itself, such as a code sender that sends Keyring's `VerificationCode` email, needs it, `None` for no greeting. The Go module's `SecurityNotice`, `AccountEmail` and `VerificationCode` have a `Greeting` field too, which a keyed literal leaves empty.
+
+### Clear-Site-Data on Impersonation
+
+Starting and stopping an impersonation, and the `409` of one that ended by itself, now send `Clear-Site-Data: "storage"`, without `"cache"`, which held the response and its new session cookie back for seconds in Chromium. Signing out is unchanged.
+
+- A test that asserts `"cache", "storage"` on those responses needs `"storage"`.
+- A route of your own that calls `Keyring::impersonate()` or `Keyring::stopImpersonating()` and sends `"cache", "storage"` should send `"storage"` too, keeping `"cache", "storage"` for a stop that signed the browser out. See [How It Works](docs/impersonation.md#how-it-works).
+- Keyring's `POST /logout` now always signs out, even when the impersonation is over by the time it arrives, where it went back to the impersonator before. A sign-out route of your own gets the same once it's listed in the new `impersonation.sign_out_routes` (route names). If you published `config/keyring.php`, you may add it; leaving it out is the same as an empty list.
+- What the browser cached of your app's own answers is no longer cleared when an impersonation starts or stops. Send `Cache-Control: no-store` on pages and API answers that differ for each account, such as `/api/user`, so the browser never shows one account's copy to the other. Laravel's default `no-cache, private` still lets the browser show a copy again on back and forward; only `no-store` stops it.
+
+### `HeaderLocator` Needs a Trusted Proxy
+
+`HeaderLocator` now only reads location headers from a request that came through one of your trusted proxies, and places any other request nowhere. If you use it, trust your proxy's addresses (for Cloudflare, its published ranges) with `$middleware->trustProxies(at: [...])` in `bootstrap/app.php`, or locations, the location risk signals and the `Location` line in emails go quiet. See [Trusted Proxies](docs/security.md#trusted-proxies). In the Rust crate, list them with `trust_proxies`, and in the Go module with `Middleware.Proxies`: there, a request only counts when it still has the `X-Forwarded-For` header the kernel only leaves on a trusted proxy's, which Cloudflare always sends. On Cloudflare, also turn on the "Add visitor location headers" managed transform, and only accept traffic from Cloudflare's addresses at your origin.
+
+### Times and Locations in Security Emails
+
+If you've set `devices.locator`, Keyring's security emails gain a line saying where the request came from, such as `Location: near Leeds, United Kingdom`, after the device. Without a locator, they're unchanged. A test of yours that compares a whole email will see the new line. See [Where a Sign In Came From](docs/security-log-and-emails.md#where-a-sign-in-came-from).
+
+Your own templates and notification classes are left alone. A class of yours that Keyring builds receives `location` only if its constructor takes it. To show the line in a template written with `SecurityNotice::toMailUsing()`, use `$notice->place()`. A class that extends `SecurityNotice` and declares its own `$location` property or `place()` method needs to rename it, or match the new one: `public ?array $location`, and `place(): ?string`.
+
+Keyring now asks the locator on more requests: each one that sends a security notice, such as a password change, a failed second factor or a new sign-in method, where it only asked on sign ins before. It's still asked at most once per request, and a sign in asks no more than it did. A notice you've turned off asks nothing. If your locator calls a paid or rate-limited API, expect a lookup for each notice sent, or use a local database such as MaxMind's (see [Locations With stevebauman/location](docs/recipes.md#locations-with-stevebaumanlocation)).
+
+The Rust crate and the Go module add the same line, and ask the locator on the same requests. In the Rust crate, `SecurityNotice` has a new public field, `location`, so a `SecurityNotice { ... }` you build yourself, in a test say, needs `location: None`.
+
+Keyring ships its translations in English only. If your app sends email in another language, translate both new lines, or the emails mix English in, such as `Location: near Leeds, Verenigd Koninkrijk`:
+
+- `Location`, a new string for your `lang/{locale}.json`, as `When`, `Device` and `IP address` are.
+- `near_in` (`near :place, :country`), in your copy of `keyring.php` for that language, published with `php artisan vendor:publish --tag=keyring-lang` to `lang/vendor/keyring/{locale}/keyring.php`.
+
+An English app needs neither: a line a published copy leaves out comes from Keyring's.
+
+The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An app in `en` or `en_US` sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. Other English locales get their region's own, such as `Thu, 3 Dec 2026 19:41` in `en_GB` and `Dec 3, 2026 19:41`, with no weekday, in `en_IN`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
+
+The timezone hasn't changed: it was, and still is, PHP's timezone in the request that made the notice, which Laravel sets from `app.timezone` and which a queued notice keeps. That's UTC unless you set another, or change it per request with `date_default_timezone_set()`. To keep the emails in UTC while `app.timezone` is something else, add `SecurityNotice::timezoneUsing(fn () => 'UTC')` to your `KeyringServiceProvider`.
+
+Your own templates and notification classes are left alone. `$notice->when` still holds the English text, in the same timezone, so a template that shows it shows what it did. To show the translated line there too, use `$notice->whenFor($notifiable)`. To keep the English line in Keyring's own emails whatever the locale, write them with [`SecurityNotice::toMailUsing()`](docs/security-log-and-emails.md#your-own-templates) and show `$notice->when`.
+
+If you published Keyring's translations, you don't need to add `notice_time`: a language whose copy leaves it out gets your fallback language's line, or Keyring's `llll` when that has none either.
+
+### Forced Removal in the Rust Crate
+
+`laravel_keyring::force_remove_authenticators()` no longer takes an `Option`: a `None` passed by mistake removed every sign-in method. It takes the factor itself, and refuses an empty one with an error. To remove every one, call `force_remove_all_authenticators()`:
+
+```rust
+// Before (0.2.1)
+force_remove_authenticators(&user, Some("sso")).await?;
+force_remove_authenticators(&user, None).await?;
+
+// After
+force_remove_authenticators(&user, "sso").await?;
+force_remove_all_authenticators(&user).await?;
+```
+
+The Go module's `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` already work this way. Both now also take an authenticator whose `confirmed_at` is empty, as the PHP package does, where they skipped it before. So do their `PATCH` and `DELETE /user/authenticators/{authenticator}`, which answered `404` for one before. The PHP package's calls, not released yet, are split the same way: `forceRemoveFactor($user, $factor)` and `forceRemoveAll($user)`. See [Removing From Your Own Code](docs/rust/authenticators.md#removing-from-your-own-code).
+
+### `PasswordReset` in the Rust Crate
+
+`laravel_keyring::events::PasswordReset` now carries whether the reset proves the account's address, in a field of its own, so it can't be built as a struct literal. If your code dispatches one, make it with `PasswordReset::new(user)`:
+
+```rust
+// Before (0.2.1)
+laravel::event::dispatch(PasswordReset { user }).await?;
+
+// After
+laravel::event::dispatch(PasswordReset::new(user)).await?;
+```
+
+Listeners read `event.user` as before.
+
+### Published Config
+
+If you published `config/keyring.php`, you may add the `last_login_method` section. Leaving it out is the same.
+
+```php
+'last_login_method' => [
+    'cookie' => null,
+    'cookie_lifetime' => '30d',
+    'http_only' => false,
+],
+```
 
 ## From 0.5.0 to 0.5.1
 

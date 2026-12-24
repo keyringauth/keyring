@@ -14,6 +14,7 @@
 - [Devices](#devices)
 - [Sessions](#sessions)
 - [Impersonation](#impersonation)
+- [Last Login Method](#last-login-method)
 - [Protected Attributes and Email Changes](#protected-attributes-and-email-changes)
 - [Passwords](#passwords)
 - [Risk](#risk)
@@ -64,6 +65,8 @@ use Keyring\Features;
     // Features::devices(),
     // Features::emailChanges(),
     // Features::impersonation(),
+    // Features::lastLoginMethod(),
+    // Features::bearerTokens(),
 ],
 ```
 
@@ -147,7 +150,7 @@ Keyring renders its [pages](sign-in-flow.md#pages) as Inertia components or Blad
 `relying_party.id` defaults to your `APP_URL` host, and `origins` to `APP_URL`. See [Relying Party and Origins](passkeys.md#relying-party-and-origins).
 
 - `timeout` is how long the browser waits for a passkey or security key.
-- `login_options_for` is how long the challenge for a [usernameless sign-in](passkeys.md#signing-in-without-a-username) can be answered. The login page requests one on load for autofill. It's never shorter than `timeout`.
+- `login_options_for` is how long the challenge for a [usernameless sign-in](passkeys.md#signing-in-without-a-username) can be answered. The login page requests one on load for autofill, and again when it gets focus back after autofill failed while the page wasn't in view. It's never shorter than `timeout`.
 - `attestation_roots` lists the root certificates a key's attestation must chain to, as PEM text or paths to PEM files. Only a factor set up with [`requireAttestation()`](passkeys.md#requiring-attestation) reads it, and that refuses every key while the list is empty.
 - `algorithms` lists the signatures keys may use, in order of preference: `ES256`, `EdDSA`, `RS256`, `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`. `EdDSA` needs the `sodium` extension. `RS256` is off by default, since OWASP ASVS doesn't approve it, though some Windows Hello setups sign with it. With it on, `minimum_rsa_bits` sets the shortest RSA key accepted, never under 2048. The `ML-DSA` ones are post-quantum, off by default, and need PHP's OpenSSL to be 3.5 or newer. See [Signature Algorithms](passkeys.md#signature-algorithms).
 
@@ -194,8 +197,8 @@ Keyring renders its [pages](sign-in-flow.md#pages) as Inertia components or Blad
 
 | Key | Meaning |
 |---|---|
-| `changes_middleware` | Extra middleware for adding, renaming and removing sign-in methods, ending sessions, revoking devices, changing the password and starting an email change. It's added to `auth:{guard}`, so don't list `auth` here. By default these need a verification from the last 15 minutes ([Step-Up](step-up.md#fresh-verification)). They also refuse a browser [impersonating](impersonation.md#whats-refused-while-impersonating) the user, whatever this says. |
-| `authenticator_changes.established_after` | How long an account must have had an authenticator, or a set of recovery codes, before it's [established](authenticators.md#established-authenticators). Until then a new passkey doesn't make `noDowngrade()` ask for one. It also sets how long sign-in methods stay [frozen](authenticators.md#frozen-sign-in-methods) after one is added, or after an established one is removed or replaced, and how long a second factor added to an account with no older one needs [the password](authenticators.md#the-password-for-a-first-second-factor). At `0` the first two are off, so a stolen session that has just signed in could lock the owner out again. Separate from `email_changes.established_after`. |
+| `changes_middleware` | Extra middleware for adding, renaming and removing sign-in methods, ending sessions, revoking devices, changing the password, and starting or cancelling an email change. It's added to `auth:{guard}`, so don't list `auth` here. By default these need a recent verification of what the account counts on ([Step-Up](step-up.md#fresh-verification)). Routes that only end something use `keyring.owner` in place of `keyring.fresh`, also where that's in a middleware group of yours, while any other middleware listed holds for those too. They also refuse a browser [impersonating](impersonation.md#whats-refused-while-impersonating) the user, whatever this says. |
+| `authenticator_changes.established_after` | How long an account must have had an authenticator, or a set of recovery codes, before it's [established](authenticators.md#established-authenticators). Until then it doesn't confirm a change by itself and doesn't make `noDowngrade()` ask for a passkey. It also sets how long sign-in methods stay [frozen](authenticators.md#frozen-sign-in-methods) after one is added, or after a counted one is removed or replaced, and how far back undoing an email change or resetting a password removes new methods. At `0` all of this is off, so a stolen session that has just signed in could lock the owner out again. |
 | `authenticator_changes.skip_with_totp` | While an account is frozen, the owner can still make one change by proving, in the same request, a passkey or security key the account has had for `established_after`, from before the session signed in ([Making a Change With an Established Key](authenticators.md#making-a-change-with-an-established-key)). `true` lets an established authenticator app do that too. It's off because a six-digit code can be phished as it's typed. |
 | `enrollment_url` | Where the `keyring.enrolled` middleware sends users who still need a second factor, and where step-up sends users who lack what a route needs. `null` answers with a `403`. The installer sets `/settings/security` when you require a second factor. See [Requiring a Second Factor](policies.md#requiring-a-second-factor). |
 | `enrollment_except` | More route names those users may reach meanwhile, with `*` as a wildcard, such as `['billing.*', 'support']`. The enrollment page, Keyring's own routes, signing out, email verification and changing the password are always allowed, and so is `password_change_url` while the user has to choose a new password. |
@@ -272,7 +275,7 @@ Keyring keeps its own registry of signed-in sessions, so they can be listed and 
 | `levels` | How long each assurance level keeps counting, keyed `aal1`, `aal2` or `aal3`, with `idle` and `absolute` limits. The defaults follow NIST: AAL2 is 1h and 24h, AAL3 is 15m and 12h. Past them, routes that need the level ask the user to verify again. |
 | `end_on_lapse` | Whether a session ends when its level runs out. Otherwise it carries on at a lower level. See [Ending a Session With Its Level](devices-and-sessions.md#ending-a-session-with-its-level). |
 | `middleware` | Whether Keyring adds its session middleware to the `web` group. With `false`, add `keyring.session` yourself, to Keyring's own routes, `POST /logout` above all. See [The Session Middleware](devices-and-sessions.md#the-session-middleware). |
-| `overlapping_requests` | Whether Keyring's `StartSession` replaces Laravel's, so a request already in flight when a sign-in, step-up or sign-out replaced the session can't write the old one back. This covers every route that starts a session, Sanctum's stateful API included. `false` keeps Laravel's. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
+| `overlapping_requests` | Whether Keyring's `StartSession` replaces Laravel's, so a request already in flight when a sign-in, step-up or sign-out replaced the session can't write the old one back. This covers every route that starts a session, Sanctum's stateful API included. `false` keeps Laravel's, unless [bearer tokens](headless.md#bearer-tokens) are on: they need Keyring's, which then saves every session as Laravel's does. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
 | `remember_cookie` | The cookie that ties "remember me" to its session. `null` is `remembered_session`, prefixed over HTTPS like the device cookie. |
 | `remember_grace` | After the "remember me" cookie is used, the browser's other requests sent with it still get in for this long. Each cookie works once. Sending a used one after the grace period ends the session. `0` leaves no room, so requests sent together end it. See [a cookie used twice](devices-and-sessions.md#a-cookie-used-twice). |
 | `continue_as_guest` | Route names, as `Request::routeIs()` takes them, such as `docs.*`. A page visit whose session ended is asked again as a guest, with the `signed-out` status flashed, instead of being sent to log in. JSON requests still get a `401`. See [Pages That Also Serve Guests](devices-and-sessions.md#pages-that-also-serve-guests). |
@@ -289,6 +292,7 @@ Keyring keeps its own registry of signed-in sessions, so they can be listed and 
     'middleware' => ['keyring:aal2', 'keyring.fresh:15m'],
     'redirect_url' => null,
     'return_url' => null,
+    'sign_out_routes' => [],
 ],
 ```
 
@@ -302,6 +306,25 @@ These only matter with `Features::impersonation()` on and [`Keyring::allowImpers
 | `middleware` | What starting an impersonation takes, on top of being signed in and not already impersonating. By default, two factors proved in the last 15 minutes. An empty list asks for nothing more. |
 | `redirect_url` | Where starting goes. `null` is `home`. |
 | `return_url` | Where stopping, or running out, goes. `null` is `home`. |
+| `sign_out_routes` | Routes of your own that sign out, by name as `routeIs()` takes them (`account.sign-out`, `account.*`), on any method but `GET`, `HEAD` and `OPTIONS`. Like Keyring's `POST /logout`, such a request signs the browser out even when the impersonation is over by the time it arrives, so a broad pattern signs out every such request to a route it matches. See [Signing Out While Impersonating](impersonation.md#signing-out-while-impersonating). |
+
+## Last Login Method
+
+```php
+'last_login_method' => [
+    'cookie' => null,
+    'cookie_lifetime' => '30d',
+    'http_only' => false,
+],
+```
+
+These only matter with `Features::lastLoginMethod()` on. See [Last Login Method](last-login-method.md).
+
+| Key | Meaning |
+|---|---|
+| `cookie` | The cookie's name. `null` is `last_login_method`, with the same prefix over HTTPS as the [device cookie](#devices): `__Host-last_login_method`, or `__Secure-last_login_method` when `session.domain` is set or `session.path` isn't `/`. A name you set is used as you wrote it. With the feature on, one that another cookie has, the session cookie or Keyring's device, "remember me" or known-browser cookie, plain or prefixed, throws an `InvalidArgumentException` when the app boots, since it would be sent unencrypted. |
+| `cookie_lifetime` | How long the browser keeps the cookie after a sign in. `null` is 30 days. With the feature on, one that isn't a duration, or is under a minute, throws an `InvalidArgumentException` naming the option when the app boots. |
+| `http_only` | Whether to keep the cookie from JavaScript. With `false`, the default, the browser package's `lastLoginMethod()` can read it. With `true`, only the `login` page's prop has it. See [When the Cookie Is httpOnly](last-login-method.md#when-the-cookie-is-httponly). |
 
 ## Protected Attributes and Email Changes
 
@@ -319,7 +342,7 @@ These only matter with `Features::impersonation()` on and [`Keyring::allowImpers
 
 `protected` lists attributes that only change through Keyring's flows. Any other change throws, unless wrapped in `Keyring::withoutProtection()`. `Features::updatePasswords()` adds `password`, and `Features::emailChanges()` adds the [`email` attribute](#guard-and-users). List others here. See [Protected Changes](protected-changes.md).
 
-`email_changes.confirmable_for` is how long the emailed confirmation link works. `revertable_for` is how long the old address can undo the change. `established_after` is how long an account must have had a second factor before proving it lets a change skip the old address's confirmation. It also sets how far back undoing a change removes sign-in methods. See [Confirming](protected-changes.md#confirming). This is separate from [`authenticator_changes.established_after`](#account-changes-and-enrollment).
+`email_changes.confirmable_for` is how long the emailed confirmation link works. `revertable_for` is how long the old address can undo the change. `established_after` is deprecated: undoing a change removes methods newer than `authenticator_changes.established_after`, and `email_changes.established_after` only still counts where it's longer than that. See [Confirming](protected-changes.md#confirming).
 
 When a change applies, `sign_out_others` ends the account's other sessions. `keep_ended_for` is how long a finished change is kept before `keyring:prune` deletes it.
 
@@ -447,7 +470,7 @@ Each of Keyring's four limiters answers with `TooManyAttempts`: a `429` that dis
 
 | Limiter | Covers | Default |
 |---|---|---|
-| `keyring` | Registration, password resets, enrollment, email changes, verification emails, and the buttons on pages opened from emailed links | 6 a minute per user, or per IP address for guests |
+| `keyring` | Registration, password resets, asking for an emailed sign-in code, enrollment, email changes, verification emails, and the buttons on pages opened from emailed links | 6 a minute per user, or per IP address for guests |
 | `keyring-session-changes` | `PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices` | 6 a minute per session, and 30 a minute for all of the user's sessions together |
 | `keyring-login-options` | `GET /login/{factor}/options`, the identity provider redirects, and the callbacks a provider such as Apple posts back | 60 a minute per IP address |
 | `keyring-provider-notifications` | An identity provider's server-to-server notifications, such as Apple's | 600 a minute per IP address |
@@ -474,7 +497,7 @@ Keyring's text lives in two translation files, under the `keyring::` namespace:
 
 | File | What It Holds |
 |---|---|
-| `lang/en/keyring.php` | Validation and error messages, such as `keyring::keyring.invalid`. |
+| `lang/en/keyring.php` | Validation and error messages, such as `keyring::keyring.invalid`, and the format of the time in security emails (`keyring::keyring.notice_time`, see [Times in Emails](security-log-and-emails.md#times-in-emails)). |
 | `lang/en/status.php` | The message for each status slug, such as `keyring::status.password-updated`. See [Status Responses](sign-in-flow.md#status-responses). |
 
 Publish them to change the wording or add languages. Email wording lives in [your notification classes](security-log-and-emails.md#security-emails).
@@ -497,6 +520,7 @@ The `Keyring\Facades\Keyring` facade is the entry point for what you set in code
 | `Keyring::page($name, $component)` | Changes the component a page renders. See [Pages](sign-in-flow.md#pages). |
 | `Keyring::risk()->signals([...])->respond(...)` | Configures risk signals and actions. `push(...)` adds to the signals already on. See [Risk](risk.md). |
 | `Keyring::notifications([...])` | Replaces a type's notification with your class, or `null` to send none. Unknown types throw an `InvalidArgumentException`. See [Security Emails](security-log-and-emails.md#security-emails). |
+| `Keyring::greetUsing($callback)` | Greets the reader of every email by the name the callback returns, as "Hello Taylor,". See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::createUsersUsing($action)` | Sets the registration action. See [Registration](sign-in-flow.md#registration). |
 | `Keyring::resetUserPasswordsUsing($action)` | Sets the password reset action. See [Resetting the Password](protected-changes.md#resetting-the-password). |
 | `Keyring::updateUserPasswordsUsing($action)` | Sets the password change action. See [Changing the Password](protected-changes.md#changing-the-password). |
@@ -509,6 +533,7 @@ The `Keyring\Facades\Keyring` facade is the entry point for what you set in code
 | `Keyring::allowSignInWhen($callback)` | Decides who may be signed in at all, such as accounts that aren't banned. See [Who May Sign In](sign-in-flow.md#who-may-sign-in). |
 | `Keyring::allowEnrollmentWhen($callback)` | Decides who may add a sign-in method, in place of the verified email rule. See [Who May Enroll](authenticators.md#who-may-enroll). |
 | `Keyring::allowImpersonationWhen($callback)` | Decides who may sign in as whom. Nobody may until it's called. See [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom). |
+| `Keyring::rememberLastLoginMethodWhen($callback)` | Decides whether a sign in sets the last login method cookie, such as only with consent. `Keyring::lastLoginMethod($request)` reads it, and `Keyring::forgetLastLoginMethod($request)` takes it back. See [Last Login Method](last-login-method.md#asking-for-consent). |
 | `Keyring::impersonate($request, $user)` | Signs in as another user from your own controller. `Keyring::stopImpersonating($request)` goes back. See [From Your Own Code](impersonation.md#from-your-own-code). |
 | `Keyring::linkRootUsing($callback)` | Where emailed links start, in place of `APP_URL`. See [Emailed Links](security.md#emailed-links). |
 | `Keyring::sso()` | The providers in `sso.providers`. `extend($driver, $resolver)` adds a [driver](sso.md#custom-drivers). `start()` and `complete()` sign in [from your own routes](sso.md#signing-up-with-a-provider). |
@@ -541,6 +566,7 @@ These answer questions about your setup, and are useful in your own controllers,
 | `Keyring::render($name, $props)` | Renders one of Keyring's [pages](sign-in-flow.md#pages) from a route of your own. |
 | `Keyring::result($key = null, $default = null)` | What the last status response flashed, such as new recovery codes, or one key of it in dot notation. |
 | `Keyring::hasNotification($type)` | Whether a notification is sent for a [type](security-log-and-emails.md#email-types). |
+| `Keyring::greeting($notifiable)` | The greeting for who an email is for, such as "Hello Taylor,", or `null` for Laravel's own, as plain text for templates of your own. Pass it through `MailText::plain()` for a `MailMessage` or a Markdown view. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::protectedAttributes($user = null)` | The attributes that only change through Keyring's flows. See [Protected Attributes](protected-changes.md#protected-attributes). |
 | `Keyring::response($contract, ...$with)` | Builds one of Keyring's [responses](sign-in-flow.md#responses), or yours when you swapped it. |
 | `Keyring::describeDevice($userAgent)` | A user agent as a name people recognise, or `null`. |

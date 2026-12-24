@@ -151,6 +151,9 @@ func (k *Keyring[U]) showSignInLink(r *web.Request) *web.Response {
 	current := ""
 	if pending != nil {
 		current = pending.ID
+	} else if signingIn := k.pendingEmailSignIn(r); signingIn != nil && k.config.emailSignsIn() {
+		// An email sign in's link was sent for it as a sign in's is.
+		current = signingIn.ID
 	}
 
 	// A browser that has started signing in again holds a newer attempt,
@@ -186,9 +189,20 @@ func (k *Keyring[U]) signInLinkPath(r *web.Request) string {
 
 // verifySignInLink answers POST /login/challenge/email-code/link, the
 // page's button: the code, verified for the sign in this browser holds as
-// POST /login/challenge/email-code verifies a typed one. A route of its
-// own, so it's sent with the headers of the form on a page an emailed link
-// opens.
+// POST /login/challenge/email-code verifies a typed one, or, for a browser
+// holding no sign in but an email sign in it asked a code for, as POST
+// /login/email-code verifies one. A route of its own, so it's sent with
+// the headers of the form on a page an emailed link opens.
 func (k *Keyring[U]) verifySignInLink(r *web.Request) *web.Response {
+	if k.config.emailSignsIn() && k.pendingEmailSignIn(r) != nil {
+		pending, _, err := k.currentAttempt(r, purposeLogin, 0)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if pending == nil {
+			return k.signInWithEmailCode(r)
+		}
+	}
+
 	return k.verifyChallengeOf(r, "email-code")
 }

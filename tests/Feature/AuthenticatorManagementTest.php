@@ -21,12 +21,14 @@ use Keyring\Enums\Purpose;
 use Keyring\Events\AccountLocked;
 use Keyring\Events\AuthenticatorAdded;
 use Keyring\Events\AuthenticatorRemoved;
+use Keyring\Events\EnrollmentRefused;
 use Keyring\Events\FactorFailed;
 use Keyring\Events\FactorVerified;
 use Keyring\Events\Lockout;
 use Keyring\Events\RecoveryCodesGenerated;
 use Keyring\Events\RecoveryCodeUsed;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
@@ -220,6 +222,8 @@ describe('a sign-in method removed while a sign in that proved it is under way',
             app(AuthenticatorChanges::class)->remove($totp->user(), $totp->id);
         }],
         'however it went' => [fn (Authenticator $totp) => $totp->delete()],
+        // Still a row, but nothing that signs in, as Rust and Go read it.
+        'unconfirmed' => [fn (Authenticator $totp) => $totp->forceFill(['confirmed_at' => null])->save()],
     ]);
 
     it('ends a sign in it is removed in the middle of finishing', function () {
@@ -238,6 +242,21 @@ describe('a sign-in method removed while a sign in that proved it is under way',
         $this->assertGuest();
         expect(app(SessionRegistry::class)->forUser($this->user))->toBeEmpty();
         $this->get('/home')->assertRedirect('/login');
+    });
+
+    it('ends a sign in whose method is unconfirmed in the middle of finishing', function () {
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect(route('keyring.login.challenge'));
+
+        Event::listen(function (FactorVerified $event) {
+            if ($event->verification->factor === 'totp') {
+                $this->totp->forceFill(['confirmed_at' => null])->save();
+            }
+        });
+
+        $this->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($this->totp->secret)])
+            ->assertSessionHasErrors(['email' => __('auth.failed')]);
+
+        $this->assertGuest();
     });
 
     it('still finishes a sign in whose methods are all there', function () {
@@ -288,6 +307,25 @@ it('cannot touch someone else\'s authenticators', function () {
     $theirs = Authenticator::factory()->totp()->for($other, 'authenticatable')->create();
 
     $this->deleteJson(route('keyring.authenticators.destroy', $theirs->id))->assertNotFound();
+});
+
+it('renames an unconfirmed authenticator of the user\'s, as any other', function () {
+    $unconfirmed = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['confirmed_at' => null]);
+
+    $this->patchJson(route('keyring.authenticators.update', $unconfirmed->id), ['name' => 'Renamed'])
+        ->assertOk()
+        ->assertJsonPath('authenticator.name', 'Renamed');
+
+    expect($unconfirmed->fresh()->name)->toBe('Renamed');
+});
+
+it('removes an unconfirmed authenticator of the user\'s, as any other', function () {
+    $unconfirmed = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['confirmed_at' => null]);
+
+    $this->deleteJson(route('keyring.authenticators.destroy', $unconfirmed->id))->assertOk();
+
+    expect(Authenticator::query()->count())->toBe(0)
+        ->and(loggedTypes())->toBe(['authenticator_removed']);
 });
 
 it('removes an authenticator and drops recovery codes once nothing is left to recover', function () {
@@ -398,9 +436,9 @@ it('counts wrong passwords at removal toward the cap on failures in a row', func
 it('asks a user without a password for none when removing the last second factor', function (array $body) {
     Keyring::factors([Password::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
     $this->user->forceFill(['password' => null])->saveQuietly();
-    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
 
-    $this->actingAs($this->user->fresh())->withAssurance(Assurance::AAL2)
+    $this->actingAs($this->user->fresh())->verifiedWith($this->user->keyring->of('sso')->sole(), $totp)
         ->deleteJson(route('keyring.authenticators.destroy', $totp->id), $body)
         ->assertOk();
 
@@ -413,9 +451,9 @@ it('asks a user without a password for none when removing the last second factor
 
 it('asks for no password to remove the last second factor where the app doesn\'t sign in with one', function () {
     Keyring::factors([Totp::class, RecoveryCodes::class, SingleSignOn::class]);
-    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
 
-    $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
+    $this->actingAs($this->user)->verifiedWith($this->user->keyring->of('sso')->sole(), $totp)
         ->deleteJson(route('keyring.authenticators.destroy', $totp->id), ['password' => 'wrong'])
         ->assertOk();
 });
@@ -869,4 +907,45 @@ describe('what a sign-in method shows of itself', function () {
             ->and($props['alternatives'])->toHaveCount(1)
             ->and($props['alternatives'][0])->toHaveKeys(['factor', 'id', 'name', 'remaining', 'replace'])->not->toHaveKeys(['createdAt', 'lastUsedAt']);
     });
+});
+
+it('keeps the replacement as default when replacing the sole single-instance authenticator', function () {
+    Keyring::factors([Password::class, EmailCode::asExtraStep()]);
+    $first = Authenticator::factory()->emailCode()->default()->for($this->user, 'authenticatable')->create();
+
+    $replacement = new Authenticator(['factor' => 'email-code', 'name' => 'Email']);
+    app(AuthenticatorChanges::class)->add(
+        $this->user,
+        Keyring::factor('email-code'),
+        $replacement,
+        ignoreFreeze: true,
+        passwordConfirmed: true,
+    );
+
+    expect($replacement->fresh()->is_default)->toBeTrue()
+        ->and(Authenticator::find($first->id))->toBeNull();
+});
+
+it('answers 422 invalid_proof when a concurrent insert hits a unique constraint before save', function () {
+    Event::fake([EnrollmentRefused::class]);
+
+    $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');
+
+    // Simulate a racing enrollment claiming the same unique key right before insert.
+    Authenticator::creating(function (Authenticator $authenticator) {
+        if ($authenticator->factor === 'totp') {
+            User::query()->insert([
+                'name' => 'Duplicate',
+                'email' => $this->user->email,
+                'password' => 'secret',
+            ]);
+        }
+    });
+
+    $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret)])
+        ->assertUnprocessable()
+        ->assertJsonPath('reason', 'invalid_proof');
+
+    expect($this->user->authenticators()->where('factor', 'totp')->count())->toBe(0);
+    Event::assertDispatched(EnrollmentRefused::class, fn ($event) => $event->factor === 'totp' && $event->reason === 'invalid');
 });
