@@ -342,7 +342,7 @@ Zero is no limit for each count but `PerAccount` and `Codes`. The limiters are t
 
 ## Messages and Translations
 
-Laravel for Go has no translator or locale, so there are no translation files. Every message is the PHP package's English one, and `keyring.StatusMessage(slug)` gives a status's. Email wording lives in your own functions on `Notifications`. See [Your Own Templates](security-log-and-emails.md#your-own-templates).
+Keyring's validation messages, status messages and emails are in English regardless of the application's locale. Use `keyring.StatusMessage(slug)` to get the text for a status. To send emails in another language, customize [security notices](security-log-and-emails.md#your-own-templates) and [account emails and codes](security-log-and-emails.md#emails-a-flow-needs).
 
 ## The Keyring Facade
 

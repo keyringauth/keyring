@@ -109,7 +109,7 @@ func TestTheCodeIsWhereMailAppsLookForOneAndNotInTheSubject(t *testing.T) {
 	parallel(t)
 
 	for _, link := range []string{"", "https://example.com/login/challenge/email-code/link?token=a%2Bb"} {
-		built := keyring.VerificationCode{Code: "04829137", Minutes: 10, URL: link}.Build()
+		built := keyring.VerificationCode{Code: "04829137", Minutes: 10, URL: link}.Build(t.Context())
 		if built.Subject != "Your verification code" ||
 			!strings.HasPrefix(built.Text, "Your verification code is 04829137\n\nIt expires in 10 minutes.\n\n") ||
 			!strings.HasPrefix(built.HTML, "<p>Your verification code is 04829137</p>\n<p>It expires in 10 minutes.</p>\n") ||
@@ -125,7 +125,7 @@ func TestTheCodeIsWhereMailAppsLookForOneAndNotInTheSubject(t *testing.T) {
 func TestASignInLinkComesInTheSameEmailAsTheCodeAsAButtonBesideIt(t *testing.T) {
 	parallel(t)
 
-	_, fake, _ := linking(t, nil)
+	client, fake, _ := linking(t, nil)
 	codes := codesTo(fake, "taylor@example.test")
 	if len(codes) != 1 {
 		t.Fatalf("%d codes were emailed", len(codes))
@@ -135,7 +135,7 @@ func TestASignInLinkComesInTheSameEmailAsTheCodeAsAButtonBesideIt(t *testing.T) 
 		t.Fatalf("the link is %s", link)
 	}
 
-	built := codes[0].Build()
+	built := codes[0].Build(client.Context())
 	if !strings.Contains(built.Text, "Your verification code is "+codes[0].Code) || !strings.Contains(built.Text, "Sign in: "+link) ||
 		!strings.Contains(built.Text, "only works in the browser where you started signing in. Anywhere else, type the code in that browser instead.") {
 		t.Fatalf("%s", built.Text)
@@ -476,7 +476,7 @@ func TestASignInLinkThatHasEndedIsntLogged(t *testing.T) {
 // ownCode is an application's own code email, which takes no link.
 type ownCode struct{ code string }
 
-func (c ownCode) Build() mail.Message {
+func (c ownCode) Build(context.Context) mail.Message {
 	return mail.Message{Subject: "Sign in", Text: "Your code: " + c.code}
 }
 

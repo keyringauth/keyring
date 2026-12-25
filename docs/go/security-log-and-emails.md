@@ -178,7 +178,7 @@ Keyring for Go sends `new_device`, `password_changed`, `password_removed`, `auth
 
 `email_changed` also goes to the address it replaced. `email_change_reverted` goes to the address it was changed to without the device, location or IP address, since someone else may control that address. `account_locked` includes a "Reset your password" button when the `password.request` route exists, and queues off the request's goroutine so a sync queue doesn't delay the refused sign-in response.
 
-`SecurityNotice` carries `Type`, `At`, `When` (UTC text), `Timezone` (see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name`, `Remaining`, `Reasons`, `Greeting` and `Location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)). Its methods `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()`, `Place()` and `Build()` build Keyring's own email.
+`SecurityNotice` carries `Type`, `At`, `When` (UTC text), `Timezone` (see [Times in Emails](#times-in-emails)), `Device`, `IP`, `URL`, `Contact`, `Name`, `Remaining`, `Reasons`, `Greeting` and `Location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)). Its methods `Subject()`, `Intro()`, `Action()`, `IfNotYou()`, `WhenShown()`, `Place()` and `Build(ctx)` build Keyring's own email.
 
 ### Where a Sign In Came From
 
@@ -199,7 +199,7 @@ A notice's `Location` is a `keyring.Location` with only the `city`, `region` and
 
 ### Times in Emails
 
-Each notice's "When" line is `notice.WhenShown()`, the PHP package's `whenFor()`: `At` written as Carbon's `llll` writes it in English, such as `Thu, Dec 3, 2026 7:41 PM`, in the notice's `Timezone`. Laravel for Go has no locale, so it's always English, the line a PHP app in `en` or `en_US` shows. The notices are made in UTC, so that's the timezone unless you give one per user. A notice with no `At`, one your own code made, shows `When`.
+The "When" line uses `notice.WhenShown()` to show `At` in the notice's `Timezone`, which defaults to UTC. Keyring always formats it in English, for example `Thu, Dec 3, 2026 7:41 PM`. A notice you create without `At` shows `When` instead.
 
 To show each user's own timezone, give Keyring a function that returns its name, or `""` for UTC. A blank name, such as an empty column, counts as `""`:
 
@@ -248,7 +248,7 @@ The reset and verification links have Laravel's wording, which Keyring's own ema
 
 ```go
 cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountEmail) mail.Mailable {
-    message := email.Build()
+    message := email.Build(ctx)
     if email.Greeting != "" && email.Type == "reset_password" {
         message.Text = email.Greeting + "\n\n" + message.Text
         message.HTML = "<p>" + html.EscapeString(email.Greeting) + "</p>\n" + message.HTML
@@ -258,7 +258,9 @@ cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountE
 }
 ```
 
-The greeting is "Hello :name,", in English, as Laravel for Go has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, takes out control and format characters such as a bidi override (keeping the zero-width joiners names and emoji need), and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A function that panics is reported, and the email goes out without a greeting.
+Keyring greets the reader in English with `Hello :name,`. It collapses whitespace and removes control and formatting characters, keeping the zero-width joiner and non-joiner some names need. It limits the name to 100 characters, adds `...` if it cuts the name short, and escapes it in HTML. Mail apps may still turn text such as `evil.example/login` into a link.
+
+If the function panics, Keyring reports it and sends the email without a greeting.
 
 Your own emails get the same line as `Greeting` on the value they're given (`SecurityNotice`, `AccountEmail` and `VerificationCode`), `""` without a name, or from `Greeting(ctx, user, address)`. It's plain text: escape it in HTML, and in a Markdown template keep it from being read as Markdown.
 
@@ -281,7 +283,7 @@ The code an [emailed code](factors.md#email-codes) sends is a `keyring.Verificat
 
 Keyring's `VerificationCode` puts the code in its body as one run of digits beside the word "code" (`Your verification code is 48291374`), and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same. One that uses `URL` should show it as a button beside the code, and say it only signs in from the browser where the sign in started.
 
-`Build()` on each is Keyring's own email, to start from:
+To customize Keyring's default email, pass the callback's context to `Build(ctx)`.
 
 ```go
 cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountEmail) mail.Mailable {
@@ -294,7 +296,7 @@ cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountE
         }
     case "already_registered":
         // Keyring's, under a subject of your own.
-        message := email.Build()
+        message := email.Build(ctx)
         message.Subject = "You already have an Acme account"
 
         return message

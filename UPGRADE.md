@@ -6,6 +6,15 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ## Unreleased
 
+### Laravel for Rust and Go 0.5.0
+
+Update Laravel alongside Keyring. If you need to stay on Laravel 0.4.0, pin `laravel-keyring` to `=0.8.2` or run `go get keyringauth.com/go@v0.8.2`.
+
+- **Rust.** Set `laravel-rust = "=0.5.0"` in your application's `Cargo.toml` and follow the [Laravel for Rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.5.0/docs/upgrade.md#v050).
+- **Go.** Run `go get go.laravel.com@v0.5.0` and follow the [Laravel for Go upgrade guide](https://github.com/laravel/go-framework/blob/v0.5.0/docs/upgrade.md#v050). If you implement `mail.Mailable`, change `Build() mail.Message` to `Build(ctx context.Context) mail.Message`.
+
+In Go, pass the context from your [email callback](docs/go/security-log-and-emails.md#your-own-templates) to `SecurityNotice.Build`, `AccountEmail.Build` or `VerificationCode.Build`. For example, change `email.Build()` to `email.Build(ctx)`. If you return the email directly, the mailer passes the context for you.
+
 ### Recovery Codes Kept as Password Hashes (All Ports)
 
 There's nothing to change for the codes your users have in Keyring. If you left recovery codes behind because another package kept them as bcrypt hashes, you can now [import them](docs/factors.md#importing-codes-kept-as-password-hashes). Do it before those users make new codes in Keyring, and update every app that shares the `keyring_authenticators` table first. An older release refuses these codes.

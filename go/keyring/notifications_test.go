@@ -261,7 +261,7 @@ func TestTheSupportContactEndsTheEmail(t *testing.T) {
 		{"0800 <123>", "If this wasn't you and you need help, contact us: 0800 <123>",
 			`<p>If this wasn&#39;t you and you need help, contact us: 0800 &lt;123&gt;</p>`},
 	} {
-		message := keyring.SecurityNotice{Type: "new_device", When: "Mon, Nov 30, 2026 3:04 PM", Contact: c.contact}.Build()
+		message := keyring.SecurityNotice{Type: "new_device", When: "Mon, Nov 30, 2026 3:04 PM", Contact: c.contact}.Build(t.Context())
 
 		if !strings.HasSuffix(message.Text, "straight away.\n\n"+c.text) || !strings.HasSuffix(message.HTML, "straight away.</p>\n"+c.html) {
 			t.Errorf("with %q the email ends\n%q\n%q", c.contact, message.Text, message.HTML)
@@ -269,7 +269,7 @@ func TestTheSupportContactEndsTheEmail(t *testing.T) {
 	}
 
 	// Without a contact, a button or the device, those lines are left out.
-	message := keyring.SecurityNotice{Type: "new_device", When: "Mon, Nov 30, 2026 3:04 PM"}.Build()
+	message := keyring.SecurityNotice{Type: "new_device", When: "Mon, Nov 30, 2026 3:04 PM"}.Build(t.Context())
 	if message.Text != "Your account was just signed in to from a device we haven't seen before.\n\nWhen: Mon, Nov 30, 2026 3:04 PM\n\n"+
 		"If this wasn't you, change your password and check your sign-in methods straight away." {
 		t.Errorf("the email is %q", message.Text)
@@ -335,7 +335,7 @@ func TestALinkUnderAPrefixIsSignedWhereTheRouteIs(t *testing.T) {
 // application's with a template that breaks would.
 type panickingMail struct{}
 
-func (panickingMail) Build() mail.Message {
+func (panickingMail) Build(context.Context) mail.Message {
 	panic("the template broke")
 }
 
@@ -440,7 +440,7 @@ func TestAUserWithNoAddressIsSentNothing(t *testing.T) {
 func TestWhateverAUserNamedAKeyIsEscapedInTheHTML(t *testing.T) {
 	parallel(t)
 
-	email := keyring.SecurityNotice{Type: "authenticator_added", When: "Monday", Name: `<a href="https://evil.test">key</a>`}.Build()
+	email := keyring.SecurityNotice{Type: "authenticator_added", When: "Monday", Name: `<a href="https://evil.test">key</a>`}.Build(t.Context())
 
 	if !strings.Contains(email.HTML, "<p>&#34;&lt;a href=&#34;https://evil.test&#34;&gt;key&lt;/a&gt;&#34; was added") || strings.Contains(email.HTML, `<a href="https://evil.test">`) {
 		t.Errorf("the HTML is %q", email.HTML)
@@ -462,7 +462,7 @@ func TestARemovedPasswordSaysHowTheUserSignsInNowAndAsksForNoPassword(t *testing
 	if got := notice.IfNotYou(); got != "If this wasn't you, someone else may be signed in to your account. Sign out of your account everywhere and remove any sign-in method you don't recognise straight away." {
 		t.Errorf("the last word is %q", got)
 	}
-	if text := notice.Build().Text; strings.Contains(text, "change your password") {
+	if text := notice.Build(t.Context()).Text; strings.Contains(text, "change your password") {
 		t.Errorf("the email asks for a password: %q", text)
 	}
 }

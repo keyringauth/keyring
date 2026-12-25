@@ -42,13 +42,13 @@ The Go port follows the PHP package wherever the two can agree, and the [Rust cr
 
 These need something Laravel for Go doesn't have (see [What Laravel for Go Would Need](#what-laravel-for-go-would-need)):
 
-- **Translations.** Laravel for Go has no translator or locale, so every message is the PHP package's English one.
 - **Argon2 passwords.** Laravel for Go's `hash` checks bcrypt alone (`$2y$`, `$2a$` and `$2b$`), so a password a PHP application hashed with Argon2 can't be checked here.
 - **Rehashing a password on sign in.** Laravel for Go's guard signs a fingerprint of the password hash into every session, so a new hash would sign out the user's other sessions.
 - **Sharing sessions with a PHP application.** Session payloads, Laravel's own `sessions` table and the guard's remember cookie are in different formats, so a browser can't move between a Go and a PHP application. Only Keyring's own tables are shared. Each side needs its own `SESSION_TABLE` if both use database sessions.
 
-These have nothing in the way, and aren't done yet:
+Keyring doesn't yet support the following features, though the framework allows them.
 
+- **Translations.** Keyring's [messages and emails](configuration.md#messages-and-translations) are in English.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
 - **Second factors of your own** other than code factors. See [Factors of Your Own](#factors-of-your-own).
@@ -282,7 +282,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Keyring's own emails** have the PHP package's lines without Laravel's notification layout, which Laravel for Go hasn't got. The `Location` line names a country in English only, as every line is: the PHP package names it in the email's language with `intl`. The table is the PHP package's English one, so the names match.
 - **Replacing one** is a function in `Notifications.Mail` or `Notifications.AccountMail` returning a `mail.Mailable`.
 - **Greeting the reader by name** is `GreetUsing()`, given the user, or `nil` and the address where the PHP package gives an `AnonymousNotifiable`, and returning a string, `""` for none, where the PHP callback returns a string, a `Stringable` or `null`. With no name an email has no greeting, rather than Laravel's "Hello!", which only Laravel's notification layout has. The function runs in the request, for the queued security notices too, and one that panics is reported where a PHP callback that throws is. The greeting is English only. Keyring's own reset and verification links keep Laravel's wording without a greeting, as in the PHP package; `Notifications.AccountMail` gets it as `AccountEmail.Greeting`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name).
-- **Times in emails** are always English, Carbon's `llll` as an `en` app writes it, since there's no locale, and in UTC unless `TimezoneUsing` gives the user's own. The function is given the user, and isn't asked for a copy to a bare address, which is in UTC, where the PHP package hands it an `AnonymousNotifiable`. It runs in the request, as the email is rendered there. There's no `notice_time` format to change: write your own email to show the time another way. See [Times in Emails](security-log-and-emails.md#times-in-emails).
+- **Times in emails** use the English equivalent of Carbon's `llll` format. Keyring runs the [timezone callback](security-log-and-emails.md#times-in-emails) you register with `TimezoneUsing` during the request. Copies sent to a user's former address stay in UTC. To change the format, [write your own email](security-log-and-emails.md#your-own-templates).
 - **Security emails are queued** after commit. `account_locked` is queued off the request's goroutine (`r.Background`), so a sync queue doesn't delay a refused sign-in response. **Account emails** (the reset link, the verification link and `already_registered`) go straight to the mailer in the background, never queued. That way a reset token never sits in the jobs table.
 - **Turning notices on and off.** `Notifications.Off` turns any type off, and `Notifications.On` turns on types that start off (`clone_suspected`).
 - **Subjects** are those of the Laravel the PHP package runs on: "Reset your password" and "Verify your email address". The Rust crate uses Laravel's older wording.
@@ -371,7 +371,6 @@ What the Go port works around, and the Laravel for Go API that would let it matc
 | A public way to reach the application's `auth.Users[U]` | Finding users exactly as the guard does. | `auth.ModelUsers[U]` on `Config.Username`, or the users given to `Keyring.FindUsersWith`. |
 | A package placing middleware after the application's own | Appending `AuthenticateSession` after your `auth.Session`. | Runs `auth.Session[U]` inside `AuthenticateSession[U]`. |
 | A validation error with a status other than 422 | A lockout's `429` with its message on the field. | Wraps the error with a `429` status. A browser gets the `422`. |
-| A translator and locale, as Laravel for Rust | Translating Keyring's messages. | English only. |
 | Reset tokens in `password_reset_tokens`, as Laravel for Rust | Reset links either side sends working on the other. | Keeps the tokens in that table itself, as Laravel's `DatabaseTokenRepository`. |
 | Keeping other sessions when the password changes or is removed, as Laravel for Rust | `sign_out_others: false` honoured. | Ends the other records as `password_changed` or `password_removed` either way, and signs this session in again with `auth.Login`. |
 | A generic OpenID Connect driver that checks the ID token | Single sign-on through the framework. | Keyring's own OpenID Connect client, with the `jose` and `hosts` packages. |

@@ -660,7 +660,7 @@ type AccountEmail struct {
 // escaped, without Laravel's notification layout, as the security notices
 // have it. Keyring's own open with the Greeting when there's one, as in
 // the PHP package; Laravel's two keep their wording without it.
-func (e AccountEmail) Build() mail.Message {
+func (e AccountEmail) Build(context.Context) mail.Message {
 	switch e.Type {
 	case "reset_password":
 		return accountMessage("", "Reset your password",

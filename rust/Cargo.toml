@@ -10,7 +10,7 @@ repository = "https://github.com/keyringauth/keyring"
 
 [workspace.dependencies]
 # Pinned exactly, as Laravel for Rust pins its own crates: 0.x makes no promise between patch releases.
-laravel-rust = { version = "=0.4.0", default-features = false }
+laravel-rust = { version = "=0.5.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["time", "macros", "rt"] }
