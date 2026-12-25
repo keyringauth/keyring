@@ -1,7 +1,7 @@
 //! Setting up a new authenticator, as the PHP package's `Enrollable`
 //! factors and `EnrollmentStore` do it: always two steps. Beginning shows
 //! the user what they need (a QR code, recovery codes, options for the
-//! browser) and keeps what checks it in the session; confirming proves it
+//! browser) and keeps what checks it with the session; confirming proves it
 //! works, and only then is anything stored.
 
 use std::time::Duration;
@@ -70,35 +70,84 @@ fn key(factor: &Factor) -> String {
     format!("{KEY}.{}", factor.key())
 }
 
-/// Keep the enrollment, encrypted with the application key as the PHP
-/// package's `EncryptedSession` keeps it, in place of any of its factor.
-pub(crate) fn put(session: &Session, enrollment: &Enrollment) -> laravel::Result<()> {
-    session.put(
-        &key(&Factor::from_key(&enrollment.factor)),
-        laravel::crypt::encrypt(enrollment)?,
-    );
+/// Where the cache keeps the session's enrollment of this factor.
+fn cache_key(session: &Session, factor: &Factor) -> String {
+    let owner = format!("{}|{}", session.id(), factor.key());
 
-    Ok(())
+    format!(
+        "keyring:enrollment:{}",
+        hex::encode(Sha1::digest(owner.as_bytes()))
+    )
+}
+
+/// How long the cache keeps what's about the enrollment: a second longer
+/// than it lasts, so its own expiry ends it.
+fn lasts(enrollment: &Enrollment) -> Duration {
+    let left = enrollment.expires_at.saturating_sub(unix_now());
+
+    Duration::from_secs(u64::try_from(left).unwrap_or(0).max(1) + 1)
+}
+
+/// Keep the enrollment, encrypted with the application key as the PHP
+/// package's `EncryptedSession` keeps it, in place of any of its factor: in
+/// the session and in the cache.
+///
+/// The whole session is saved as each request ends, so a slower request
+/// that started before this one saves it without the enrollment, or with an
+/// older one. The newest of the two counts. The session's is for a session
+/// given a new ID meanwhile, and for a cache that lost it or has an older
+/// one (one per process, say, or one that failed for a while).
+///
+/// The one it replaces is claimed, so it can't be confirmed when an older
+/// copy of the session brings it back: that would save recovery codes other
+/// than the ones shown last.
+pub(crate) async fn put(session: &Session, enrollment: &Enrollment) -> laravel::Result<()> {
+    let factor = Factor::from_key(&enrollment.factor);
+
+    if let Some(replaced) = newest(session, &factor).await? {
+        claim(&replaced).await?;
+    }
+
+    let encrypted = laravel::crypt::encrypt(enrollment)?;
+
+    session.put(&key(&factor), encrypted.clone());
+
+    cache::put(&cache_key(session, &factor), encrypted, lasts(enrollment)).await
+}
+
+/// What's kept of the factor's enrollment, in the cache or the session,
+/// whichever has the one begun last. One that can't be read back is `None`.
+async fn newest(session: &Session, factor: &Factor) -> laravel::Result<Option<Enrollment>> {
+    let open = |payload: String| laravel::crypt::decrypt::<Enrollment>(&payload).ok();
+    let stored = cache::get::<String>(&cache_key(session, factor))
+        .await?
+        .and_then(open);
+    let held = session.get::<String>(&key(factor)).and_then(open);
+
+    Ok(match (stored, held) {
+        (Some(stored), Some(held)) if held.expires_at > stored.expires_at => Some(held),
+        (stored, held) => stored.or(held),
+    })
 }
 
 /// The user's enrollment of this factor, if one is in progress. One begun
 /// by another account, or that has expired, reads as gone.
-pub(crate) fn get(session: &Session, factor: &Factor, owner: &str) -> Option<Enrollment> {
-    let enrollment = session
-        .get::<String>(&key(factor))
-        .and_then(|payload| laravel::crypt::decrypt::<Enrollment>(&payload).ok());
-
-    match enrollment {
+pub(crate) async fn get(
+    session: &Session,
+    factor: &Factor,
+    owner: &str,
+) -> laravel::Result<Option<Enrollment>> {
+    Ok(match newest(session, factor).await? {
         Some(enrollment) if enrollment.expires_at >= unix_now() && enrollment.user == owner => {
             Some(enrollment)
         }
         Some(_) => {
-            forget(session, factor);
+            forget(session, factor).await;
 
             None
         }
         None => None,
-    }
+    })
 }
 
 /// Whether the user may add a sign-in method: the application's
@@ -135,32 +184,35 @@ where
 }
 
 /// Forget every enrollment in progress, as a new sign in does: they were
-/// begun by whoever was signed in before.
+/// begun by whoever was signed in before. The cache's are under the
+/// session's old ID, so they're out of reach.
 pub(crate) fn forget_all(session: &Session) {
     session.forget(KEY);
 }
 
-pub(crate) fn forget(session: &Session, factor: &Factor) {
+/// The cache failing here is only reported: a confirmed enrollment is
+/// claimed, so what's left of it adds nothing, and the answer may hold
+/// recovery codes shown only once.
+pub(crate) async fn forget(session: &Session, factor: &Factor) {
     session.forget(&key(factor));
+
+    if let Err(error) = cache::forget(&cache_key(session, factor)).await {
+        laravel::report(error);
+    }
 }
 
 /// Take the enrollment's one confirmation: true the first time, false
 /// after. Forgetting it clears the session, but an earlier copy of the
-/// session still has it, so it's remembered on the server, in the cache,
-/// until it would have expired.
+/// session (one a slower request saves again, say) still has it, so it's
+/// remembered on the server, in the cache, until it would have expired.
 pub(crate) async fn claim(enrollment: &Enrollment) -> laravel::Result<bool> {
-    let lasts = u64::try_from(enrollment.expires_at.saturating_sub(unix_now()))
-        .unwrap_or(0)
-        .max(1)
-        + 1;
-
     cache::add(
         &format!(
             "keyring:enrolled:{}",
             hex::encode(Sha1::digest(enrollment.id.as_bytes()))
         ),
         true,
-        Duration::from_secs(lasts),
+        lasts(enrollment),
     )
     .await
 }
@@ -694,7 +746,7 @@ async fn confirm_key(
     session: &Session,
     config: &KeyringConfig,
 ) -> laravel::Result<Option<Adding>> {
-    forget(session, factor);
+    forget(session, factor).await;
 
     let options = match enrollment.state_str("options") {
         Some(options) => passkeys::once(options, enrollment.expires_at, unix_now()).await?,

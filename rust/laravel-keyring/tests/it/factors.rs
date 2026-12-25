@@ -62,7 +62,7 @@ async fn signed_in(app: &Application) -> Browser<'_> {
 }
 
 /// The bytes a base32 secret stands for.
-fn key_of(secret: &str) -> Vec<u8> {
+pub(crate) fn key_of(secret: &str) -> Vec<u8> {
     let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let (mut bytes, mut buffer, mut bits) = (Vec::new(), 0_u32, 0_u32);
 

@@ -5,7 +5,10 @@
 
 use crate::support;
 
+use std::time::Duration;
+
 use laravel::Application;
+use laravel::cache;
 use laravel::db;
 use laravel::http::{Json, Request, StatusCode};
 use laravel::session::Session;
@@ -14,6 +17,8 @@ use laravel::testing::prelude::*;
 use laravel_keyring::Requirement;
 use laravel_keyring::http::RequireEnrollment;
 use serde_json::Value;
+use sha1::{Digest, Sha1};
+use tokio::sync::Notify;
 
 use self::support::passkey::VirtualPasskey;
 use self::support::{Browser, MORPH_CLASS, PASSWORD, code, code_for, recovery_codes, totp, user};
@@ -1193,6 +1198,169 @@ async fn a_held_user_with_no_second_factor_reaches_the_change_password_page(
     navigate(&mut browser, &app, "/account/password")
         .await
         .assert_redirect_to("/account/security");
+
+    Ok(())
+}
+
+/// When a slow page has started, and when it may finish: a pair for each
+/// test that uses one, since they run at once.
+static SLOW: [(Notify, Notify); 2] = [const { (Notify::const_new(), Notify::const_new()) }; 2];
+
+/// A page that takes until it's told to finish, and saves the session as it
+/// was when it started.
+async fn slow<const PAGE: usize>(_session: Session) -> Json<Value> {
+    SLOW[PAGE].0.notify_one();
+    SLOW[PAGE].1.notified().await;
+
+    Json(json!({ "page": "slow" }))
+}
+
+fn with_slow_page() -> Application {
+    support::configure(|_| {})
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/slow/0", slow::<0>);
+                route.get("/slow/1", slow::<1>);
+            });
+        })
+        .create()
+}
+
+async fn begin_app(browser: &mut Browser<'_>) -> String {
+    let begun = browser
+        .post("/user/authenticators/totp", json!({ "password": PASSWORD }))
+        .await;
+    begun.assert_ok();
+
+    begun.json()["enrollment"]["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn app_code(secret: &str) -> Value {
+    json!({ "code": code_for("sha1", &crate::factors::key_of(secret), 0) })
+}
+
+/// Begin adding an app while a slower request runs. Sent first, it saves the
+/// session as it was before the enrollment, once the enrollment has been
+/// kept in it.
+async fn begin_during_slow_request(
+    app: &Application,
+    browser: &mut Browser<'_>,
+    page: usize,
+) -> String {
+    let mut alongside = Browser::new(app, "Browser 1");
+    for (name, value) in browser.cookies() {
+        alongside.hold(&name, &value);
+    }
+
+    let (secret, ()) = tokio::join!(
+        async {
+            SLOW[page].0.notified().await;
+            let secret = begin_app(browser).await;
+            SLOW[page].1.notify_one();
+
+            secret
+        },
+        async {
+            alongside.get(&format!("/slow/{page}")).await.assert_ok();
+        },
+    );
+
+    secret
+}
+
+#[laravel::test(app = with_slow_page)]
+async fn an_enrollment_begun_while_a_slower_request_runs_can_still_be_confirmed(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    // The second time round, the slower request puts an older enrollment
+    // back.
+    for older in [false, true] {
+        let mut browser = Browser::new(&app, "Browser 1");
+        browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+        if older {
+            begin_app(&mut browser).await;
+        }
+
+        let secret = begin_during_slow_request(&app, &mut browser, 0).await;
+
+        let confirm = app_code(&secret);
+        browser
+            .post("/user/authenticators/totp/confirm", confirm.clone())
+            .await
+            .assert_ok();
+        browser
+            .post("/user/authenticators/totp/confirm", confirm)
+            .await
+            .assert_unprocessable();
+
+        db::query!("DELETE FROM keyring_authenticators")
+            .delete()
+            .await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = with_slow_page)]
+async fn a_replaced_enrollment_a_slower_request_puts_back_cant_be_confirmed(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let first = begin_app(&mut browser).await;
+    begin_during_slow_request(&app, &mut browser, 1).await;
+
+    // The step-up gives the session a new ID, and with it only what the
+    // session itself holds: the first one.
+    browser.get("/confirm").await.assert_ok();
+    browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok();
+
+    browser
+        .post("/user/authenticators/totp/confirm", app_code(&first))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("reason", "expired");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_slow_page)]
+async fn the_newest_enrollment_counts_when_the_cache_has_an_older_one(
+    app: Application,
+) -> laravel::Result<()> {
+    app.freeze_second();
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let owner = format!("{}|totp", browser.session_cookie());
+    let key = format!(
+        "keyring:enrollment:{}",
+        hex::encode(Sha1::digest(owner.as_bytes()))
+    );
+
+    begin_app(&mut browser).await;
+    let older: String = cache::get(&key).await?.expect("an enrollment is kept");
+    app.travel(Duration::from_secs(1));
+    let secret = begin_app(&mut browser).await;
+
+    // As a store that failed over to another one meanwhile has it.
+    cache::put(&key, older, Duration::from_secs(60)).await?;
+
+    browser
+        .post("/user/authenticators/totp/confirm", app_code(&secret))
+        .await
+        .assert_ok();
 
     Ok(())
 }

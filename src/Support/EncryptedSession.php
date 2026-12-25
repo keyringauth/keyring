@@ -31,7 +31,7 @@ class EncryptedSession
      */
     public function put(string $key, array $data): void
     {
-        $this->session->put($key, Crypt::encryptString(json_encode($data, JSON_THROW_ON_ERROR)));
+        $this->session->put($key, static::encrypt($data));
     }
 
     /**
@@ -52,8 +52,37 @@ class EncryptedSession
      */
     public function get(string $key): ?array
     {
-        $payload = $this->session->get($key);
+        return static::decrypt($this->session->get($key));
+    }
 
+    public function forget(string $key): void
+    {
+        $this->session->forget($key);
+    }
+
+    /**
+     * The session's ID, which requests that overlap share.
+     */
+    public function id(): string
+    {
+        return $this->session->getId();
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    public static function encrypt(array $data): string
+    {
+        return Crypt::encryptString(json_encode($data, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * What encrypt() was given, or null when it can't be read back.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function decrypt(mixed $payload): ?array
+    {
         if (! is_string($payload)) {
             return null;
         }
@@ -65,10 +94,5 @@ class EncryptedSession
         }
 
         return is_array($data) ? $data : null;
-    }
-
-    public function forget(string $key): void
-    {
-        $this->session->forget($key);
     }
 }

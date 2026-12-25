@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -525,4 +526,89 @@ func TestAContestedSessionIsntGivenAnotherRememberCookie(t *testing.T) {
 	if set := (<-answered).Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
 		t.Errorf("the contested session was given %+v", set)
 	}
+}
+
+// beginApp begins adding an authenticator app, and is its secret.
+func beginApp(b *laraveltest.Client) string {
+	res := b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}).AssertOK()
+
+	return res.JSON[map[string]any]()["enrollment"].(map[string]any)["secret"].(string)
+}
+
+func TestAnEnrollmentBegunWhileASlowerRequestRunsCanStillBeConfirmed(t *testing.T) {
+	for _, older := range []bool{false, true} {
+		sessionDrivers(t, func(t *testing.T, driver laraveltest.Option) {
+			held, release := make(chan struct{}), make(chan struct{})
+			client := managingWith(t, []laraveltest.Option{driver, pausedAfterAuthenticateSession("/user/sessions", held, release)})
+			createUser(t, client, "taylor@example.test")
+			b := signedInBrowser(t, client, "Browser 1")
+			if older {
+				beginApp(b)
+			}
+
+			// Sent first, it saves the session as it was before the
+			// enrollment, once the enrollment has been kept in it.
+			slow := make(chan *webtest.Response, 1)
+			go func() { slow <- b.GetJSON("/user/sessions") }()
+			<-held
+			secret := beginApp(b)
+			close(release)
+			(<-slow).AssertOK()
+
+			confirm := map[string]any{"code": codeFor(t, client, secret, 0)}
+			b.PostJSON("/user/authenticators/totp/confirm", confirm).AssertOK()
+			b.PostJSON("/user/authenticators/totp/confirm", confirm).AssertUnprocessable()
+		})
+	}
+}
+
+// On the memory driver alone: with the cookie driver, an enrollment and a
+// step-up together are more than a cookie holds.
+func TestAReplacedEnrollmentASlowerRequestPutsBackCantBeConfirmed(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	client := managingWith(t, []laraveltest.Option{pausedAfterAuthenticateSession("/user/sessions", held, release)})
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	first := beginApp(b)
+
+	slow := make(chan *webtest.Response, 1)
+	go func() { slow <- b.GetJSON("/user/sessions") }()
+	<-held
+	beginApp(b)
+	close(release)
+	(<-slow).AssertOK()
+
+	// The step-up gives the session a new ID, and with it only what the
+	// session itself holds: the first one.
+	b.GetJSON("/confirm").AssertOK()
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, first, 0)}).
+		AssertUnprocessable().AssertJSONPath("reason", "expired")
+}
+
+func TestTheNewestEnrollmentCountsWhenTheCacheHasAnOlderOne(t *testing.T) {
+	parallel(t)
+
+	client := managing(t)
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	sum := sha1.Sum([]byte(sessionIDAt(t, b.GetJSON("/user/sessions").AssertOK()) + "|totp"))
+	key := "keyring:enrollment:" + hex.EncodeToString(sum[:])
+
+	beginApp(b)
+	older, ok, err := cache.Get[string](client.Context(), key)
+	if err != nil || !ok {
+		t.Fatalf("the cache has no enrollment: %v", err)
+	}
+	client.Travel(time.Second)
+	secret := beginApp(b)
+
+	// As a store that failed over to another one meanwhile has it.
+	if err := cache.Put(client.Context(), key, older, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertOK()
 }

@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- **"Setting this up took too long" straight away (`PHP`, `Rust`, `Go`):** Adding a sign-in method could fail right after it began. A slower request sent earlier, such as a page's own background request, saved its older copy of the session over the new one, and the enrollment was gone. Keyring now also keeps it, encrypted, in the rate limiter's cache store until it's confirmed or expires. An enrollment you replaced by beginning again can no longer be confirmed, even when an older copy of the session brings it back. Before, that could save recovery codes other than the ones shown last.
 - **Email changes on MariaDB 11.6.2 and newer (`PHP`, `Go`):** Confirming an email change, or pressing "this wasn't me", could answer with a `500` when the account or another of its email changes was saved at the same moment. Nothing was changed, and the link worked when pressed again. Keyring now locks those rows before it reads the account. The [Rust crate](docs/rust/differences.md#email-changes-and-reserved-addresses) can still return a `500` when the account is saved at the same time.
 - **Tested on MariaDB (`PHP`):** The tests, race tests included, now run on MariaDB 11.8 as well. From 11.6.2 on, MariaDB can refuse a statement in a transaction of your own that read something before it signs a user out everywhere, and ask for the transaction to be run again. Give `DB::transaction()` some `attempts` for that.
 

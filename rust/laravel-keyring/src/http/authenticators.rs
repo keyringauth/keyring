@@ -310,7 +310,8 @@ where
             expires_at: unix_now().saturating_add(keep_for),
             user: enrollment::owner(&user, &config)?,
         },
-    )?;
+    )
+    .await?;
 
     status(
         &request,
@@ -342,7 +343,8 @@ where
     let factor = enrollable(&user, &request, &config).await?;
 
     // Only one this user began: what it remembers was given by them.
-    let Some(enrollment) = enrollment::get(&session, &factor, &enrollment::owner(&user, &config)?)
+    let Some(enrollment) =
+        enrollment::get(&session, &factor, &enrollment::owner(&user, &config)?).await?
     else {
         return Err(changes::invalid_because(
             crate::http::RefusalReason::Expired,
@@ -416,7 +418,7 @@ where
     )
     .await;
 
-    enrollment::forget(&session, &factor);
+    enrollment::forget(&session, &factor).await;
 
     let added = match added {
         Ok(added) => added,

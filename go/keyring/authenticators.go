@@ -297,7 +297,10 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 	}
 
 	// Only one this user began: what it remembers was given by them.
-	kept := currentEnrollment(r, factor, k.enrollmentOwner(user))
+	kept, err := currentEnrollment(r, factor, k.enrollmentOwner(user))
+	if err != nil {
+		return web.Fail(err)
+	}
 	if kept == nil {
 		return web.Fail(refusedBecause(ReasonExpired, k.errorKeyOf(factor), enrollmentExpiredMessage))
 	}

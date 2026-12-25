@@ -611,7 +611,10 @@ func (k *Keyring[U]) ssoLinkBack(r *web.Request, provider string, pending Author
 		return web.Fail(err)
 	}
 
-	kept := currentEnrollment(r, "sso", k.enrollmentOwner(user))
+	kept, err := currentEnrollment(r, "sso", k.enrollmentOwner(user))
+	if err != nil {
+		return web.Fail(err)
+	}
 	if kept == nil || kept.ID != identity.Request.Data["enrollment"] {
 		return failedTo(r, back, refusedBecause(ReasonExpired, "provider", enrollmentExpiredMessage))
 	}
