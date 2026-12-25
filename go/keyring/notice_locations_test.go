@@ -327,9 +327,9 @@ func TestEveryNoticeSaysWhereAfterTheDeviceAndNothingWithoutALocation(t *testing
 		"email_changed", "email_change_reverted",
 	} {
 		notice := keyring.SecurityNotice{Type: kind, When: "Monday", Device: "Firefox on Windows", IP: "127.0.0.1", Name: "YubiKey", Reasons: "Testing.", URL: "https://example.com/x"}
-		without := notice.Build().Text
+		without := notice.Build(t.Context()).Text
 		notice.Location = keyring.Location{{Key: "country", Value: "GB"}}
-		with := notice.Build().Text
+		with := notice.Build(t.Context()).Text
 
 		if !strings.Contains(with, "Device: Firefox on Windows\n\nLocation: United Kingdom\n\nIP address: 127.0.0.1") || strings.Contains(without, "Location") {
 			t.Errorf("%s: %q, and without one %q", kind, with, without)

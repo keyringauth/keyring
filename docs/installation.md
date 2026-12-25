@@ -16,7 +16,7 @@ This page covers installing Keyring in detail. The [Quick Start](quick-start.md)
 ## Requirements
 
 - PHP 8.5 or later
-- Laravel 13.44.1 or later
+- Laravel 13.46.0 or later in the 13.x series
 - Inertia v3, optional. Without it, Keyring renders Blade views. See [Pages](sign-in-flow.md#pages).
 - The `sodium` PHP extension, for passkeys and security keys that sign with Ed25519 (EdDSA). Without it, Keyring only offers ES256 keys by default.
 - PHP built with OpenSSL 3.5 or later, only if you turn on [ML-DSA passkeys](passkeys.md#ml-dsa-post-quantum). Without it, Keyring leaves them out.

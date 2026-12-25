@@ -83,6 +83,7 @@ These are the known gaps not blocked by upstream frameworks. Keep this list and 
 - [ ] **Dangerously replacing/removing core pipeline steps:** `EnsureNotThrottled`, `VerifyFactor`, and `CompleteAttempt` remain fixed places rather than replaceable steps.
 
 ### Cross-Port
+- [ ] **Translations (Rust & Go).** Both frameworks support localization as of 0.5.0. Keyring's own messages and emails still use English.
 - [ ] **Transaction observers for session revocation announcements (Rust & Go):** defer revoked-session announcements until transaction commit and drop on rollback (matching PHP's `whenDurable()`), using Laravel for Rust/Go 0.4+ transaction observers.
 - [ ] **Reserved-address lookalike folding beyond Latin, Greek, and Cyrillic** (Rust & Go).
 

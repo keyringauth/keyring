@@ -1165,7 +1165,7 @@ func (c VerificationCode) GoString() string {
 // a blank line apart and the button as "Sign in: " and its URL, and an
 // HTML one with everything escaped, without Laravel's notification layout,
 // as the other emails have it.
-func (c VerificationCode) Build() mail.Message {
+func (c VerificationCode) Build(context.Context) mail.Message {
 	notYou := "If you didn't try to sign in, someone may know your password. Please change it."
 	switch {
 	case c.SigningIn:

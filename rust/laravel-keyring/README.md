@@ -11,7 +11,7 @@ The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel fo
 
 ```toml
 [dependencies]
-laravel-rust = "=0.4.0"
+laravel-rust = "=0.5.0"
 laravel-keyring = { version = "0.8", features = ["inertia", "postgres"] }
 ```
 
@@ -100,7 +100,7 @@ The [documentation](../../docs/rust/README.md) covers each of these for an appli
 
 Everything in the PHP package that Laravel for Rust can support is ported, but for a few things. [Differences From PHP](../../docs/rust/differences.md) lists them, and everything that behaves differently, part by part:
 
-- [Not Available Yet](../../docs/rust/differences.md#not-available-yet): Laravel's own auth events, `sessions.overlapping_requests`, translations, rehashing a password on sign in, dangerously replacing `EnsureNotThrottled`, `VerifyFactor` or `CompleteAttempt`, reserved lookalikes beyond Latin, Greek and Cyrillic, and swapping the models.
+- [Not Available Yet](../../docs/rust/differences.md#not-available-yet): `sessions.overlapping_requests`, translations, rehashing a password on sign in, dangerously replacing `EnsureNotThrottled`, `VerifyFactor` or `CompleteAttempt`, reserved lookalikes beyond Latin, Greek and Cyrillic, and swapping the models.
 - [What Behaves Differently](../../docs/rust/differences.md#what-behaves-differently): what the crate does another way, because Rust or Laravel for Rust works another way, from signing out to the test helpers.
 
 ### What Laravel for Rust Would Need

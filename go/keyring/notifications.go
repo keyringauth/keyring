@@ -312,7 +312,7 @@ const noticeTimeLayout = "Mon, Jan 2, 2006 3:04 PM"
 // lines in Laravel's notification layout (Laravel's "Hello!" when there's
 // no name, a sign-off and the button's URL again), which is Laravel's and
 // not Keyring's.
-func (n SecurityNotice) Build() mail.Message {
+func (n SecurityNotice) Build(context.Context) mail.Message {
 	text, htmlLines := opening(n.Greeting)
 	text = append(text, n.Intro())
 	htmlLines = append(htmlLines, paragraph(n.Intro()))

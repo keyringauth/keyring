@@ -1,8 +1,7 @@
 //! The time in a security email's "When" line, as the PHP package's
 //! `SecurityNoticeTimesTest` has it: the moment in the timezone the notice
 //! was made in, UTC, or one the application picks for each user, written as
-//! the PHP package's `whenFor()` writes it in English. Laravel for Rust has
-//! no locale, so the line is always English.
+//! the PHP package's `whenFor()` writes it in English.
 
 use crate::support;
 

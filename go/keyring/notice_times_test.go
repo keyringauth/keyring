@@ -14,8 +14,7 @@ import (
 
 // A security email's "When" line is the moment in the timezone the notice
 // was made in, UTC, or one the application picks for each user, written as
-// the PHP package's SecurityNotice::whenFor() writes it in English. Laravel
-// for Go has no locale, so the line is always English.
+// the PHP package's SecurityNotice::whenFor() writes it in English.
 
 // theMoment is the moment the PHP package's SecurityNoticeTimesTest uses.
 var theMoment = time.Date(2026, time.December, 3, 19, 41, 0, 0, time.UTC)
@@ -28,7 +27,7 @@ func TestTheTimeIsShownAsItAlwaysWasInUTC(t *testing.T) {
 	if got := notice.WhenShown(); got != "Thu, Dec 3, 2026 7:41 PM" || got != notice.When {
 		t.Errorf("WhenShown() is %q, want When, %q", got, notice.When)
 	}
-	if text := notice.Build().Text; !strings.Contains(text, "When: Thu, Dec 3, 2026 7:41 PM") {
+	if text := notice.Build(t.Context()).Text; !strings.Contains(text, "When: Thu, Dec 3, 2026 7:41 PM") {
 		t.Errorf("the email is %q", text)
 	}
 }

@@ -72,7 +72,7 @@ func TestEveryEmailHasNoGreetingUntilTheAppGivesAName(t *testing.T) {
 	}
 
 	for kind, email := range greetedEmails("") {
-		built := email.Build()
+		built := email.Build(t.Context())
 		if strings.Contains(built.Text, "Hello") || strings.Contains(built.HTML, "Hello") {
 			t.Errorf("%s has a greeting: %q", kind, built.Text)
 		}
@@ -88,7 +88,7 @@ func TestEveryEmailKeyringBuildsGreetsTheReaderByTheNameTheAppGives(t *testing.T
 	}
 
 	for kind, email := range greetedEmails("Hello Taylor,") {
-		built := email.Build()
+		built := email.Build(t.Context())
 		if !strings.HasPrefix(built.Text, "Hello Taylor,\n\n") || !strings.HasPrefix(built.HTML, "<p>Hello Taylor,</p>\n") {
 			t.Errorf("%s opens with %q and %q", kind, built.Text, built.HTML)
 		}
@@ -123,7 +123,7 @@ func TestAnEmailedCodeGreetsTheUserItsFor(t *testing.T) {
 
 	b.PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertOK()
 
-	if sent := codesTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].Greeting != "Hello Taylor," || !strings.HasPrefix(sent[0].Build().Text, "Hello Taylor,\n\nYour verification code is ") {
+	if sent := codesTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].Greeting != "Hello Taylor," || !strings.HasPrefix(sent[0].Build(client.Context()).Text, "Hello Taylor,\n\nYour verification code is ") {
 		t.Errorf("the code's email is %v", sent)
 	}
 }
@@ -254,7 +254,7 @@ func TestTheNameIsOnePlainLineInEveryEmailSoItCantAddALinkOrMarkup(t *testing.T)
 	}
 
 	for kind, email := range greetedEmails(greeting) {
-		built := email.Build()
+		built := email.Build(t.Context())
 		if strings.Contains(built.HTML, `href="https://evil.example"`) || strings.Contains(built.HTML, `src="https://evil.example/x.png"`) || strings.Contains(built.HTML, "<b>now") ||
 			!strings.Contains(built.HTML, "<p>Hello Taylor [Reset your password](https://evil.example) &lt;b&gt;now&lt;/b&gt;") {
 			t.Errorf("%s's HTML is %q", kind, built.HTML)
@@ -328,7 +328,7 @@ func TestTheResetAndVerificationLinksAreGreetedByTheAppsOwnEmail(t *testing.T) {
 
 	// Laravel's wording, which Keyring's own keep, has no greeting.
 	for _, kind := range []string{"reset_password", "verify_email"} {
-		if built := (keyring.AccountEmail{Type: kind, URL: "https://example.test/link", Greeting: "Hello Taylor,"}).Build(); strings.Contains(built.Text, "Hello") {
+		if built := (keyring.AccountEmail{Type: kind, URL: "https://example.test/link", Greeting: "Hello Taylor,"}).Build(t.Context()); strings.Contains(built.Text, "Hello") {
 			t.Errorf("Keyring's own %s says %q", kind, built.Text)
 		}
 	}
@@ -337,8 +337,8 @@ func TestTheResetAndVerificationLinksAreGreetedByTheAppsOwnEmail(t *testing.T) {
 	k := passwords(passwordAction{}, revealing, func(cfg *keyring.Config) {
 		cfg.Features.Registration = true
 		cfg.Features.EmailVerification = true
-		cfg.Notifications.AccountMail = func(_ context.Context, email keyring.AccountEmail) mail.Mailable {
-			built := email.Build()
+		cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountEmail) mail.Mailable {
+			built := email.Build(ctx)
 			built.Text = email.Greeting + "\n\n" + built.Text
 
 			return built

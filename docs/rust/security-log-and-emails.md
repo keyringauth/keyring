@@ -191,7 +191,7 @@ A notice's `location` is a `location::Location` with only the `city`, `region` a
 
 ### Times in Emails
 
-Each notice's "When" line is `notice.when_shown()`, the PHP package's `whenFor()`: `at` written as Carbon's `llll` writes it in English, such as `Thu, Dec 3, 2026 7:41 PM`, in the notice's `timezone`. Laravel for Rust has no locale, so it's always English, the line a PHP app in `en` or `en_US` shows. The notices are made in UTC, as `laravel::now()` is, so that's the timezone unless you give one per user.
+The "When" line uses `notice.when_shown()` to show `at` in the notice's `timezone`, which defaults to UTC. Keyring always formats it in English, for example `Thu, Dec 3, 2026 7:41 PM`.
 
 To show each user's own timezone, give the provider a closure that returns it, or `None` for UTC. A blank name, such as an empty column, counts as `None`:
 
@@ -254,7 +254,9 @@ config.section_mut::<KeyringConfig>().notifications.reset_link(|link| {
 });
 ```
 
-The greeting is "Hello :name,", in English, as Laravel for Rust has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, takes out control and format characters such as a bidi override (keeping the zero-width joiners names and emoji need), and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A closure that panics is reported, and the email goes out without a greeting. That needs panics to unwind, as they do by default: built with `panic = "abort"`, a panic in the closure ends the process instead.
+Keyring greets the reader in English with `Hello :name,`. It collapses whitespace and removes control and formatting characters, keeping the zero-width joiner and non-joiner some names need. It limits the name to 100 characters, adds `...` if it cuts the name short, and escapes it in HTML. Mail apps may still turn text such as `evil.example/login` into a link.
+
+If the closure panics, Keyring reports it and sends the email without a greeting. This requires unwinding, the default in Rust. With `panic = "abort"`, a panic ends the process.
 
 Your own emails get the same line as `greeting` on the value they're given, such as `SecurityNotice::greeting` or `EmailChangeNotice::greeting`, `None` without a name, or from `notifications::greeting(notifiable)`. It's plain text: escape it in HTML, and in a Markdown template keep it from being read as Markdown.
 

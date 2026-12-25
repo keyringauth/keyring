@@ -347,7 +347,7 @@ The limiters are the PHP package's, under the same names in the security log and
 
 ## Messages and Translations
 
-Laravel for Rust has no translator or locale, so there are no translation files. Every message is the PHP package's English one, and `http::status_message(status)` gives a status slug's. Email wording lives in your own closures on `notifications`. See [Your Own Templates](security-log-and-emails.md#your-own-templates).
+Keyring's validation messages, status messages and emails are in English regardless of the application's locale. Use `http::status_message(status)` to get the text for a status. To send emails in another language, customize [security notices](security-log-and-emails.md#your-own-templates) and [account emails and codes](security-log-and-emails.md#emails-a-flow-needs).
 
 ## The Keyring Facade
 

@@ -144,7 +144,7 @@ func TestAStepToAnAddressOfItsOwnIsGuardedAsAFactorAndAnEmailedCodeIsnt(t *testi
 func TestTheCodeEmailHasTheCodeAsOneRunOfDigitsBesideTheWordCode(t *testing.T) {
 	t.Parallel()
 
-	message := VerificationCode{Code: "01234567", Minutes: 10}.Build()
+	message := VerificationCode{Code: "01234567", Minutes: 10}.Build(t.Context())
 	if message.Subject != "Your verification code" || !strings.Contains(message.Text, "Your verification code is 01234567\n") || !strings.Contains(message.HTML, "<p>Your verification code is 01234567</p>") {
 		t.Errorf("the email is %+v", message)
 	}
@@ -152,23 +152,23 @@ func TestTheCodeEmailHasTheCodeAsOneRunOfDigitsBesideTheWordCode(t *testing.T) {
 		t.Errorf("the email says %q", message.Text)
 	}
 
-	enrolling := VerificationCode{Code: "012345678", Minutes: 5, Enrolling: true, Contact: "help@example.test"}.Build()
+	enrolling := VerificationCode{Code: "012345678", Minutes: 5, Enrolling: true, Contact: "help@example.test"}.Build(t.Context())
 	if !strings.Contains(enrolling.Text, "Your verification code is 012345678\n") || !strings.Contains(enrolling.Text, "add this email as a sign-in method") || !strings.Contains(enrolling.HTML, "mailto:help@example.test") {
 		t.Errorf("the email is %+v", enrolling)
 	}
 
-	signingIn := VerificationCode{Code: "01234567", Minutes: 10, SigningIn: true}.Build()
+	signingIn := VerificationCode{Code: "01234567", Minutes: 10, SigningIn: true}.Build(t.Context())
 	if !strings.Contains(signingIn.Text, "you can ignore this email. Nobody can sign in without this code.") || strings.Contains(signingIn.Text, "know your password") {
 		t.Errorf("the sign-in email says %q", signingIn.Text)
 	}
 
 	// Someone with no password is told to sign the other sessions out,
 	// unless the code signs in, whose line comes first.
-	withoutPassword := VerificationCode{Code: "01234567", Minutes: 10, Enrolling: true, WithoutPassword: true}.Build()
+	withoutPassword := VerificationCode{Code: "01234567", Minutes: 10, Enrolling: true, WithoutPassword: true}.Build(t.Context())
 	if !strings.Contains(withoutPassword.Text, "Please sign out of your other sessions and check your sign-in methods.") || strings.Contains(withoutPassword.Text, "password") {
 		t.Errorf("the email to someone with no password says %q", withoutPassword.Text)
 	}
-	if both := (VerificationCode{Code: "01234567", Minutes: 10, SigningIn: true, WithoutPassword: true}).Build(); !strings.Contains(both.Text, "you can ignore this email") {
+	if both := (VerificationCode{Code: "01234567", Minutes: 10, SigningIn: true, WithoutPassword: true}).Build(t.Context()); !strings.Contains(both.Text, "you can ignore this email") {
 		t.Errorf("the sign-in email to someone with no password says %q", both.Text)
 	}
 
